@@ -3,5 +3,6 @@
 //! are built around.
 
 pub mod library;
+pub mod pages;
 
-pub use library::{MangaLibrary, MangaSeries};
+pub use library::{MangaLibrary, MangaSeries, ReadMark, ReadMode};

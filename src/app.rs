@@ -42,6 +42,7 @@ mod offline_ui;
 mod party_share;
 mod party_ui;
 mod playlist_page;
+mod reader_ui;
 mod remux_page;
 mod servers_ui;
 mod tracking_ui;
@@ -331,6 +332,16 @@ enum Msg {
         id: u64,
         result: Result<Box<crate::library::Details>, String>,
     },
+    /// A manga's chapters on MangaDex.
+    Chapters {
+        id: u64,
+        result: Box<Result<reader_ui::ChapterList, String>>,
+    },
+    /// The chapter opened: how many pages it has.
+    ChapterReady {
+        seq: u64,
+        result: Result<usize, String>,
+    },
     SeriesEntry {
         id: u64,
         result: Result<Option<seadex::Entry>, String>,
@@ -470,6 +481,8 @@ enum Action {
     SetKind(crate::media::MediaKind),
     /// Manga: their pages, and the manga library.
     Manga(manga_ui::MangaAction),
+    /// Reading a manga's chapters.
+    Reader(reader_ui::ReaderAction),
     /// Discover's shelf scrolled to its end: its next page.
     MoreDiscover,
     /// Search results scrolled to their end: the next page.
@@ -920,6 +933,8 @@ pub struct App {
     tracking: tracking_ui::TrackingState,
     /// The manga library.
     manga: manga_ui::MangaState,
+    /// Reading manga.
+    reader: reader_ui::ReaderState,
     /// Jellyfin, Sonarr and Radarr, when the library is there.
     servers: servers_ui::ServersState,
     /// The page's series, managed as in Sonarr (on the servers).
@@ -980,6 +995,7 @@ impl App {
             &expand_home(&settings.library_dir),
         );
 
+        let pages = crate::manga::pages::PageStore::new(http.clone());
         let mut app = Self {
             rt,
             ctx,
@@ -1017,6 +1033,7 @@ impl App {
             streams,
             tracking: tracking_ui::TrackingState::load(&state_dir),
             manga: manga_ui::MangaState::load(&state_dir),
+            reader: reader_ui::ReaderState::new(pages),
             servers,
             manage: None,
             offline: Default::default(),
@@ -1121,6 +1138,7 @@ impl App {
         self.describe_episodes();
         self.refresh_library_stats();
         self.request_details();
+        self.reader_tick();
         self.request_release_files();
         self.request_browse();
         self.request_episode_scores();
@@ -1374,6 +1392,8 @@ impl App {
                 Msg::Import(msg) => self.handle_import_msg(msg),
                 Msg::ReleaseFiles { id, result } => self.handle_release_files(id, result),
                 Msg::Details { id, result } => self.handle_details(id, result),
+                Msg::Chapters { id, result } => self.handle_chapters(id, *result),
+                Msg::ChapterReady { seq, result } => self.handle_chapter_ready(seq, result),
                 Msg::SeriesEntry { id, result } => self.handle_series_entry(id, result),
                 Msg::Discovered {
                     filter,
@@ -1589,6 +1609,7 @@ impl App {
             }
             Action::SetKind(kind) => self.set_kind(kind),
             Action::Manga(a) => self.manga_action(a),
+            Action::Reader(a) => self.reader_action(a),
             Action::MoreDiscover => self.discover_more(),
             Action::MoreResults => self.search_more(),
             Action::OpenMedia(media, origin) => self.open_media(*media, origin),

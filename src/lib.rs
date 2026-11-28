@@ -38,6 +38,7 @@ mod library;
 #[cfg(test)]
 mod live_tests;
 mod manga;
+mod mangadex;
 mod media;
 mod mkv;
 #[cfg(test)]

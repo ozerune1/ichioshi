@@ -1,0 +1,513 @@
+//! MangaDex (api.mangadex.org): a manga found by its AniList link, its
+//! chapters in a language (one per number), and where a chapter's pages
+//! are. Its limits are kept to: the API about four requests a second, its
+//! page servers' addresses fewer than 40 a minute; and it's told who's
+//! asking (the app's name, nothing about you).
+
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
+
+use crate::net::Throttle;
+
+/// The API's requests, a quarter second apart.
+static API: Throttle = Throttle::new(Duration::from_millis(250));
+/// Asking where a chapter's pages are: under 40 a minute.
+static AT_HOME: Throttle = Throttle::new(Duration::from_millis(1600));
+
+/// Where requests go instead (tests).
+#[cfg(test)]
+pub static BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn base() -> String {
+    #[cfg(test)]
+    if let Some(b) = BASE.lock().unwrap().clone() {
+        return b;
+    }
+    "https://api.mangadex.org".into()
+}
+
+/// A manga on MangaDex.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Title {
+    pub id: String,
+    pub title: String,
+}
+
+/// A chapter on MangaDex.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Chapter {
+    pub id: String,
+    pub volume: Option<String>,
+    /// "12", "12.5"; none for a oneshot.
+    pub number: Option<String>,
+    pub title: Option<String>,
+    /// MangaDex's code ("en").
+    pub lang: String,
+    pub pages: u32,
+    /// When it went up ("2024-03-01T…").
+    pub published: Option<String>,
+    /// The scanlation group's name.
+    pub group: Option<String>,
+    /// Read on another site (its publisher's): MangaDex has no pages.
+    pub external: Option<String>,
+}
+
+impl Chapter {
+    /// What it's known by in the library (its number, else its ID).
+    pub fn key(&self) -> String {
+        self.number.clone().unwrap_or_else(|| self.id.clone())
+    }
+
+    /// Its number, to sort by (a oneshot first).
+    pub fn order(&self) -> f64 {
+        self.number
+            .as_deref()
+            .and_then(|n| n.parse::<f64>().ok())
+            .unwrap_or(-1.0)
+    }
+
+    /// "Chapter 12.5", "Oneshot".
+    pub fn label(&self) -> String {
+        match &self.number {
+            Some(n) => format!("Chapter {n}"),
+            None => "Oneshot".into(),
+        }
+    }
+
+    /// The list's chapter count it makes (12.5 counts as 12).
+    pub fn whole(&self) -> Option<u32> {
+        let n = self.order();
+        (n >= 1.0).then(|| n.floor() as u32)
+    }
+}
+
+/// Where a chapter's pages are: a page server, and the pages' files.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pages {
+    pub base: String,
+    pub hash: String,
+    pub files: Vec<String>,
+}
+
+impl Pages {
+    pub fn urls(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .map(|f| format!("{}/data/{}/{f}", self.base, self.hash))
+            .collect()
+    }
+}
+
+/// MangaDex's code for a language the app knows by its ISO 639-2 code.
+pub fn language(code: &str) -> &'static str {
+    match code {
+        "spa" => "es-la",
+        "por" => "pt-br",
+        "fre" => "fr",
+        "ger" => "de",
+        "ita" => "it",
+        "rus" => "ru",
+        "ara" => "ar",
+        "chi" => "zh",
+        "kor" => "ko",
+        "ind" => "id",
+        "may" => "ms",
+        "tha" => "th",
+        "vie" => "vi",
+        "pol" => "pl",
+        "tur" => "tr",
+        "dut" => "nl",
+        "swe" => "sv",
+        "hin" => "hi",
+        "jpn" => "ja",
+        _ => "en",
+    }
+}
+
+/// A MangaDex language's name ("en" is English).
+pub fn language_name(code: &str) -> String {
+    crate::prefs::LANGUAGES
+        .iter()
+        .find(|iso| language(iso) == code)
+        .map_or_else(|| code.to_owned(), |iso| crate::remux::language_name(iso))
+}
+
+/// Content ratings to ask for. MangaDex calls much that's for grown-ups
+/// but not 18+ "erotica" (AniList, which decides what's 18+ here, doesn't
+/// count it): pornographic ones only with 18+ on.
+fn ratings(adult: bool) -> Vec<(&'static str, String)> {
+    let mut r = vec!["safe", "suggestive", "erotica"];
+    if adult {
+        r.push("pornographic");
+    }
+    r.into_iter()
+        .map(|v| ("contentRating[]", v.to_owned()))
+        .collect()
+}
+
+/// GET an API path, as MangaDex wants it asked: spaced, waiting when it
+/// says (429), its errors said.
+async fn get(
+    http: &reqwest::Client,
+    throttle: &Throttle,
+    path: &str,
+    query: &[(&str, String)],
+) -> Result<Value> {
+    let url = format!("{}{path}", base());
+    for _ in 0..3 {
+        throttle.wait().await;
+        let resp = http
+            .get(&url)
+            .query(query)
+            .send()
+            .await
+            .context("couldn't reach MangaDex")?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let wait = resp
+                .headers()
+                .get("x-ratelimit-retry-after")
+                .and_then(|v| v.to_str().ok()?.parse::<i64>().ok())
+                .map(|at| (at - chrono::Utc::now().timestamp()).clamp(1, 60) as u64)
+                .or_else(|| {
+                    resp.headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+                })
+                .unwrap_or(5);
+            throttle.hold(Duration::from_secs(wait));
+            continue;
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .with_context(|| format!("MangaDex's answer wasn't readable (HTTP {status})"))?;
+        if body["result"] == "error" || !status.is_success() {
+            let detail = body["errors"][0]["detail"]
+                .as_str()
+                .or(body["errors"][0]["title"].as_str())
+                .unwrap_or("no reason given");
+            bail!("MangaDex said no (HTTP {status}): {detail}");
+        }
+        return Ok(body);
+    }
+    bail!("MangaDex is busy; try again in a minute")
+}
+
+/// The manga MangaDex links to an AniList ID, looked for by each of its
+/// titles in turn; none if MangaDex hasn't got it (or hasn't linked it).
+pub async fn find(
+    http: &reqwest::Client,
+    titles: &[&str],
+    anilist_id: u64,
+    adult: bool,
+) -> Result<Option<Title>> {
+    let want = anilist_id.to_string();
+    let mut asked = Vec::new();
+    for t in titles.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+        if asked.contains(&t) {
+            continue;
+        }
+        asked.push(t);
+        let mut query = vec![
+            ("title", t.to_owned()),
+            ("limit", "20".into()),
+            ("order[relevance]", "desc".into()),
+        ];
+        query.extend(ratings(adult));
+        let body = get(http, &API, "/manga", &query).await?;
+        for m in body["data"].as_array().into_iter().flatten() {
+            let links = &m["attributes"]["links"];
+            if links["al"].as_str() == Some(want.as_str()) {
+                let titles = &m["attributes"]["title"];
+                let title = titles["en"]
+                    .as_str()
+                    .or_else(|| titles.as_object()?.values().next()?.as_str())
+                    .unwrap_or(t)
+                    .to_owned();
+                return Ok(Some(Title {
+                    id: m["id"].as_str().unwrap_or_default().to_owned(),
+                    title,
+                }));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// A manga's chapters in a language (MangaDex's code), in order, every
+/// group's.
+pub async fn feed(
+    http: &reqwest::Client,
+    manga_id: &str,
+    lang: &str,
+    adult: bool,
+) -> Result<Vec<Chapter>> {
+    const PAGE: usize = 500;
+    let mut out = Vec::new();
+    let mut offset = 0;
+    loop {
+        let mut query = vec![
+            ("translatedLanguage[]", lang.to_owned()),
+            ("order[volume]", "asc".into()),
+            ("order[chapter]", "asc".into()),
+            ("includes[]", "scanlation_group".into()),
+            ("limit", PAGE.to_string()),
+            ("offset", offset.to_string()),
+        ];
+        query.extend(ratings(adult));
+        let body = get(http, &API, &format!("/manga/{manga_id}/feed"), &query).await?;
+        let data = body["data"].as_array().cloned().unwrap_or_default();
+        let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        for c in &data {
+            let a = &c["attributes"];
+            out.push(Chapter {
+                id: text(&c["id"]).unwrap_or_default(),
+                volume: text(&a["volume"]),
+                number: text(&a["chapter"]),
+                title: text(&a["title"]),
+                lang: text(&a["translatedLanguage"]).unwrap_or_default(),
+                pages: a["pages"].as_u64().unwrap_or(0) as u32,
+                published: text(&a["publishAt"]),
+                group: c["relationships"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|r| r["type"] == "scanlation_group")
+                    .and_then(|r| text(&r["attributes"]["name"])),
+                external: text(&a["externalUrl"]),
+            });
+        }
+        offset += data.len();
+        let total = body["total"].as_u64().unwrap_or(0) as usize;
+        if data.len() < PAGE || offset >= total || offset >= 10_000 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Where a chapter's pages are now (the addresses last a while: ask again
+/// when they stop working).
+pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<Pages> {
+    let body = get(
+        http,
+        &AT_HOME,
+        &format!("/at-home/server/{chapter_id}"),
+        &[],
+    )
+    .await?;
+    let files: Vec<String> = body["chapter"]["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f.as_str().map(str::to_owned))
+        .collect();
+    let (Some(base), Some(hash)) = (body["baseUrl"].as_str(), body["chapter"]["hash"].as_str())
+    else {
+        bail!("MangaDex didn't say where the chapter's pages are");
+    };
+    if files.is_empty() {
+        bail!("MangaDex has no pages for this chapter");
+    }
+    Ok(Pages {
+        base: base.to_owned(),
+        hash: hash.to_owned(),
+        files,
+    })
+}
+
+/// One chapter a number, in order: each from the group with most of the
+/// manga's chapters (one group reads on best), else the first there is;
+/// chapters only another site has kept only when nobody has it here.
+pub fn pick(all: Vec<Chapter>) -> Vec<Chapter> {
+    let mut groups: std::collections::HashMap<Option<String>, usize> = Default::default();
+    for c in all.iter().filter(|c| c.external.is_none()) {
+        *groups.entry(c.group.clone()).or_default() += 1;
+    }
+    let rank = |c: &Chapter| {
+        (
+            c.external.is_none(),
+            groups.get(&c.group).copied().unwrap_or(0),
+        )
+    };
+    let mut by_key: Vec<Chapter> = Vec::new();
+    for c in all {
+        match by_key.iter_mut().find(|b| b.key() == c.key()) {
+            Some(b) if rank(&c) > rank(b) => *b = c,
+            Some(_) => {}
+            None => by_key.push(c),
+        }
+    }
+    by_key.sort_by(|a, b| a.order().total_cmp(&b.order()));
+    by_key
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock_http::{mock, reply};
+    use serde_json::json;
+
+    fn chapter(id: &str, n: Option<&str>, group: &str, pages: u32) -> Value {
+        json!({"id": id, "type": "chapter", "attributes": {
+            "volume": "1", "chapter": n, "title": format!("Part {id}"),
+            "translatedLanguage": "en", "pages": pages, "publishAt": "2024-03-01T00:00:00+00:00",
+            "externalUrl": if pages == 0 { json!("https://publisher.example/read") } else { Value::Null }},
+            "relationships": [{"type": "scanlation_group", "attributes": {"name": group}}]})
+    }
+
+    #[test]
+    fn finds_by_anilist_reads_the_feed_and_pages() {
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let server = rt.block_on(mock(move |req| {
+            let path = req.target.split('?').next().unwrap().to_owned();
+            log.lock().unwrap().push(req.target.clone());
+            match path.as_str() {
+                "/manga" => {
+                    let q = req.query();
+                    // Found by its second title (the first finds others).
+                    if q["title"] == "Ink Road" {
+                        return reply(200, json!({"result": "ok", "data": [
+                            {"id": "other", "attributes": {"title": {"en": "Ink Road Gaiden"}, "links": {"al": "999"}}},
+                            {"id": "nolinks", "attributes": {"title": {"en": "Ink"}, "links": null}}]}));
+                    }
+                    reply(200, json!({"result": "ok", "data": [
+                        {"id": "md-1", "attributes": {"title": {"ko": "Meok-gil"}, "links": {"al": "30001", "mal": "5"}}}]}))
+                }
+                "/manga/md-1/feed" => {
+                    let q = req.query();
+                    assert_eq!(q["translatedLanguage[]"], "en");
+                    if q["offset"] == "0" {
+                        let mut data: Vec<Value> = (0..500)
+                            .map(|i| chapter(&format!("a{i}"), Some(&(i + 1).to_string()), "Ink Scans", 20))
+                            .collect();
+                        // Another group's chapter 2, a publisher's chapter 3.
+                        data.push(chapter("b2", Some("2"), "Lone Reader", 18));
+                        data.push(chapter("p3", Some("3"), "Publisher", 0));
+                        reply(200, json!({"result": "ok", "data": data, "total": 503}))
+                    } else {
+                        reply(200, json!({"result": "ok", "data": [chapter("x", Some("2.5"), "Lone Reader", 9)], "total": 503}))
+                    }
+                }
+                "/at-home/server/a0" => reply(200, json!({"result": "ok", "baseUrl": "https://node.example",
+                    "chapter": {"hash": "h1", "data": ["1.png", "2.jpg"], "dataSaver": []}})),
+                _ => reply(404, json!({"result": "error", "errors": [{"title": "Not found", "detail": "No such chapter"}]})),
+            }
+        }));
+        *BASE.lock().unwrap() = Some(server);
+        let http = reqwest::Client::new();
+        rt.block_on(async {
+            let t = find(&http, &["Ink Road", "Meok-gil", "Meok-gil"], 30001, false)
+                .await
+                .unwrap()
+                .expect("linked to AniList");
+            assert_eq!(
+                t,
+                Title {
+                    id: "md-1".into(),
+                    title: "Meok-gil".into()
+                }
+            );
+            assert!(
+                find(&http, &["Ink Road"], 4, false)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+
+            let all = feed(&http, "md-1", "en", false).await.unwrap();
+            assert_eq!(all.len(), 503, "both pages");
+            let picked = pick(all);
+            assert_eq!(picked.len(), 501, "one a number (2.5 too)");
+            assert_eq!(
+                picked[1].group.as_deref(),
+                Some("Ink Scans"),
+                "the group with most"
+            );
+            assert_eq!(picked[2].key(), "2.5");
+            assert_eq!(picked[3].external, None, "a group's before the publisher's");
+            assert_eq!(
+                (picked[2].whole(), picked[0].label()),
+                (Some(2), "Chapter 1".to_owned())
+            );
+
+            let p = pages(&http, "a0").await.unwrap();
+            assert_eq!(
+                p.urls(),
+                [
+                    "https://node.example/data/h1/1.png",
+                    "https://node.example/data/h1/2.jpg"
+                ]
+            );
+            let e = pages(&http, "gone").await.unwrap_err();
+            assert!(format!("{e:#}").contains("No such chapter"), "{e:#}");
+        });
+        let asked = asked.lock().unwrap();
+        assert!(asked.iter().all(|t| !t.contains("pornographic")), "18+ off");
+        assert!(
+            asked
+                .iter()
+                .filter(|t| t.starts_with("/manga?"))
+                .all(|t| t.contains("erotica"))
+        );
+        *BASE.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn languages_and_keys() {
+        assert_eq!(language("eng"), "en");
+        assert_eq!(language("por"), "pt-br");
+        assert_eq!(language("xyz"), "en");
+        assert_eq!(language_name("en"), "English");
+        assert_eq!(language_name("pt-br"), "Portuguese");
+        let oneshot = Chapter {
+            id: "z".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            (oneshot.key(), oneshot.label(), oneshot.whole()),
+            ("z".into(), "Oneshot".into(), None)
+        );
+    }
+
+    /// The real MangaDex (names and counts only; no pages fetched).
+    #[test]
+    #[ignore = "network"]
+    fn live_mangadex() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("ichioshi/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let t = find(&http, &["Berserk"], 30002, false)
+                .await
+                .unwrap()
+                .unwrap();
+            let all = feed(&http, &t.id, "en", false).await.unwrap();
+            let picked = pick(all.clone());
+            println!(
+                "{}: {} chapters, {} picked; first {:?} by {:?}",
+                t.title,
+                all.len(),
+                picked.len(),
+                picked[0].label(),
+                picked[0].group
+            );
+            let readable = picked
+                .iter()
+                .find(|c| c.pages > 0 && c.external.is_none())
+                .unwrap();
+            let p = pages(&http, &readable.id).await.unwrap();
+            println!("{}: {} pages", readable.label(), p.files.len());
+            assert_eq!(p.files.len() as u32, readable.pages);
+        });
+    }
+}

@@ -3738,6 +3738,184 @@ fn manga_pages_library_and_lists() {
     assert!(h.app.manga.library.find(30001).is_none());
 }
 
+/// Reading a manga: its chapters from MangaDex (one only its publisher has
+/// sends you there), a chapter's pages turned right to left, where you are
+/// kept, and a chapter read to its end put on your list.
+#[test]
+fn reads_manga_chapters() {
+    let _net = crate::mock_http::mocked();
+    use crate::mock_http::{Resp, mock, reply};
+    use iced::keyboard::{Key, Modifiers, key::Named};
+    use serde_json::{Value, json};
+    use std::sync::Mutex;
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+            *crate::seadex::SEADEX_BASE.lock().unwrap() = None;
+            *crate::seadex::KITSU_BASE.lock().unwrap() = None;
+            *crate::mangadex::BASE.lock().unwrap() = None;
+        }
+    }
+    // A page: a small picture.
+    let png = {
+        let img = image::RgbaImage::from_pixel(60, 90, image::Rgba([200, 180, 150, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let saves: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let log = saves.clone();
+    let server = rt.block_on(mock(move |req| {
+        let path = req.target.split('?').next().unwrap().to_owned();
+        let host = req.headers.get("host").cloned().unwrap_or_default();
+        let chapter = |id: &str, n: &str, external: bool| {
+            json!({"id": id, "attributes": {"volume": "1", "chapter": n, "title": format!("Part {n}"),
+                "translatedLanguage": "en", "pages": if external { 0 } else { 3 },
+                "publishAt": "2024-03-01T00:00:00+00:00",
+                "externalUrl": if external { json!("https://publisher.example/3") } else { Value::Null }},
+                "relationships": [{"type": "scanlation_group", "attributes": {"name": "Ink Scans"}}]})
+        };
+        match path.as_str() {
+            "/md/manga" => {
+                return reply(200, json!({"result": "ok", "data": [{"id": "md-1",
+                    "attributes": {"title": {"en": "Ink Road"}, "links": {"al": "30001"}}}]}));
+            }
+            "/md/manga/md-1/feed" => {
+                return reply(200, json!({"result": "ok", "total": 3, "data": [
+                    chapter("c1", "1", false), chapter("c2", "2", false), chapter("c3", "3", true)]}));
+            }
+            p if p.starts_with("/md/at-home/server/") => {
+                return reply(200, json!({"result": "ok", "baseUrl": format!("http://{host}/node"),
+                    "chapter": {"hash": "h", "data": ["1.png", "2.png", "3.png"], "dataSaver": []}}));
+            }
+            p if p.starts_with("/node/") => return Resp::binary(200, png.clone()),
+            _ => {}
+        }
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let q = body["query"].as_str().unwrap_or_default();
+        let v = body["variables"].clone();
+        if q.contains("SaveMediaListEntry") {
+            log.lock().unwrap().push(v.clone());
+            return reply(200, json!({"data": {"SaveMediaListEntry": {"mediaId": v["media"],
+                "status": v["status"], "progress": v["progress"], "score": 0}}}));
+        }
+        if q.contains("MediaListCollection") {
+            return reply(200, json!({"data": {"MediaListCollection": {"hasNextChunk": false, "lists": []}}}));
+        }
+        let manga = json!({"id": 30001, "type": "MANGA", "title": {"english": "Ink Road"},
+            "format": "MANGA", "chapters": 3, "countryOfOrigin": "JP"});
+        if q.contains("Media(id: $id)") {
+            return reply(200, json!({"data": {"Media": manga}}));
+        }
+        if q.contains("type: $type") && v["type"] == "MANGA" {
+            return reply(200, json!({"data": {"Page": {"pageInfo": {"hasNextPage": false, "lastPage": 1},
+                "media": [manga]}}}));
+        }
+        reply(200, json!({"data": {}}))
+    }));
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server.clone());
+    *crate::seadex::SEADEX_BASE.lock().unwrap() = Some(format!("{server}/seadex"));
+    *crate::seadex::KITSU_BASE.lock().unwrap() = Some(format!("{server}/kitsu"));
+    *crate::mangadex::BASE.lock().unwrap() = Some(format!("{server}/md"));
+    let _reset = Reset;
+
+    let (base, out) = dir("reader");
+    let mut h = app_harness(base.path());
+    set_size(1440.0, 1100.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+    h.app
+        .tracking
+        .pretend_lists(std::collections::HashMap::new());
+    h.app.tracking.endpoints.anilist_api = server.clone();
+    h.app.tracking.anilist = None;
+    let key = |k: Key| Message::Key(k, Modifiers::empty());
+
+    click(&mut h, "Manga");
+    click(&mut h, "Discover");
+    wait_for(&mut h, "Ink Road");
+    click(&mut h, "Ink Road");
+    wait_for(&mut h, "Chapter 1 · Part 1");
+    assert!(
+        shows(&h, "On its publisher's site ↗"),
+        "chapter 3 is the publisher's"
+    );
+    assert!(shows_containing(&h, "3 on MangaDex, in English"));
+    save(&h, &out, "1-chapters");
+
+    // Reading adds it to the library, from its start.
+    click(&mut h, "▶  Start reading · Chapter 1");
+    assert!(
+        h.app.manga.library.find(30001).is_some(),
+        "added by reading"
+    );
+    let pages = |g: &Gui| g.app.reader.reading.as_ref().and_then(|r| r.pages());
+    wait_until(&mut h, "the chapter's pages", |g| pages(g) == Some(3));
+    wait_until(&mut h, "its first page drawn", |g| {
+        matches!(
+            g.reader_images.get("c1", 0),
+            Some(super::reader::PageImage::Ready(_))
+        )
+    });
+    assert!(
+        shows(&h, "1 / 3") && shows(&h, "Right to left"),
+        "a manga: right to left"
+    );
+    save(&h, &out, "2-page");
+    let at = |g: &Gui| g.app.reader.reading.as_ref().map(|r| r.at);
+    // Right to left: ← is on, → is back.
+    send(&mut h, [key(Key::Named(Named::ArrowLeft))]);
+    assert_eq!(at(&h), Some(1));
+    send(&mut h, [key(Key::Named(Named::ArrowRight))]);
+    assert_eq!(at(&h), Some(0));
+    send(&mut h, [key(Key::Named(Named::ArrowLeft))]);
+    // Closed part-way: carried on from there.
+    send(&mut h, [key(Key::Named(Named::Escape))]);
+    assert!(h.app.reader.reading.is_none());
+    wait_for(&mut h, "Page 2 of 3");
+    click(&mut h, "▶  Continue Chapter 1 · page 2");
+    assert_eq!(at(&h), Some(1));
+    wait_until(&mut h, "its pages again", |g| pages(g) == Some(3));
+    // To its end: read, and on your list.
+    send(&mut h, [key(Key::Named(Named::End))]);
+    let mark = h.app.manga.library.find(30001).unwrap().read["1"].clone();
+    assert!(mark.done && mark.pages == 3);
+    wait_until(&mut h, "chapter 1 on the list", |g| {
+        !saves.lock().unwrap().is_empty() && g.app.tracking.saving.is_empty()
+    });
+    assert_eq!(saves.lock().unwrap()[0]["progress"], 1);
+    // Past the end: what's next; then on, the next chapter.
+    send(&mut h, [key(Key::Named(Named::ArrowLeft))]);
+    assert!(shows(&h, "End of Chapter 1") && shows(&h, "Chapter 2  →"));
+    send(&mut h, [key(Key::Named(Named::ArrowLeft))]);
+    assert_eq!(
+        h.app.reader.reading.as_ref().map(|r| r.chapter.key()),
+        Some("2".to_owned())
+    );
+    // Down the page instead (remembered for this manga).
+    send(
+        &mut h,
+        [
+            key(Key::Character("m".into())),
+            key(Key::Character("m".into())),
+        ],
+    );
+    assert_eq!(
+        h.app.reader.reading.as_ref().map(|r| r.mode),
+        Some(crate::manga::ReadMode::Vertical)
+    );
+    wait_until(&mut h, "pages down the page", |g| pages(g) == Some(3));
+    save(&h, &out, "3-down-the-page");
+    send(&mut h, [key(Key::Named(Named::Escape))]);
+    wait_until(&mut h, "saved", |_| {
+        std::fs::read_to_string(base.path().join("state").join("manga-library.json"))
+            .is_ok_and(|t| t.contains("\"vertical\""))
+    });
+    assert!(shows(&h, "✓ Read"));
+}
+
 /// Endless scrolling: a long shelf asks for its next page only once it's
 /// scrolled near its end, and then by itself (nothing to click); and the
 /// next again as that one is scrolled through.

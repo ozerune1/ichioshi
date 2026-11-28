@@ -2,6 +2,7 @@
 //! folder each under the manga folder. Always on this device (never on
 //! your servers).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -32,6 +33,52 @@ pub struct MangaSeries {
     pub adult: bool,
     /// AniList's details, once fetched.
     pub details: Option<Details>,
+    /// Its MangaDex ID, once found.
+    pub mangadex: Option<String>,
+    /// How far each chapter's read (by its number).
+    pub read: BTreeMap<String, ReadMark>,
+    /// How it's read here, once chosen (else as its kind is: manhwa down
+    /// the page, manga right to left).
+    pub mode: Option<ReadMode>,
+    pub rtl: Option<bool>,
+}
+
+/// How far a chapter's read.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReadMark {
+    /// The page reached (from 0), of how many.
+    pub page: u32,
+    pub pages: u32,
+    /// Read to its end.
+    pub done: bool,
+    /// When (Unix time).
+    pub at: i64,
+}
+
+/// How pages are shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadMode {
+    /// A page at a time.
+    #[default]
+    Single,
+    /// Two side by side, as a printed book opens.
+    Double,
+    /// Down the page, one after another (webtoons).
+    Vertical,
+}
+
+impl ReadMode {
+    pub const ALL: [ReadMode; 3] = [ReadMode::Single, ReadMode::Double, ReadMode::Vertical];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ReadMode::Single => "One page",
+            ReadMode::Double => "Two pages",
+            ReadMode::Vertical => "Down the page",
+        }
+    }
 }
 
 impl MangaSeries {
@@ -46,6 +93,18 @@ impl MangaSeries {
     pub fn chapter_count(&self) -> Option<u32> {
         self.chapters
             .or_else(|| self.details.as_ref().and_then(|d| d.chapters))
+    }
+
+    /// How it's read: as chosen, else manhwa and manhua down the page and
+    /// left to right, manga a page at a time right to left.
+    pub fn reading(&self) -> (ReadMode, bool) {
+        let scrolls = matches!(self.country.as_deref(), Some("KR" | "CN" | "TW"));
+        let mode = self.mode.unwrap_or(if scrolls {
+            ReadMode::Vertical
+        } else {
+            ReadMode::Single
+        });
+        (mode, self.rtl.unwrap_or(!scrolls))
     }
 
     /// What it is: a manga, a manhwa, a manhua, a one-shot (from its format
@@ -152,7 +211,7 @@ impl MangaLibrary {
             chapters: m.chapters,
             volumes: m.volumes,
             adult: m.adult,
-            details: None,
+            ..Default::default()
         });
         self.save_or_warn();
         self.series.last_mut().expect("just pushed")

@@ -1,0 +1,158 @@
+<script lang="ts">
+  // A manga chapter, over everything: a page at a time (tap a side or
+  // swipe to turn, as the manga reads), two side by side, or down the
+  // page. Its pages come from the core through "pages" addresses.
+  import { convertFileSrc } from "@tauri-apps/api/core";
+  import { press, typed } from "./api";
+
+  let { r }: { r: any } = $props();
+
+  const src = (n: number) => convertFileSrc(`${r.token}~${n}`, "pages");
+  // The bars over the page: shown, or out of the way (a tap in the middle).
+  let chrome = $state(true);
+
+  let shown = $derived(
+    r.count == null
+      ? []
+      : r.mode === "double"
+        ? (r.rtl ? [r.at + 1, r.at] : [r.at, r.at + 1]).filter((i: number) => i < r.count)
+        : [r.at],
+  );
+  // The pages after, fetched ahead.
+  let ahead = $derived(
+    r.count == null ? [] : [1, 2, 3].map((d) => r.at + d).filter((i: number) => i < r.count),
+  );
+
+  function side(left: boolean) {
+    // Right to left: the left side is on.
+    press(left === r.rtl ? r.on : r.back);
+  }
+  function tap(e: MouseEvent) {
+    const w = (e.currentTarget as HTMLElement).clientWidth;
+    if (e.clientX < w / 3) side(true);
+    else if (e.clientX > (2 * w) / 3) side(false);
+    else chrome = !chrome;
+  }
+  let startX = 0;
+  function touchStart(e: TouchEvent) {
+    startX = e.touches[0].clientX;
+  }
+  function touchEnd(e: TouchEvent) {
+    const dx = e.changedTouches[0].clientX - startX;
+    if (Math.abs(dx) < 50) return;
+    // A swipe right shows what's to the left.
+    side(dx > 0);
+  }
+
+  // Down the page: the page in the middle of the screen, told to the core.
+  let column: HTMLElement | undefined = $state();
+  let told = -1;
+  function scrolled() {
+    if (!column) return;
+    const middle = column.scrollTop + column.clientHeight / 2;
+    const imgs = column.querySelectorAll("img.page");
+    let i = 0;
+    for (; i < imgs.length; i++) {
+      const el = imgs[i] as HTMLElement;
+      if (el.offsetTop + el.offsetHeight > middle) break;
+    }
+    i = Math.min(i, imgs.length - 1);
+    if (i !== told && i >= 0) {
+      told = i;
+      typed(r.go, String(i));
+    }
+  }
+  // A chapter opened part-read, down the page: where it was left.
+  let placed = "";
+  $effect(() => {
+    if (r.mode !== "vertical" || !column || r.count == null || placed === r.token) return;
+    placed = r.token;
+    told = r.at;
+    const img = column.querySelectorAll("img.page")[r.at] as HTMLElement | undefined;
+    if (img && r.at > 0) requestAnimationFrame(() => column && (column.scrollTop = img.offsetTop));
+  });
+</script>
+
+<div class="reader">
+  {#if chrome}
+    <div class="bar">
+      <button class="close" onclick={() => press(r.close)} aria-label="Close">←</button>
+      <span class="what"><b>{r.title}</b><span>{r.chapter}</span></span>
+      {#if r.count != null}<span class="count">{Math.min(r.at + 1, r.count)} / {r.count}</span>{/if}
+    </div>
+  {/if}
+
+  {#if r.state}
+    <div class="center">
+      <p class:error={r.state.error}>{r.state.text}</p>
+      {#if r.state.retry}<button class="btn" onclick={() => press(r.state.retry)}>Try again</button>{/if}
+    </div>
+  {:else if r.end && r.mode !== "vertical"}
+    <div class="center">
+      <h2>End of {r.chapter}</h2>
+      {#if r.next}
+        <button class="btn primary" onclick={() => press(r.next_chapter)}>{r.next} →</button>
+      {:else}
+        <p class="muted">That's the last chapter there is.</p>
+      {/if}
+      <button class="link" onclick={() => press(r.close)}>Back to the manga</button>
+    </div>
+  {:else if r.mode === "vertical"}
+    <div class="column" bind:this={column} onscroll={scrolled}>
+      {#each Array(r.count) as _, i (i)}
+        <img class="page" src={src(i)} alt={`Page ${i + 1}`} loading={Math.abs(i - r.at) < 4 ? "eager" : "lazy"} />
+      {/each}
+      <div class="end">
+        <h2>End of {r.chapter}</h2>
+        {#if r.next}<button class="btn primary" onclick={() => press(r.next_chapter)}>{r.next} →</button>{/if}
+        <button class="link" onclick={() => press(r.close)}>Back to the manga</button>
+      </div>
+    </div>
+  {:else}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="pages" onclick={tap} ontouchstart={touchStart} ontouchend={touchEnd}>
+      {#each shown as i (i)}<img src={src(i)} alt={`Page ${i + 1}`} class:half={shown.length > 1} />{/each}
+      {#each ahead as i (i)}<img class="ahead" src={src(i)} alt="" />{/each}
+    </div>
+  {/if}
+
+  {#if chrome}
+    <div class="tools">
+      {#each r.modes as m}
+        <button class="chip" class:on={m.on} onclick={() => press(m.id)}>{m.label}</button>
+      {/each}
+      {#if r.mode !== "vertical"}
+        <button class="chip" onclick={() => press(r.flip)}>{r.rtl ? "Right to left" : "Left to right"}</button>
+      {/if}
+      <button class="chip" onclick={() => press(r.prev_chapter)}>‹ Chapter</button>
+      <button class="chip" onclick={() => press(r.next_chapter)}>Chapter ›</button>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .reader { position: fixed; inset: 0; z-index: 50; background: black; color: white; display: flex; flex-direction: column; }
+  .bar { display: flex; align-items: center; gap: 10px; padding: calc(env(safe-area-inset-top) + 6px) 10px 6px; background: rgba(13, 15, 20, 0.92); flex: none; }
+  .close { width: 40px; height: 40px; border-radius: 20px; border: none; background: none; color: white; font-size: 20px; flex: none; }
+  .what { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+  .what b, .what span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .what span { font-size: 12px; color: var(--muted); }
+  .count { font-size: 13px; color: var(--muted); flex: none; }
+  .pages { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; touch-action: pan-y; }
+  .pages img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .pages img.half { max-width: 50%; }
+  .pages img.ahead { display: none; }
+  .column { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  .column img { display: block; width: 100%; height: auto; min-height: 40vh; background: #111; }
+  .column img[src] { min-height: 0; }
+  .end, .center { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 40px 20px; text-align: center; }
+  .center { flex: 1; }
+  .error { color: var(--red); }
+  .tools { display: flex; gap: 8px; overflow-x: auto; padding: 8px 10px calc(env(safe-area-inset-bottom) + 8px); background: rgba(13, 15, 20, 0.92); flex: none; scrollbar-width: none; }
+  .chip { flex: none; font: inherit; font-size: 13px; padding: 7px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); white-space: nowrap; }
+  .chip.on { background: var(--accent-gradient); color: white; border-color: transparent; }
+  .btn { font: inherit; font-size: 15px; padding: 10px 18px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: white; }
+  .btn.primary { background: var(--accent-gradient); border-color: transparent; }
+  .link { background: none; border: none; color: var(--accent); font: inherit; }
+  h2 { margin: 0; }
+</style>

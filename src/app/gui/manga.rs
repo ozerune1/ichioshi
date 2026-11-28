@@ -7,7 +7,9 @@ use iced::{Alignment, Background, Color, Element, Fill, gradient};
 use super::series::open_url;
 use super::{Gui, Message, act, edit};
 use crate::app::Action;
+use crate::app::discover_ui::Loaded;
 use crate::app::manga_ui::{MangaAction, MangaPage, facts};
+use crate::app::reader_ui::ReaderAction;
 use crate::manga::MangaSeries;
 use crate::media::MediaKind;
 use crate::tracking::Status;
@@ -17,6 +19,10 @@ use super::style::*;
 /// A manga action, as a message.
 fn manga(a: MangaAction) -> Message {
     act(Action::Manga(a))
+}
+
+fn reader(a: ReaderAction) -> Message {
+    act(Action::Reader(a))
 }
 
 /// Which manga the library shows: a list status, or 18+ ones (kept off
@@ -67,21 +73,7 @@ impl Gui {
                 rest = rest.push(column![section("Made by", None), staff].spacing(8));
             }
         }
-        rest = rest.push(
-            container(
-                column![
-                    text("Chapters").size(15).font(SEMI).color(TEXT),
-                    weak(
-                        "Reading here, and saving chapters to read offline, come next. Until \
-                         then, AniList's page has where to read it."
-                    ),
-                ]
-                .spacing(6),
-            )
-            .padding(16)
-            .width(Fill)
-            .style(|_| card_style(SURFACE)),
-        );
+        rest = rest.push(self.chapters(id));
         if let Some(recommended) = self.recommended(id) {
             rest = rest.push(recommended);
         }
@@ -255,6 +247,138 @@ impl Gui {
                 .align_y(Alignment::Center)
                 .into()
         }
+    }
+
+    /// Its chapters on MangaDex, to read: carry on where you were, or any.
+    fn chapters(&self, id: u64) -> Element<'_, Message> {
+        let a = &self.app;
+        let refresh = || link("Look again", Some(reader(ReaderAction::Refresh(id))));
+        let list = match a.reader.chapters.get(&id).map(|(l, _)| l) {
+            None | Some(Loaded::Loading) => {
+                return column![section("Chapters", None), weak("Looking on MangaDex…")]
+                    .spacing(8)
+                    .into();
+            }
+            Some(Loaded::Failed(e)) => {
+                return column![
+                    section("Chapters", None),
+                    error_text(format!("Couldn't read MangaDex: {e}")),
+                    refresh(),
+                ]
+                .spacing(8)
+                .into();
+            }
+            Some(Loaded::Ready(list)) => list,
+        };
+        if list.title.is_none() {
+            return column![
+                section("Chapters", None),
+                weak(
+                    "MangaDex hasn't got it (or hasn't linked it to AniList), so it can't be \
+                     read here. AniList's page says where it's published."
+                ),
+                refresh(),
+            ]
+            .spacing(8)
+            .into();
+        }
+        let lang = crate::mangadex::language_name(&list.lang);
+        if list.chapters.is_empty() {
+            return column![
+                section("Chapters", None),
+                weak(format!(
+                    "MangaDex has no chapters of it to read (licensed manga often have \
+                     none there): {lang} or English."
+                )),
+                refresh(),
+            ]
+            .spacing(8)
+            .into();
+        }
+        let mut note = format!("{} on MangaDex, in {lang}", list.chapters.len());
+        if list.fallback {
+            note += " (none in yours)";
+        }
+        let mut top = Row::new().spacing(12).align_y(Alignment::Center);
+        if let Some(next) = a.next_to_read(id) {
+            let mark = a
+                .read_mark(id, &next.key())
+                .filter(|m| !m.done && m.page > 0);
+            let label = match mark {
+                Some(m) => format!("▶  Continue {} · page {}", next.label(), m.page + 1),
+                None if a.manga.library.find(id).is_some_and(|s| !s.read.is_empty()) => {
+                    format!("▶  Read {}", next.label())
+                }
+                None => format!("▶  Start reading · {}", next.label()),
+            };
+            top = top.push(primary(
+                label,
+                Some(reader(ReaderAction::Open {
+                    id,
+                    key: next.key(),
+                })),
+            ));
+        }
+        top = top.push(refresh());
+        let mut rows = Column::new().spacing(4);
+        for c in &list.chapters {
+            let mark = a.read_mark(id, &c.key());
+            let state: Element<'_, Message> = match (mark, &c.external) {
+                (_, Some(_)) => text("On its publisher's site ↗")
+                    .size(12)
+                    .color(ACCENT)
+                    .into(),
+                (Some(m), _) if m.done => text("✓ Read").size(12).color(GREEN).into(),
+                (Some(m), _) if m.page > 0 => text(format!("Page {} of {}", m.page + 1, m.pages))
+                    .size(12)
+                    .color(GOLD)
+                    .into(),
+                _ => space().into(),
+            };
+            let mut what = c.label();
+            if let Some(t) = &c.title {
+                what = format!("{what} · {t}");
+            }
+            let mut by = Vec::new();
+            if let Some(v) = &c.volume {
+                by.push(format!("Vol. {v}"));
+            }
+            if let Some(g) = &c.group {
+                by.push(g.clone());
+            }
+            if let Some(d) = &c.published {
+                by.push(d.chars().take(10).collect());
+            }
+            let read = mark.is_some_and(|m| m.done);
+            let line = row![
+                column![
+                    text(clip(&what, 80)).size(14).font(MEDIUM).color(if read {
+                        MUTED
+                    } else {
+                        TEXT
+                    }),
+                    text(by.join(" · ")).size(12).color(FAINT),
+                ]
+                .spacing(2)
+                .width(Fill),
+                state,
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center);
+            rows = rows.push(
+                mouse_area(
+                    container(line)
+                        .padding([8, 12])
+                        .width(Fill)
+                        .style(|_| card_style(SURFACE)),
+                )
+                .on_press(reader(ReaderAction::Open { id, key: c.key() }))
+                .interaction(iced::mouse::Interaction::Pointer),
+            );
+        }
+        column![section("Chapters", Some(note)), top, rows]
+            .spacing(12)
+            .into()
     }
 
     // ── The manga library ─────────────────────────────────────────────

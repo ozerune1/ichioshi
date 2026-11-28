@@ -147,6 +147,21 @@ impl Bridge {
         Self { jobs }
     }
 
+    /// A manga page, for the reader's "pages" addresses
+    /// (`{token}~{n}`): page `n` of the chapter the core registered as
+    /// `token` (nothing else is served), and what kind of image it is.
+    pub async fn page(&self, path: &str) -> Result<(Vec<u8>, &'static str), String> {
+        let (token, n) = path
+            .trim_start_matches('/')
+            .rsplit_once('~')
+            .and_then(|(t, n)| Some((t.to_owned(), n.parse::<usize>().ok()?)))
+            .ok_or("no such page")?;
+        let store = self.read(|app, _| app.reader.store.clone()).await?;
+        let bytes = store.get(&token, n).await.map_err(|e| format!("{e:#}"))?;
+        let mime = crate::manga::pages::mime(&bytes).unwrap_or("application/octet-stream");
+        Ok((bytes.to_vec(), mime))
+    }
+
     async fn read<T: Send + 'static>(
         &self,
         f: impl FnOnce(&App, &mut Core) -> T + Send + 'static,
@@ -198,5 +213,43 @@ impl Bridge {
     pub async fn command(&self, command: Command) -> Result<Value, String> {
         self.write(move |app, core| view::command(app, core, command))
             .await
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::Bridge;
+    use crate::manga::pages::PageSrc;
+
+    /// The reader's "pages" addresses serve a chapter's pages the core
+    /// registered, and nothing else.
+    #[test]
+    fn serves_only_registered_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("1.png");
+        std::fs::write(&png, [0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0]).unwrap();
+        let secret = dir.path().join("secret.txt");
+        std::fs::write(&secret, "not a page").unwrap();
+        let bridge = Bridge::start(dir.path().join("state"), |_, _| {}, |_| {});
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            bridge
+                .read(move |app, _| {
+                    app.reader.store.register("c1", vec![PageSrc::File(png)]);
+                })
+                .await
+                .unwrap();
+            let (bytes, mime) = bridge.page("/c1~0").await.unwrap();
+            assert_eq!((bytes.len(), mime), (10, "image/png"));
+            for bad in [
+                "/c1~1",
+                "/c2~0",
+                "/c1",
+                "/c1~x",
+                &secret.display().to_string(),
+            ] {
+                assert!(bridge.page(bad).await.is_err(), "{bad} served");
+            }
+        });
     }
 }

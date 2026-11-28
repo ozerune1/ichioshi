@@ -64,6 +64,42 @@ where
     }
 }
 
+/// Spaces a service's requests at least `gap` apart, whoever makes them
+/// (a site's rate limit, kept to); and holds them all back when the site
+/// says to wait.
+pub struct Throttle {
+    gap: std::time::Duration,
+    next: std::sync::Mutex<Option<tokio::time::Instant>>,
+}
+
+impl Throttle {
+    pub const fn new(gap: std::time::Duration) -> Self {
+        Self {
+            gap,
+            next: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Wait for this request's turn.
+    pub async fn wait(&self) {
+        let at = {
+            let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+            let now = tokio::time::Instant::now();
+            let at = next.map_or(now, |t| t.max(now));
+            *next = Some(at + self.gap);
+            at
+        };
+        tokio::time::sleep_until(at).await;
+    }
+
+    /// The site said to wait `d`: nobody goes before then.
+    pub fn hold(&self, d: std::time::Duration) {
+        let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        let until = tokio::time::Instant::now() + d;
+        *next = Some(next.map_or(until, |t| t.max(until)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,5 +147,27 @@ mod tests {
         .await;
         assert!(dropped(&got.unwrap_err()));
         assert_eq!(tries.load(Ordering::Relaxed), 3);
+    }
+
+    /// Requests go a gap apart, however many ask at once; a hold puts
+    /// them all back.
+    #[tokio::test(start_paused = true)]
+    async fn throttle_spaces_requests() {
+        use std::time::Duration;
+        static T: Throttle = Throttle::new(Duration::from_millis(250));
+        let start = tokio::time::Instant::now();
+        let mut at = Vec::new();
+        for _ in 0..4 {
+            T.wait().await;
+            at.push(start.elapsed().as_millis());
+        }
+        assert_eq!(at, [0, 250, 500, 750]);
+        T.hold(Duration::from_secs(5));
+        T.wait().await;
+        assert!(
+            start.elapsed() >= Duration::from_millis(5750),
+            "{:?}",
+            start.elapsed()
+        );
     }
 }

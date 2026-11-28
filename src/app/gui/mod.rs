@@ -32,6 +32,7 @@ mod player_types;
 #[cfg(not(target_os = "android"))]
 mod player_view;
 mod playlist;
+mod reader;
 mod remux;
 mod search;
 mod series;
@@ -184,6 +185,8 @@ pub(super) enum Message {
     Wake,
     Tick,
     Image(String, Option<images::Picture>),
+    /// The reader into full screen, or out.
+    ReaderFullscreen,
     /// What's in an episode's file on Jellyfin, to stream it.
     Stream {
         id: u64,
@@ -273,6 +276,8 @@ pub(super) struct Gui {
     cal_day: Option<chrono::NaiveDate>,
     /// A phone's list of kinds (anime, manga), open under its title.
     kind_menu: bool,
+    /// The manga reader's pages, decoded.
+    reader_images: reader::ReaderImages,
     /// The manga library's filter and type shown ("Manhwa").
     manga_filter: manga::MangaFilter,
     manga_type: Option<&'static str>,
@@ -329,6 +334,7 @@ impl Gui {
             settings_section: None,
             cal_day: None,
             kind_menu: false,
+            reader_images: Default::default(),
             manga_filter: manga::MangaFilter::All,
             manga_type: None,
             lib_search: String::new(),
@@ -388,6 +394,7 @@ impl Gui {
                 self.images.loaded(url, handle);
                 Task::none()
             }
+            Message::ReaderFullscreen => self.reader_fullscreen(),
             Message::Stream {
                 id,
                 episode,
@@ -447,7 +454,8 @@ impl Gui {
         } else {
             task
         };
-        Task::batch([task, self.images.fetch(&self.app.http)])
+        let pages = self.reader_fetch();
+        Task::batch([task, self.images.fetch(&self.app.http), pages])
     }
 
     /// The player in a small window of its own, over other windows.
@@ -1159,6 +1167,17 @@ impl Gui {
         if modifiers.control() || modifiers.alt() {
             return Task::none();
         }
+        // Reading a manga: its keys (Android's back closes it).
+        if self.player.is_none() && self.app.reader.reading.is_some() {
+            if key == Key::Named(Named::BrowserBack) {
+                self.app
+                    .perform(Action::Reader(crate::app::reader_ui::ReaderAction::Close));
+                return Task::none();
+            }
+            if let Some(task) = self.reader_key(&key) {
+                return task;
+            }
+        }
         // Android's back button (and back gesture).
         if key == Key::Named(Named::BrowserBack) && self.player.is_none() {
             return self.go_back();
@@ -1220,6 +1239,12 @@ impl Gui {
     // ── Drawing ───────────────────────────────────────────────────────
 
     fn view(&self) -> Element<'_, Message> {
+        // A manga's chapter, over everything.
+        if let Some(r) = &self.app.reader.reading
+            && self.player.is_none()
+        {
+            return self.with_note(self.reader_view(r));
+        }
         // (The player in its picture-in-picture window: the app's pages here.)
         if let Some(p) = &self.player
             && self.pip.is_none()

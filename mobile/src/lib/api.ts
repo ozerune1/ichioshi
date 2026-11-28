@@ -20,6 +20,8 @@ export type View = {
   /** An episode's discussion, open over the page. */
   discussion: any;
   tab: "library" | "discover" | "downloads" | "more";
+  /** A manga chapter being read, over everything. */
+  reader: any;
   /** Anime or manga: what Library, Discover and Search show; and each
    *  kind's handle to show it. */
   kind: { key: string; name: string; choices: { key: string; name: string; on: boolean; id: string }[] };

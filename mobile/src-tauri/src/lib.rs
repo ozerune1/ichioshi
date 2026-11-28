@@ -234,6 +234,34 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(player_plugin())
+        // The manga reader's pages ("pages" addresses: a chapter's page the
+        // core registered, nothing else).
+        .register_asynchronous_uri_scheme_protocol("pages", |ctx, request, responder| {
+            let bridge = ctx
+                .app_handle()
+                .try_state::<Bridge>()
+                .map(|b| b.inner().clone());
+            let path = request.uri().path().to_owned();
+            tauri::async_runtime::spawn(async move {
+                let page = match bridge {
+                    Some(b) => b.page(&path).await,
+                    None => Err("the app is starting".to_owned()),
+                };
+                let response = match page {
+                    Ok((bytes, mime)) => tauri::http::Response::builder()
+                        .header("Content-Type", mime)
+                        .header("Cache-Control", "max-age=3600")
+                        .body(bytes),
+                    Err(e) => tauri::http::Response::builder()
+                        .status(404)
+                        .header("Content-Type", "text/plain")
+                        .body(e.into_bytes()),
+                };
+                if let Ok(r) = response {
+                    responder.respond(r);
+                }
+            });
+        })
         .setup(|app| {
             let state_dir = state_dir(app)?;
             let events = app.handle().clone();

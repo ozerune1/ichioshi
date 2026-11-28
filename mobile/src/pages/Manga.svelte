@@ -76,10 +76,24 @@
     </div>
   {/if}
 
-  <div class="box">
-    <b>Chapters</b>
-    <p class="muted small">{page.chapters_note}</p>
-  </div>
+  <h2>Chapters {#if page.chapters.note}<span class="muted small">{page.chapters.note}</span>{/if}</h2>
+  {#if page.chapters.text}<p class="small" class:error={page.chapters.error} class:muted={!page.chapters.error}>{page.chapters.text}</p>{/if}
+  {#if page.chapters.continue || page.chapters.refresh}
+    <div class="actions">
+      {#if page.chapters.continue}<Button b={page.chapters.continue} kind="primary" />{/if}
+      {#if page.chapters.refresh}<Button b={page.chapters.refresh} kind="link" small />{/if}
+    </div>
+  {/if}
+  {#if page.chapters.list?.length}
+    <div class="chapters">
+      {#each page.chapters.list as c}
+        <button class="chapter" class:read={c.read} onclick={() => press(c.open)}>
+          <span class="cw"><span class="cl">{c.label}</span>{#if c.by}<span class="cb">{c.by}</span>{/if}</span>
+          {#if c.state}<span class="cs" class:ext={c.external} class:done={c.read}>{c.state}</span>{/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
 
   {#if page.recommended?.length}
     <h2>Recommended <span class="muted small">by AniList's users</span></h2>
@@ -122,6 +136,16 @@
   .desc { color: var(--muted); font-size: 14px; line-height: 1.55; white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 4; line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
   .desc.more { display: block; }
   .staff p { margin: 0 0 4px; font-size: 14px; }
+  .error { color: var(--red); }
+  .chapters { display: flex; flex-direction: column; gap: 4px; }
+  .chapter { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 10px; border: none; background: var(--surface); color: var(--text); font: inherit; text-align: left; }
+  .chapter.read .cl { color: var(--muted); }
+  .cw { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .cl { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cb { font-size: 11px; color: var(--faint); }
+  .cs { font-size: 11px; color: var(--gold); flex: none; }
+  .cs.done { color: var(--green); }
+  .cs.ext { color: var(--accent); }
   h2 { margin: 10px 0 0; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
   .recs { display: flex; gap: 10px; overflow-x: auto; margin: 0 -16px; padding: 0 16px 4px; scrollbar-width: none; }
   .rec { flex: none; width: 112px; display: flex; flex-direction: column; gap: 2px; padding: 0; border: none; background: none; color: inherit; text-align: left; font: inherit; }
