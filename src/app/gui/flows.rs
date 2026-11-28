@@ -4838,13 +4838,31 @@ fn reads_and_saves_chapters_from_other_sites() {
 }
 
 /// A volume saved here whose pages say which chapters they're from holds
-/// them: they're in its row ("Chapters 4–6"), not listed again after it,
-/// and reading on goes from the chapter before it to it, then past it.
+/// them: it's one row ("Chapters 4–6"), opened out to list them under it;
+/// one of them read from the volume, where it starts. Reading on goes from
+/// the chapter before the volume to it, then past it.
 #[test]
-fn a_saved_volume_holds_its_chapters() {
+fn a_saved_volume_opens_out_to_its_chapters() {
+    use crate::app::reader_ui::{ListedKind, ReaderAction};
     use std::io::Write;
-    let base = tempfile::tempdir().unwrap();
+    let _net = crate::mock_http::mocked();
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+            *crate::mangadex::BASE.lock().unwrap() = None;
+            *crate::nyaa::SEARCH_BASE.lock().unwrap() = None;
+        }
+    }
+    // Nothing to ask anywhere: what's in its folder.
+    let nowhere = "http://127.0.0.1:9".to_owned();
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(nowhere.clone());
+    *crate::mangadex::BASE.lock().unwrap() = Some(nowhere.clone());
+    *crate::nyaa::SEARCH_BASE.lock().unwrap() = Some(nowhere);
+    let _reset = Reset;
+    let (base, out) = dir("manga-volume-rows");
     let mut h = app_harness(base.path());
+    set_size(1440.0, 1200.0);
     h.app.settings.manga_dir = base.path().join("Manga");
     let media = crate::browse::Media {
         id: 30001,
@@ -4860,7 +4878,7 @@ fn a_saved_volume_holds_its_chapters() {
         img.write_to(&mut out, image::ImageFormat::Png).unwrap();
         out.into_inner()
     };
-    for n in [1, 2, 3, 4, 5, 6, 7] {
+    for n in [1, 2, 3, 7] {
         crate::manga::files::write_cbz(
             &folder.join(format!("Ink Road - Ch. {n:03} [Ink Scans].cbz")),
             &[(png.clone(), "png")],
@@ -4871,7 +4889,8 @@ fn a_saved_volume_holds_its_chapters() {
         )
         .unwrap();
     }
-    // A digital volume: its pages named by chapter.
+    // A digital volume: its pages named by chapter (4 starts on its first
+    // page, 5 on its third, 6 on its fourth).
     let mut zip = zip::ZipWriter::new(
         std::fs::File::create(folder.join("Ink Road v02 (Digital).cbz")).unwrap(),
     );
@@ -4886,27 +4905,63 @@ fn a_saved_volume_holds_its_chapters() {
     zip.finish().unwrap();
     h.app.manga.rescan(30001, true);
 
-    let shown = h.app.shown_chapters(30001);
-    let keys: Vec<String> = shown.iter().map(|c| c.key()).collect();
-    assert_eq!(keys, ["1", "2", "3", "v2", "7"]);
-    assert_eq!(shown[3].group.as_deref(), Some("Chapters 4–6"));
+    // One row for the volume, its chapters in it.
+    let keys = |h: &Gui| -> Vec<String> {
+        h.app
+            .listed_chapters(30001)
+            .iter()
+            .map(|l| l.chapter.key())
+            .collect()
+    };
+    assert_eq!(keys(&h), ["1", "2", "3", "v2", "7"]);
+    let listed = h.app.listed_chapters(30001);
+    assert!(matches!(
+        listed[3].kind,
+        ListedKind::Volume {
+            open: false,
+            holds: 3
+        }
+    ));
+    assert_eq!(listed[3].chapter.group.as_deref(), Some("Chapters 4–6"));
+    // Opened out: its chapters under it.
+    send(
+        &mut h,
+        [act(Action::Manga(
+            crate::app::manga_ui::MangaAction::OpenSaved(30001),
+        ))],
+    );
+    click(&mut h, "Show 3 chapters");
+    assert_eq!(keys(&h), ["1", "2", "3", "v2", "4", "5", "6", "7"]);
+    assert!(shows_containing(&h, "Chapter 5") && shows(&h, "Hide chapters"));
+    save(&h, &out, "1-opened-out");
+
+    // Chapter 5: read in the volume, from its third page.
+    send(
+        &mut h,
+        [act(Action::Reader(ReaderAction::Open {
+            id: 30001,
+            key: "5".into(),
+        }))],
+    );
+    let r = h.app.reader.reading.as_ref().expect("reading");
+    assert_eq!((r.chapter.key().as_str(), r.at), ("v2", 2));
+    // At where 5 starts (the volume's third page): 4 read there, 5 not.
+    send(&mut h, [act(Action::Reader(ReaderAction::Go(2)))]);
+    let all = h.app.chapters_of(30001);
+    let ch = |k: &str| all.iter().find(|c| c.key() == k).unwrap().clone();
+    assert!(h.app.read_in_volume(30001, &ch("4")));
+    assert!(!h.app.read_in_volume(30001, &ch("5")));
+
     // Reading on: 3, the volume, 7.
     send(
         &mut h,
-        [act(Action::Reader(
-            crate::app::reader_ui::ReaderAction::Open {
-                id: 30001,
-                key: "3".into(),
-            },
-        ))],
+        [act(Action::Reader(ReaderAction::Open {
+            id: 30001,
+            key: "3".into(),
+        }))],
     );
     for want in ["v2", "7"] {
-        send(
-            &mut h,
-            [act(Action::Reader(
-                crate::app::reader_ui::ReaderAction::Next,
-            ))],
-        );
+        send(&mut h, [act(Action::Reader(ReaderAction::Next))]);
         let r = h.app.reader.reading.as_ref().expect("reading");
         assert_eq!(r.chapter.key(), want);
     }

@@ -68,7 +68,9 @@ impl ReaderState {
                 id: format!("{}{}", super::manga_ui::LOCAL, b.key),
                 number: b.number.clone(),
                 volume: b.volume.clone(),
-                title: Some(b.name.clone()),
+                // A volume's file says which release it is; a chapter's
+                // only its number again.
+                title: b.number.is_none().then(|| b.name.clone()),
                 ..Default::default()
             });
         }
@@ -277,12 +279,24 @@ impl App {
         {
             self.reader.awaiting = None;
         }
-        // A chapter in a volume saved here: read in the volume.
+        // A chapter in a volume saved here: read in the volume, from where
+        // it starts when the volume's pages say.
         if self.manga.local_book(id, key).is_none()
+            && chapter.number.is_some()
             && let Some(v) = chapter.volume_number()
             && self.manga.local_book(id, &format!("v{v}")).is_some()
         {
-            self.open_chapter(id, &format!("v{v}"));
+            let start = self.start_in_volume(id, &chapter);
+            let volume = format!("v{v}");
+            self.open_chapter(id, &volume);
+            if let Some(at) = start
+                && let Some(r) = &mut self.reader.reading
+                && r.id == id
+                && r.chapter.key() == volume
+            {
+                r.at = at;
+                self.mark_read();
+            }
             return;
         }
         // Saved here: read from its file (no network wanted).
@@ -692,6 +706,20 @@ impl App {
         let local = self.manga.local(id);
         let mut all = self.reader.contents_with(id, local);
         let number = |c: &Chapter| c.number.as_deref().and_then(|n| n.parse::<f64>().ok());
+        // Chapters only a volume here knows of (its pages say): read in it.
+        for b in local.iter().filter(|b| b.number.is_none()) {
+            for (n, _) in &b.starts {
+                if !all.iter().any(|c| number(c) == Some(*n)) {
+                    let key = chapter_ranges(&[*n]).replace("chapter ", "");
+                    all.push(Chapter {
+                        id: format!("{}{key}", super::manga_ui::LOCAL),
+                        number: Some(key),
+                        volume: b.volume.clone(),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
         // The other sites' chapters: each number from where it's best (an
         // official translation first; MangaDex's in your language before
         // English from elsewhere), those MangaDex hasn't got added.
@@ -872,6 +900,80 @@ impl App {
         (all, missing)
     }
 
+    /// A manga's chapters as listed: a volume saved here with the chapters
+    /// it holds under it (shown when it's opened out), the rest as they are.
+    pub(super) fn listed_chapters(&self, id: u64) -> Vec<Listed> {
+        let all = self.chapters_of(id);
+        let mut out = Vec::new();
+        for c in self.shown_chapters(id) {
+            let volume = (c.number.is_none() && c.id.starts_with(super::manga_ui::LOCAL))
+                .then(|| c.volume_number())
+                .flatten();
+            let Some(v) = volume else {
+                out.push(Listed {
+                    chapter: c,
+                    kind: ListedKind::Plain,
+                });
+                continue;
+            };
+            let inside: Vec<Chapter> = (all.iter())
+                .filter(|x| x.number.is_some() && x.volume_number() == Some(v))
+                .cloned()
+                .collect();
+            let open = self.manga.volume_open(id, &c.key());
+            out.push(Listed {
+                chapter: c,
+                kind: ListedKind::Volume {
+                    open,
+                    holds: inside.len(),
+                },
+            });
+            if open {
+                out.extend(inside.into_iter().map(|chapter| Listed {
+                    chapter,
+                    kind: ListedKind::InVolume,
+                }));
+            }
+        }
+        out
+    }
+
+    /// Whether a chapter in a volume saved here has been read there: the
+    /// volume read, or read past where the next chapter starts.
+    pub(super) fn read_in_volume(&self, id: u64, c: &Chapter) -> bool {
+        let Some(v) = c.volume_number() else {
+            return false;
+        };
+        let key = format!("v{v}");
+        let Some(mark) = self.read_mark(id, &key) else {
+            return false;
+        };
+        if mark.done {
+            return true;
+        }
+        let (Some(n), Some(book)) = (
+            c.number.as_deref().and_then(|n| n.parse::<f64>().ok()),
+            self.manga.local_book(id, &key),
+        ) else {
+            return false;
+        };
+        book.starts
+            .iter()
+            .filter(|(x, _)| *x > n)
+            .map(|(_, at)| *at)
+            .min()
+            .is_some_and(|next| mark.page as usize >= next)
+    }
+
+    /// Where a chapter starts in its volume saved here (its first page),
+    /// when the volume's pages say.
+    fn start_in_volume(&self, id: u64, c: &Chapter) -> Option<usize> {
+        let v = c.volume_number()?;
+        let n = c.number.as_deref()?.parse::<f64>().ok()?;
+        let book = self.manga.local_book(id, &format!("v{v}"))?;
+        book.starts.iter().find(|(x, _)| *x == n).map(|(_, i)| *i)
+    }
+
     /// A manga's chapters as listed (and read on through): those a volume
     /// saved here holds are in its row.
     pub(super) fn shown_chapters(&self, id: u64) -> Vec<Chapter> {
@@ -995,6 +1097,22 @@ impl App {
     pub(super) fn read_mark(&self, id: u64, key: &str) -> Option<&ReadMark> {
         self.manga.library.find(id)?.read.get(key)
     }
+}
+
+/// A row of a manga's chapter list.
+pub(super) struct Listed {
+    pub(super) chapter: Chapter,
+    pub(super) kind: ListedKind,
+}
+
+pub(super) enum ListedKind {
+    /// A chapter (or a volume nothing's known to be in).
+    Plain,
+    /// A volume saved here, and how many of its chapters are known; open:
+    /// they're listed under it.
+    Volume { open: bool, holds: usize },
+    /// A chapter of the volume above.
+    InVolume,
 }
 
 /// "chapter 7", "chapters 95–99 and 120".
@@ -1138,6 +1256,7 @@ mod tests {
             volume: Some(v.into()),
             name: String::new(),
             chapters,
+            starts: Vec::new(),
         };
         let mut all = vec![
             ch("5", None, "c5"),

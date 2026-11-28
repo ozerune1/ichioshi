@@ -41,6 +41,8 @@ pub(super) struct MangaState {
     coming: Vec<(u64, String, crate::manga::volumes::Want)>,
     /// Manga whose chapters are saved once their volumes coming are here.
     after_volumes: std::collections::BTreeSet<u64>,
+    /// Volumes opened out in their manga's list (its ID, the volume's key).
+    open_volumes: std::collections::HashSet<(u64, String)>,
     /// Each manga's own torrents, as last looked for (none: the search
     /// failed), and when.
     found: HashMap<u64, (Option<Vec<crate::nyaa::NyaaItem>>, Instant)>,
@@ -84,10 +86,16 @@ impl MangaState {
             save_after_search: None,
             coming: Vec::new(),
             after_volumes: Default::default(),
+            open_volumes: Default::default(),
             found: HashMap::new(),
             looking: None,
             last_look: None,
         }
+    }
+
+    /// Whether a volume's opened out in its manga's list.
+    pub(super) fn volume_open(&self, id: u64, key: &str) -> bool {
+        self.open_volumes.contains(&(id, key.to_owned()))
     }
 
     /// A manga's own torrents, once they've been looked for.
@@ -159,6 +167,11 @@ pub(super) enum MangaAction {
     Add,
     /// Out of the library, with its files and downloads.
     Remove(u64),
+    /// A volume's chapters shown under it, or not.
+    ToggleVolume {
+        id: u64,
+        key: String,
+    },
     /// That, asked first if it has files or downloads here.
     AskRemove(u64),
     /// A chapter saved to read offline (by its key).
@@ -345,6 +358,11 @@ impl App {
                 });
             }
             MangaAction::AskRemove(id) => self.ask_remove(super::DeleteTarget::Manga(id)),
+            MangaAction::ToggleVolume { id, key } => {
+                if !self.manga.open_volumes.remove(&(id, key.clone())) {
+                    self.manga.open_volumes.insert((id, key));
+                }
+            }
             MangaAction::Remove(id) => {
                 self.confirm_delete = None;
                 let Some(s) = self.manga.library.find(id) else {

@@ -87,7 +87,8 @@
   {#if page.chapters.list?.length}
     <div class="chapters">
       {#each page.chapters.list as c}
-        <div class="chapter" class:read={c.read}>
+        <div class="chapter" class:read={c.read} class:child={c.child}>
+          {#if c.toggle}<button class="toggle" onclick={() => press(c.toggle)} aria-label={c.expanded ? "Hide its chapters" : "Show its chapters"}>{c.expanded ? "▾" : "▸"}</button>{/if}
           <button class="copen" onclick={() => press(c.open)}>
             <span class="cw"><span class="cl">{c.label}</span>{#if c.by}<span class="cb">{c.by}</span>{/if}</span>
             {#if c.state}<span class="cs" class:ext={c.external} class:done={c.read}>{c.state}</span>{/if}
@@ -164,6 +165,8 @@
   .chapter { display: flex; align-items: center; border-radius: 10px; background: var(--surface); }
   .copen { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: none; background: none; color: var(--text); font: inherit; text-align: left; }
   .save { flex: none; width: 44px; align-self: stretch; border: none; border-left: 1px solid var(--line); background: none; color: var(--accent); font-size: 18px; }
+  .toggle { flex: none; width: 40px; align-self: stretch; border: none; border-right: 1px solid var(--line); background: none; color: var(--accent); font-size: 16px; }
+  .chapter.child { margin-left: 24px; }
   .cs.saved { color: var(--green); }
   .vsearch { display: flex; gap: 10px; align-items: flex-end; }
   .cl.wrap { white-space: normal; font-size: 13px; }

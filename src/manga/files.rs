@@ -182,6 +182,35 @@ pub struct LocalBook {
     /// The chapters it holds (a volume), first and last, as its pages'
     /// names say.
     pub chapters: Option<(f64, f64)>,
+    /// Where each of them starts: its number, and its first page (from 0).
+    pub starts: Vec<(f64, usize)>,
+}
+
+/// Where each chapter starts in a book whose pages' names say which
+/// they're from (in reading order): its number, and its first page; when
+/// most of them say.
+pub fn chapter_starts(names: &[String]) -> Vec<(f64, usize)> {
+    static CHAPTER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)(?:^|[\s_/\-\[(])(?:ch(?:apter)?\.?\s*|c)(\d{1,4}(?:\.\d+)?)(?:[\s_\-\])./(]|$)",
+        )
+        .unwrap()
+    });
+    let mut hits = 0;
+    let mut starts: Vec<(f64, usize)> = Vec::new();
+    for (i, n) in names.iter().enumerate() {
+        let Some(x) = CHAPTER.captures(n).and_then(|c| c[1].parse::<f64>().ok()) else {
+            continue;
+        };
+        hits += 1;
+        if !starts.iter().any(|(c, _)| *c == x) {
+            starts.push((x, i));
+        }
+    }
+    if names.is_empty() || hits * 2 < names.len() {
+        return Vec::new();
+    }
+    starts
 }
 
 /// The chapters pages' names say they're from ("… - c095 (v10) - p001
@@ -261,8 +290,9 @@ fn scan_in(folder: &Path, deeper: bool) -> Vec<LocalBook> {
         let name = e.file_name().to_string_lossy().into_owned();
         let lower = name.to_ascii_lowercase();
         let chapters;
+        let starts;
         let (number, volume) = if path.is_dir() {
-            let pictures: Vec<String> = std::fs::read_dir(&path)
+            let mut pictures: Vec<String> = std::fs::read_dir(&path)
                 .map(|d| {
                     d.flatten()
                         .map(|f| f.file_name().to_string_lossy().into_owned())
@@ -270,6 +300,7 @@ fn scan_in(folder: &Path, deeper: bool) -> Vec<LocalBook> {
                         .collect()
                 })
                 .unwrap_or_default();
+            pictures.sort_by(|a, b| natural_cmp(a, b));
             if pictures.is_empty() {
                 if deeper {
                     out.extend(scan_in(&path, false));
@@ -277,12 +308,14 @@ fn scan_in(folder: &Path, deeper: bool) -> Vec<LocalBook> {
                 continue;
             }
             chapters = chapters_in(&pictures);
+            starts = chapter_starts(&pictures);
             numbers_in(&name)
         } else if lower.ends_with(".cbz") || lower.ends_with(".zip") {
             match read_pages(&path) {
                 Ok((pages, _)) if pages.is_empty() => continue,
                 Ok((pages, Some(info))) if info.number.is_some() || info.volume.is_some() => {
                     chapters = chapters_in(&pages);
+                    starts = chapter_starts(&pages);
                     (
                         info.number.as_deref().map(tidy_number),
                         info.volume.as_deref().map(tidy_number),
@@ -290,6 +323,7 @@ fn scan_in(folder: &Path, deeper: bool) -> Vec<LocalBook> {
                 }
                 Ok((pages, _)) => {
                     chapters = chapters_in(&pages);
+                    starts = chapter_starts(&pages);
                     numbers_in(&name)
                 }
                 Err(e) => {
@@ -312,6 +346,7 @@ fn scan_in(folder: &Path, deeper: bool) -> Vec<LocalBook> {
             volume,
             name,
             chapters,
+            starts,
         });
     }
     out
@@ -481,6 +516,17 @@ mod tests {
         assert_eq!(
             chapters_in(&pages(&["001.jpg", "002.jpg", "cover.jpg"])),
             None
+        );
+        // Where each starts.
+        assert_eq!(
+            chapter_starts(&pages(&[
+                "Ink Road - c095 (v10) - p000 [Cover].jpg",
+                "Ink Road - c095 (v10) - p001.jpg",
+                "Ink Road - c096 (v10) - p020.jpg",
+                "Ink Road - c096 (v10) - p021.jpg",
+                "Ink Road - c097 (v10) - p040.jpg",
+            ])),
+            [(95.0, 0), (96.0, 2), (97.0, 4)]
         );
     }
 }

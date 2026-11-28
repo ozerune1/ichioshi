@@ -199,14 +199,28 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
         saved: Option<String>,
         save: bool,
         key: String,
+        /// A chapter of the volume above it.
+        child: bool,
+        /// A volume that opens out to its chapters: whether it's open.
+        open: Option<bool>,
     }
-    let rows: Vec<Row> = all
+    use crate::app::reader_ui::ListedKind;
+    let listed = app.listed_chapters(id);
+    let rows: Vec<Row> = listed
         .iter()
-        .map(|c| {
+        .map(|item| {
+            let c = &item.chapter;
+            let child = matches!(item.kind, ListedKind::InVolume);
+            let open = match item.kind {
+                ListedKind::Volume { open, holds } if holds > 0 => Some(open),
+                _ => None,
+            };
             let key = c.key();
             let mark = app.read_mark(id, &key);
             let here = app.manga.local_book(id, &key).is_some();
+            let read_there = child && mark.is_none() && app.read_in_volume(id, c);
             let state = match mark {
+                _ if read_there => Some("✓ Read".to_owned()),
                 Some(m) if m.done => Some("✓ Read".to_owned()),
                 Some(m) if m.page > 0 => Some(format!("Page {} of {}", m.page + 1, m.pages)),
                 _ if c.external.is_some() && !here && !app.in_saved_volume(id, c) => {
@@ -214,7 +228,9 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
                 }
                 _ => None,
             };
-            let saved = if here {
+            let saved = if child {
+                None
+            } else if here {
                 Some("Saved".to_owned())
             } else if app.in_saved_volume(id, c) {
                 Some(format!(
@@ -251,11 +267,13 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
                 label,
                 by: by.join(" · "),
                 state,
-                read: mark.is_some_and(|m| m.done),
+                read: mark.is_some_and(|m| m.done) || read_there,
                 external: c.external.is_some() && !here && !app.in_saved_volume(id, c),
                 saved,
                 save: saveable(c),
                 key,
+                child,
+                open,
             }
         })
         .collect();
@@ -264,7 +282,8 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
         .map(|r| {
             json!({
                 "label": r.label, "by": r.by, "state": r.state, "read": r.read,
-                "external": r.external, "saved": r.saved,
+                "external": r.external, "saved": r.saved, "child": r.child, "expanded": r.open,
+                "toggle": r.open.map(|_| ui.act(Action::Manga(MangaAction::ToggleVolume { id, key: r.key.clone() }))),
                 "save": r.save.then(|| ui.act(Action::Manga(MangaAction::Save { id, key: r.key.clone() }))),
                 "open": ui.act(Action::Reader(ReaderAction::Open { id, key: r.key })),
             })

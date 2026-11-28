@@ -362,12 +362,21 @@ impl Gui {
         }
         top = top.push(link("Look again", Some(reader(ReaderAction::Refresh(id)))));
 
+        use crate::app::reader_ui::ListedKind;
+        let listed = a.listed_chapters(id);
         let mut rows = Column::new().spacing(4);
-        for c in &chapters {
+        for item in &listed {
+            let c = &item.chapter;
+            let child = matches!(item.kind, ListedKind::InVolume);
             let key = c.key();
             let mark = a.read_mark(id, &key);
             let here = saved_here(&key);
+            // A chapter of a volume: read once the volume's read past it.
+            let read_there = child && mark.is_none() && a.read_in_volume(id, c);
             let mut right = Row::new().spacing(10).align_y(Alignment::Center);
+            if read_there {
+                right = right.push(text("✓ Read").size(12).color(GREEN));
+            }
             match mark {
                 Some(m) if m.done => right = right.push(text("✓ Read").size(12).color(GREEN)),
                 Some(m) if m.page > 0 => {
@@ -379,8 +388,9 @@ impl Gui {
                 }
                 _ => {}
             }
-            if here {
+            if here && !child {
                 right = right.push(badge("Saved", GREEN));
+            } else if child {
             } else if a.in_saved_volume(id, c) {
                 right = right.push(badge(
                     format!(
@@ -426,7 +436,7 @@ impl Gui {
                 what = format!("{what} · {t}");
             }
             let mut by = Vec::new();
-            if let Some(v) = c.volume.as_ref().filter(|_| c.number.is_some()) {
+            if let Some(v) = c.volume.as_ref().filter(|_| c.number.is_some() && !child) {
                 by.push(format!("Vol. {v}"));
             }
             if let Some(g) = &c.group {
@@ -435,7 +445,25 @@ impl Gui {
             if let Some(d) = &c.published {
                 by.push(d.chars().take(10).collect());
             }
-            let read = mark.is_some_and(|m| m.done);
+            let read = mark.is_some_and(|m| m.done) || read_there;
+            // A volume opens out to its chapters.
+            if let ListedKind::Volume { open, holds } = item.kind
+                && holds > 0
+            {
+                right = right.push(small(
+                    if open {
+                        "Hide chapters".to_owned()
+                    } else if holds == 1 {
+                        "Show its chapter".to_owned()
+                    } else {
+                        format!("Show {holds} chapters")
+                    },
+                    Some(manga(MangaAction::ToggleVolume {
+                        id,
+                        key: key.clone(),
+                    })),
+                ));
+            }
             let line = row![
                 column![
                     text(clip(&what, 80)).size(14).font(MEDIUM).color(if read {
@@ -451,16 +479,20 @@ impl Gui {
             ]
             .spacing(12)
             .align_y(Alignment::Center);
-            rows = rows.push(
-                mouse_area(
-                    container(line)
-                        .padding([8, 12])
-                        .width(Fill)
-                        .style(|_| card_style(SURFACE)),
-                )
-                .on_press(reader(ReaderAction::Open { id, key }))
-                .interaction(iced::mouse::Interaction::Pointer),
-            );
+            let entry = mouse_area(
+                container(line)
+                    .padding([8, 12])
+                    .width(Fill)
+                    .style(|_| card_style(SURFACE)),
+            )
+            .on_press(reader(ReaderAction::Open { id, key }))
+            .interaction(iced::mouse::Interaction::Pointer);
+            // A volume's chapters, under it.
+            rows = rows.push(if child {
+                row![space().width(28), entry].into()
+            } else {
+                Element::from(entry)
+            });
         }
         let mut c = column![section("Chapters", (!note.is_empty()).then_some(note))].spacing(12);
         for n in notes {
