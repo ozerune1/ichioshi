@@ -1,13 +1,13 @@
 //! Finding anime: Discover (AniList's shelves), the calendar, searching,
 //! and choosing a release's files to download.
 
-use chrono::{Days, Local};
+use chrono::{Datelike, Days, Local};
 use serde_json::{Value, json};
 
 use super::ui::Ui;
 use crate::app::discover_ui::{LIST_CHOICES, Loaded, More, list_choice_name, midnight, monday_of};
 use crate::app::{Action, App, FilesPage, Origin, Page, Picker, fmt_bytes, is_video};
-use crate::browse::{self, Choice, FORMATS, Filter, GENRES, Media, Season, Shelf, Sort};
+use crate::browse::{self, Choice, FORMATS, Filter, GENRES, Media, Season, Sort};
 use crate::tracking::{Service, Status};
 
 /// A list's status for an anime (AniList's, else MyAnimeList's).
@@ -82,25 +82,6 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
     let d = &app.discover;
     let f = d.filter.clone();
     let today = Local::now().date_naive();
-    let season = browse::season_of(today);
-    let shelves: Vec<Value> = Shelf::ALL
-        .into_iter()
-        .map(|shelf| {
-            let label = match shelf {
-                Shelf::ThisSeason => format!("This season · {}", browse::season_name(season)),
-                Shelf::NextSeason => format!(
-                    "Next season · {}",
-                    browse::season_name(browse::next_season(season))
-                ),
-                other => other.name().to_owned(),
-            };
-            json!({
-                "label": label,
-                "on": shelf.is(&f, today),
-                "id": ui.edit(move |app| app.discover.show(shelf)),
-            })
-        })
-        .collect();
     let sorts: Vec<Value> = Sort::ALL
         .into_iter()
         .map(|s| {
@@ -128,7 +109,7 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
         "on": f.year.is_none(),
         "id": ui.edit(|app| app.discover.filter.year = None),
     })];
-    for y in (FIRST_YEAR..=season.1 + 1).rev() {
+    for y in (FIRST_YEAR..=today.year() + 1).rev() {
         years.push(json!({
             "label": y.to_string(),
             "on": f.year == Some(y),
@@ -190,14 +171,14 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
             })
         })
         .collect();
-    let (list, state) = match d.shelves.get(&f).map(|(l, _)| l) {
+    let (list, state) = match d.cache.get(&f).map(|(l, _)| l) {
         None | Some(Loaded::Loading) => (Vec::new(), json!({"text": "Asking AniList…"})),
         Some(Loaded::Failed(e)) => (
             Vec::new(),
             json!({
                 "text": format!("Couldn't read AniList's list: {e}"),
                 "error": true,
-                "retry": ui.edit(move |app| { app.discover.shelves.remove(&app.discover.filter.clone()); }),
+                "retry": ui.edit(move |app| { app.discover.cache.remove(&app.discover.filter.clone()); }),
             }),
         ),
         Some(Loaded::Ready(shelf)) if shelf.items.is_empty() => {
@@ -212,7 +193,7 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
             Value::Null,
         ),
     };
-    let more = match d.shelves.get(&f).map(|(l, _)| l) {
+    let more = match d.cache.get(&f).map(|(l, _)| l) {
         Some(Loaded::Ready(shelf)) => {
             list_end(ui, &shelf.more, shelf.next.is_some(), Action::MoreDiscover)
         }
@@ -221,7 +202,6 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
     json!({
         "kind": "discover",
         "calendar": false,
-        "shelves": shelves,
         "sorts": sorts,
         "seasons": seasons,
         "years": years,

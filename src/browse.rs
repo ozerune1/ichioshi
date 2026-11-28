@@ -1,10 +1,9 @@
-//! AniList's anime to discover (trending, by season, popular, top rated,
-//! by genre and format) and its airing schedule.
+//! AniList's anime to discover (in any order, by season and year, narrowed
+//! by type, genre, tag and your lists) and its airing schedule.
 
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
-use chrono::{Datelike, NaiveDate};
 use serde_json::{Value, json};
 
 use crate::seadex::Anime;
@@ -70,68 +69,6 @@ impl Media {
 const MEDIA: &str = "id idMal title { english romaji native } coverImage { extraLarge large } \
                      bannerImage format episodes status season seasonYear averageScore \
                      popularity genres isAdult nextAiringEpisode { episode airingAt }";
-
-/// Ready-made views of Discover: a sort and a season.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Shelf {
-    Trending,
-    ThisSeason,
-    NextSeason,
-    Popular,
-    TopRated,
-}
-
-impl Shelf {
-    pub const ALL: [Shelf; 5] = [
-        Shelf::Trending,
-        Shelf::ThisSeason,
-        Shelf::NextSeason,
-        Shelf::Popular,
-        Shelf::TopRated,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Shelf::Trending => "Trending now",
-            Shelf::ThisSeason => "This season",
-            Shelf::NextSeason => "Next season",
-            Shelf::Popular => "All-time popular",
-            Shelf::TopRated => "Top rated",
-        }
-    }
-
-    /// Its sort and season (on `today`).
-    fn view(self, today: NaiveDate) -> (Sort, Option<(Season, i32)>) {
-        let now = season_of(today);
-        let now = (Season::from_anilist(now.0), now.1);
-        let next = next_season(season_of(today));
-        let next = (Season::from_anilist(next.0), next.1);
-        match self {
-            Shelf::Trending => (Sort::Trending, None),
-            Shelf::ThisSeason => (Sort::Popularity, Some(now)),
-            Shelf::NextSeason => (Sort::Popularity, Some(next)),
-            Shelf::Popular => (Sort::Popularity, None),
-            Shelf::TopRated => (Sort::Score, None),
-        }
-    }
-
-    /// `from` shown this way (its genres, tags and format kept).
-    pub fn apply(self, from: &Filter, today: NaiveDate) -> Filter {
-        let (sort, season) = self.view(today);
-        Filter {
-            sort,
-            season: season.map(|s| s.0),
-            year: season.map(|s| s.1),
-            ..from.clone()
-        }
-    }
-
-    /// Whether `f` is shown this way.
-    pub fn is(self, f: &Filter, today: NaiveDate) -> bool {
-        let (sort, season) = self.view(today);
-        f.sort == sort && f.season == season.map(|s| s.0) && f.year == season.map(|s| s.1)
-    }
-}
 
 /// How Discover's anime are ordered: AniList's sorts, and a random order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -351,26 +288,6 @@ pub fn format_name(format: &str) -> String {
         .iter()
         .find(|(_, f)| *f == format)
         .map_or_else(|| format.replace('_', " "), |(name, _)| (*name).to_owned())
-}
-
-/// The anime season a day is in (WINTER is January–March), and its year.
-pub fn season_of(day: NaiveDate) -> (&'static str, i32) {
-    let season = match day.month() {
-        1..=3 => "WINTER",
-        4..=6 => "SPRING",
-        7..=9 => "SUMMER",
-        _ => "FALL",
-    };
-    (season, day.year())
-}
-
-pub fn next_season((season, year): (&str, i32)) -> (&'static str, i32) {
-    match season {
-        "WINTER" => ("SPRING", year),
-        "SPRING" => ("SUMMER", year),
-        "SUMMER" => ("FALL", year),
-        _ => ("WINTER", year + 1),
-    }
 }
 
 /// "Fall 2026".
@@ -808,12 +725,8 @@ mod tests {
 
     #[test]
     fn seasons() {
-        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
-        assert_eq!(season_of(day(2026, 11, 22)), ("FALL", 2026));
-        assert_eq!(season_of(day(2026, 1, 1)), ("WINTER", 2026));
-        assert_eq!(next_season(("FALL", 2026)), ("WINTER", 2027));
-        assert_eq!(next_season(("SPRING", 2026)), ("SUMMER", 2026));
         assert_eq!(season_name(("FALL", 2026)), "Fall 2026");
+        assert_eq!(Season::from_anilist("WINTER"), Season::Winter);
     }
 
     #[test]
@@ -953,10 +866,12 @@ mod tests {
         }));
         *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server);
         let client = reqwest::Client::new();
-        let today = NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
-        let mut filter = Shelf::NextSeason.apply(&Filter::default(), today);
-        assert!(Shelf::NextSeason.is(&filter, today));
-        assert!(!Shelf::ThisSeason.is(&filter, today));
+        let mut filter = Filter {
+            sort: Sort::Popularity,
+            season: Some(Season::Winter),
+            year: Some(2027),
+            ..Filter::default()
+        };
         for (tag, choice) in [
             ("Drama", Choice::Include),
             ("Ecchi", Choice::Exclude),

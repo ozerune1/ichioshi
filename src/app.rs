@@ -1664,7 +1664,7 @@ impl App {
             return;
         }
         self.settings.adult = on;
-        self.discover.shelves.clear();
+        self.discover.cache.clear();
         self.calendar.weeks.clear();
         if !on {
             // Adult genres and tags aren't offered without 18+ anime.

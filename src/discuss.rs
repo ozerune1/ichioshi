@@ -714,9 +714,18 @@ pub(crate) mod tests {
                 topic.next
             );
             assert_eq!(topic.posts.len(), 50);
-            let today = chrono::Local::now().date_naive();
-            for shelf in crate::browse::Shelf::ALL {
-                let filter = shelf.apply(&crate::browse::Filter::default(), today);
+            use crate::browse::{Filter, Season, Sort};
+            for (sort, season) in [
+                (Sort::Trending, None),
+                (Sort::Popularity, Some((Season::Fall, 2026))),
+                (Sort::Score, None),
+            ] {
+                let filter = Filter {
+                    sort,
+                    season: season.map(|s| s.0),
+                    year: season.map(|s| s.1),
+                    ..Filter::default()
+                };
                 let list = crate::browse::browse(
                     &client,
                     &filter,
@@ -730,13 +739,16 @@ pub(crate) mod tests {
                 .items;
                 println!(
                     "{}: {} anime, first {:?}",
-                    shelf.name(),
+                    sort.name(),
                     list.len(),
                     list.first().map(|m| m.title())
                 );
                 assert!(!list.is_empty());
             }
-            let mut filter = crate::browse::Shelf::Popular.apply(&Default::default(), today);
+            let mut filter = Filter {
+                sort: Sort::Popularity,
+                ..Filter::default()
+            };
             filter
                 .tags
                 .insert("Mecha".into(), crate::browse::Choice::Include);

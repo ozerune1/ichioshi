@@ -1,13 +1,14 @@
-//! Discover: AniList's trending, seasonal, popular and top-rated anime,
-//! narrowed by genre and format.
+//! Discover: AniList's anime, in any order, by season and year, narrowed by
+//! type, genre, tag and your lists.
 
+use chrono::Datelike;
 use iced::widget::{Column, Row, column, container, mouse_area, space, stack, text};
 use iced::{Color, Element};
 
 use super::{Gui, Message, act, edit};
 use crate::app::discover_ui::{LIST_CHOICES, Loaded, list_choice_name};
 use crate::app::{Action, Origin};
-use crate::browse::{self, FORMATS, Filter, GENRES, Media, Season, Shelf, Sort};
+use crate::browse::{self, FORMATS, Filter, GENRES, Media, Season, Sort};
 use crate::tracking::{Service, Status};
 
 use super::style::*;
@@ -50,26 +51,7 @@ impl Gui {
         let d = &self.app.discover;
         let f = &d.filter;
         let today = chrono::Local::now().date_naive();
-        let season = browse::season_of(today);
         let small = compact();
-
-        // Ready-made views: a sort and a season.
-        let mut shelves = Row::new().spacing(8);
-        for shelf in Shelf::ALL {
-            let label = match shelf {
-                Shelf::ThisSeason => format!("This season · {}", browse::season_name(season)),
-                Shelf::NextSeason => format!(
-                    "Next season · {}",
-                    browse::season_name(browse::next_season(season))
-                ),
-                other => other.name().to_owned(),
-            };
-            shelves = shelves.push(chip(
-                label,
-                shelf.is(f, today),
-                Some(edit(move |g| g.app.discover.show(shelf))),
-            ));
-        }
 
         // Sort, season, year, format.
         let sorts: Vec<Pick> = Sort::ALL
@@ -99,7 +81,7 @@ impl Gui {
             value: None,
             label: "Any year".into(),
         }];
-        years.extend((FIRST_YEAR..=season.1 + 1).rev().map(|y| Pick {
+        years.extend((FIRST_YEAR..=today.year() + 1).rev().map(|y| Pick {
             value: Some(y.to_string()),
             label: y.to_string(),
         }));
@@ -241,7 +223,7 @@ impl Gui {
             ));
         }
 
-        let body: Element<'_, Message> = match d.shelves.get(f).map(|(l, _)| l) {
+        let body: Element<'_, Message> = match d.cache.get(f).map(|(l, _)| l) {
             None | Some(Loaded::Loading) => weak("Asking AniList…").into(),
             Some(Loaded::Failed(e)) => column![
                 error_text(format!("Couldn't read AniList's list: {e}")),
@@ -249,7 +231,7 @@ impl Gui {
                     "Try again",
                     Some(edit(|g| {
                         let filter = g.app.discover.filter.clone();
-                        g.app.discover.shelves.remove(&filter);
+                        g.app.discover.cache.remove(&filter);
                     }))
                 ),
             ]
@@ -272,20 +254,11 @@ impl Gui {
                 column![grid].push(end).into()
             }
         };
-        // A phone's: Browse or Calendar on top, the shelves a strip to
-        // scroll sideways.
+        // A phone's: Browse or Calendar on top.
         if small {
             return page(column![
                 self.discover_switch(false),
                 gap(14.0),
-                iced::widget::scrollable(shelves).direction(
-                    iced::widget::scrollable::Direction::Horizontal(
-                        iced::widget::scrollable::Scrollbar::new()
-                            .width(0)
-                            .scroller_width(0)
-                    )
-                ),
-                gap(10.0),
                 controls.wrap().vertical_spacing(8),
                 gap(12.0),
                 choices,
@@ -299,8 +272,6 @@ impl Gui {
                 "Anime on AniList: open one to see its releases, add it or download it.".into()
             ),
             gap(18.0),
-            shelves.wrap().vertical_spacing(8),
-            gap(12.0),
             controls.wrap().vertical_spacing(8),
             gap(16.0),
             choices,

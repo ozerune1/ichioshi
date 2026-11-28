@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Discover: AniList's shelves, or the calendar (a week, a day at a time).
-  import Chips from "../lib/Chips.svelte";
+  // Discover: AniList's anime as you choose, or the calendar (a week, a day
+  // at a time).
   import Field from "../lib/Field.svelte";
   import More from "../lib/More.svelte";
   import TriChips from "../lib/TriChips.svelte";
@@ -36,7 +36,6 @@
   </div>
 
   {#if !page.calendar}
-    <Chips options={page.shelves} scroll />
     <div class="filters">
       <Select options={page.sorts} label="Sort" />
       <Select options={page.seasons} label="Season" />

@@ -3497,7 +3497,7 @@ fn discover_goes_on_as_you_scroll() {
     let mut h = app_harness(base.path());
     set_size(1440.0, 900.0);
     click(&mut h, "Discover");
-    let shown = |g: &Gui| match g.app.discover.shelves.get(&g.app.discover.filter) {
+    let shown = |g: &Gui| match g.app.discover.cache.get(&g.app.discover.filter) {
         Some((crate::app::discover_ui::Loaded::Ready(p), _)) => p.items.len(),
         _ => 0,
     };
@@ -3728,7 +3728,7 @@ fn discovers_schedules_and_discusses() {
     assert!(shows(&h, "Loading more…"));
     redraw(&mut h);
     wait_for(&mut h, "Page Two Show");
-    let shelf = |g: &Gui| match g.app.discover.shelves.get(&g.app.discover.filter) {
+    let shelf = |g: &Gui| match g.app.discover.cache.get(&g.app.discover.filter) {
         Some((crate::app::discover_ui::Loaded::Ready(p), _)) => {
             (p.items.iter().map(|m| m.id).collect::<Vec<_>>(), p.next)
         }
@@ -3736,13 +3736,21 @@ fn discovers_schedules_and_discusses() {
     };
     assert_eq!(shelf(&h), (vec![1, 3, 4], None), "each once, and no more");
     assert!(!shows(&h, "Loading more…"), "the shelf's end");
-    click_with(&mut h, "Next season", || {
-        containing("Next season · ".into())
-    });
-    wait(&mut h, "next season's list", |g| {
-        g.app.discover.shelves.len() == 2
+    // No ready-made shelves any more: a sort and a season, as their menus
+    // set them.
+    assert!(!shows(&h, "Trending now") && !shows(&h, "Top rated"));
+    send(
+        &mut h,
+        [edit(|g| {
+            g.app.discover.set_sort(crate::browse::Sort::Popularity);
+            g.app.discover.filter.season = Some(crate::browse::Season::Winter);
+        })],
+    );
+    wait(&mut h, "winter's list", |g| {
+        g.app.discover.filter.season == Some(crate::browse::Season::Winter)
+            && g.app.discover.cache.len() == 2
             && matches!(
-                g.app.discover.shelves.get(&g.app.discover.filter),
+                g.app.discover.cache.get(&g.app.discover.filter),
                 Some((crate::app::discover_ui::Loaded::Ready(_), _))
             )
     });
@@ -3751,7 +3759,7 @@ fn discovers_schedules_and_discusses() {
             .lock()
             .unwrap()
             .iter()
-            .any(|v| v["sort"] == json!(["POPULARITY_DESC"]) && v["season"].is_string()),
+            .any(|v| v["sort"] == json!(["POPULARITY_DESC"]) && v["season"] == "WINTER"),
         "a season asked for"
     );
     // A tag found by typing, a genre not wanted, a list's status: what
@@ -3765,7 +3773,7 @@ fn discovers_schedules_and_discusses() {
     click(&mut h, "Watching");
     wait(&mut h, "the narrowed list", |g| {
         matches!(
-            g.app.discover.shelves.get(&g.app.discover.filter),
+            g.app.discover.cache.get(&g.app.discover.filter),
             Some((crate::app::discover_ui::Loaded::Ready(_), _))
         )
     });
@@ -3924,7 +3932,7 @@ fn discover_and_discuss_live() {
     click(&mut h, "Discover");
     wait(&mut h, "the list", |g| {
         matches!(
-            g.app.discover.shelves.get(&g.app.discover.filter),
+            g.app.discover.cache.get(&g.app.discover.filter),
             Some((crate::app::discover_ui::Loaded::Ready(_), _))
         )
     });

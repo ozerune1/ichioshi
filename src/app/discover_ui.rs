@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use chrono::{Datelike, Local, NaiveDate, TimeZone};
 
 use super::{App, Msg, Origin, Page};
-use crate::browse::{self, Airing, Choice, Filter, Media, Shelf, Sort, Tag};
+use crate::browse::{self, Airing, Choice, Filter, Media, Sort, Tag};
 use crate::tracking::{Service, Status};
 
 /// Something fetched in the background.
@@ -78,8 +78,9 @@ impl<T> Paged<T> {
 #[derive(Default)]
 pub(super) struct DiscoverState {
     pub(super) filter: Filter,
-    /// Each shelf as fetched (the pages so far), and when its first was.
-    pub(super) shelves: HashMap<Filter, (Loaded<Paged<Media>>, Instant)>,
+    /// Each filter's anime as fetched (the pages so far), and when its
+    /// first page was.
+    pub(super) cache: HashMap<Filter, (Loaded<Paged<Media>>, Instant)>,
     /// AniList's tags, once asked for.
     pub(super) tags: Option<(Loaded<Vec<Tag>>, Instant)>,
     /// What's typed in the tag search.
@@ -148,6 +149,9 @@ impl DiscoverState {
         self.filter.sort = sort;
         if sort == Sort::Random {
             self.reshuffle();
+        } else {
+            // Only a random order has a shuffle (one filter, one cache).
+            self.filter.shuffle = 0;
         }
     }
 
@@ -157,11 +161,6 @@ impl DiscoverState {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |d| d.as_nanos() as u64)
             | 1;
-    }
-
-    /// A ready-made view (its genres, tags and format kept).
-    pub(crate) fn show(&mut self, shelf: Shelf) {
-        self.filter = shelf.apply(&self.filter, Local::now().date_naive());
     }
 
     /// Whether any genre, tag, list status or format is chosen.
@@ -245,16 +244,11 @@ impl App {
                     Loaded::Ready(_) => at.elapsed() > KEEP,
                     Loaded::Failed(_) => at.elapsed() > Duration::from_secs(60),
                 };
-                if self
-                    .discover
-                    .shelves
-                    .get(&filter)
-                    .is_some_and(|s| !stale(s))
-                {
+                if self.discover.cache.get(&filter).is_some_and(|s| !stale(s)) {
                     return;
                 }
                 self.discover
-                    .shelves
+                    .cache
                     .insert(filter.clone(), (Loaded::Loading, Instant::now()));
                 let client = self.http.clone();
                 let adult = self.adult_on();
@@ -301,7 +295,7 @@ impl App {
     /// one, and it isn't being fetched already).
     pub(super) fn discover_more(&mut self) {
         let filter = self.discover.filter.clone();
-        let Some((Loaded::Ready(shelf), _)) = self.discover.shelves.get_mut(&filter) else {
+        let Some((Loaded::Ready(shelf), _)) = self.discover.cache.get_mut(&filter) else {
             return;
         };
         let Some(page) = shelf.wanted() else {
@@ -331,7 +325,7 @@ impl App {
         result: Result<browse::Found, String>,
     ) {
         if page > 1 {
-            let Some((Loaded::Ready(shelf), _)) = self.discover.shelves.get_mut(&filter) else {
+            let Some((Loaded::Ready(shelf), _)) = self.discover.cache.get_mut(&filter) else {
                 return;
             };
             match result {
@@ -349,9 +343,7 @@ impl App {
             }
             Err(e) => Loaded::Failed(e),
         };
-        self.discover
-            .shelves
-            .insert(filter, (loaded, Instant::now()));
+        self.discover.cache.insert(filter, (loaded, Instant::now()));
     }
 
     /// AniList's tags for Discover's filter, once (again after a failure).
@@ -626,8 +618,9 @@ mod tests {
         assert_ne!(d.filter.shuffle, 0, "a random order is shuffled");
         d.clear_choices();
         assert!(!d.narrowed());
-        d.show(Shelf::TopRated);
+        d.set_sort(Sort::Score);
         assert_eq!(d.filter.sort, Sort::Score);
+        assert_eq!(d.filter.shuffle, 0, "only a random order is shuffled");
     }
 
     #[test]
