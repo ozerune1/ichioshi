@@ -151,6 +151,9 @@ impl Bridge {
     /// (`{token}~{n}`): page `n` of the chapter the core registered as
     /// `token` (nothing else is served), and what kind of image it is.
     pub async fn page(&self, path: &str) -> Result<(Vec<u8>, &'static str), String> {
+        // The WebView percent-encodes what's in the address (a chapter
+        // ID's "nh:" is "nh%3A").
+        let path = percent_decoded(path);
         let (token, n) = path
             .trim_start_matches('/')
             .rsplit_once('~')
@@ -216,6 +219,26 @@ impl Bridge {
     }
 }
 
+/// "%3A" is ":", and so on (what isn't a valid escape stays as it is).
+fn percent_decoded(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(hex) = s.get(i + 1..i + 3)
+            && let Ok(b) = u8::from_str_radix(hex, 16)
+        {
+            out.push(b);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[cfg(test)]
 mod page_tests {
     use super::Bridge;
@@ -232,15 +255,29 @@ mod page_tests {
         std::fs::write(&secret, "not a page").unwrap();
         let bridge = Bridge::start(dir.path().join("state"), |_, _| {}, |_| {});
         let rt = tokio::runtime::Runtime::new().unwrap();
+        let png1 = png.clone();
         rt.block_on(async {
             bridge
                 .read(move |app, _| {
-                    app.reader.store.register("c1", vec![PageSrc::File(png)]);
+                    app.reader.store.register("c1", vec![PageSrc::File(png1)]);
                 })
                 .await
                 .unwrap();
             let (bytes, mime) = bridge.page("/c1~0").await.unwrap();
             assert_eq!((bytes.len(), mime), (10, "image/png"));
+            // Another site's chapter: its ID in the address as the WebView
+            // writes it (percent-encoded).
+            let png2 = png.clone();
+            bridge
+                .read(move |app, _| {
+                    app.reader
+                        .store
+                        .register("mp:/chapters/7-1/a", vec![PageSrc::File(png2)]);
+                })
+                .await
+                .unwrap();
+            let (bytes, _) = bridge.page("/mp%3A%2Fchapters%2F7-1%2Fa~0").await.unwrap();
+            assert_eq!(bytes.len(), 10);
             for bad in [
                 "/c1~1",
                 "/c2~0",

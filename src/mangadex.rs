@@ -283,6 +283,40 @@ pub async fn find(
     Ok(None)
 }
 
+/// Which volume each of a manga's chapters is in, as MangaDex has it in
+/// any language (an English chapter often says none; another language's
+/// says): chapter number, volume. Its first volume a chapter's in.
+pub async fn volumes(http: &reqwest::Client, manga_id: &str) -> Result<Vec<(f64, String)>> {
+    let body = get(http, &API, &format!("/manga/{manga_id}/aggregate"), &[]).await?;
+    Ok(aggregate_volumes(&body))
+}
+
+/// [`volumes`] from MangaDex's answer.
+fn aggregate_volumes(body: &Value) -> Vec<(f64, String)> {
+    let Some(volumes) = body["volumes"].as_object() else {
+        return Vec::new();
+    };
+    let mut numbered: Vec<(f64, &String, &Value)> = volumes
+        .iter()
+        .filter_map(|(k, v)| Some((k.parse::<f64>().ok()?, k, v)))
+        .collect();
+    numbered.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f64, String)> = Vec::new();
+    for (_, name, v) in numbered {
+        for n in v["chapters"]
+            .as_object()
+            .into_iter()
+            .flat_map(|c| c.keys())
+            .filter_map(|c| c.parse::<f64>().ok())
+        {
+            if !out.iter().any(|(x, _)| *x == n) {
+                out.push((n, name.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// A manga's chapters in a language (MangaDex's code), in order, every
 /// group's.
 pub async fn feed(
@@ -500,6 +534,23 @@ mod tests {
     }
 
     /// Each chapter at its best, whoever's it is.
+    #[test]
+    fn knows_volumes_from_any_language() {
+        let body = serde_json::json!({"result": "ok", "volumes": {
+            "1": {"volume": "1", "chapters": {"1": {}, "2": {}, "2.5": {}}},
+            "2": {"volume": "2", "chapters": {"3": {}, "4": {}}},
+            "none": {"volume": "none", "chapters": {"1": {}, "5": {}}},
+        }});
+        let mut got = aggregate_volumes(&body);
+        got.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let want: Vec<(f64, String)> = [(1.0, "1"), (2.0, "1"), (2.5, "1"), (3.0, "2"), (4.0, "2")]
+            .into_iter()
+            .map(|(n, v)| (n, v.to_owned()))
+            .collect();
+        assert_eq!(got, want, "a volume's, not none's");
+        assert!(aggregate_volumes(&serde_json::json!({"volumes": []})).is_empty());
+    }
+
     #[test]
     fn picks_each_chapter_at_its_best() {
         let c = |id: &str, n: &str, group: &str, pages: u32, at: &str| Chapter {

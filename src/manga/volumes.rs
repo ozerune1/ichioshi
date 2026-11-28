@@ -86,7 +86,7 @@ pub fn coverage(title: &str) -> Coverage {
     static COMPLETE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bcompleted?\b").unwrap());
     // A bare range of chapters ("001-166"), not a volume's ("v01-13").
     static BARE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?:^|[\s\])】])0*(\d{1,4}(?:\.\d+)?)\s*(?:-|–|~)\s*0*(\d{1,4}(?:\.\d+)?)(?:$|[\s\[(【])")
+        Regex::new(r"(?:^|[\s\])】,+])0*(\d{1,4}(?:\.\d+)?)\s*(?:-|–|~)\s*0*(\d{1,4}(?:\.\d+)?)(?:$|[\s\[(【])")
             .unwrap()
     });
     // (Years in brackets aren't volumes: "(2021-2024)".)
@@ -360,6 +360,9 @@ mod tests {
             (c.chapters, c.complete, c.digital),
             (Some((1.0, 166.0)), true, true)
         );
+        // Volumes and the chapters after them, after a comma.
+        let c = coverage("Ink Road v01-07,066-120 (2024-2026) (Digital) (Ripper)");
+        assert_eq!((c.volumes.len(), c.chapters), (7, Some((66.0, 120.0))));
         let c = coverage("【INK ROAD】 001-130 as v01-13 (Digital-Compilation) (Ripper)");
         assert_eq!((c.chapters, c.volumes.len()), (Some((1.0, 130.0)), 13));
         assert!(coverage("Ink Road (Light Novel) v01-03 (Digital)").novel);

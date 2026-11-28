@@ -33,6 +33,8 @@ pub(super) struct ChapterList {
     /// of yours.
     pub(super) lang: String,
     pub(super) fallback: bool,
+    /// Which volume each chapter's in, as MangaDex has it in any language.
+    pub(super) volumes: Vec<(f64, String)>,
 }
 
 pub(super) struct ReaderState {
@@ -287,6 +289,14 @@ impl App {
             && self.manga.local_book(id, &format!("v{v}")).is_some()
         {
             let start = self.start_in_volume(id, &chapter);
+            // Not known where in the volume it starts: read from where it's
+            // to be had by itself (online), if it is.
+            let elsewhere = !chapter.id.starts_with(super::manga_ui::LOCAL)
+                && !chapter.id.starts_with(crate::mangadex::TORRENT)
+                && chapter.external.is_none();
+            if start.is_none() && elsewhere {
+                return self.open_chapter_itself(id, chapter);
+            }
             let volume = format!("v{v}");
             self.open_chapter(id, &volume);
             if let Some(at) = start
@@ -299,6 +309,13 @@ impl App {
             }
             return;
         }
+        self.open_chapter_itself(id, chapter);
+    }
+
+    /// Open a chapter by itself (not in a volume holding it).
+    fn open_chapter_itself(&mut self, id: u64, chapter: Chapter) {
+        let key = chapter.key();
+        let key = key.as_str();
         // Saved here: read from its file (no network wanted).
         let saved = self
             .manga
@@ -594,6 +611,7 @@ impl App {
                     chapters: Vec::new(),
                     lang: "en".into(),
                     fallback: false,
+                    volumes: Vec::new(),
                 };
                 (Loaded::Ready(none), Instant::now())
             });
@@ -647,6 +665,7 @@ impl App {
                         chapters: Vec::new(),
                         lang: lang.to_owned(),
                         fallback: false,
+                        volumes: Vec::new(),
                     });
                 };
                 let mut chapters = crate::mangadex::feed(&http, &title.id, lang, adult).await?;
@@ -655,11 +674,20 @@ impl App {
                     chapters = crate::mangadex::feed(&http, &title.id, "en", adult).await?;
                     used = "en";
                 }
+                // Which volume each is in, from any language's (if it
+                // answers).
+                let volumes = crate::mangadex::volumes(&http, &title.id)
+                    .await
+                    .unwrap_or_else(|e| {
+                        tracing::info!("MangaDex's volumes: {e:#}");
+                        Vec::new()
+                    });
                 Ok(ChapterList {
                     title: Some(title),
                     chapters: crate::mangadex::pick(chapters),
                     lang: used.to_owned(),
                     fallback: used != lang,
+                    volumes,
                 })
             }
             .await
@@ -879,9 +907,19 @@ impl App {
             .filter_map(|c| Some((number(c)?, c.volume.clone()?)))
             .collect();
         known.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Which volume each is in, as MangaDex has it in any language.
+        let told: &[(f64, String)] = self
+            .reader
+            .list(id)
+            .map(|l| l.volumes.as_slice())
+            .unwrap_or_default();
         for c in all.iter_mut().filter(|c| c.volume.is_none()) {
             let Some(n) = number(c) else { continue };
             if let Some((v, _)) = held.iter().find(|(_, (a, b))| n >= *a && n <= *b) {
+                c.volume = Some(v.clone());
+                continue;
+            }
+            if let Some((_, v)) = told.iter().find(|(x, _)| *x == n) {
                 c.volume = Some(v.clone());
                 continue;
             }

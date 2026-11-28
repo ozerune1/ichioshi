@@ -4373,12 +4373,25 @@ fn saves_manga_from_torrents_first() {
             },
         ))],
     );
+    // (Where it starts in the volume isn't known: read by itself.)
     let r = h.app.reader.reading.as_ref().expect("reading");
     assert_eq!(
         (r.chapter.key().as_str(), r.saved),
-        ("v1", true),
-        "in its volume"
+        ("2", false),
+        "by itself"
     );
+    // The volume's row reads the volume.
+    send(
+        &mut h,
+        [act(Action::Reader(
+            crate::app::reader_ui::ReaderAction::Open {
+                id: 30001,
+                key: "v1".into(),
+            },
+        ))],
+    );
+    let r = h.app.reader.reading.as_ref().expect("reading");
+    assert_eq!((r.chapter.key().as_str(), r.saved), ("v1", true));
 
     // Out of the library: its torrent and chapter downloads stopped, its
     // folder deleted.
@@ -4965,6 +4978,93 @@ fn a_saved_volume_opens_out_to_its_chapters() {
         let r = h.app.reader.reading.as_ref().expect("reading");
         assert_eq!(r.chapter.key(), want);
     }
+}
+
+/// A volume whose pages don't say which chapters they're from: MangaDex
+/// says (in any language's chapters) which are in it, and they fold into
+/// it; one picked there reads by itself (where it starts isn't known).
+#[test]
+fn volumes_hold_the_chapters_mangadex_says() {
+    use crate::app::reader_ui::{ChapterList, ListedKind, ReaderAction};
+    let base = tempfile::tempdir().unwrap();
+    let mut h = app_harness(base.path());
+    h.app.settings.manga_dir = base.path().join("Manga");
+    let media = crate::browse::Media {
+        id: 30001,
+        english: Some("Ink Road".into()),
+        ..Default::default()
+    };
+    let root = h.app.settings.manga_dir.clone();
+    let folder = h.app.manga.library.add(&media, &root).folder.clone();
+    std::fs::create_dir_all(&folder).unwrap();
+    let png = {
+        let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    for n in 1..=7 {
+        crate::manga::files::write_cbz(
+            &folder.join(format!("Ink Road - Ch. {n:03} [Ink Scans].cbz")),
+            &[(png.clone(), "png")],
+            &crate::manga::files::ComicInfo {
+                number: Some(n.to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    // A volume whose pages are just numbered.
+    crate::manga::files::write_cbz(
+        &folder.join("Ink Road v02 (Digital).cbz"),
+        &[(png.clone(), "png"), (png.clone(), "png")],
+        &Default::default(),
+    )
+    .unwrap();
+    h.app.manga.rescan(30001, true);
+    // MangaDex: no chapters in English, but which volume each's in.
+    let volumes = [
+        (1.0, "1"),
+        (2.0, "1"),
+        (3.0, "1"),
+        (4.0, "2"),
+        (5.0, "2"),
+        (6.0, "2"),
+    ]
+    .into_iter()
+    .map(|(n, v)| (n, v.to_owned()))
+    .collect();
+    h.app.reader.chapters.insert(
+        30001,
+        (
+            crate::app::discover_ui::Loaded::Ready(ChapterList {
+                title: None,
+                chapters: Vec::new(),
+                lang: "en".into(),
+                fallback: false,
+                volumes,
+            }),
+            std::time::Instant::now(),
+        ),
+    );
+    let listed = h.app.listed_chapters(30001);
+    let keys: Vec<String> = listed.iter().map(|l| l.chapter.key()).collect();
+    assert_eq!(keys, ["1", "2", "3", "v2", "7"]);
+    assert!(matches!(
+        listed[3].kind,
+        ListedKind::Volume { holds: 3, .. }
+    ));
+    assert_eq!(listed[3].chapter.group.as_deref(), Some("Chapters 4–6"));
+    // Chapter 5: its own file (where it starts in the volume isn't known).
+    send(
+        &mut h,
+        [act(Action::Reader(ReaderAction::Open {
+            id: 30001,
+            key: "5".into(),
+        }))],
+    );
+    let r = h.app.reader.reading.as_ref().expect("reading");
+    assert_eq!((r.chapter.key().as_str(), r.saved), ("5", true));
 }
 
 /// "Save all unread" taking volumes from a torrent that nobody says the
