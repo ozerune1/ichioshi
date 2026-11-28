@@ -3,13 +3,12 @@
 
 use serde_json::{Value, json};
 
-use super::form::{Change, check, chips, field, said, select, text};
+use super::form::{Change, check, chips, field, lang_menus, said, select, text};
 use super::ui::Ui;
 use crate::app::import_ui::ImportAction;
 use crate::app::usenet_ui::{Check, Dialog};
 use crate::app::{Action, App, DeleteTarget, Picked};
-use crate::prefs::{LANGUAGES, LangPrefs, SubType};
-use crate::remux::language_name;
+use crate::prefs::LangPrefs;
 use crate::servers::arr::Kind;
 use crate::usenet::Provider;
 
@@ -276,55 +275,7 @@ fn languages(ui: &mut Ui, prefs: LangPrefs) -> Value {
     let set = |p: LangPrefs| -> Change {
         Box::new(move |app: &mut App| app.pages.languages = Some(p.clone()))
     };
-    let audio = LANGUAGES
-        .iter()
-        .map(|c| {
-            (
-                language_name(c),
-                prefs.audio == *c,
-                set(LangPrefs {
-                    audio: (*c).into(),
-                    ..prefs.clone()
-                }),
-            )
-        })
-        .collect();
-    let mut subs = vec![(
-        "None".to_owned(),
-        prefs.subtitles.is_none(),
-        set(LangPrefs {
-            subtitles: None,
-            ..prefs.clone()
-        }),
-    )];
-    subs.extend(LANGUAGES.iter().map(|c| {
-        (
-            language_name(c),
-            prefs.subtitles.as_deref() == Some(*c),
-            set(LangPrefs {
-                subtitles: Some((*c).into()),
-                ..prefs.clone()
-            }),
-        )
-    }));
-    let mut items = vec![select(ui, "Audio", audio), select(ui, "Subtitles", subs)];
-    if prefs.subtitles.is_some() {
-        let kinds = SubType::ALL
-            .into_iter()
-            .map(|k| {
-                (
-                    k.name().to_owned(),
-                    prefs.sub_type == k,
-                    set(LangPrefs {
-                        sub_type: k,
-                        ..prefs.clone()
-                    }),
-                )
-            })
-            .collect();
-        items.push(select(ui, "Kind", kinds));
-        items.push(said(prefs.sub_type.help(), "faint"));
-    }
+    let items = lang_menus(ui, &prefs, set);
     let close = |app: &mut App| app.pages.languages = None;
     let buttons = vec![
         button_edit(ui, "Cancel", "secondary", Some(Box::new(close))),

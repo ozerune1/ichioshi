@@ -327,7 +327,8 @@ fn library_box(ui: &mut Ui, ap: &AnimePage) -> Value {
     })
 }
 
-/// A series' languages: its own, or everyone's (a switch between them).
+/// A series' languages: its own (with menus to choose them), or everyone's
+/// (a switch between them).
 fn languages(ui: &mut Ui, series: &crate::library::Series) -> Value {
     let app = ui.app;
     let id = series.anilist_id;
@@ -342,9 +343,15 @@ fn languages(ui: &mut Ui, series: &crate::library::Series) -> Value {
             Some(everyone.clone())
         },
     });
+    let menus = own.as_ref().map(|p| {
+        super::form::lang_menus(ui, p, |p| {
+            Box::new(move |app: &mut crate::app::App| app.set_series_prefs(id, Some(p.clone())))
+        })
+    });
     json!({
         "own": own.is_some(),
         "toggle": toggle,
+        "menus": menus,
         "summary": match &own {
             Some(p) => p.summary(),
             None => format!("Everyone's: {} (in Settings)", everyone.summary()),
@@ -774,5 +781,106 @@ fn nzb(app: &crate::app::App, hash: &str) -> &'static str {
         None => "checking…",
         Some(links) if !links.is_empty() => "NZB",
         Some(_) => "—",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::ui::{Handler, Handles};
+    use super::*;
+    use crate::app::{App, Waker};
+
+    /// The labels of a menu's options, and the handle of the one called
+    /// `pick`.
+    fn option(menus: &Value, menu: &str, pick: &str) -> String {
+        let menu = menus
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["label"] == menu)
+            .unwrap_or_else(|| panic!("no {menu} menu in {menus}"));
+        menu["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["label"] == pick)
+            .unwrap_or_else(|| panic!("no {pick} in {menu}"))["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn press(app: &mut App, handles: &Handles, id: &str) {
+        match handles.get(id) {
+            Some(Handler::Edit(f)) => f(app),
+            Some(Handler::Act(a)) => {
+                let a = a.clone();
+                app.perform(a);
+            }
+            _ => panic!("no handle {id}"),
+        }
+    }
+
+    /// A series' own languages: a switch, then menus to choose them, which
+    /// change only that series.
+    #[test]
+    fn a_series_chooses_its_own_languages() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            Waker::new(|| {}, |_| {}),
+        );
+        let root = dir.path().join("library");
+        app.library.add(
+            &crate::library::NewSeries {
+                anilist_id: 7,
+                romaji: Some("Some Show".into()),
+                ..Default::default()
+            },
+            &root,
+        );
+        let everyone = app.settings.prefs.clone();
+        let mut handles = Handles::default();
+        let view = |app: &App, handles: &mut Handles| {
+            let mut ui = Ui::new(app, handles);
+            languages(&mut ui, app.library.find(7).unwrap())
+        };
+
+        // Everyone's: no menus, only the switch.
+        let v = view(&app, &mut handles);
+        assert_eq!(v["own"], false);
+        assert!(v["menus"].is_null());
+        press(&mut app, &handles, v["toggle"].as_str().unwrap());
+        assert_eq!(app.library.find(7).unwrap().prefs.as_ref(), Some(&everyone));
+
+        // Its own: menus, starting from everyone's.
+        let v = view(&app, &mut handles);
+        assert_eq!(v["own"], true);
+        let id = option(&v["menus"], "Audio", "English");
+        press(&mut app, &handles, &id);
+        let v = view(&app, &mut handles);
+        let id = option(&v["menus"], "Subtitles", "None");
+        press(&mut app, &handles, &id);
+        let own = app.library.find(7).unwrap().prefs.clone().unwrap();
+        assert_eq!((own.audio.as_str(), own.subtitles), ("eng", None));
+        assert_eq!(app.settings.prefs, everyone, "everyone's stay as they were");
+        let v = view(&app, &mut handles);
+        assert!(
+            !v["menus"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["label"] == "Kind"),
+            "no kind of subtitles without subtitles"
+        );
+
+        // Back to everyone's.
+        press(&mut app, &handles, v["toggle"].as_str().unwrap());
+        assert!(app.library.find(7).unwrap().prefs.is_none());
     }
 }

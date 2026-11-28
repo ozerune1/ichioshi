@@ -100,7 +100,11 @@
           <span class="tick" class:on={b.languages.own}>{b.languages.own ? "✓" : ""}</span>
           Different languages for this series
         </button>
-        <p class="faint small">{b.languages.summary}</p>
+        {#if b.languages.menus}
+          <div class="langs"><Form items={b.languages.menus} /></div>
+        {:else}
+          <p class="faint small">{b.languages.summary}</p>
+        {/if}
         {#if b.languages.note}<p class="faint small">{b.languages.note}</p>{/if}
       {/if}
     </div>
@@ -211,6 +215,7 @@
 </div>
 
 <style>
+  .langs { margin: 4px 0 2px 34px; }
   .recs { display: flex; gap: 10px; overflow-x: auto; margin: 0 -16px; padding: 0 16px 4px; scrollbar-width: none; }
   .rec { flex: none; width: 112px; display: flex; flex-direction: column; gap: 2px; padding: 0; border: none; background: none; color: inherit; text-align: left; font: inherit; }
   .rcover { position: relative; margin-bottom: 4px; }

@@ -4,15 +4,15 @@
 use serde_json::{Value, json};
 
 use super::form::{
-    Change, boxed, buttons, check, chips, copy, field, heading, link, said, select, text,
+    Change, boxed, buttons, check, chips, copy, field, heading, lang_menus, link, said, select,
+    text,
 };
 use super::ui::Ui;
 use crate::app::servers_ui::{ServersAction, ago};
 use crate::app::tracking_ui::TrackingAction;
 use crate::app::{Action, App, EngineState};
 use crate::debrid::Provider as DebridProvider;
-use crate::prefs::{LANGUAGES, LangPrefs, SubType};
-use crate::remux::language_name;
+use crate::prefs::LangPrefs;
 use crate::servers::LibraryMode;
 use crate::servers::arr::Kind;
 use crate::tracking::Service;
@@ -429,63 +429,12 @@ fn languages(ui: &mut Ui) -> Vec<Value> {
             app.pages.last_stats = None;
         })
     };
-    let audio = LANGUAGES
-        .iter()
-        .map(|code| {
-            (
-                language_name(code),
-                prefs.audio == *code,
-                set(LangPrefs {
-                    audio: (*code).into(),
-                    ..prefs.clone()
-                }),
-            )
-        })
-        .collect();
-    let mut subs = vec![(
-        "None".to_owned(),
-        prefs.subtitles.is_none(),
-        set(LangPrefs {
-            subtitles: None,
-            ..prefs.clone()
-        }),
+    let mut items = vec![said(
+        "What the player plays, and what the library marks default in its files (every \
+         track is kept). A series can have its own, on its page.",
+        "muted",
     )];
-    subs.extend(LANGUAGES.iter().map(|code| {
-        (
-            language_name(code),
-            prefs.subtitles.as_deref() == Some(*code),
-            set(LangPrefs {
-                subtitles: Some((*code).into()),
-                ..prefs.clone()
-            }),
-        )
-    }));
-    let mut items = vec![
-        said(
-            "What the player plays, and what the library marks default in its files (every \
-             track is kept). A series can have its own, on its page.",
-            "muted",
-        ),
-        select(ui, "Audio", audio),
-        select(ui, "Subtitles", subs),
-    ];
-    if prefs.subtitles.is_some() {
-        let kinds = SubType::ALL
-            .into_iter()
-            .map(|k| {
-                (
-                    k.name().to_owned(),
-                    prefs.sub_type == k,
-                    set(LangPrefs {
-                        sub_type: k,
-                        ..prefs.clone()
-                    }),
-                )
-            })
-            .collect();
-        items.push(select(ui, "Kind", kinds));
-        items.push(said(prefs.sub_type.help(), "faint"));
-    }
+    items.extend(lang_menus(ui, &prefs, set));
     items
 }
 

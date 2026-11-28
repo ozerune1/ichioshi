@@ -70,6 +70,67 @@ pub(super) fn select(ui: &mut Ui, label: &str, options: Vec<(String, bool, Chang
     json!({"t": "select", "label": label, "options": options})
 }
 
+/// Languages' menus: audio, subtitles (or none) and, with subtitles, their
+/// kind; `set` makes what picking one does.
+pub(super) fn lang_menus(
+    ui: &mut Ui,
+    prefs: &crate::prefs::LangPrefs,
+    set: impl Fn(crate::prefs::LangPrefs) -> Change,
+) -> Vec<Value> {
+    use crate::prefs::{LANGUAGES, LangPrefs, SubType};
+    use crate::remux::language_name;
+    let audio = LANGUAGES
+        .iter()
+        .map(|c| {
+            (
+                language_name(c),
+                prefs.audio == *c,
+                set(LangPrefs {
+                    audio: (*c).into(),
+                    ..prefs.clone()
+                }),
+            )
+        })
+        .collect();
+    let mut subs = vec![(
+        "None".to_owned(),
+        prefs.subtitles.is_none(),
+        set(LangPrefs {
+            subtitles: None,
+            ..prefs.clone()
+        }),
+    )];
+    subs.extend(LANGUAGES.iter().map(|c| {
+        (
+            language_name(c),
+            prefs.subtitles.as_deref() == Some(*c),
+            set(LangPrefs {
+                subtitles: Some((*c).into()),
+                ..prefs.clone()
+            }),
+        )
+    }));
+    let mut items = vec![select(ui, "Audio", audio), select(ui, "Subtitles", subs)];
+    if prefs.subtitles.is_some() {
+        let kinds = SubType::ALL
+            .into_iter()
+            .map(|k| {
+                (
+                    k.name().to_owned(),
+                    prefs.sub_type == k,
+                    set(LangPrefs {
+                        sub_type: k,
+                        ..prefs.clone()
+                    }),
+                )
+            })
+            .collect();
+        items.push(select(ui, "Kind", kinds));
+        items.push(said(prefs.sub_type.help(), "faint"));
+    }
+    items
+}
+
 /// Buttons in a row (from `Ui::button`); the first, `primary`, stands out.
 pub(super) fn buttons(list: Vec<Value>, primary: bool) -> Value {
     json!({"t": "buttons", "buttons": list, "primary": primary})
