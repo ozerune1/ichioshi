@@ -37,6 +37,7 @@ mod hstream;
 mod library;
 #[cfg(test)]
 mod live_tests;
+mod media;
 mod mkv;
 #[cfg(test)]
 mod mock_http;

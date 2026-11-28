@@ -72,8 +72,11 @@ impl Gui {
                 .width(Fill)
                 .style(|_| fill(BG)),
             self.top_bar(),
-            container(page).width(Fill).height(Fill).style(|_| fill(BG)),
         ];
+        if self.kind_menu && self.kind_switchable() {
+            c = c.push(self.kind_menu());
+        }
+        c = c.push(container(page).width(Fill).height(Fill).style(|_| fill(BG)));
         if !typing {
             c = c.push(self.tab_bar());
         }
@@ -107,6 +110,57 @@ impl Gui {
         }
     }
 
+    /// Whether the page shows one kind (anime or manga): its title
+    /// switches kinds.
+    fn kind_switchable(&self) -> bool {
+        matches!(
+            self.app.page,
+            Page::Home | Page::Discover | Page::Calendar | Page::Results
+        )
+    }
+
+    /// The kinds, under the title: the one shown ticked.
+    fn kind_menu(&self) -> Element<'_, Message> {
+        let now = self.app.kind();
+        let mut list = Column::new().spacing(2);
+        for kind in crate::media::MediaKind::ALL {
+            let on = kind == now;
+            list = list.push(
+                button(
+                    row![
+                        text(if on { "◉" } else { "○" }).size(15).color(if on {
+                            ACCENT
+                        } else {
+                            MUTED
+                        }),
+                        text(kind.name())
+                            .size(16)
+                            .font(if on { SEMI } else { MEDIUM })
+                            .color(TEXT),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                )
+                .width(Fill)
+                .padding([12, 16])
+                .on_press(edit(move |g| {
+                    g.kind_menu = false;
+                    g.app.perform(Action::SetKind(kind));
+                }))
+                .style(|_, _| button::Style {
+                    background: None,
+                    text_color: TEXT,
+                    ..button::Style::default()
+                }),
+            );
+        }
+        container(list)
+            .width(Fill)
+            .padding([4, 8])
+            .style(|_| fill(SURFACE))
+            .into()
+    }
+
     /// The page's name, a way back from pages deeper in, and search.
     fn top_bar(&self) -> Element<'_, Message> {
         let section = self.settings_section;
@@ -137,15 +191,40 @@ impl Gui {
             Some(to) => bar = bar.push(icon_button("←", to)),
             None => bar = bar.push(space().width(12)),
         }
-        // One line: as much of the name as fits.
+        // One line: as much of the name as fits. Pages of one kind say
+        // which, and tapping the name picks another.
         let room = ((window_width() - 110.0) / 11.0).max(12.0) as usize;
-        bar = bar.push(
-            text(clip(&title, room))
-                .size(20)
-                .font(BOLD)
-                .color(TEXT)
-                .width(Fill),
-        );
+        if self.kind_switchable() {
+            let name = format!("{title} · {}", self.app.kind().name());
+            bar = bar.push(
+                button(
+                    row![
+                        text(clip(&name, room)).size(20).font(BOLD).color(TEXT),
+                        text(if self.kind_menu { "▴" } else { "▾" })
+                            .size(16)
+                            .color(MUTED),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 0])
+                .on_press(edit(|g| g.kind_menu = !g.kind_menu))
+                .style(|_, _| button::Style {
+                    background: None,
+                    text_color: TEXT,
+                    ..button::Style::default()
+                }),
+            );
+            bar = bar.push(space::horizontal());
+        } else {
+            bar = bar.push(
+                text(clip(&title, room))
+                    .size(20)
+                    .font(BOLD)
+                    .color(TEXT)
+                    .width(Fill),
+            );
+        }
         if searchable {
             bar = bar.push(icon_button(
                 "⌕",

@@ -8,6 +8,7 @@ use chrono::{Datelike, Local, NaiveDate, TimeZone};
 
 use super::{App, Msg, Origin, Page};
 use crate::browse::{self, Airing, Choice, Filter, Media, Sort, Tag};
+use crate::media::MediaKind;
 use crate::tracking::{Service, Status};
 
 /// Something fetched in the background.
@@ -85,6 +86,8 @@ pub(super) struct DiscoverState {
     pub(super) tags: Option<(Loaded<Vec<Tag>>, Instant)>,
     /// What's typed in the tag search.
     pub(super) tag_query: String,
+    /// The other kinds' filters, as they were left.
+    stash: HashMap<MediaKind, Filter>,
 }
 
 /// The statuses Discover filters by: your lists', and on neither.
@@ -153,6 +156,20 @@ impl DiscoverState {
             // Only a random order has a shuffle (one filter, one cache).
             self.filter.shuffle = 0;
         }
+    }
+
+    /// Show another kind: its filter as it was left (the first time, its
+    /// default), this one's kept for coming back.
+    pub(crate) fn set_kind(&mut self, kind: MediaKind) {
+        if self.filter.kind == kind {
+            return;
+        }
+        let back = self.stash.remove(&kind).unwrap_or_else(|| Filter {
+            kind,
+            ..Filter::default()
+        });
+        let left = std::mem::replace(&mut self.filter, back);
+        self.stash.insert(left.kind, left);
     }
 
     /// Another random order.
@@ -376,6 +393,10 @@ impl App {
     /// all but those of the others. By your AniList list, else your
     /// MyAnimeList one; with neither, every anime is on neither.
     pub(crate) fn list_ids(&self, filter: &Filter) -> browse::ListIds {
+        // Your lists are anime's (manga's lists are still to come).
+        if filter.kind != MediaKind::Anime {
+            return browse::ListIds::Any;
+        }
         let t = &self.tracking;
         let entries = match (t.lists.get(&Service::AniList), t.lists.get(&Service::Mal)) {
             (Some(l), _) => Some((l, false)),
@@ -411,6 +432,11 @@ impl App {
     /// An anime from Discover or the calendar: its page (the library's, if
     /// it's there), its SeaDex entry looked up.
     pub(super) fn open_media(&mut self, media: Media, origin: Origin) {
+        // Manga have no page here yet: AniList's.
+        if media.kind != crate::media::MediaKind::Anime {
+            self.ctx.open_url(&media.kind.anilist_url(media.id));
+            return;
+        }
         if self.library.find(media.id).is_some() {
             self.open_series(media.id);
         } else {
@@ -590,6 +616,31 @@ mod tests {
         assert_eq!(
             list_ids(&[(Some(Status::Dropped), Exclude)], None),
             ListIds::Any
+        );
+    }
+
+    /// Anime and manga each keep their own choices.
+    #[test]
+    fn each_kind_keeps_its_choices() {
+        let mut d = DiscoverState::default();
+        d.cycle_tag("Drama");
+        d.cycle_format("MOVIE");
+        d.set_kind(MediaKind::Manga);
+        assert_eq!(d.filter.kind, MediaKind::Manga);
+        assert!(
+            d.filter.tags.is_empty() && d.filter.formats.is_empty(),
+            "manga's own"
+        );
+        d.filter.country = Some("KR".into());
+        d.set_kind(MediaKind::Anime);
+        assert_eq!(d.filter.kind, MediaKind::Anime);
+        assert!(d.filter.tags.contains_key("Drama") && d.filter.formats.contains_key("MOVIE"));
+        assert_eq!(d.filter.country, None);
+        d.set_kind(MediaKind::Manga);
+        assert_eq!(
+            d.filter.country.as_deref(),
+            Some("KR"),
+            "as manga were left"
         );
     }
 

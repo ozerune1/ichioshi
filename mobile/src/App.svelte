@@ -52,6 +52,13 @@
         : (names[page?.kind] ?? ""),
   );
   let deeper = $derived(deep.includes(page?.kind) || (page?.kind === "more" && !!app.section));
+  // Pages of one kind (anime or manga) say which; their title picks another.
+  let switchable = $derived(["library", "discover", "search"].includes(page?.kind));
+  let kinds = $state(false);
+  function pickKind(id: string) {
+    kinds = false;
+    press(id);
+  }
   let note = $derived(app.note ?? app.view?.note?.text ?? null);
   let noteError = $derived(!app.note && !!app.view?.note?.error);
   // The app's notes go after a while (errors stay longer).
@@ -93,11 +100,28 @@
     {:else}
       <span class="gap"></span>
     {/if}
-    <h1>{title}</h1>
+    {#if switchable && app.view?.kind}
+      <button class="title" onclick={() => (kinds = !kinds)} aria-expanded={kinds}>
+        <h1>{title} · {app.view.kind.name}</h1>
+        <span class="caret">{kinds ? "▴" : "▾"}</span>
+      </button>
+    {:else}
+      <h1>{title}</h1>
+    {/if}
     {#if page?.kind === "library" || page?.kind === "discover"}
       <button class="icon" onclick={() => app.view && press(app.view.search)} aria-label="Search">⌕</button>
     {/if}
   </header>
+
+  {#if kinds && switchable && app.view?.kind}
+    <div class="kinds">
+      {#each app.view.kind.choices as k (k.key)}
+        <button class:on={k.on} onclick={() => pickKind(k.id)}>
+          <span class="dot">{k.on ? "◉" : "○"}</span>{k.name}
+        </button>
+      {/each}
+    </div>
+  {/if}
 
   {#if note}
     <button class="note" class:error={noteError} onclick={() => (app.note ? (app.note = null) : dismissNote())}>
@@ -169,6 +193,20 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1;
   }
   .gap { width: 8px; }
+  .title {
+    display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0;
+    background: none; border: none; padding: 0; color: var(--text); font: inherit; text-align: left;
+  }
+  .title h1 { flex: 0 1 auto; }
+  .caret { color: var(--muted); font-size: 15px; flex: none; }
+  .kinds { display: flex; flex-direction: column; background: var(--surface); border-bottom: 1px solid var(--line); flex: none; }
+  .kinds button {
+    display: flex; align-items: center; gap: 12px; padding: 13px 20px;
+    background: none; border: none; color: var(--text); font: inherit; font-size: 16px; text-align: left;
+  }
+  .kinds button.on { font-weight: 600; }
+  .kinds .dot { color: var(--muted); }
+  .kinds button.on .dot { color: var(--accent); }
   .icon {
     width: 40px; height: 40px; border-radius: 20px; border: none;
     background: none; color: var(--text); font-size: 20px;

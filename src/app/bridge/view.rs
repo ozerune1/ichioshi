@@ -159,8 +159,22 @@ pub(super) fn view(app: &App, handles: &mut Handles) -> Value {
         app.cancel_listing();
         app.page = Page::Results;
     });
+    // Anime or manga: what Library, Discover and Search show.
+    let now = app.kind();
+    let kinds: Vec<Value> = crate::media::MediaKind::ALL
+        .into_iter()
+        .map(|k| {
+            json!({
+                "key": k.key(),
+                "name": k.name(),
+                "on": k == now,
+                "id": ui.act(Action::SetKind(k)),
+            })
+        })
+        .collect();
     json!({
         "page": page,
+        "kind": {"key": now.key(), "name": now.name(), "choices": kinds},
         "dialog": dialog,
         "discussion": discussion,
         "search": search,

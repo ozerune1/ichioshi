@@ -30,20 +30,23 @@
 </script>
 
 <div class="page">
-  <div class="switch">
-    <button class:on={!page.calendar} onclick={() => page.calendar && press(page.to_browse)}>Browse</button>
-    <button class:on={page.calendar} onclick={() => !page.calendar && press(page.to_calendar)}>Calendar</button>
-  </div>
+  {#if page.calendar || page.to_calendar}
+    <div class="switch">
+      <button class:on={!page.calendar} onclick={() => page.calendar && press(page.to_browse)}>Browse</button>
+      <button class:on={page.calendar} onclick={() => !page.calendar && press(page.to_calendar)}>Calendar</button>
+    </div>
+  {/if}
 
   {#if !page.calendar}
     <div class="filters">
       <Select options={page.sorts} label="Sort" />
-      <Select options={page.seasons} label="Season" />
+      {#if page.seasons}<Select options={page.seasons} label="Season" />{/if}
+      {#if page.countries}<Select options={page.countries} label="From" />{/if}
       <Select options={page.years} label="Year" />
     </div>
     {#if page.shuffle}<button class="link" onclick={() => press(page.shuffle)}>Shuffle again</button>{/if}
     <button class="choose" class:open={choosing} onclick={() => (choosing = !choosing)}>
-      <span>Types, genres, tags &amp; your lists</span>
+      <span>Types, genres, tags{page.lists.length ? " & your lists" : ""}</span>
       {#if chosen}<span class="count">{chosen}</span>{/if}
       <span class="caret">{choosing ? "▴" : "▾"}</span>
     </button>
@@ -58,10 +61,12 @@
         <Field f={page.tag_query} hint="Find a tag (e.g. Time Skip)" />
         {#if page.found_tags.length}<TriChips options={page.found_tags} />{/if}
         {#if page.tag_note}<p class="faint small">{page.tag_note}</p>{/if}
-        <p class="label">Your lists</p>
-        <TriChips options={page.lists} />
-        {#if page.lists_note}<p class="faint small">{page.lists_note}</p>{/if}
-        <p class="faint small">Tap a choice to want it, again for anime without it, again to let it go.</p>
+        {#if page.lists.length}
+          <p class="label">Your lists</p>
+          <TriChips options={page.lists} />
+          {#if page.lists_note}<p class="faint small">{page.lists_note}</p>{/if}
+        {/if}
+        <p class="faint small">Tap a choice to want it, again for {page.unit} without it, again to let it go.</p>
         {#if page.clear}<button class="link" onclick={() => press(page.clear)}>Clear choices</button>{/if}
       </div>
     {/if}

@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 use super::ui::Ui;
 use crate::app::discover_ui::{LIST_CHOICES, Loaded, More, list_choice_name, midnight, monday_of};
 use crate::app::{Action, App, FilesPage, Origin, Page, Picker, fmt_bytes, is_video};
-use crate::browse::{self, Choice, FORMATS, Filter, GENRES, Media, Season, Sort};
+use crate::browse::{self, COUNTRIES, Choice, Filter, GENRES, Media, Season, Sort};
+use crate::media::MediaKind;
 use crate::tracking::{Service, Status};
 
 /// A list's status for an anime (AniList's, else MyAnimeList's).
@@ -33,10 +34,14 @@ fn media(ui: &mut Ui, m: &Media, origin: Origin) -> Value {
 pub(super) fn poster(ui: &mut Ui, m: &Media, open: Action) -> Value {
     let mut facts = Vec::new();
     if let Some(format) = &m.format {
-        facts.push(format.replace('_', " "));
+        // (Manga's "ONE_SHOT" reads "One-shot"; anime's stay as AniList has them.)
+        facts.push(match m.kind {
+            crate::media::MediaKind::Anime => format.replace('_', " "),
+            _ => browse::format_name(format),
+        });
     }
-    if let Some(n) = m.episodes {
-        facts.push(format!("{n} eps"));
+    if let Some(n) = m.episodes.or(m.chapters) {
+        facts.push(format!("{n} {}", m.kind.unit_short()));
     }
     if let (Some(season), Some(year)) = (&m.season, m.year) {
         facts.push(browse::season_name((season.as_str(), year)));
@@ -116,9 +121,23 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
             "id": ui.edit(move |app| app.discover.filter.year = Some(y)),
         }));
     }
-    let formats: Vec<Value> = FORMATS
-        .into_iter()
-        .map(|(name, format)| {
+    let anime = f.kind == MediaKind::Anime;
+    // Manga are from somewhere (manhwa, manhua), not of a season.
+    let mut countries = vec![json!({
+        "label": "Anywhere",
+        "on": f.country.is_none(),
+        "id": ui.edit(|app| app.discover.filter.country = None),
+    })];
+    for (name, code) in COUNTRIES {
+        countries.push(json!({
+            "label": name,
+            "on": f.country.as_deref() == Some(code),
+            "id": ui.edit(move |app| app.discover.filter.country = Some(code.to_owned())),
+        }));
+    }
+    let formats: Vec<Value> = browse::formats(f.kind)
+        .iter()
+        .map(|&(name, format)| {
             tri(ui, name, f.formats.get(format).copied(), move |app| {
                 app.discover.cycle_format(format)
             })
@@ -203,7 +222,8 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
         "kind": "discover",
         "calendar": false,
         "sorts": sorts,
-        "seasons": seasons,
+        "seasons": anime.then_some(seasons),
+        "countries": (!anime).then_some(countries),
         "years": years,
         "formats": formats,
         "shuffle": (f.sort == Sort::Random).then(|| ui.edit(|app| app.discover.reshuffle())),
@@ -212,14 +232,16 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
         "tag_query": ui.field(&app.discover.tag_query, |app, q| app.discover.tag_query = q),
         "found_tags": found_tags,
         "tag_note": tag_note,
-        "lists": lists,
-        "lists_note": (!app.tracking.any())
+        // (Your lists are anime's, for now.)
+        "lists": if anime { lists } else { Vec::new() },
+        "lists_note": (anime && !app.tracking.any())
             .then_some("Sign in to AniList or MyAnimeList (More › Lists) to choose by your lists."),
         "clear": app.discover.narrowed().then(|| ui.edit(|app| app.discover.clear_choices())),
         "list": list,
         "state": state,
         "more": more,
-        "to_calendar": ui.act(Action::GoCalendar),
+        "to_calendar": anime.then(|| ui.act(Action::GoCalendar)),
+        "unit": f.kind.name().to_lowercase(),
     })
 }
 
@@ -330,8 +352,71 @@ fn list_end(ui: &mut Ui, more: &More, has_more: bool, action: Action) -> Value {
     }
 }
 
+/// Searching manga: AniList's, each with what it is.
+fn media_search(ui: &mut Ui) -> Value {
+    let app = ui.app;
+    let kind = app.kind().name().to_lowercase();
+    let note = if app.last_query.is_empty() {
+        "Manga, manhwa and manhua from AniList.".to_owned()
+    } else {
+        format!(
+            "{} results for “{}”",
+            app.media_results.len(),
+            app.last_query
+        )
+    };
+    let results: Vec<Value> = app
+        .media_results
+        .iter()
+        .map(|m| {
+            let mut facts = Vec::new();
+            if let Some(f) = &m.format {
+                facts.push(browse::format_name(f));
+            }
+            if let Some(n) = m.chapters {
+                facts.push(format!("{n} {}", m.kind.unit_short()));
+            }
+            if let Some(y) = m.year {
+                facts.push(y.to_string());
+            }
+            json!({
+                "title": m.title(),
+                "alt": m.romaji.clone().filter(|r| r != m.title()),
+                "cover": m.cover,
+                "summary": facts.join(" · "),
+                "best": Value::Null,
+                "good": false,
+                "in_library": false,
+                "open": ui.act(Action::OpenMedia(Box::new(m.clone()), Origin::Results)),
+            })
+        })
+        .collect();
+    json!({
+        "kind": "search",
+        "hint": "Search manga, manhwa and manhua",
+        "query": ui.field(&app.query, |app, q| app.query = q),
+        "go": ui.button(
+            if app.searching { "Searching…" } else { "Search" },
+            (!app.searching && !app.query.trim().is_empty()).then_some(Action::Search),
+        ),
+        "note": note,
+        "nothing": (!app.last_query.is_empty() && app.media_results.is_empty() && !app.searching)
+            .then(|| format!("No {kind} found for “{}”.", app.last_query)),
+        "results": results,
+        "more": if app.media_results.is_empty() {
+            Value::Null
+        } else {
+            let (more, has) = (app.results_more.clone(), app.results_next.is_some());
+            list_end(ui, &more, has, Action::MoreResults)
+        },
+    })
+}
+
 pub(super) fn search(ui: &mut Ui) -> Value {
     let app = ui.app;
+    if app.kind() != MediaKind::Anime {
+        return media_search(ui);
+    }
     let note = if app.last_query.is_empty() {
         "Anime from AniList, with the releases SeaDex (releases.moe) rates best.".to_owned()
     } else {
@@ -380,6 +465,7 @@ pub(super) fn search(ui: &mut Ui) -> Value {
         .collect();
     json!({
         "kind": "search",
+        "hint": "Search anime, e.g. Frieren",
         "query": ui.field(&app.query, |app, q| app.query = q),
         "go": ui.button(
             if app.searching { "Searching…" } else { "Search" },

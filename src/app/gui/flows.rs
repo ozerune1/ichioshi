@@ -3447,6 +3447,128 @@ fn library_has_an_adult_tab_and_types() {
     assert!(shows(&h, "Plain Film") && !shows(&h, "Plain Show") && !shows(&h, "Grown Show"));
 }
 
+/// Anime or manga, from the sidebar: Discover asks AniList for that kind
+/// (each keeping its own choices), the calendar is anime's, and searching
+/// finds that kind.
+#[test]
+fn switches_between_anime_and_manga() {
+    let _net = crate::mock_http::mocked();
+    use crate::mock_http::{mock, reply};
+    use serde_json::{Value, json};
+    use std::sync::Mutex;
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+            *crate::seadex::SEADEX_BASE.lock().unwrap() = None;
+            *crate::seadex::KITSU_BASE.lock().unwrap() = None;
+        }
+    }
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let log = asked.clone();
+    let server = rt.block_on(mock(move |req| {
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let q = body["query"].as_str().unwrap_or_default();
+        let v = body["variables"].clone();
+        if !q.contains("type: $type") {
+            return reply(200, json!({"data": {}}));
+        }
+        log.lock().unwrap().push(v.clone());
+        let hit = if v["type"] == "MANGA" {
+            json!({"id": 30001, "type": "MANGA", "title": {"english": "Ink Road"},
+                   "format": "MANGA", "chapters": 120, "countryOfOrigin": "KR"})
+        } else {
+            json!({"id": 1, "type": "ANIME", "title": {"english": "Show One"},
+                   "format": "TV", "episodes": 12})
+        };
+        reply(
+            200,
+            json!({"data": {"Page": {"pageInfo": {"hasNextPage": false, "lastPage": 1},
+                "media": [hit]}}}),
+        )
+    }));
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server.clone());
+    *crate::seadex::SEADEX_BASE.lock().unwrap() = Some(format!("{server}/seadex"));
+    *crate::seadex::KITSU_BASE.lock().unwrap() = Some(format!("{server}/kitsu"));
+    let _reset = Reset;
+
+    let (base, out) = dir("kinds");
+    let mut h = app_harness(base.path());
+    set_size(1440.0, 1100.0);
+    assert!(shows(&h, "anime library") && shows(&h, "Calendar"));
+    click(&mut h, "Discover");
+    wait_for(&mut h, "Show One");
+    send(&mut h, [edit(|g| g.app.discover.cycle_tag("Drama"))]);
+
+    // Manga: the sidebar says so, the calendar's gone, AniList is asked
+    // for manga (by where they're from, not by season).
+    click(&mut h, "Manga");
+    assert_eq!(h.app.kind(), crate::media::MediaKind::Manga);
+    assert!(shows(&h, "manga library"));
+    assert!(!shows(&h, "Calendar") && !shows(&h, "Watch party"));
+    wait_for(&mut h, "Ink Road");
+    assert!(shows_containing(&h, "120 ch"), "chapters, not episodes");
+    assert!(!shows(&h, "Your lists"), "manga lists are still to come");
+    save(&h, &out, "1-manga-discover");
+    let last = asked.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last["type"], "MANGA");
+    assert_eq!(last["formatNotIn"], json!(["NOVEL"]));
+    assert!(
+        last.get("genreIn").is_none(),
+        "anime's choices stay anime's"
+    );
+
+    // Searching finds manga.
+    click(&mut h, "Search");
+    send(
+        &mut h,
+        [edit(|g| g.app.query = "ink".into()), act(Action::Search)],
+    );
+    wait_until(&mut h, "manga found", |g| !g.app.media_results.is_empty());
+    assert!(shows(&h, "Ink Road"));
+    save(&h, &out, "2-manga-search");
+    let last = asked.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(
+        (last["type"].as_str(), last["search"].as_str()),
+        (Some("MANGA"), Some("ink"))
+    );
+
+    // The library says where manga will be.
+    click(&mut h, "Library");
+    assert!(shows(&h, "Your manga library"));
+
+    // Back to anime: as it was left.
+    click(&mut h, "Anime");
+    assert!(shows(&h, "Calendar"));
+    assert_eq!(h.app.discover.filter.kind, crate::media::MediaKind::Anime);
+    assert!(h.app.discover.filter.tags.contains_key("Drama"));
+
+    // A phone's: the page's title says which, and picks another.
+    set_size(412.0, 900.0);
+    super::style::set_width(412.0);
+    send(&mut h, [act(Action::GoLibrary)]);
+    let picked = (|| {
+        if !shows(&h, "Library · Anime") {
+            return Err("no kind in the title");
+        }
+        click(&mut h, "Library · Anime");
+        save(&h, &out, "3-phone-kinds");
+        click(&mut h, "Manga");
+        if h.app.kind() != crate::media::MediaKind::Manga {
+            return Err("not manga");
+        }
+        if !shows(&h, "Library · Manga") || h.kind_menu {
+            return Err("the list didn't close");
+        }
+        Ok(())
+    })();
+    set_size(1440.0, 900.0);
+    super::style::set_width(1440.0);
+    picked.unwrap();
+}
+
 /// Endless scrolling: a long shelf asks for its next page only once it's
 /// scrolled near its end, and then by itself (nothing to click); and the
 /// next again as that one is scrolled through.
@@ -3471,7 +3593,7 @@ fn discover_goes_on_as_you_scroll() {
     let server = rt.block_on(mock(move |req| {
         let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
         let q = body["query"].as_str().unwrap_or_default();
-        if !q.contains("media(type: ANIME") {
+        if !(q.contains("media(type: $type") && body["variables"]["type"] == "ANIME") {
             return reply(200, json!({"data": {}}));
         }
         // Three pages of 50.
@@ -3640,7 +3762,7 @@ fn discovers_schedules_and_discusses() {
                 json!({"data": {"Page": {"pageInfo": {"hasNextPage": more}, "media": hits}}}),
             );
         }
-        if q.contains("media(type: ANIME") {
+        if q.contains("media(type: $type") && v["type"] == "ANIME" {
             // A second page, the last (with one the first had: once only).
             if v["page"] == 2 {
                 return reply(

@@ -1,12 +1,13 @@
 //! Searching: anime on AniList (with what SeaDex has for each), and
 //! picking which files of a release to download.
 
-use iced::widget::{Column, column, container, mouse_area, row, space, text};
+use iced::widget::{Column, Row, column, container, mouse_area, row, space, text};
 use iced::{Alignment, Element, Fill, Length};
 
 use super::series::{header_row, with_tip};
 use super::{Gui, Message, act, edit};
 use crate::app::{Action, FilesPage, Page, Picker, fmt_bytes, is_video};
+use crate::media::MediaKind;
 use crate::seadex::Anime;
 
 use super::style::*;
@@ -23,13 +24,22 @@ fn on_files(f: impl Fn(&mut FilesPage) + Send + Sync + 'static) -> Message {
 impl Gui {
     pub(super) fn search_page(&self) -> Element<'_, Message> {
         let a = &self.app;
+        let kind = a.kind();
+        let anime = kind == MediaKind::Anime;
         let search = row![
-            field("Search anime, e.g. Frieren", &a.query)
-                .id("search")
-                .on_input(|q| edit(move |g| g.app.query = q.clone()))
-                .on_submit(act(Action::Search))
-                .size(16)
-                .padding([12, 16]),
+            field(
+                if anime {
+                    "Search anime, e.g. Frieren"
+                } else {
+                    "Search manga, manhwa and manhua"
+                },
+                &a.query
+            )
+            .id("search")
+            .on_input(|q| edit(move |g| g.app.query = q.clone()))
+            .on_submit(act(Action::Search))
+            .size(16)
+            .padding([12, 16]),
             primary(
                 if a.searching {
                     "Searching…"
@@ -41,6 +51,9 @@ impl Gui {
         ]
         .spacing(10)
         .align_y(Alignment::Center);
+        if !anime {
+            return self.media_search_page(search);
+        }
         let note = if a.last_query.is_empty() {
             "Anime from AniList, with the releases SeaDex (releases.moe) rates best.".to_owned()
         } else {
@@ -68,6 +81,40 @@ impl Gui {
             ));
         }
         page(c.push(list))
+    }
+
+    /// Searching manga: AniList's, as Discover's posters.
+    fn media_search_page<'a>(
+        &'a self,
+        search: iced::widget::Row<'a, Message>,
+    ) -> Element<'a, Message> {
+        let a = &self.app;
+        let kind = a.kind().name().to_lowercase();
+        let note = if a.last_query.is_empty() {
+            "Manga, manhwa and manhua from AniList.".to_owned()
+        } else {
+            format!("{} results for “{}”", a.media_results.len(), a.last_query)
+        };
+        let mut c = column![page_title("Search", note), gap(18.0), search, gap(22.0)];
+        if !a.last_query.is_empty() && a.media_results.is_empty() && !a.searching {
+            c = c.push(weak(format!("No {kind} found for “{}”.", a.last_query)));
+        }
+        if !a.media_results.is_empty() {
+            let grid = Row::with_children(
+                a.media_results
+                    .iter()
+                    .map(|m| self.media_card(m, crate::app::Origin::Results)),
+            )
+            .spacing(if compact() { POSTER_GAP } else { 24.0 })
+            .wrap()
+            .vertical_spacing(if compact() { 18 } else { 28 });
+            c = c.push(grid).push(list_end(
+                &a.results_more,
+                a.results_next,
+                act(Action::MoreResults),
+            ));
+        }
+        page(c)
     }
 
     fn result_card<'a>(&'a self, i: usize, anime: &'a Anime, dual: bool) -> Element<'a, Message> {

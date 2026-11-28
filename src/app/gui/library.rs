@@ -12,6 +12,7 @@ use super::{Filter, Gui, Message, act, edit};
 use crate::app::watching::{PlayerAction, clock, up_next};
 use crate::app::{Action, EngineState, Origin, Page, fmt_bytes};
 use crate::library::Series;
+use crate::media::MediaKind;
 use crate::tracking::{Change, Status};
 
 use super::style::*;
@@ -93,11 +94,12 @@ impl Gui {
         };
         let active = self.app.active_downloads();
         let playlist = self.app.playlist.items.len();
-        vec![
+        let anime = self.app.kind() == MediaKind::Anime;
+        let mut places = vec![
             (
                 "▦",
                 "Library",
-                Some(self.app.library.series.len().to_string()),
+                anime.then(|| self.app.library.series.len().to_string()),
                 on_library,
                 act(Action::GoLibrary),
             ),
@@ -147,7 +149,58 @@ impl Gui {
                     g.app.page = Page::Settings;
                 }),
             ),
-        ]
+        ];
+        // The calendar, watch parties and the playlist are anime's.
+        if !anime {
+            places.retain(|p| !matches!(p.1, "Calendar" | "Watch party" | "Playlist"));
+        }
+        places
+    }
+
+    /// Anime or manga: side by side, the one shown standing out.
+    fn kind_switch(&self) -> Element<'_, Message> {
+        let now = self.app.kind();
+        let mut r = Row::new().spacing(4);
+        for kind in MediaKind::ALL {
+            let on = kind == now;
+            r = r.push(
+                button(
+                    container(text(kind.name()).size(13).font(SEMI).color(if on {
+                        TEXT
+                    } else {
+                        MUTED
+                    }))
+                    .center_x(Fill),
+                )
+                .width(Fill)
+                .padding([6, 0])
+                .on_press(act(Action::SetKind(kind)))
+                .style(move |_, status| {
+                    let hover = matches!(status, button::Status::Hovered);
+                    button::Style {
+                        background: Some(fill_color(if on {
+                            ACCENT.scale_alpha(0.22)
+                        } else if hover {
+                            SURFACE2
+                        } else {
+                            Color::TRANSPARENT
+                        })),
+                        text_color: TEXT,
+                        border: rounded(7.0),
+                        ..button::Style::default()
+                    }
+                }),
+            );
+        }
+        container(r)
+            .padding(3)
+            .width(Fill)
+            .style(|_| container::Style {
+                background: Some(fill_color(SURFACE)),
+                border: rounded(10.0),
+                ..Default::default()
+            })
+            .into()
     }
 
     pub(super) fn sidebar(&self) -> Element<'_, Message> {
@@ -202,7 +255,9 @@ impl Gui {
                 .height(30),
             column![
                 text("Ichioshi").size(16).font(BOLD).color(TEXT),
-                text("anime library").size(11).color(FAINT)
+                text(format!("{} library", self.app.kind().key()))
+                    .size(11)
+                    .color(FAINT)
             ],
         ]
         .spacing(10)
@@ -229,7 +284,9 @@ impl Gui {
             column![
                 logo,
                 update,
-                space().height(22),
+                space().height(18),
+                self.kind_switch(),
+                space().height(18),
                 label("Browse"),
                 space().height(4),
                 Column::with_children(self.places().into_iter().map(
@@ -353,6 +410,9 @@ impl Gui {
 
     pub(super) fn library_page(&self) -> Element<'_, Message> {
         let a = &self.app;
+        if a.kind() != MediaKind::Anime {
+            return self.manga_library_page();
+        }
         let episodes: usize = a.pages.stats.values().map(|s| s.files.len()).sum();
         let bytes: u64 = a.pages.stats.values().map(|s| s.bytes).sum();
         let top_line: Element<'_, Message> = if a.servers_mode() {
@@ -566,6 +626,25 @@ impl Gui {
             body = body.push(chips.wrap().vertical_spacing(8)).push(gap(18.0));
         }
         page(body.push(grid))
+    }
+
+    /// The manga library (to come): for now, where to find manga.
+    fn manga_library_page(&self) -> Element<'_, Message> {
+        let empty = column![
+            text("Your manga library").size(22).font(BOLD).color(TEXT),
+            weak(
+                "Manga, manhwa and manhua you add will be here, to read here or offline. \
+                 Find them in Discover or Search."
+            ),
+            gap(8.0),
+            primary("✦  Discover manga", Some(act(Action::GoDiscover))),
+        ]
+        .spacing(8)
+        .align_x(Alignment::Center);
+        page(column![
+            page_title("Library", "Manga".into()),
+            container(empty).center_x(Fill).padding([120, 0])
+        ])
     }
 
     /// A poster: list status, how much is watched, downloading; with the

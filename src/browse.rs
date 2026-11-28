@@ -1,14 +1,16 @@
-//! AniList's anime to discover (in any order, by season and year, narrowed
-//! by type, genre, tag and your lists) and its airing schedule.
+//! AniList's anime and manga to discover (in any order, by season or year,
+//! narrowed by type, genre, tag and your lists), searching them, and the
+//! airing schedule.
 
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
+use crate::media::MediaKind;
 use crate::seadex::Anime;
 
-/// An anime as AniList lists it.
+/// An anime or manga as AniList lists it.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Media {
@@ -19,12 +21,19 @@ pub struct Media {
     pub native: Option<String>,
     pub cover: Option<String>,
     pub banner: Option<String>,
-    /// TV, MOVIE, ONA, …
+    /// Anime or manga.
+    pub kind: MediaKind,
+    /// TV, MOVIE, ONA, … (manga: MANGA, ONE_SHOT).
     pub format: Option<String>,
     pub episodes: Option<u32>,
+    pub chapters: Option<u32>,
+    pub volumes: Option<u32>,
+    /// Where it's from ("JP"; manhwa is "KR", manhua "CN").
+    pub country: Option<String>,
     /// FINISHED, RELEASING, NOT_YET_RELEASED, …
     pub status: Option<String>,
     pub season: Option<String>,
+    /// Its season's year, or the year it started.
     pub year: Option<i32>,
     /// Out of 100.
     pub score: Option<u32>,
@@ -66,9 +75,11 @@ impl Media {
     }
 }
 
-const MEDIA: &str = "id idMal title { english romaji native } coverImage { extraLarge large } \
-                     bannerImage format episodes status season seasonYear averageScore \
-                     popularity genres isAdult nextAiringEpisode { episode airingAt }";
+const MEDIA: &str = "id idMal type title { english romaji native } \
+                     coverImage { extraLarge large } bannerImage format episodes chapters \
+                     volumes countryOfOrigin status season seasonYear startDate { year } \
+                     averageScore popularity genres isAdult \
+                     nextAiringEpisode { episode airingAt }";
 
 /// How Discover's anime are ordered: AniList's sorts, and a random order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -184,9 +195,15 @@ impl Choice {
 /// What Discover asks AniList for.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Filter {
+    /// Anime or manga.
+    pub kind: MediaKind,
     pub sort: Sort,
+    /// (Anime's; manga have no seasons.)
     pub season: Option<Season>,
+    /// The season's year (manga: the year it started).
     pub year: Option<i32>,
+    /// Where it's from (AniList's "KR"), for manga: manhwa and manhua.
+    pub country: Option<String>,
     /// Types (AniList's names: "TV", "MOVIE"), each wanted or not.
     pub formats: BTreeMap<String, Choice>,
     /// Genres and tags (AniList's names), each wanted or not.
@@ -216,9 +233,11 @@ pub enum ListIds {
 impl Default for Filter {
     fn default() -> Self {
         Filter {
+            kind: MediaKind::Anime,
             sort: Sort::Trending,
             season: None,
             year: None,
+            country: None,
             formats: BTreeMap::new(),
             tags: BTreeMap::new(),
             lists: Vec::new(),
@@ -282,10 +301,30 @@ pub const FORMATS: [(&str, &str); 7] = [
     ("Music", "MUSIC"),
 ];
 
+/// Manga's types (novels are a kind of their own).
+pub const MANGA_FORMATS: [(&str, &str); 2] = [("Manga", "MANGA"), ("One-shot", "ONE_SHOT")];
+
+/// A kind's types to pick from.
+pub fn formats(kind: MediaKind) -> &'static [(&'static str, &'static str)] {
+    match kind {
+        MediaKind::Anime => &FORMATS,
+        MediaKind::Manga => &MANGA_FORMATS,
+    }
+}
+
+/// Where manga are from, to pick: what they're called, and AniList's code.
+pub const COUNTRIES: [(&str, &str); 4] = [
+    ("Japan (manga)", "JP"),
+    ("South Korea (manhwa)", "KR"),
+    ("China (manhua)", "CN"),
+    ("Taiwan", "TW"),
+];
+
 /// What a type is called ("MOVIE" is "Movie").
 pub fn format_name(format: &str) -> String {
     FORMATS
         .iter()
+        .chain(MANGA_FORMATS.iter())
         .find(|(_, f)| *f == format)
         .map_or_else(|| format.replace('_', " "), |(name, _)| (*name).to_owned())
 }
@@ -426,13 +465,17 @@ async fn browse_page(
     // Left out, AniList's filter takes in adult anime too.
     let adult_filter = if adult { "" } else { "isAdult: false, " };
     let q = format!(
-        "query ($page: Int, $sort: [MediaSort], $season: MediaSeason, $year: Int, \
+        "query ($page: Int, $type: MediaType, $sort: [MediaSort], $season: MediaSeason, \
+         $year: Int, $startAfter: FuzzyDateInt, $startBefore: FuzzyDateInt, \
+         $country: CountryCode, \
          $genreIn: [String], $genreNotIn: [String], $tagIn: [String], $tagNotIn: [String], \
          $formatIn: [MediaFormat], $formatNotIn: [MediaFormat], $idIn: [Int], $idNotIn: [Int], \
          $idMalIn: [Int], \
          $idMalNotIn: [Int]) {{ Page(page: $page, perPage: {PER_PAGE}) {{ \
-         pageInfo {{ hasNextPage lastPage }} media(type: ANIME, {adult_filter}sort: $sort, \
-         season: $season, seasonYear: $year, genre_in: $genreIn, genre_not_in: $genreNotIn, \
+         pageInfo {{ hasNextPage lastPage }} media(type: $type, {adult_filter}sort: $sort, \
+         season: $season, seasonYear: $year, startDate_greater: $startAfter, \
+         startDate_lesser: $startBefore, countryOfOrigin: $country, \
+         genre_in: $genreIn, genre_not_in: $genreNotIn, \
          tag_in: $tagIn, tag_not_in: $tagNotIn, format_in: $formatIn, \
          format_not_in: $formatNotIn, id_in: $idIn, \
          id_not_in: $idNotIn, idMal_in: $idMalIn, idMal_not_in: $idMalNotIn) {{ {fields} }} }} }}"
@@ -440,12 +483,23 @@ async fn browse_page(
     // Filters left out, not null: AniList takes `genre: null` as "no genre".
     let mut vars = serde_json::Map::new();
     vars.insert("page".into(), json!(page));
+    vars.insert("type".into(), json!(filter.kind.anilist_type()));
     vars.insert("sort".into(), json!([filter.sort.anilist()]));
-    if let Some(s) = filter.season {
-        vars.insert("season".into(), json!(s.anilist()));
+    if filter.kind.airs() {
+        if let Some(s) = filter.season {
+            vars.insert("season".into(), json!(s.anilist()));
+        }
+        if let Some(y) = filter.year {
+            vars.insert("year".into(), json!(y));
+        }
+    } else if let Some(y) = filter.year {
+        // Manga have no seasons: the year they started (AniList's dates
+        // are numbers, 20260000 the start of 2026).
+        vars.insert("startAfter".into(), json!(y * 10_000));
+        vars.insert("startBefore".into(), json!((y + 1) * 10_000));
     }
-    if let Some(y) = filter.year {
-        vars.insert("year".into(), json!(y));
+    if let Some(c) = filter.country.as_ref().filter(|_| !filter.kind.airs()) {
+        vars.insert("country".into(), json!(c));
     }
     let names = ["genreIn", "genreNotIn", "tagIn", "tagNotIn"];
     for (name, list) in names.into_iter().zip(filter.tag_lists()) {
@@ -457,12 +511,16 @@ async fn browse_page(
         ("formatIn", Choice::Include),
         ("formatNotIn", Choice::Exclude),
     ] {
-        let list: Vec<&String> = filter
+        let mut list: Vec<&str> = filter
             .formats
             .iter()
             .filter(|(_, c)| **c == choice)
-            .map(|(f, _)| f)
+            .map(|(f, _)| f.as_str())
             .collect();
+        // Another kind's formats (manga's novels) are never this kind's.
+        if choice == Choice::Exclude {
+            list.extend(filter.kind.not_formats());
+        }
         if !list.is_empty() {
             vars.insert(name.into(), json!(list));
         }
@@ -649,6 +707,43 @@ pub async fn parts(
     Ok(out)
 }
 
+/// AniList's best matches for `query` of a kind (adult ones only with
+/// `adult`), a page (from 1) at a time; and whether there's more.
+pub async fn search(
+    client: &reqwest::Client,
+    kind: MediaKind,
+    query_text: &str,
+    adult: bool,
+    page: u32,
+) -> Result<(Vec<Media>, bool)> {
+    let adult_filter = if adult { "" } else { "isAdult: false, " };
+    let q = format!(
+        "query ($page: Int, $search: String, $type: MediaType, $not: [MediaFormat]) {{ \
+         Page(page: $page, perPage: {PER_PAGE}) {{ pageInfo {{ hasNextPage }} \
+         media(search: $search, type: $type, {adult_filter}format_not_in: $not, \
+         sort: SEARCH_MATCH) {{ {MEDIA} }} }} }}"
+    );
+    let data = query(
+        client,
+        &q,
+        json!({
+            "page": page,
+            "search": query_text,
+            "type": kind.anilist_type(),
+            "not": kind.not_formats(),
+        }),
+    )
+    .await?;
+    let list = data["Page"]["media"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(media)
+        .filter(|m| adult || !m.adult)
+        .collect();
+    Ok((list, data["Page"]["pageInfo"]["hasNextPage"] == true))
+}
+
 /// Anime by AniList ID (50 a request), in no particular order.
 pub async fn by_ids(client: &reqwest::Client, ids: &[u64]) -> Result<Vec<Media>> {
     let q = format!(
@@ -695,6 +790,11 @@ pub(crate) fn media(m: &Value) -> Media {
     let num = |v: &Value| v.as_u64().map(|n| n as u32);
     Media {
         id: m["id"].as_u64().unwrap_or(0),
+        kind: if m["type"] == "MANGA" {
+            MediaKind::Manga
+        } else {
+            MediaKind::Anime
+        },
         id_mal: m["idMal"].as_u64(),
         english: text(&m["title"]["english"]),
         romaji: text(&m["title"]["romaji"]),
@@ -703,9 +803,15 @@ pub(crate) fn media(m: &Value) -> Media {
         banner: text(&m["bannerImage"]),
         format: text(&m["format"]),
         episodes: num(&m["episodes"]),
+        chapters: num(&m["chapters"]),
+        volumes: num(&m["volumes"]),
+        country: text(&m["countryOfOrigin"]),
         status: text(&m["status"]),
         season: text(&m["season"]),
-        year: m["seasonYear"].as_i64().map(|y| y as i32),
+        year: m["seasonYear"]
+            .as_i64()
+            .or_else(|| m["startDate"]["year"].as_i64())
+            .map(|y| y as i32),
         score: num(&m["averageScore"]),
         popularity: num(&m["popularity"]),
         genres: m["genres"]
@@ -807,6 +913,148 @@ mod tests {
 
     /// The season's shelf asks for the season and genre; adult anime are
     /// left out; the schedule reads every page.
+    /// The real AniList takes manga queries (counts and a title only).
+    #[test]
+    #[ignore = "network"]
+    fn live_manga() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("ichioshi/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            for (sort, year, country) in [
+                (Sort::Trending, None, None),
+                (Sort::Popularity, Some(2019), Some("KR")),
+                (Sort::Random, None, Some("CN")),
+            ] {
+                let filter = Filter {
+                    kind: MediaKind::Manga,
+                    sort,
+                    year,
+                    country: country.map(str::to_owned),
+                    shuffle: 7,
+                    ..Filter::default()
+                };
+                let found = browse(&client, &filter, &ListIds::Any, false, 1, None)
+                    .await
+                    .unwrap();
+                let first = found.items.first().unwrap();
+                println!(
+                    "{sort:?} {year:?} {country:?}: {} ({} pages), first {:?} {:?} {:?} ch",
+                    found.items.len(),
+                    found.last_page.unwrap_or(0),
+                    first.title(),
+                    first.format,
+                    first.chapters
+                );
+                assert!(found.items.iter().all(|m| m.kind == MediaKind::Manga));
+                assert!(
+                    found
+                        .items
+                        .iter()
+                        .all(|m| m.format.as_deref() != Some("NOVEL"))
+                );
+                if let Some(c) = country {
+                    assert!(found.items.iter().all(|m| m.country.as_deref() == Some(c)));
+                }
+                if let Some(y) = year {
+                    assert!(found.items.iter().all(|m| m.year == Some(y)));
+                }
+            }
+            let (hits, more) = search(&client, MediaKind::Manga, "berserk", false, 1)
+                .await
+                .unwrap();
+            println!(
+                "search: {} hits, more {more}, first {:?}",
+                hits.len(),
+                hits[0].title()
+            );
+            assert!(hits.iter().all(|m| m.kind == MediaKind::Manga));
+        });
+    }
+
+    /// Manga: AniList's MANGA type, without its novels; by the year they
+    /// started (no seasons) and where they're from; searched too.
+    #[test]
+    fn browses_and_searches_manga() {
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let server = rt.block_on(mock(move |req| {
+            let body: Value = serde_json::from_slice(&req.body).unwrap();
+            log.lock().unwrap().push(body["variables"].clone());
+            reply(
+                200,
+                json!({"data": {"Page": {"pageInfo": {"hasNextPage": false, "lastPage": 1},
+                "media": [{"id": 30001, "type": "MANGA", "title": {"romaji": "Ink Road"},
+                    "format": "MANGA", "chapters": 120, "volumes": 14,
+                    "countryOfOrigin": "KR", "startDate": {"year": 2019},
+                    "genres": ["Drama"]}]}}}),
+            )
+        }));
+        *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server);
+        let client = reqwest::Client::new();
+        let mut filter = Filter {
+            kind: MediaKind::Manga,
+            year: Some(2019),
+            // A season left from anime never reaches manga.
+            season: Some(Season::Spring),
+            country: Some("KR".into()),
+            ..Filter::default()
+        };
+        filter.formats.insert("ONE_SHOT".into(), Choice::Exclude);
+        let found = rt
+            .block_on(browse(&client, &filter, &ListIds::Any, false, 1, None))
+            .unwrap();
+        let m = &found.items[0];
+        assert_eq!(m.kind, MediaKind::Manga);
+        assert_eq!(
+            (m.chapters, m.volumes, m.year),
+            (Some(120), Some(14), Some(2019))
+        );
+        assert_eq!(m.country.as_deref(), Some("KR"));
+        let v = asked.lock().unwrap()[0].clone();
+        assert_eq!(v["type"], "MANGA");
+        assert_eq!(
+            v["formatNotIn"],
+            json!(["ONE_SHOT", "NOVEL"]),
+            "novels never"
+        );
+        assert_eq!(
+            (v["startAfter"].as_i64(), v["startBefore"].as_i64()),
+            (Some(20190000), Some(20200000))
+        );
+        assert_eq!(v["country"], "KR");
+        assert!(
+            v.get("season").is_none() && v.get("year").is_none(),
+            "no seasons: {v}"
+        );
+
+        // Anime are still anime, from anywhere.
+        let anime = Filter {
+            country: Some("KR".into()),
+            ..Filter::default()
+        };
+        rt.block_on(browse(&client, &anime, &ListIds::Any, false, 1, None))
+            .unwrap();
+        let v = asked.lock().unwrap()[1].clone();
+        assert_eq!(v["type"], "ANIME");
+        assert!(v.get("country").is_none() && v.get("formatNotIn").is_none());
+
+        let (hits, more) = rt
+            .block_on(search(&client, MediaKind::Manga, "ink", false, 1))
+            .unwrap();
+        assert_eq!((hits.len(), more), (1, false));
+        let v = asked.lock().unwrap()[2].clone();
+        assert_eq!(
+            (v["type"].as_str(), v["search"].as_str()),
+            (Some("MANGA"), Some("ink"))
+        );
+        assert_eq!(v["not"], json!(["NOVEL"]));
+    }
+
     #[test]
     fn browses_and_reads_the_schedule() {
         let _net = crate::mock_http::mocked();

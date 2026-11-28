@@ -8,7 +8,7 @@ use iced::{Color, Element};
 use super::{Gui, Message, act, edit};
 use crate::app::discover_ui::{LIST_CHOICES, Loaded, list_choice_name};
 use crate::app::{Action, Origin};
-use crate::browse::{self, FORMATS, Filter, GENRES, Media, Season, Sort};
+use crate::browse::{self, COUNTRIES, Filter, GENRES, Media, Season, Sort};
 use crate::tracking::{Service, Status};
 
 use super::style::*;
@@ -100,17 +100,33 @@ impl Gui {
                         g.app.discover.set_sort(sort);
                     }
                 })
-            }))
-            .push(dropdown(seasons, season_now, |p: Pick| {
+            }));
+        // Anime air by season; manga are from somewhere (manhwa, manhua).
+        if f.kind.airs() {
+            controls = controls.push(dropdown(seasons, season_now, |p: Pick| {
                 edit(move |g| {
                     g.app.discover.filter.season = p.value.as_deref().map(Season::from_anilist)
                 })
-            }))
-            .push(dropdown(years, year_now, |p: Pick| {
-                edit(move |g| {
-                    g.app.discover.filter.year = p.value.as_deref().and_then(|y| y.parse().ok())
-                })
             }));
+        } else {
+            let mut countries = vec![Pick {
+                value: None,
+                label: "Anywhere".into(),
+            }];
+            countries.extend(COUNTRIES.iter().map(|(name, code)| Pick {
+                value: Some((*code).to_owned()),
+                label: (*name).to_owned(),
+            }));
+            let country_now = countries.iter().find(|p| p.value == f.country).cloned();
+            controls = controls.push(dropdown(countries, country_now, |p: Pick| {
+                edit(move |g| g.app.discover.filter.country = p.value.clone())
+            }));
+        }
+        controls = controls.push(dropdown(years, year_now, |p: Pick| {
+            edit(move |g| {
+                g.app.discover.filter.year = p.value.as_deref().and_then(|y| y.parse().ok())
+            })
+        }));
         if f.sort == Sort::Random {
             controls = controls.push(secondary(
                 "Shuffle again",
@@ -122,7 +138,7 @@ impl Gui {
         // lists' statuses: each tapped to want it, again to not, again off.
         let adult = self.app.adult_on();
         let mut types = Row::new().spacing(8);
-        for (name, format) in FORMATS {
+        for &(name, format) in browse::formats(f.kind) {
             types = types.push(tri_chip(
                 name,
                 f.formats.get(format).copied(),
@@ -206,16 +222,20 @@ impl Gui {
         if let Some(note) = tag_note {
             choices = choices.push(note);
         }
-        choices = choices
-            .push(gap(6.0))
-            .push(label("Your lists"))
-            .push(lists.wrap().vertical_spacing(8));
-        if let Some(note) = lists_note {
-            choices = choices.push(note);
+        // (Your lists are anime's, for now.)
+        if f.kind == crate::media::MediaKind::Anime {
+            choices = choices
+                .push(gap(6.0))
+                .push(label("Your lists"))
+                .push(lists.wrap().vertical_spacing(8));
+            if let Some(note) = lists_note {
+                choices = choices.push(note);
+            }
         }
-        choices = choices.push(weak(
-            "Tap a choice to want it, again for anime without it, again to let it go.",
-        ));
+        choices = choices.push(weak(format!(
+            "Tap a choice to want it, again for {} without it, again to let it go.",
+            f.kind.name().to_lowercase()
+        )));
         if d.narrowed() {
             choices = choices.push(secondary(
                 "Clear choices",
@@ -254,11 +274,15 @@ impl Gui {
                 column![grid].push(end).into()
             }
         };
-        // A phone's: Browse or Calendar on top.
+        // A phone's: Browse or Calendar on top (anime's: only they air).
         if small {
+            let top: Element<'_, Message> = if f.kind.airs() {
+                column![self.discover_switch(false), gap(14.0)].into()
+            } else {
+                space().into()
+            };
             return page(column![
-                self.discover_switch(false),
-                gap(14.0),
+                top,
                 controls.wrap().vertical_spacing(8),
                 gap(12.0),
                 choices,
@@ -269,7 +293,15 @@ impl Gui {
         page(column![
             page_title(
                 "Discover",
-                "Anime on AniList: open one to see its releases, add it or download it.".into()
+                match f.kind {
+                    crate::media::MediaKind::Anime => {
+                        "Anime on AniList: open one to see its releases, add it or download it."
+                    }
+                    crate::media::MediaKind::Manga => {
+                        "Manga, manhwa and manhua on AniList: open one for its page there."
+                    }
+                }
+                .into()
             ),
             gap(18.0),
             controls.wrap().vertical_spacing(8),
@@ -328,10 +360,14 @@ impl Gui {
         ];
         let mut facts = Vec::new();
         if let Some(format) = &m.format {
-            facts.push(format.replace('_', " "));
+            // (Manga's "ONE_SHOT" reads "One-shot"; anime's stay as AniList has them.)
+            facts.push(match m.kind {
+                crate::media::MediaKind::Anime => format.replace('_', " "),
+                _ => browse::format_name(format),
+            });
         }
-        if let Some(n) = m.episodes {
-            facts.push(format!("{n} eps"));
+        if let Some(n) = m.episodes.or(m.chapters) {
+            facts.push(format!("{n} {}", m.kind.unit_short()));
         }
         if let (Some(season), Some(year)) = (&m.season, m.year) {
             facts.push(browse::season_name((season.as_str(), year)));

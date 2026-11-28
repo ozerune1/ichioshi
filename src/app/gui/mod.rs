@@ -270,6 +270,8 @@ pub(super) struct Gui {
     /// calendar's day.
     settings_section: Option<phone::Section>,
     cal_day: Option<chrono::NaiveDate>,
+    /// A phone's list of kinds (anime, manga), open under its title.
+    kind_menu: bool,
     /// The library page's search and filter.
     lib_search: String,
     filter: Filter,
@@ -322,6 +324,7 @@ impl Gui {
             bottom_clear: 0.0,
             settings_section: None,
             cal_day: None,
+            kind_menu: false,
             lib_search: String::new(),
             filter: Filter::All,
             lib_type: None,

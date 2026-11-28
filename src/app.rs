@@ -89,6 +89,8 @@ struct Settings {
     /// episodes, and changes made on their pages). Off: the lists never
     /// hear of them.
     adult_lists: bool,
+    /// Anime or manga: what Library, Discover and Search show.
+    kind: crate::media::MediaKind,
 }
 
 impl Default for Settings {
@@ -109,6 +111,7 @@ impl Default for Settings {
             party_name: String::new(),
             adult: false,
             adult_lists: false,
+            kind: Default::default(),
         }
     }
 }
@@ -209,6 +212,12 @@ enum Msg {
         page: u32,
         /// Its hits, and whether there are more pages.
         result: Result<(Vec<Anime>, bool), String>,
+    },
+    /// A search of another kind than anime (manga): AniList's hits.
+    MediaFound {
+        seq: u64,
+        page: u32,
+        result: Result<(Vec<crate::browse::Media>, bool), String>,
     },
     ListingDone {
         seq: u64,
@@ -453,6 +462,8 @@ enum Action {
     GoDownloads,
     GoDiscover,
     GoCalendar,
+    /// Show anime or manga (Library, Discover and Search).
+    SetKind(crate::media::MediaKind),
     /// Discover's shelf scrolled to its end: its next page.
     MoreDiscover,
     /// Search results scrolled to their end: the next page.
@@ -858,6 +869,8 @@ pub struct App {
     query: String,
     last_query: String,
     results: Vec<Anime>,
+    /// A manga search's results (anime's are `results`).
+    media_results: Vec<crate::browse::Media>,
     /// The search's next page of results, if there's more.
     results_next: Option<u32>,
     results_more: discover_ui::More,
@@ -968,6 +981,7 @@ impl App {
             query: String::new(),
             last_query: String::new(),
             results: Vec::new(),
+            media_results: Vec::new(),
             results_next: None,
             results_more: Default::default(),
             searching: false,
@@ -1019,6 +1033,8 @@ impl App {
             app.debrid_check();
         }
         app.update_at_start();
+        // Discover shows the kind last shown.
+        app.discover.set_kind(app.settings.kind);
         app
     }
 
@@ -1186,6 +1202,26 @@ impl App {
             match msg {
                 Msg::Engine { seq, result } => self.handle_engine_msg(seq, result),
                 Msg::VpnFixDone(result) => self.handle_vpn_fix_done(result),
+                Msg::MediaFound { seq, page, result } => {
+                    if seq != self.search_seq {
+                        continue;
+                    }
+                    if page > 1 {
+                        self.add_media_results(page, result);
+                        continue;
+                    }
+                    self.searching = false;
+                    match result {
+                        Ok((results, more)) => {
+                            self.media_results = results;
+                            self.results_next = more.then_some(2);
+                            self.results_more = discover_ui::More::Idle;
+                            self.cancel_listing();
+                            self.page = Page::Results;
+                        }
+                        Err(e) => self.set_error(e),
+                    }
+                }
                 Msg::SearchDone { seq, page, result } => {
                     if seq != self.search_seq {
                         continue;
@@ -1530,10 +1566,16 @@ impl App {
                 self.cancel_listing();
                 self.page = Page::Discover;
             }
+            // Only anime air (manga's Discover is Browse alone).
+            Action::GoCalendar if !self.kind().airs() => {
+                self.cancel_listing();
+                self.page = Page::Discover;
+            }
             Action::GoCalendar => {
                 self.cancel_listing();
                 self.page = Page::Calendar;
             }
+            Action::SetKind(kind) => self.set_kind(kind),
             Action::MoreDiscover => self.discover_more(),
             Action::MoreResults => self.search_more(),
             Action::OpenMedia(media, origin) => self.open_media(*media, origin),
@@ -1733,6 +1775,16 @@ impl App {
         let seq = self.search_seq;
         let client = self.http.clone();
         let adult = self.adult_on();
+        let kind = self.kind();
+        if kind != crate::media::MediaKind::Anime {
+            self.spawn(async move {
+                let result = crate::browse::search(&client, kind, &query, adult, page)
+                    .await
+                    .map_err(|e| format!("Search failed: {e:#}"));
+                Msg::MediaFound { seq, page, result }
+            });
+            return;
+        }
         self.spawn(async move {
             let result = seadex::search_page(&client, &query, adult, page)
                 .await
@@ -1751,6 +1803,61 @@ impl App {
         };
         self.results_more = discover_ui::More::Loading;
         self.fetch_results(self.last_query.clone(), page);
+    }
+
+    /// What Library, Discover and Search show: anime or manga.
+    pub(super) fn kind(&self) -> crate::media::MediaKind {
+        self.settings.kind
+    }
+
+    /// Show another kind: Discover as it was for it, the search asked
+    /// again for it, and pages of the other kind left for the library.
+    fn set_kind(&mut self, kind: crate::media::MediaKind) {
+        if self.kind() == kind {
+            return;
+        }
+        self.settings.kind = kind;
+        self.discover.set_kind(kind);
+        self.results.clear();
+        self.media_results.clear();
+        match &self.page {
+            Page::Home | Page::Discover | Page::Downloads | Page::Settings => {}
+            Page::Calendar if kind.airs() => {}
+            Page::Calendar => self.page = Page::Discover,
+            Page::Results if !self.last_query.is_empty() => {
+                self.query = self.last_query.clone();
+                self.start_search();
+            }
+            Page::Results => {}
+            _ => {
+                self.cancel_listing();
+                self.page = Page::Home;
+            }
+        }
+        if !matches!(self.page, Page::Results) {
+            self.last_query.clear();
+        }
+    }
+
+    /// A later page of manga results (as [`Self::add_results`]).
+    fn add_media_results(
+        &mut self,
+        page: u32,
+        result: Result<(Vec<crate::browse::Media>, bool), String>,
+    ) {
+        if self.results_next != Some(page) {
+            return;
+        }
+        match result {
+            Ok((list, more)) => {
+                let have: HashSet<u64> = self.media_results.iter().map(|m| m.id).collect();
+                self.media_results
+                    .extend(list.into_iter().filter(|m| !have.contains(&m.id)));
+                self.results_next = more.then_some(page + 1);
+                self.results_more = discover_ui::More::Idle;
+            }
+            Err(e) => self.results_more = discover_ui::More::Failed(e),
+        }
     }
 
     /// A later page of results, after those shown (ones shown already
@@ -2473,6 +2580,21 @@ mod tests {
         // Nothing there: the defaults.
         let empty = tempfile::tempdir().unwrap();
         assert!(!Settings::load(empty.path()).migrated);
+
+        // Settings from before kinds show anime; a kind chosen comes back.
+        assert_eq!(
+            Settings::load(dir.path()).kind,
+            crate::media::MediaKind::Anime
+        );
+        let manga = Settings {
+            kind: crate::media::MediaKind::Manga,
+            ..Default::default()
+        };
+        std::fs::write(empty.path().join("settings.json"), manga.to_json()).unwrap();
+        assert_eq!(
+            Settings::load(empty.path()).kind,
+            crate::media::MediaKind::Manga
+        );
     }
 
     #[test]

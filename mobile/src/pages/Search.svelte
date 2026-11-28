@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Searching AniList.
+  // Searching AniList (anime, with what SeaDex has; or manga).
   import Button from "../lib/Button.svelte";
   import Field from "../lib/Field.svelte";
   import More from "../lib/More.svelte";
@@ -11,7 +11,7 @@
 
 <div class="page">
   <form class="bar" onsubmit={(e) => { e.preventDefault(); if (page.go.id) press(page.go.id); }}>
-    <div class="grow"><Field f={page.query} hint="Search anime, e.g. Frieren" /></div>
+    <div class="grow"><Field f={page.query} hint={page.hint} /></div>
     <Button b={page.go} kind="primary" />
   </form>
   <p class="muted small">{page.note}</p>
@@ -23,7 +23,7 @@
         <b>{r.title}</b>
         {#if r.alt}<span class="muted small">{r.alt}</span>{/if}
         <span class="muted small">{r.summary}</span>
-        <span class="best" class:good={r.good}>{r.best}</span>
+        {#if r.best}<span class="best" class:good={r.good}>{r.best}</span>{/if}
         {#if r.in_library}<span class="lib">In your library</span>{/if}
       </span>
     </button>
