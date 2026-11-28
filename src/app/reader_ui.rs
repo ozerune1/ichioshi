@@ -487,6 +487,20 @@ impl App {
     /// A manga's chapters on the other sites (an 18+ one's on nhentai,
     /// when 18+ is on), found by its names; asked again now and then.
     fn request_online(&mut self, id: u64) {
+        // An nhentai gallery is its own one book.
+        if let Some(gallery) = crate::manga::online::nhentai_gallery_of(id) {
+            self.reader.online.entry(id).or_insert_with(|| {
+                let book = Chapter {
+                    id: format!("nh:{gallery}"),
+                    number: Some("1".into()),
+                    lang: "en".into(),
+                    group: Some("nhentai · whole book".into()),
+                    ..Default::default()
+                };
+                (Loaded::Ready(vec![book]), Instant::now())
+            });
+            return;
+        }
         let fresh = match self.reader.online.get(&id) {
             Some((Loaded::Loading, _)) => true,
             Some((Loaded::Ready(_), at)) => at.elapsed() < CHAPTERS_FOR,
@@ -572,6 +586,19 @@ impl App {
     fn request_chapters(&mut self) {
         let Page::Manga(mp) = &self.page else { return };
         let id = mp.media.id;
+        // An nhentai gallery's not on MangaDex.
+        if crate::manga::online::nhentai_gallery_of(id).is_some() {
+            self.reader.chapters.entry(id).or_insert_with(|| {
+                let none = ChapterList {
+                    title: None,
+                    chapters: Vec::new(),
+                    lang: "en".into(),
+                    fallback: false,
+                };
+                (Loaded::Ready(none), Instant::now())
+            });
+            return;
+        }
         let fresh = match self.reader.chapters.get(&id) {
             Some((Loaded::Loading, _)) => true,
             Some((Loaded::Ready(_), at)) => at.elapsed() < CHAPTERS_FOR,

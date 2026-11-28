@@ -2,6 +2,7 @@
   // Discover: AniList's anime as you choose, or the calendar (a week, a day
   // at a time).
   import Field from "../lib/Field.svelte";
+  import Button from "../lib/Button.svelte";
   import More from "../lib/More.svelte";
   import TriChips from "../lib/TriChips.svelte";
   import Poster from "../lib/Poster.svelte";
@@ -37,7 +38,28 @@
     </div>
   {/if}
 
+  {#if page.sources}
+    <div class="switch">
+      {#each page.sources as s}
+        <button class:on={s.on} onclick={() => !s.on && press(s.id)}>{s.label}</button>
+      {/each}
+    </div>
+  {/if}
+
+  {#if page.nh}
+    <!-- nhentai's galleries: sort, language, your words. -->
+    <div class="filters">
+      <Select options={page.sorts} label="Sort" />
+      <Select options={page.languages} label="Language" />
+    </div>
+    <form class="bar" onsubmit={(e) => { e.preventDefault(); press(page.nh_go.id); }}>
+      <div class="grow"><Field f={page.nh_query} hint="Search: words, tags, artist:name, -word" /></div>
+      <Button b={page.nh_go} kind="secondary" />
+    </form>
+  {/if}
+
   {#if !page.calendar}
+    {#if !page.nh}
     <div class="filters">
       <Select options={page.sorts} label="Sort" />
       {#if page.seasons}<Select options={page.seasons} label="Season" />{/if}
@@ -69,6 +91,7 @@
         <p class="faint small">Tap a choice to want it, again for {page.unit} without it, again to let it go.</p>
         {#if page.clear}<button class="link" onclick={() => press(page.clear)}>Clear choices</button>{/if}
       </div>
+    {/if}
     {/if}
     {#if page.state}
       <p class="state" class:error={page.state.error}>{page.state.text}</p>
@@ -138,6 +161,8 @@
 <style>
   .page { padding: 12px 16px 28px; display: flex; flex-direction: column; gap: 12px; }
   .switch { display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: var(--surface); }
+  .bar { display: flex; gap: 10px; align-items: flex-end; }
+  .grow { flex: 1; min-width: 0; }
   .switch button { flex: 1; padding: 8px; border: none; border-radius: 9px; background: none; color: var(--muted); font: inherit; font-weight: 600; }
   .switch button.on { background: rgba(139, 124, 255, 0.22); color: var(--text); }
   .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }

@@ -502,25 +502,249 @@ pub fn rank(c: &Chapter) -> u8 {
 
 /// nhentai's picture servers (asked once a run).
 async fn nhentai_servers(http: &reqwest::Client) -> Result<Vec<String>> {
-    static SERVERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let known = SERVERS.lock().unwrap().clone();
-    if !known.is_empty() {
-        return Ok(known);
+    Ok(nhentai_cdn(http).await?.0)
+}
+
+/// nhentai's servers: its pictures', and its covers' (asked once a run).
+async fn nhentai_cdn(http: &reqwest::Client) -> Result<(Vec<String>, Vec<String>)> {
+    type Servers = (String, Vec<String>, Vec<String>);
+    // By nhentai's address, as asked of it.
+    static SERVERS: Mutex<Option<Servers>> = Mutex::new(None);
+    let base = Site::NHentai.base();
+    if let Some((at, images, thumbs)) = SERVERS.lock().unwrap().clone()
+        && at == base
+    {
+        return Ok((images, thumbs));
     }
     let cdn: serde_json::Value =
         serde_json::from_str(&get(http, Site::NHentai, "/api/v2/cdn").await?)
             .context("nhentai's answer wasn't readable")?;
-    let servers: Vec<String> = cdn["image_servers"]
+    let list = |k: &str| -> Vec<String> {
+        cdn[k]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.as_str().map(|s| s.trim_end_matches('/').to_owned()))
+            .collect()
+    };
+    let (images, thumbs) = (list("image_servers"), list("thumb_servers"));
+    if images.is_empty() {
+        bail!("nhentai names no picture servers");
+    }
+    let thumbs = if thumbs.is_empty() {
+        images.clone()
+    } else {
+        thumbs
+    };
+    *SERVERS.lock().unwrap() = Some((base, images.clone(), thumbs.clone()));
+    Ok((images, thumbs))
+}
+
+/// nhentai galleries are kept among manga (the library, their pages) by an
+/// ID of their own, past any AniList's: this, and the gallery's after it.
+pub const NHENTAI_IDS: u64 = 1 << 40;
+
+/// A gallery's page on nhentai.
+pub fn nhentai_url(gallery: u64) -> String {
+    format!("https://nhentai.net/g/{gallery}/")
+}
+
+/// The nhentai gallery an ID is, if it's one.
+pub fn nhentai_gallery_of(id: u64) -> Option<u64> {
+    (id >= NHENTAI_IDS).then(|| id - NHENTAI_IDS)
+}
+
+/// How nhentai's galleries are sorted to browse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NhSort {
+    #[default]
+    Today,
+    Week,
+    Month,
+    AllTime,
+    Newest,
+}
+
+impl NhSort {
+    pub const ALL: [NhSort; 5] = [
+        NhSort::Today,
+        NhSort::Week,
+        NhSort::Month,
+        NhSort::AllTime,
+        NhSort::Newest,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            NhSort::Today => "Popular today",
+            NhSort::Week => "Popular this week",
+            NhSort::Month => "Popular this month",
+            NhSort::AllTime => "Popular of all time",
+            NhSort::Newest => "Newest",
+        }
+    }
+
+    fn api(self) -> &'static str {
+        match self {
+            NhSort::Today => "popular-today",
+            NhSort::Week => "popular-week",
+            NhSort::Month => "popular-month",
+            NhSort::AllTime => "popular",
+            NhSort::Newest => "date",
+        }
+    }
+}
+
+/// What a browse of nhentai asks: your words (its search's: tags,
+/// "artist:name", "-word"), in a language (none: any).
+pub fn nhentai_query(words: &str, language: Option<&str>) -> String {
+    let mut q = words.trim().to_owned();
+    if let Some(l) = language {
+        q = format!("{q} language:{l}");
+    }
+    let q = q.trim().to_owned();
+    // It wants something: every gallery has pages.
+    if q.is_empty() { "pages:>0".into() } else { q }
+}
+
+/// A gallery of nhentai's lists, as the app shows manga (its cover from
+/// the covers' servers).
+fn nhentai_media(g: &serde_json::Value, thumbs: &[String]) -> Option<crate::browse::Media> {
+    let id = g["id"].as_u64()?;
+    let text = |k: &str| g[k].as_str().map(unescape).filter(|t| !t.is_empty());
+    let cover = g["thumbnail"]
+        .as_str()
+        .or(g["cover"]["path"].as_str())
+        .or(g["thumbnail"]["path"].as_str())
+        .filter(|_| !thumbs.is_empty())
+        .map(|p| {
+            format!(
+                "{}/{}",
+                thumbs[(id as usize) % thumbs.len()],
+                p.trim_start_matches('/')
+            )
+        });
+    // Its title plainly (what's in brackets, artist and language, left
+    // out; as nhentai shows it), and in full.
+    let full = text("english_title").or(g["title"]["english"].as_str().map(unescape));
+    let plain = g["title"]["pretty"]
+        .as_str()
+        .map(unescape)
+        .or_else(|| {
+            full.as_deref().map(|t| {
+                BRACKETS
+                    .replace_all(t, " ")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+        })
+        .filter(|t| !t.is_empty());
+    Some(crate::browse::Media {
+        id: NHENTAI_IDS + id,
+        english: plain.or(full.clone()),
+        romaji: full,
+        native: text("japanese_title").or(g["title"]["japanese"].as_str().map(unescape)),
+        cover,
+        kind: crate::media::MediaKind::Manga,
+        format: Some("DOUJINSHI".into()),
+        popularity: g["num_favorites"].as_u64().map(|n| n as u32),
+        adult: true,
+        ..Default::default()
+    })
+}
+
+/// A page of nhentai's galleries for `query` (see [`nhentai_query`]),
+/// sorted so; and whether there are more.
+pub async fn nhentai_browse(
+    http: &reqwest::Client,
+    query: &str,
+    sort: NhSort,
+    page: u32,
+) -> Result<(Vec<crate::browse::Media>, bool)> {
+    let (_, thumbs) = nhentai_cdn(http).await?;
+    let q: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+    let body: serde_json::Value = serde_json::from_str(
+        &get(
+            http,
+            Site::NHentai,
+            &format!("/api/v2/search?query={q}&sort={}&page={page}", sort.api()),
+        )
+        .await?,
+    )
+    .context("nhentai's answer wasn't readable")?;
+    let items = body["result"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|s| s.as_str().map(|s| s.trim_end_matches('/').to_owned()))
+        .filter_map(|g| nhentai_media(g, &thumbs))
         .collect();
-    if servers.is_empty() {
-        bail!("nhentai names no picture servers");
+    let more = body["num_pages"]
+        .as_u64()
+        .is_some_and(|n| n > u64::from(page));
+    Ok((items, more))
+}
+
+/// A gallery, for its page: as the app shows manga, and what's said of it
+/// (its tags, who made it, its parodies and characters, its pages).
+pub async fn nhentai_details(
+    http: &reqwest::Client,
+    gallery: u64,
+) -> Result<(crate::browse::Media, crate::library::Details)> {
+    let (_, thumbs) = nhentai_cdn(http).await?;
+    let g: serde_json::Value = serde_json::from_str(
+        &get(http, Site::NHentai, &format!("/api/v2/galleries/{gallery}")).await?,
+    )
+    .context("nhentai's answer wasn't readable")?;
+    let media = nhentai_media(&g, &thumbs).context("nhentai's gallery wasn't readable")?;
+    let tags = |kind: &str| -> Vec<String> {
+        g["tags"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| t["type"] == kind)
+            .filter_map(|t| t["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let mut about = Vec::new();
+    for (label, kind) in [
+        ("Parodies", "parody"),
+        ("Characters", "character"),
+        ("Language", "language"),
+    ] {
+        let found = tags(kind);
+        if !found.is_empty() {
+            about.push(format!("{label}: {}", found.join(", ")));
+        }
     }
-    *SERVERS.lock().unwrap() = servers.clone();
-    Ok(servers)
+    let pages = g["num_pages"].as_u64().unwrap_or(0);
+    let when = g["upload_date"]
+        .as_i64()
+        .and_then(|t| chrono::DateTime::from_timestamp(t, 0));
+    about.push(match when {
+        Some(t) => format!("{pages} pages · up since {}", t.format("%Y-%m-%d")),
+        None => format!("{pages} pages"),
+    });
+    let mut staff: Vec<(String, String)> = tags("artist")
+        .into_iter()
+        .map(|a| (a, "Artist".to_owned()))
+        .collect();
+    staff.extend(tags("group").into_iter().map(|c| (c, "Circle".to_owned())));
+    let pretty = g["title"]["pretty"].as_str().map(unescape);
+    let details = crate::library::Details {
+        native: media.native.clone(),
+        synonyms: pretty.into_iter().filter(|p| !p.is_empty()).collect(),
+        description: Some(about.join("\n")),
+        genres: tags("category").into_iter().chain(tags("tag")).collect(),
+        format: media.format.clone(),
+        year: when.map(|t| chrono::Datelike::year(&t)),
+        cover: media.cover.clone(),
+        staff,
+        recommended: true,
+        fetched: chrono::Utc::now().timestamp(),
+        ..Default::default()
+    };
+    Ok((media, details))
 }
 
 /// A gallery's pictures, spread over the servers.
@@ -971,6 +1195,46 @@ mod tests {
         if let Some(c) = list.first() {
             let (urls, _) = rt.block_on(pages(&http, &c.id)).unwrap();
             println!("first: {} pages", urls.len());
+        }
+    }
+
+    /// The real nhentai's catalogue: a page of what's popular today in
+    /// English, and whether a cover answers (counts and statuses only: no
+    /// titles, no pictures fetched).
+    #[test]
+    #[ignore = "network"]
+    fn live_nhentai_browse() {
+        if std::env::var_os("ONLINE_QUERY").is_none() {
+            return;
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let http = reqwest::Client::new();
+        let (items, more) = rt
+            .block_on(nhentai_browse(
+                &http,
+                &nhentai_query("", Some("english")),
+                NhSort::Today,
+                1,
+            ))
+            .unwrap();
+        println!("browse: {} galleries, more: {more}", items.len());
+        let with_cover = items.iter().filter(|m| m.cover.is_some()).count();
+        println!("with covers: {with_cover}");
+        if let Some(url) = items.iter().find_map(|m| m.cover.clone()) {
+            let resp = rt
+                .block_on(
+                    http.head(&url)
+                        .header(reqwest::header::USER_AGENT, APP_AGENT)
+                        .send(),
+                )
+                .unwrap();
+            let kind = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned();
+            println!("cover: {} {kind}", resp.status());
         }
     }
 

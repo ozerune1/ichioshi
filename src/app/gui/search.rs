@@ -30,6 +30,8 @@ impl Gui {
             field(
                 if anime {
                     "Search anime, e.g. Frieren"
+                } else if a.nhentai_shown() {
+                    "Search nhentai: words, tags, artist:name, -word"
                 } else {
                     "Search manga, manhwa and manhua"
                 },
@@ -90,12 +92,21 @@ impl Gui {
     ) -> Element<'a, Message> {
         let a = &self.app;
         let kind = a.kind().name().to_lowercase();
-        let note = if a.last_query.is_empty() {
+        let note = if a.nhentai_shown() {
+            "nhentai's galleries: what's found shows in Discover.".to_owned()
+        } else if a.last_query.is_empty() {
             "Manga, manhwa and manhua from AniList.".to_owned()
         } else {
             format!("{} results for “{}”", a.media_results.len(), a.last_query)
         };
-        let mut c = column![page_title("Search", note), gap(18.0), search, gap(22.0)];
+        let mut c = column![page_title("Search", note), gap(18.0)];
+        if let Some(switch) = self.source_switch() {
+            c = c.push(switch).push(gap(14.0));
+        }
+        let mut c = c.push(search).push(gap(22.0));
+        if a.nhentai_shown() {
+            return page(c);
+        }
         if !a.last_query.is_empty() && a.media_results.is_empty() && !a.searching {
             c = c.push(weak(format!("No {kind} found for “{}”.", a.last_query)));
         }

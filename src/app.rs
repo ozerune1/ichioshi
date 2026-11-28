@@ -38,6 +38,7 @@ mod import_ui;
 mod library_ui;
 mod manage_ui;
 mod manga_ui;
+mod nhentai_ui;
 mod offline_ui;
 mod party_share;
 mod party_ui;
@@ -368,6 +369,12 @@ enum Msg {
     SeriesEntry {
         id: u64,
         result: Result<Option<seadex::Entry>, String>,
+    },
+    /// A page of nhentai's galleries.
+    NhDiscovered {
+        ask: nhentai_ui::NhAsk,
+        page: u32,
+        result: Result<(Vec<crate::browse::Media>, bool), String>,
     },
     Discovered {
         filter: crate::browse::Filter,
@@ -1448,6 +1455,9 @@ impl App {
                     result,
                 } => self.handle_discovered(filter, page, result),
                 Msg::DiscoverTags(result) => self.handle_discover_tags(result),
+                Msg::NhDiscovered { ask, page, result } => {
+                    self.handle_nh_discovered(ask, page, result)
+                }
                 Msg::Schedule { week, result } => self.handle_schedule(week, result),
                 Msg::MalEpisodes { id, result } => self.handle_mal_episodes(id, result),
                 Msg::Discussion {
@@ -1820,6 +1830,10 @@ impl App {
     /// Whether an anime may go on your AniList and MyAnimeList lists: 18+
     /// ones only with that setting.
     pub(super) fn may_list(&self, id: u64) -> bool {
+        // An nhentai gallery's on no list.
+        if crate::manga::online::nhentai_gallery_of(id).is_some() {
+            return false;
+        }
         self.settings.adult_lists || !self.is_adult(id)
     }
 
@@ -1847,6 +1861,10 @@ impl App {
     fn start_search(&mut self) {
         let query = self.query.trim().to_owned();
         if query.is_empty() {
+            return;
+        }
+        if self.nhentai_shown() {
+            self.search_nhentai(query);
             return;
         }
         self.search_seq += 1;

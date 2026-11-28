@@ -88,6 +88,8 @@ pub(super) struct DiscoverState {
     pub(super) tag_query: String,
     /// The other kinds' filters, as they were left.
     stash: HashMap<MediaKind, Filter>,
+    /// nhentai's galleries, for 18+ manga (instead of AniList's).
+    pub(super) nh: super::nhentai_ui::NhDiscover,
 }
 
 /// The statuses Discover filters by: your lists', and on neither.
@@ -253,6 +255,7 @@ impl App {
     /// old).
     pub(super) fn request_browse(&mut self) {
         match self.page {
+            Page::Discover if self.nhentai_shown() => self.request_nhentai(),
             Page::Discover => {
                 self.request_tags();
                 let filter = self.discover.filter.clone();
@@ -311,6 +314,10 @@ impl App {
     /// The shown shelf's next page, as you scroll to its end (if there's
     /// one, and it isn't being fetched already).
     pub(super) fn discover_more(&mut self) {
+        if self.nhentai_shown() {
+            self.nhentai_more();
+            return;
+        }
         let filter = self.discover.filter.clone();
         let Some((Loaded::Ready(shelf), _)) = self.discover.cache.get_mut(&filter) else {
             return;

@@ -982,6 +982,11 @@ impl App {
             if fresh || failed_lately || self.pages.details_loading.contains(&id) {
                 continue;
             }
+            // An nhentai gallery's are nhentai's.
+            if let Some(gallery) = crate::manga::online::nhentai_gallery_of(id) {
+                self.request_nhentai_details(id, gallery);
+                continue;
+            }
             self.pages.details_loading.insert(id);
             let client = self.http.clone();
             self.spawn(async move {

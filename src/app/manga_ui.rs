@@ -1087,6 +1087,7 @@ impl App {
         self.awaiting_tick();
         if let Page::Manga(mp) = &self.page
             && !mp.volumes.searched
+            && crate::manga::online::nhentai_gallery_of(mp.media.id).is_none()
         {
             self.search_volumes();
         }
@@ -1210,7 +1211,12 @@ impl App {
         let on_page = |id: &u64| matches!(&self.page, Page::Manga(mp) if mp.media.id == *id);
         let next = (self.reader.reading.as_ref().map(|r| r.id).into_iter())
             .chain(self.manga.library.series.iter().map(|s| s.anilist_id))
-            .find(|id| self.manga.library.find(*id).is_some() && stale(id) && !on_page(id));
+            .find(|id| {
+                self.manga.library.find(*id).is_some()
+                    && stale(id)
+                    && !on_page(id)
+                    && crate::manga::online::nhentai_gallery_of(*id).is_none()
+            });
         let Some(id) = next else { return };
         let Some(s) = self.manga.library.find(id) else {
             return;

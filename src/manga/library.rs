@@ -118,6 +118,7 @@ impl MangaSeries {
 pub fn kind_name(format: Option<&str>, country: Option<&str>) -> &'static str {
     match (format, country) {
         (Some("ONE_SHOT"), _) => "One-shot",
+        (Some("DOUJINSHI"), _) => "Doujinshi",
         (_, Some("KR")) => "Manhwa",
         (_, Some("CN" | "TW")) => "Manhua",
         _ => "Manga",

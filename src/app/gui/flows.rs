@@ -5188,6 +5188,167 @@ fn reads_adult_manga_from_nhentai() {
     assert_eq!(picture.2, format!("{server}/nh/"));
 }
 
+/// nhentai's catalogue instead of AniList's (18+ manga): Discover switched
+/// to it, its galleries by popularity, one opened (its tags, artists, its
+/// page nhentai's), kept in the library (never on a list, never asked of
+/// AniList) and read as one book; Search's words shown in Discover.
+#[test]
+fn browses_nhentai_instead_of_anilist() {
+    let _net = crate::mock_http::mocked();
+    use crate::mock_http::{Resp, mock, reply};
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+            *crate::mangadex::BASE.lock().unwrap() = None;
+            *crate::manga::online::NHENTAI_BASE.lock().unwrap() = None;
+        }
+    }
+    let png = {
+        let img = image::RgbaImage::from_pixel(8, 12, image::Rgba([120, 80, 160, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = asked.clone();
+    let base: Arc<Mutex<String>> = Arc::default();
+    let base_in = base.clone();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(mock(move |req| {
+        let path = req.target.split('?').next().unwrap().to_owned();
+        let at = base_in.lock().unwrap().clone();
+        seen.lock().unwrap().push(format!(
+            "{} {}",
+            req.target,
+            String::from_utf8_lossy(&req.body)
+        ));
+        if path.starts_with("/thumbs/") || path.starts_with("/pics/") {
+            return Resp::binary(200, png.clone());
+        }
+        match path.as_str() {
+            "/nh/api/v2/cdn" => {
+                return reply(200, json!({"image_servers": [format!("{at}/pics")],
+                    "thumb_servers": [format!("{at}/thumbs")]}));
+            }
+            "/nh/api/v2/search" => {
+                let g = |id: u64, title: &str| json!({"id": id, "media_id": "7",
+                    "english_title": title, "japanese_title": "", "thumbnail": format!("galleries/7/{id}t.png"),
+                    "num_pages": 2, "num_favorites": 50});
+                return reply(200, json!({"num_pages": 1, "result": [
+                    g(701, "[Some Artist] Plum Lantern [English]"),
+                    g(702, "[Other Artist] Quiet Harbor [English]"),
+                ]}));
+            }
+            "/nh/api/v2/galleries/701" => {
+                let tag = |kind: &str, name: &str| json!({"type": kind, "name": name});
+                return reply(200, json!({"id": 701, "media_id": "7",
+                    "title": {"english": "[Some Artist] Plum Lantern [English]", "japanese": "", "pretty": "Plum Lantern"},
+                    "thumbnail": {"path": "galleries/7/701t.png"}, "num_pages": 2, "upload_date": 1700000000,
+                    "tags": [tag("artist", "some artist"), tag("language", "english"), tag("tag", "romance"),
+                             tag("category", "manga")],
+                    "pages": [{"path": "galleries/7/1.png"}, {"path": "galleries/7/2.png"}]}));
+            }
+            _ => {}
+        }
+        reply(200, json!({"data": {}}))
+    }));
+    *base.lock().unwrap() = server.clone();
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server.clone());
+    *crate::mangadex::BASE.lock().unwrap() = Some(format!("{server}/md"));
+    *crate::manga::online::NHENTAI_BASE.lock().unwrap() = Some(format!("{server}/nh"));
+    let _reset = Reset;
+    let _nyaa = NyaaAt::new(&server);
+
+    let (dirs, out) = dir("manga-nhentai-discover");
+    let mut h = app_harness(dirs.path());
+    set_size(1440.0, 1300.0);
+    h.app.settings.adult = true;
+    h.app.settings.manga_dir = dirs.path().join("Manga");
+    click(&mut h, "Manga");
+    click(&mut h, "Discover");
+    click(&mut h, "nhentai");
+    assert!(h.app.nhentai_shown());
+    wait_for(&mut h, "Plum Lantern");
+    assert!(shows(&h, "Quiet Harbor"));
+    save(&h, &out, "1-discover");
+
+    // One opened: nhentai's, not AniList's.
+    click(&mut h, "Plum Lantern");
+    let id = crate::manga::online::NHENTAI_IDS + 701;
+    assert!(matches!(&h.app.page, Page::Manga(mp) if mp.media.id == id));
+    wait_until(&mut h, "its details", |g| g.app.details(id).is_some());
+    wait_until(&mut h, "its book", |g| shows(g, "Whole book"));
+    assert!(shows(&h, "nhentai ↗") && !shows(&h, "AniList ↗"));
+    assert!(shows_containing(&h, "some artist"));
+    assert!(!shows(&h, "Volumes"), "no torrents of volumes");
+    save(&h, &out, "2-gallery");
+
+    // Kept, 18+ (the Hentai tab), and on no list.
+    click(&mut h, "+  Add to library");
+    let kept = h.app.manga.library.find(id).expect("in the library");
+    assert!(kept.adult);
+    assert!(!h.app.may_list(id));
+
+    // Read: its pages from nhentai.
+    send(
+        &mut h,
+        [act(Action::Reader(
+            crate::app::reader_ui::ReaderAction::Open {
+                id,
+                key: "1".into(),
+            },
+        ))],
+    );
+    wait_until(&mut h, "its pages", |g| {
+        g.app
+            .reader
+            .reading
+            .as_ref()
+            .is_some_and(|r| matches!(r.count, crate::app::discover_ui::Loaded::Ready(2)))
+    });
+    send(
+        &mut h,
+        [act(Action::Reader(
+            crate::app::reader_ui::ReaderAction::Close,
+        ))],
+    );
+    // AniList never asked of it.
+    let gallery = id.to_string();
+    assert!(
+        !asked.lock().unwrap().iter().any(|r| r.contains(&gallery)),
+        "AniList asked of a gallery"
+    );
+
+    // Search: its words shown in Discover.
+    click(&mut h, "Search");
+    send(
+        &mut h,
+        [edit(|g| g.app.query = "artist:some-artist".into())],
+    );
+    send(&mut h, [act(Action::Search)]);
+    assert!(matches!(h.app.page, Page::Discover));
+    assert_eq!(h.app.discover.nh.ask.words, "artist:some-artist");
+    // (Searches are spaced as nhentai asks: a few seconds.)
+    wait_until(&mut h, "what's found", |g| {
+        matches!(
+            g.app.discover.nh.cache.get(&g.app.discover.nh.ask),
+            Some((crate::app::discover_ui::Loaded::Ready(_), _))
+        )
+    });
+    assert!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.contains("artist%3Asome-artist")),
+        "searched with its words"
+    );
+}
+
 /// Endless scrolling: a long shelf asks for its next page only once it's
 /// scrolled near its end, and then by itself (nothing to click); and the
 /// next again as that one is scrolled through.

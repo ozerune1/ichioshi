@@ -2,8 +2,8 @@
 //! type, genre, tag and your lists.
 
 use chrono::Datelike;
-use iced::widget::{Column, Row, column, container, mouse_area, space, stack, text};
-use iced::{Color, Element};
+use iced::widget::{Column, Row, column, container, mouse_area, row, space, stack, text};
+use iced::{Alignment, Color, Element};
 
 use super::{Gui, Message, act, edit};
 use crate::app::discover_ui::{LIST_CHOICES, Loaded, list_choice_name};
@@ -47,7 +47,149 @@ impl Gui {
             .map(|e| e.status)
     }
 
+    /// For 18+ manga: AniList's, or nhentai's (Discover and Search).
+    pub(super) fn source_switch(&self) -> Option<Element<'_, Message>> {
+        let a = &self.app;
+        if a.kind() != crate::media::MediaKind::Manga || !a.adult_on() {
+            return None;
+        }
+        let on = a.discover.nh.on;
+        Some(
+            row![
+                chip("AniList", !on, Some(edit(|g| g.app.set_nhentai(false)))),
+                chip("nhentai", on, Some(edit(|g| g.app.set_nhentai(true)))),
+            ]
+            .spacing(8)
+            .into(),
+        )
+    }
+
+    /// nhentai's galleries: by how popular or new, in a language, by your
+    /// words (its search's).
+    fn nhentai_discover(&self) -> Element<'_, Message> {
+        use crate::app::nhentai_ui::NH_LANGUAGES;
+        use crate::manga::online::NhSort;
+        let nh = &self.app.discover.nh;
+        let small = compact();
+        let sorts: Vec<Pick> = NhSort::ALL
+            .iter()
+            .map(|s| Pick {
+                value: Some(format!("{s:?}")),
+                label: s.name().to_owned(),
+            })
+            .collect();
+        let sort_now = sorts
+            .iter()
+            .find(|p| p.value.as_deref() == Some(&format!("{:?}", nh.ask.sort)))
+            .cloned();
+        let languages: Vec<Pick> = NH_LANGUAGES
+            .iter()
+            .map(|(name, tag)| Pick {
+                value: tag.map(str::to_owned),
+                label: (*name).to_owned(),
+            })
+            .collect();
+        let language_now = languages
+            .iter()
+            .find(|p| p.value == nh.ask.language)
+            .cloned();
+        let controls = row![
+            dropdown(sorts, sort_now, |p: Pick| {
+                edit(move |g| {
+                    if let Some(s) = NhSort::ALL
+                        .into_iter()
+                        .find(|s| p.value.as_deref() == Some(&format!("{s:?}")))
+                    {
+                        g.app.discover.nh.ask.sort = s;
+                    }
+                })
+            }),
+            dropdown(languages, language_now, |p: Pick| {
+                edit(move |g| g.app.discover.nh.ask.language = p.value.clone())
+            }),
+        ]
+        .spacing(10);
+        let search = row![
+            field("Search nhentai: words, tags, artist:name, -word", &nh.typed)
+                .on_input(|q| edit(move |g| g.app.discover.nh.typed = q.clone()))
+                .on_submit(edit(|g| {
+                    g.app.discover.nh.ask.words = g.app.discover.nh.typed.trim().to_owned()
+                }))
+                .padding([10, 14]),
+            secondary(
+                "Search",
+                Some(edit(|g| {
+                    g.app.discover.nh.ask.words = g.app.discover.nh.typed.trim().to_owned()
+                }))
+            ),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        let body: Element<'_, Message> = match nh.cache.get(&nh.ask).map(|(l, _)| l) {
+            None | Some(Loaded::Loading) => weak("Asking nhentai…").into(),
+            Some(Loaded::Failed(e)) => column![
+                error_text(format!("Couldn't read nhentai: {e}")),
+                secondary(
+                    "Try again",
+                    Some(edit(|g| {
+                        let ask = g.app.discover.nh.ask.clone();
+                        g.app.discover.nh.cache.remove(&ask);
+                    }))
+                ),
+            ]
+            .spacing(10)
+            .into(),
+            Some(Loaded::Ready(shelf)) if shelf.items.is_empty() => {
+                weak("Nothing on nhentai for that.").into()
+            }
+            Some(Loaded::Ready(shelf)) => {
+                let grid = Row::with_children(
+                    shelf
+                        .items
+                        .iter()
+                        .map(|m| self.media_card(m, Origin::Discover)),
+                )
+                .spacing(if small { POSTER_GAP } else { 24.0 })
+                .wrap()
+                .vertical_spacing(if small { 18 } else { 28 });
+                let end = list_end(&shelf.more, shelf.next, act(Action::MoreDiscover));
+                column![grid].push(end).into()
+            }
+        };
+        let switch = self.source_switch().unwrap_or_else(|| space().into());
+        if small {
+            return page(column![
+                switch,
+                gap(12.0),
+                controls.wrap().vertical_spacing(8),
+                gap(10.0),
+                search,
+                gap(16.0),
+                body,
+            ]);
+        }
+        page(column![
+            page_title(
+                "Discover",
+                "nhentai's galleries: open one to read it, save it or keep it (never on your \
+                 lists)."
+                    .into()
+            ),
+            gap(14.0),
+            switch,
+            gap(14.0),
+            controls.wrap().vertical_spacing(8),
+            gap(10.0),
+            search,
+            gap(24.0),
+            body,
+        ])
+    }
+
     pub(super) fn discover_page(&self) -> Element<'_, Message> {
+        if self.app.nhentai_shown() {
+            return self.nhentai_discover();
+        }
         let d = &self.app.discover;
         let f = &d.filter;
         let today = chrono::Local::now().date_naive();
@@ -278,8 +420,10 @@ impl Gui {
             } else {
                 space().into()
             };
+            let switch = self.source_switch().unwrap_or_else(|| space().into());
             return page(column![
                 top,
+                switch,
                 controls.wrap().vertical_spacing(8),
                 gap(12.0),
                 choices,
@@ -301,6 +445,12 @@ impl Gui {
                 .into()
             ),
             gap(18.0),
+            self.source_switch().unwrap_or_else(|| space().into()),
+            gap(if self.source_switch().is_some() {
+                14.0
+            } else {
+                0.0
+            }),
             controls.wrap().vertical_spacing(8),
             gap(16.0),
             choices,

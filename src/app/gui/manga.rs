@@ -74,7 +74,10 @@ impl Gui {
             }
         }
         rest = rest.push(self.chapters(id));
-        rest = rest.push(self.volumes(mp));
+        // A gallery's one book: no torrents of volumes.
+        if crate::manga::online::nhentai_gallery_of(id).is_none() {
+            rest = rest.push(self.volumes(mp));
+        }
         if let Some(recommended) = self.recommended(id) {
             rest = rest.push(recommended);
         }
@@ -153,10 +156,17 @@ impl Gui {
                     .style(|_| pill(Color::WHITE.scale_alpha(0.1))),
             );
         }
-        let links = row![link(
-            "AniList ↗",
-            Some(open_url(MediaKind::Manga.anilist_url(m.id)))
-        )];
+        // A gallery's page is nhentai's.
+        let links = row![match crate::manga::online::nhentai_gallery_of(m.id) {
+            Some(g) => link(
+                "nhentai ↗",
+                Some(open_url(crate::manga::online::nhentai_url(g)))
+            ),
+            None => link(
+                "AniList ↗",
+                Some(open_url(MediaKind::Manga.anilist_url(m.id)))
+            ),
+        }];
         let mut titles = column![
             text(m.title().to_owned())
                 .size(if small { 24 } else { 34 })
@@ -232,7 +242,8 @@ impl Gui {
                 buttons = buttons.push(primary("+  Add to library", Some(manga(MangaAction::Add))));
             }
         }
-        let lists: Element<'_, Message> = if self.app.tracking.any() {
+        let gallery = crate::manga::online::nhentai_gallery_of(id).is_some();
+        let lists: Element<'_, Message> = if self.app.tracking.any() && !gallery {
             self.lists_panel(id)
         } else {
             space().into()
@@ -260,7 +271,9 @@ impl Gui {
         // How MangaDex answered, when it's worth saying.
         let mut notes: Vec<Element<'_, Message>> = Vec::new();
         let mut note = String::new();
+        let gallery = crate::manga::online::nhentai_gallery_of(id).is_some();
         match a.reader.chapters.get(&id).map(|(l, _)| l) {
+            _ if gallery => {}
             None | Some(Loaded::Loading) => notes.push(weak("Looking on MangaDex…").into()),
             Some(Loaded::Failed(e)) => {
                 notes.push(error_text(format!("Couldn't read MangaDex: {e}")).into())

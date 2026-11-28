@@ -102,6 +102,7 @@
   {#if page.chapters.missing}<p class="muted small">{page.chapters.missing}</p>{/if}
   {#if page.chapters.folder}<p class="faint small">{page.chapters.folder}</p>{/if}
 
+  {#if page.volumes}
   <h2>Volumes <span class="muted small">{page.volumes.note}</span></h2>
   <form class="vsearch" onsubmit={(e) => { e.preventDefault(); if (page.volumes.search.id) press(page.volumes.search.id); }}>
     <div class="grow"><Field f={page.volumes.query} hint="Search for its volumes" /></div>
@@ -117,6 +118,7 @@
         </button>
       {/each}
     </div>
+  {/if}
   {/if}
 
   {#if page.recommended?.length}

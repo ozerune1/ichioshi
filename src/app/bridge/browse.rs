@@ -82,7 +82,98 @@ fn tri(ui: &mut Ui, label: &str, state: Option<Choice>, f: impl Fn(&mut App) + '
 /// The earliest year Discover offers.
 const FIRST_YEAR: i32 = 1960;
 
+/// For 18+ manga: AniList's, or nhentai's (Discover and Search).
+fn sources(ui: &mut Ui) -> Value {
+    let app = ui.app;
+    if app.kind() != MediaKind::Manga || !app.adult_on() {
+        return Value::Null;
+    }
+    let on = app.discover.nh.on;
+    json!([
+        {"label": "AniList", "on": !on, "id": ui.edit(|app| app.set_nhentai(false))},
+        {"label": "nhentai", "on": on, "id": ui.edit(|app| app.set_nhentai(true))},
+    ])
+}
+
+/// nhentai's galleries: by how popular or new, in a language, by your
+/// words (its search's).
+fn nhentai_discover(ui: &mut Ui) -> Value {
+    use crate::app::nhentai_ui::NH_LANGUAGES;
+    use crate::manga::online::NhSort;
+    let app = ui.app;
+    let ask = app.discover.nh.ask.clone();
+    let sorts: Vec<Value> = NhSort::ALL
+        .into_iter()
+        .map(|s| {
+            json!({
+                "label": s.name(),
+                "on": ask.sort == s,
+                "id": ui.edit(move |app| app.discover.nh.ask.sort = s),
+            })
+        })
+        .collect();
+    let languages: Vec<Value> = NH_LANGUAGES
+        .into_iter()
+        .map(|(name, tag)| {
+            json!({
+                "label": name,
+                "on": ask.language.as_deref() == tag,
+                "id": ui.edit(move |app| app.discover.nh.ask.language = tag.map(str::to_owned)),
+            })
+        })
+        .collect();
+    let (list, state) = match app.discover.nh.cache.get(&ask).map(|(l, _)| l) {
+        None | Some(Loaded::Loading) => (Vec::new(), json!({"text": "Asking nhentai…"})),
+        Some(Loaded::Failed(e)) => (
+            Vec::new(),
+            json!({
+                "text": format!("Couldn't read nhentai: {e}"),
+                "error": true,
+                "retry": ui.edit(move |app| { let a = app.discover.nh.ask.clone(); app.discover.nh.cache.remove(&a); }),
+            }),
+        ),
+        Some(Loaded::Ready(shelf)) if shelf.items.is_empty() => {
+            (Vec::new(), json!({"text": "Nothing on nhentai for that."}))
+        }
+        Some(Loaded::Ready(shelf)) => (
+            shelf
+                .items
+                .iter()
+                .map(|m| media(ui, m, Origin::Discover))
+                .collect(),
+            Value::Null,
+        ),
+    };
+    let more = match app.discover.nh.cache.get(&ask).map(|(l, _)| l) {
+        Some(Loaded::Ready(shelf)) => {
+            list_end(ui, &shelf.more, shelf.next.is_some(), Action::MoreDiscover)
+        }
+        _ => Value::Null,
+    };
+    let search = |app: &mut crate::app::App| {
+        app.discover.nh.ask.words = app.discover.nh.typed.trim().to_owned();
+    };
+    json!({
+        "kind": "discover",
+        "calendar": false,
+        "nh": true,
+        "sources": sources(ui),
+        "sorts": sorts,
+        "languages": languages,
+        "nh_query": ui.field(&app.discover.nh.typed, |app, q| app.discover.nh.typed = q),
+        "nh_go": json!({"label": "Search", "id": ui.edit(search)}),
+        "formats": [], "genres": [], "tags": [], "lists": [],
+        "list": list,
+        "state": state,
+        "more": more,
+    })
+}
+
 pub(super) fn discover(ui: &mut Ui) -> Value {
+    if ui.app.nhentai_shown() {
+        return nhentai_discover(ui);
+    }
+    let sources = sources(ui);
     let app = ui.app;
     let d = &app.discover;
     let f = d.filter.clone();
@@ -224,6 +315,7 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
     json!({
         "kind": "discover",
         "calendar": false,
+        "sources": sources,
         "sorts": sorts,
         "seasons": anime.then_some(seasons),
         "countries": (!anime).then_some(countries),
@@ -354,11 +446,16 @@ fn list_end(ui: &mut Ui, more: &More, has_more: bool, action: Action) -> Value {
     }
 }
 
-/// Searching manga: AniList's, each with what it is.
+/// Searching manga: AniList's, each with what it is (nhentai's: shown in
+/// Discover).
 fn media_search(ui: &mut Ui) -> Value {
+    let sources = sources(ui);
     let app = ui.app;
     let kind = app.kind().name().to_lowercase();
-    let note = if app.last_query.is_empty() {
+    let nh = app.nhentai_shown();
+    let note = if nh {
+        "nhentai's galleries: what's found shows in Discover.".to_owned()
+    } else if app.last_query.is_empty() {
         "Manga, manhwa and manhua from AniList.".to_owned()
     } else {
         format!(
@@ -395,7 +492,8 @@ fn media_search(ui: &mut Ui) -> Value {
         .collect();
     json!({
         "kind": "search",
-        "hint": "Search manga, manhwa and manhua",
+        "sources": sources,
+        "hint": if nh { "Search nhentai: words, tags, artist:name, -word" } else { "Search manga, manhwa and manhua" },
         "query": ui.field(&app.query, |app, q| app.query = q),
         "go": ui.button(
             if app.searching { "Searching…" } else { "Search" },

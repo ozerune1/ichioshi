@@ -17,7 +17,11 @@ pub(super) fn page(ui: &mut Ui, mp: &MangaPage) -> Value {
     let m = &mp.media;
     let id = m.id;
     let details = app.details(id);
-    let url = MediaKind::Manga.anilist_url(id);
+    let gallery = crate::manga::online::nhentai_gallery_of(id);
+    let url = gallery.map_or_else(
+        || MediaKind::Manga.anilist_url(id),
+        crate::manga::online::nhentai_url,
+    );
     let anilist = ui.edit(move |app| app.ctx.open_url(&url));
     let library = match app.manga.library.find(id) {
         Some(s) => json!({
@@ -45,15 +49,15 @@ pub(super) fn page(ui: &mut Ui, mp: &MangaPage) -> Value {
         "banner": m.banner.clone().or(details.and_then(|d| d.banner.clone())),
         "facts": facts(m, details),
         "genres": genres.into_iter().take(6).collect::<Vec<_>>(),
-        "links": [{"label": "AniList ↗", "id": anilist}],
+        "links": [{"label": if gallery.is_some() { "nhentai ↗" } else { "AniList ↗" }, "id": anilist}],
         "description": details.and_then(|d| d.description.clone()),
         "staff": details
             .map(|d| d.staff.iter().map(|(n, r)| json!({"name": n, "role": r})).collect::<Vec<_>>())
             .unwrap_or_default(),
         "library": library,
-        "lists": super::series::lists(ui, id),
+        "lists": if gallery.is_some() { Value::Null } else { super::series::lists(ui, id) },
         "chapters": chapters(ui, id),
-        "volumes": volumes(ui, mp),
+        "volumes": if gallery.is_some() { Value::Null } else { volumes(ui, mp) },
         "recommended": super::series::recommended(ui, id),
     })
 }
@@ -112,6 +116,7 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
     let mut error = false;
     let mut note = String::new();
     match app.reader.chapters.get(&id).map(|(l, _)| l) {
+        _ if crate::manga::online::nhentai_gallery_of(id).is_some() => {}
         None | Some(Loaded::Loading) => text = Some("Looking on MangaDex…".to_owned()),
         Some(Loaded::Failed(e)) => {
             text = Some(format!("Couldn't read MangaDex: {e}"));
