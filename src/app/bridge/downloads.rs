@@ -475,18 +475,19 @@ fn torrent_card(
 }
 
 /// An 18+ episode from a streaming site.
-/// A manga chapter being saved from MangaDex.
+/// A manga chapter being saved (from MangaDex, or another site).
 fn chapter_card(ui: &mut Ui, v: &crate::manga::jobs::View, key: String) -> Value {
     use crate::app::manga_ui::MangaAction;
     use crate::manga::jobs::Phase;
     let job = &v.job;
     let id = job.id;
+    let site = crate::manga::jobs::source(&job.chapter);
     let pages = format!("{} of {} pages", v.live.done, v.live.total);
     let detail = match &v.live.phase {
         Phase::Queued => "Waiting for the chapters before it".to_owned(),
-        Phase::Starting => "Asking MangaDex where its pages are…".to_owned(),
-        Phase::Downloading => format!("{pages} · Saving from MangaDex"),
-        Phase::Done => "Saved · from MangaDex".to_owned(),
+        Phase::Starting => format!("Asking {site} where its pages are…"),
+        Phase::Downloading => format!("{pages} · Saving from {site}"),
+        Phase::Done => format!("Saved · from {site}"),
         Phase::Paused => format!("{pages} · Paused"),
         Phase::Failed(_) => pages,
     };
@@ -511,7 +512,7 @@ fn chapter_card(ui: &mut Ui, v: &crate::manga::jobs::View, key: String) -> Value
     card(
         ui,
         key,
-        "MangaDex",
+        site,
         "warn",
         &format!("{} · {}", job.series, job.chapter.label()),
         "",

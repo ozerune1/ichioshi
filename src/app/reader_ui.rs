@@ -38,6 +38,8 @@ pub(super) struct ChapterList {
 pub(super) struct ReaderState {
     pub(super) store: Arc<PageStore>,
     pub(super) chapters: HashMap<u64, (Loaded<ChapterList>, Instant)>,
+    /// A manga's chapters on the other sites (Weeb Central, MangaPill).
+    pub(super) online: HashMap<u64, (Loaded<Vec<Chapter>>, Instant)>,
     pub(super) reading: Option<Reading>,
     /// A chapter being got from a torrent, to open once it's here.
     pub(super) awaiting: Option<(u64, String)>,
@@ -77,6 +79,7 @@ impl ReaderState {
         Self {
             store,
             chapters: HashMap::new(),
+            online: HashMap::new(),
             reading: None,
             awaiting: None,
             dirty: None,
@@ -87,6 +90,14 @@ impl ReaderState {
     /// A manga's chapters, once read.
     pub(super) fn list(&self, id: u64) -> Option<&ChapterList> {
         match self.chapters.get(&id) {
+            Some((Loaded::Ready(l), _)) => Some(l),
+            _ => None,
+        }
+    }
+
+    /// A manga's chapters on the other sites, once read.
+    pub(super) fn online_list(&self, id: u64) -> Option<&[Chapter]> {
+        match self.online.get(&id) {
             Some((Loaded::Ready(l), _)) => Some(l),
             _ => None,
         }
@@ -246,6 +257,7 @@ impl App {
             }
             ReaderAction::Refresh(id) => {
                 self.reader.chapters.remove(&id);
+                self.reader.online.remove(&id);
             }
         }
     }
@@ -344,6 +356,8 @@ impl App {
             return;
         }
         let token = chapter.id.clone();
+        let note = crate::manga::online::Site::of(&token)
+            .map(|s| format!("Finding the pages on {}…", s.name()));
         self.reader.reading = Some(Reading {
             id,
             title,
@@ -354,15 +368,12 @@ impl App {
             at,
             mode,
             rtl,
-            note: None,
+            note,
             seq,
         });
         let store = self.reader.store.clone();
         self.spawn(async move {
-            let result = store
-                .prepare_mangadex(&token)
-                .await
-                .map_err(|e| format!("{e:#}"));
+            let result = store.prepare(&token).await.map_err(|e| format!("{e:#}"));
             Msg::ChapterReady { seq, result }
         });
     }
@@ -443,6 +454,95 @@ impl App {
             self.save_read_marks();
         }
         self.request_chapters();
+        // The other sites' too: the page's manga's, and the one being read.
+        let wanted: Vec<u64> = [
+            match &self.page {
+                Page::Manga(mp) => Some(mp.media.id),
+                _ => None,
+            },
+            self.reader.reading.as_ref().map(|r| r.id),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        for id in wanted {
+            self.request_online(id);
+        }
+    }
+
+    /// A manga's chapters on the other sites (not for 18+ manga), found by
+    /// its names; asked again now and then.
+    fn request_online(&mut self, id: u64) {
+        let fresh = match self.reader.online.get(&id) {
+            Some((Loaded::Loading, _)) => true,
+            Some((Loaded::Ready(_), at)) => at.elapsed() < CHAPTERS_FOR,
+            Some((Loaded::Failed(_), at)) => at.elapsed() < RETRY_AFTER,
+            None => false,
+        };
+        let adult = match &self.page {
+            Page::Manga(mp) if mp.media.id == id => mp.media.adult,
+            _ => self.manga.library.find(id).is_some_and(|s| s.adult),
+        };
+        if fresh || adult {
+            return;
+        }
+        // Its English and romaji titles first.
+        let mut names: Vec<String> = match &self.page {
+            Page::Manga(mp) if mp.media.id == id => {
+                [mp.media.english.clone(), mp.media.romaji.clone()]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        for n in self.manga_names(id) {
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        names.retain(|n| !n.trim().is_empty());
+        if names.is_empty() {
+            return;
+        }
+        let http = self.http.clone();
+        self.reader
+            .online
+            .insert(id, (Loaded::Loading, Instant::now()));
+        self.spawn(async move {
+            let mut all = Vec::new();
+            let mut failed = Vec::new();
+            for site in crate::manga::online::SITES {
+                let found = async {
+                    match crate::manga::online::find(&http, site, &names).await? {
+                        Some(series) => crate::manga::online::chapters(&http, &series).await,
+                        None => Ok(Vec::new()),
+                    }
+                }
+                .await;
+                match found {
+                    Ok(list) => all.extend(list),
+                    Err(e) => {
+                        tracing::info!("{}: {e:#}", site.name());
+                        failed.push(format!("{e:#}"));
+                    }
+                }
+            }
+            let result = if all.is_empty() && failed.len() == crate::manga::online::SITES.len() {
+                Err(failed.join("; "))
+            } else {
+                Ok(all)
+            };
+            Msg::OnlineChapters { id, result }
+        });
+    }
+
+    pub(super) fn handle_online_chapters(&mut self, id: u64, result: Result<Vec<Chapter>, String>) {
+        let loaded = match result {
+            Ok(list) => Loaded::Ready(list),
+            Err(e) => Loaded::Failed(e),
+        };
+        self.reader.online.insert(id, (loaded, Instant::now()));
     }
 
     fn request_chapters(&mut self) {
@@ -548,14 +648,26 @@ impl App {
     /// for).
     pub(super) fn torrent_notes(&self, id: u64) -> (Option<String>, Option<String>) {
         let (all, missing) = self.contents(id);
+        let mut from: Vec<String> = Vec::new();
+        for site in crate::manga::online::SITES {
+            let n = (all.iter())
+                .filter(|c| crate::manga::online::Site::of(&c.id) == Some(site))
+                .count();
+            if n > 0 {
+                from.push(format!("{n} from {}", site.name()));
+            }
+        }
         let n = all
             .iter()
             .filter(|c| c.id.starts_with(crate::mangadex::TORRENT))
             .count();
-        let from = (n > 0).then(|| format!("{n} from torrents"));
+        if n > 0 {
+            from.push(format!("{n} from torrents"));
+        }
+        let from = (!from.is_empty()).then(|| from.join(" · "));
         let nowhere = (!missing.is_empty()).then(|| {
             format!(
-                "Not on MangaDex or in any torrent found: {}",
+                "Not on any site or in any torrent found: {}",
                 chapter_ranges(&missing)
             )
         });
@@ -567,6 +679,39 @@ impl App {
         let local = self.manga.local(id);
         let mut all = self.reader.contents_with(id, local);
         let number = |c: &Chapter| c.number.as_deref().and_then(|n| n.parse::<f64>().ok());
+        // The other sites' chapters: each number from where it's best (an
+        // official translation first; MangaDex's in your language before
+        // English from elsewhere), those MangaDex hasn't got added.
+        if let Some(online) = self.reader.online_list(id) {
+            use crate::manga::online::rank;
+            let english = self.reader.list(id).is_none_or(|l| l.lang == "en");
+            let mut best: Vec<&Chapter> = Vec::new();
+            for c in online {
+                match best.iter_mut().find(|b| number(b) == number(c)) {
+                    Some(b) if rank(c) > rank(b) => *b = c,
+                    Some(_) => {}
+                    None => best.push(c),
+                }
+            }
+            for c in best {
+                let n = number(c);
+                let at = (all.iter())
+                    .position(|x| number(x) == n && !x.id.starts_with(super::manga_ui::LOCAL));
+                match at {
+                    Some(i) => {
+                        let was = &all[i];
+                        if was.external.is_some() || (english && rank(c) > rank(was)) {
+                            let mut c = c.clone();
+                            c.title = c.title.or(was.title.clone());
+                            c.volume = c.volume.or(was.volume.clone());
+                            all[i] = c;
+                        }
+                    }
+                    None if !all.iter().any(|x| number(x) == n) => all.push(c.clone()),
+                    None => {}
+                }
+            }
+        }
         let mut missing = Vec::new();
         if let Some(items) = self.manga.found(id) {
             // Every chapter up to the last anyone counts: those MangaDex

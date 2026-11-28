@@ -520,10 +520,18 @@ impl App {
                 fallback,
             });
         }
-        let n = plan.mangadex.len();
-        if n > 0 {
+        // By where each comes from.
+        let mut sources: Vec<(&str, usize)> = Vec::new();
+        for c in &plan.mangadex {
+            let s = crate::manga::jobs::source(c);
+            match sources.iter_mut().find(|(x, _)| *x == s) {
+                Some((_, n)) => *n += 1,
+                None => sources.push((s, 1)),
+            }
+        }
+        for (s, n) in sources {
             said.push(format!(
-                "{n} chapter{} from MangaDex",
+                "{n} chapter{} from {s}",
                 if n == 1 { "" } else { "s" }
             ));
         }
@@ -1042,7 +1050,7 @@ impl App {
     }
 
     /// The names a manga goes by (its torrents have one in theirs).
-    fn manga_names(&self, id: u64) -> Vec<String> {
+    pub(super) fn manga_names(&self, id: u64) -> Vec<String> {
         let mut names = Vec::new();
         if let Some(s) = self.manga.library.find(id) {
             names.extend(s.english.clone());

@@ -345,6 +345,11 @@ enum Msg {
         seq: u64,
         result: Result<Vec<NyaaItem>, String>,
     },
+    /// A manga's chapters on the other sites.
+    OnlineChapters {
+        id: u64,
+        result: Result<Vec<crate::mangadex::Chapter>, String>,
+    },
     /// A manga's torrents, looked for away from its page.
     MangaTorrents {
         id: u64,
@@ -1435,6 +1440,7 @@ impl App {
                 Msg::MangaFilesPicked { id, paths } => self.import_manga_files(id, paths),
                 Msg::Volumes { seq, result } => self.handle_volumes(seq, result),
                 Msg::MangaTorrents { id, result } => self.found_torrents(id, result),
+                Msg::OnlineChapters { id, result } => self.handle_online_chapters(id, result),
                 Msg::SeriesEntry { id, result } => self.handle_series_entry(id, result),
                 Msg::Discovered {
                     filter,

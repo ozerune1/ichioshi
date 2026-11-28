@@ -4513,7 +4513,7 @@ fn reads_chapters_only_torrents_have() {
     assert!(shows_containing(&h, "4 from torrents"));
     assert!(shows(
         &h,
-        "Not on MangaDex or in any torrent found: chapters 7–8"
+        "Not on any site or in any torrent found: chapters 7–8"
     ));
     assert!(!shows_containing(&h, "publisher's site"));
     save(&h, &out, "1-chapters");
@@ -4579,6 +4579,255 @@ fn reads_chapters_only_torrents_have() {
     let r = h.app.reader.reading.as_ref().expect("reading");
     assert_eq!((r.chapter.key().as_str(), r.saved), ("3", true));
     assert!(matches!(r.count, crate::app::discover_ui::Loaded::Ready(2)));
+}
+
+/// Chapters from other sites besides MangaDex: each number from where it's
+/// best (an official translation before MangaDex's fan scans, MangaDex
+/// before another site's), the gaps filled; read from there (asked as a
+/// browser on the site would), and saved from there.
+#[test]
+fn reads_and_saves_chapters_from_other_sites() {
+    let _net = crate::mock_http::mocked();
+    use crate::mock_http::{Resp, mock, reply};
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+            *crate::seadex::SEADEX_BASE.lock().unwrap() = None;
+            *crate::seadex::KITSU_BASE.lock().unwrap() = None;
+            *crate::mangadex::BASE.lock().unwrap() = None;
+            *crate::manga::online::WEEB_CENTRAL_BASE.lock().unwrap() = None;
+            *crate::manga::online::MANGAPILL_BASE.lock().unwrap() = None;
+        }
+    }
+    let png = {
+        let img = image::RgbaImage::from_pixel(20, 30, image::Rgba([60, 160, 90, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let referers: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = referers.clone();
+    let base: Arc<Mutex<String>> = Arc::default();
+    let base_in = base.clone();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(mock(move |req| {
+        let path = req.target.split('?').next().unwrap().to_owned();
+        let at = base_in.lock().unwrap().clone();
+        if path.starts_with("/pics/") {
+            seen.lock()
+                .unwrap()
+                .push(req.headers.get("referer").cloned().unwrap_or_default());
+            return Resp::binary(200, png.clone());
+        }
+        let html = |s: String| Resp::html(200, &s);
+        // Nyaa: another series' torrent only.
+        if path.starts_with("/nyaa") {
+            return Resp::html(
+                200,
+                r#"<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel>
+                <item><title>Other Tale v01 (Digital)</title><guid>https://nyaa.si/view/5</guid>
+                <nyaa:seeders>5</nyaa:seeders><nyaa:infoHash>0000000000000000000000000000000000000005</nyaa:infoHash>
+                <nyaa:size>1 MiB</nyaa:size><nyaa:trusted>No</nyaa:trusted><nyaa:remake>No</nyaa:remake></item>
+                </channel></rss>"#,
+            );
+        }
+        match path.as_str() {
+            "/wc/search/data" => {
+                return html(format!(
+                    r#"<article class="bg-base-300 flex gap-4 p-4"><a href="{at}/wc/series/01INK/Ink-Road">
+                    <img src="c.jpg" alt="Ink Road cover"></a><div>Official</div></article>"#
+                ));
+            }
+            "/wc/series/01INK/full-chapter-list" => {
+                let entry = |n: u32, official: bool| {
+                    format!(
+                        r#"<a href="/chapters/01CH{n}" class="flex">{}<span class="">Chapter {n}</span>
+                        <time datetime="2024-01-0{n}T00:00:00Z">x</time></a>"#,
+                        if official { r#"<img src="/static/images/chapter-badge-official.svg">"# } else { "" }
+                    )
+                };
+                return html((1..=4).map(|n| entry(n, n <= 3)).collect());
+            }
+            p if p.starts_with("/wc/chapters/") => {
+                let ch = p.trim_start_matches("/wc/chapters/").trim_end_matches("/images");
+                return html(format!(
+                    "<section><img\n\tsrc=\"{at}/pics/{ch}-1.png\" alt=\"Page 1\">\
+                     <img src=\"{at}/pics/{ch}-2.png\" alt=\"Page 2\"></section>"
+                ));
+            }
+            "/mp/search" => {
+                return html(
+                    r#"<a href="/manga/77/ink-road" class="mb-2"><div class="mt-3">Ink Road</div></a>"#.into(),
+                );
+            }
+            "/mp/manga/77/ink-road" => {
+                return html(
+                    (1..=6)
+                        .map(|n| format!(r#"<a class="border" href="/chapters/77-{n}/ink-road-chapter-{n}">Chapter {n}</a>"#))
+                        .collect(),
+                );
+            }
+            p if p.starts_with("/mp/chapters/") => {
+                return html(format!(
+                    r#"<img class="js-page" data-src="{at}/pics/mp-1.jpeg" alt="1"/>
+                       <img class="js-page" data-src="{at}/pics/mp-2.jpeg" alt="2"/>"#
+                ));
+            }
+            "/md/manga" => {
+                return reply(200, json!({"result": "ok", "data": [{"id": "md-1",
+                    "attributes": {"title": {"en": "Ink Road"}, "links": {"al": "30001"}}}]}));
+            }
+            "/md/manga/md-1/feed" => {
+                let chapter = |id: &str, n: &str, external: Option<&str>| {
+                    json!({"id": id, "attributes": {"chapter": n, "volume": "1", "title": format!("Part {n}"),
+                        "translatedLanguage": "en", "pages": if external.is_some() { 0 } else { 2 },
+                        "externalUrl": external}, "relationships": [
+                            {"type": "scanlation_group", "attributes": {"name": "Ink Scans"}}]})
+                };
+                return reply(200, json!({"result": "ok", "total": 3, "data": [
+                    chapter("c1", "1", None), chapter("c2", "2", None),
+                    chapter("c5", "5", Some("https://publisher.example/read/5"))]}));
+            }
+            _ => {}
+        }
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let q = body["query"].as_str().unwrap_or_default();
+        let manga = json!({"id": 30001, "type": "MANGA", "title": {"english": "Ink Road"},
+            "format": "MANGA", "countryOfOrigin": "JP", "chapters": 8});
+        if q.contains("Media(id: $id)") {
+            return reply(200, json!({"data": {"Media": manga}}));
+        }
+        if q.contains("type: $type") {
+            return reply(200, json!({"data": {"Page": {"pageInfo": {"hasNextPage": false, "lastPage": 1},
+                "media": [manga]}}}));
+        }
+        reply(200, json!({"data": {}}))
+    }));
+    *base.lock().unwrap() = server.clone();
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server.clone());
+    *crate::seadex::SEADEX_BASE.lock().unwrap() = Some(format!("{server}/seadex"));
+    *crate::seadex::KITSU_BASE.lock().unwrap() = Some(format!("{server}/kitsu"));
+    *crate::mangadex::BASE.lock().unwrap() = Some(format!("{server}/md"));
+    *crate::manga::online::WEEB_CENTRAL_BASE.lock().unwrap() = Some(format!("{server}/wc"));
+    *crate::manga::online::MANGAPILL_BASE.lock().unwrap() = Some(format!("{server}/mp"));
+    let _reset = Reset;
+    let _nyaa = NyaaAt::new(&server);
+
+    let (dirs, out) = dir("manga-other-sites");
+    let mut h = app_harness(dirs.path());
+    set_size(1440.0, 1500.0);
+    h.app.settings.manga_dir = dirs.path().join("Manga");
+    click(&mut h, "Manga");
+    click(&mut h, "Discover");
+    wait_for(&mut h, "Ink Road");
+    click(&mut h, "Ink Road");
+    wait_until(&mut h, "every site's chapters", |g| {
+        g.app.reader.list(30001).is_some()
+            && g.app.reader.online_list(30001).is_some()
+            && g.app.manga.found(30001).is_some()
+    });
+
+    // 1-3 the official translation's; 4 Weeb Central's scans (MangaDex
+    // hasn't it; before MangaPill's); 5 and 6 MangaPill's (MangaDex only
+    // links to 5's publisher). Nowhere has 7 or 8.
+    let all = h.app.chapters_of(30001);
+    let got: Vec<(String, String)> = all
+        .iter()
+        .map(|c| (c.key(), c.group.clone().unwrap_or_default()))
+        .collect();
+    let want = |k: &str, g: &str| (k.to_owned(), g.to_owned());
+    assert_eq!(
+        got,
+        [
+            want("1", "Weeb Central · official"),
+            want("2", "Weeb Central · official"),
+            want("3", "Weeb Central · official"),
+            want("4", "Weeb Central"),
+            want("5", "MangaPill"),
+            want("6", "MangaPill"),
+        ]
+    );
+    assert_eq!(
+        all[0].title.as_deref(),
+        Some("Part 1"),
+        "MangaDex's title kept"
+    );
+    wait_for(&mut h, "Chapter 6");
+    assert!(shows_containing(
+        &h,
+        "4 from Weeb Central · 2 from MangaPill"
+    ));
+    assert!(shows(
+        &h,
+        "Not on any site or in any torrent found: chapters 7–8"
+    ));
+    save(&h, &out, "1-chapters");
+
+    // Read from Weeb Central, its pictures asked as from its site.
+    send(
+        &mut h,
+        [act(Action::Reader(
+            crate::app::reader_ui::ReaderAction::Open {
+                id: 30001,
+                key: "3".into(),
+            },
+        ))],
+    );
+    wait_until(&mut h, "its pages", |g| {
+        g.app
+            .reader
+            .reading
+            .as_ref()
+            .is_some_and(|r| matches!(r.count, crate::app::discover_ui::Loaded::Ready(2)))
+    });
+    let store = h.app.reader.store.clone();
+    let page = rt.block_on(store.get("wc:01CH3", 0)).unwrap();
+    assert_eq!(&page[..4], b"\x89PNG");
+    assert_eq!(
+        referers.lock().unwrap().last().map(String::as_str),
+        Some(format!("{server}/wc/").as_str())
+    );
+    send(
+        &mut h,
+        [act(Action::Reader(
+            crate::app::reader_ui::ReaderAction::Close,
+        ))],
+    );
+
+    // Saved from MangaPill.
+    send(
+        &mut h,
+        [act(Action::Manga(
+            crate::app::manga_ui::MangaAction::Save {
+                id: 30001,
+                key: "6".into(),
+            },
+        ))],
+    );
+    assert!(
+        h.app
+            .status
+            .as_ref()
+            .is_some_and(|s| s.text == "Saving 1 chapter from MangaPill"),
+        "{:?}",
+        h.app.status.as_ref().map(|s| &s.text)
+    );
+    wait_until(&mut h, "chapter 6 saved", |g| {
+        g.app.manga.local_book(30001, "6").is_some()
+    });
+    let book = h.app.manga.local_book(30001, "6").unwrap().path.clone();
+    let (pages, info) = crate::manga::files::read_pages(&book).unwrap();
+    assert_eq!(pages.len(), 2);
+    let info = info.expect("what it is");
+    assert_eq!(info.number.as_deref(), Some("6"));
+    assert_eq!(
+        referers.lock().unwrap().last().map(String::as_str),
+        Some(format!("{server}/mp/").as_str())
+    );
 }
 
 /// Endless scrolling: a long shelf asks for its next page only once it's

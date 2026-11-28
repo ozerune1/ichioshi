@@ -5,6 +5,7 @@
 pub mod files;
 pub mod jobs;
 pub mod library;
+pub mod online;
 pub mod pages;
 pub mod volumes;
 

@@ -20,6 +20,8 @@ const AT_HOME_FOR: Duration = Duration::from_secs(10 * 60);
 pub enum PageSrc {
     /// A MangaDex chapter's page (its page server asked when needed).
     MangaDex { chapter: String, index: usize },
+    /// Another site's page: its picture, and what to ask it from.
+    Web { url: String, referer: String },
     /// An image file (chapters saved come next).
     #[allow(dead_code)]
     File(PathBuf),
@@ -66,6 +68,27 @@ impl PageStore {
     /// A chapter's pages, under `token`.
     pub fn register(&self, token: &str, pages: Vec<PageSrc>) {
         self.inner().chapters.insert(token.to_owned(), pages);
+    }
+
+    /// A chapter to read online (MangaDex's, or another site's): where its
+    /// pages are asked now, and registered under its ID. How many pages it
+    /// has.
+    pub async fn prepare(&self, chapter: &str) -> Result<usize> {
+        if super::online::Site::of(chapter).is_none() {
+            return self.prepare_mangadex(chapter).await;
+        }
+        let (urls, referer) = super::online::pages(&self.http, chapter).await?;
+        let n = urls.len();
+        self.register(
+            chapter,
+            urls.into_iter()
+                .map(|url| PageSrc::Web {
+                    url,
+                    referer: referer.clone(),
+                })
+                .collect(),
+        );
+        Ok(n)
     }
 
     /// A MangaDex chapter: where its pages are asked now, and registered
@@ -147,6 +170,7 @@ impl PageStore {
                 let (path, entry) = (path.clone(), entry.clone());
                 tokio::task::spawn_blocking(move || read_zip_entry(&path, &entry)).await?
             }
+            PageSrc::Web { url, referer } => super::online::picture(&self.http, url, referer).await,
             PageSrc::MangaDex { chapter, index } => {
                 // The page server may have moved: asked again once.
                 for fresh in [false, true] {

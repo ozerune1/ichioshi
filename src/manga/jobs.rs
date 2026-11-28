@@ -366,6 +366,25 @@ impl Manager {
         if job.chapter.external.is_some() {
             bail!("only its publisher's site has this chapter");
         }
+        if let Some(site) = super::online::Site::of(&job.chapter.id) {
+            let (urls, referer) = super::online::pages(&self.http, &job.chapter.id).await?;
+            let total = urls.len();
+            let mut pages: Vec<(Vec<u8>, &str)> = Vec::with_capacity(total);
+            for (i, url) in urls.iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    bail!("stopped");
+                }
+                set(Phase::Downloading, i, total);
+                let bytes = super::online::picture(&self.http, url, &referer)
+                    .await
+                    .with_context(|| format!("page {} from {}", i + 1, site.name()))?;
+                pages.push((bytes.clone(), extension(&bytes)));
+            }
+            set(Phase::Downloading, total, total);
+            return self
+                .write(&job, pages, super::online::Site::web(&job.chapter.id))
+                .await;
+        }
         let mut at_home = crate::mangadex::pages(&self.http, &job.chapter.id).await?;
         let total = at_home.files.len();
         let mut pages: Vec<(Vec<u8>, &str)> = Vec::with_capacity(total);
@@ -383,15 +402,21 @@ impl Manager {
                     self.page(&at_home.urls()[i]).await?
                 }
             };
-            let ext = match super::pages::mime(&bytes) {
-                Some("image/png") => "png",
-                Some("image/webp") => "webp",
-                Some("image/gif") => "gif",
-                _ => "jpg",
-            };
+            let ext = extension(&bytes);
             pages.push((bytes, ext));
         }
         set(Phase::Downloading, total, total);
+        let web = format!("https://mangadex.org/chapter/{}", job.chapter.id);
+        self.write(&job, pages, Some(web)).await
+    }
+
+    /// A chapter's pages into its .cbz (with what it is).
+    async fn write(
+        &self,
+        job: &Job,
+        pages: Vec<(Vec<u8>, &'static str)>,
+        web: Option<String>,
+    ) -> Result<PathBuf> {
         let path = job.folder.join(job.file_name());
         let info = super::files::ComicInfo {
             series: job.series.clone(),
@@ -399,7 +424,7 @@ impl Manager {
             volume: job.chapter.volume.clone(),
             title: job.chapter.title.clone(),
             group: job.chapter.group.clone(),
-            web: Some(format!("https://mangadex.org/chapter/{}", job.chapter.id)),
+            web,
             lang: Some(job.chapter.lang.clone()).filter(|l| !l.is_empty()),
             rtl: job.rtl,
         };
@@ -427,6 +452,21 @@ impl Manager {
         }
         Ok(bytes.to_vec())
     }
+}
+
+/// A picture's file extension, by what it is.
+fn extension(bytes: &[u8]) -> &'static str {
+    match super::pages::mime(bytes) {
+        Some("image/png") => "png",
+        Some("image/webp") => "webp",
+        Some("image/gif") => "gif",
+        _ => "jpg",
+    }
+}
+
+/// Where a chapter's saved from ("MangaDex", "Weeb Central").
+pub fn source(chapter: &Chapter) -> &'static str {
+    super::online::Site::of(&chapter.id).map_or("MangaDex", |s| s.name())
 }
 
 #[cfg(test)]
