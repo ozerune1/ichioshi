@@ -4397,6 +4397,190 @@ fn saves_manga_from_torrents_first() {
     });
 }
 
+/// A manga's chapters with none missing: those MangaDex hasn't got (or
+/// only links to its publisher for) come from a torrent that has them, in
+/// their places; reading on goes to them (got from the torrent, that file
+/// alone, and opened once it's here); those nowhere at all are said.
+#[test]
+fn reads_chapters_only_torrents_have() {
+    let _net = crate::mock_http::mocked();
+    use crate::debrid::jobs::tests::make_torrent;
+    use crate::mock_http::{Resp, mock, reply};
+    use serde_json::{Value, json};
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+            *crate::seadex::SEADEX_BASE.lock().unwrap() = None;
+            *crate::seadex::KITSU_BASE.lock().unwrap() = None;
+            *crate::mangadex::BASE.lock().unwrap() = None;
+            *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = None;
+        }
+    }
+    let files: Vec<(String, u64)> = (1..=6)
+        .map(|n| (format!("Ink Road c{n:03} (Digital).cbz"), 20_000))
+        .collect();
+    let named: Vec<(&str, u64)> = files.iter().map(|(n, l)| (n.as_str(), *l)).collect();
+    let batch = make_torrent("Ink Road c001-006 (Digital)", &named);
+    let hash = crate::engine::info_hash_of(&batch).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let listed = hash.clone();
+    let server = rt.block_on(mock(move |req| {
+        let hash = &listed;
+        let path = req.target.split('?').next().unwrap().to_owned();
+        if path.starts_with("/nyaa/") {
+            return Resp::html(
+                200,
+                &format!(
+                    r#"<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel>
+                    <item><title>Ink Road c001-006 (Digital)</title><guid>https://nyaa.si/view/901</guid>
+                    <nyaa:seeders>5</nyaa:seeders><nyaa:infoHash>{hash}</nyaa:infoHash>
+                    <nyaa:size>120 KiB</nyaa:size><nyaa:trusted>Yes</nyaa:trusted>
+                    <nyaa:remake>No</nyaa:remake></item></channel></rss>"#
+                ),
+            );
+        }
+        match path.as_str() {
+            "/download/901.torrent" => return Resp::binary(200, batch.clone()),
+            "/md/manga" => {
+                return reply(200, json!({"result": "ok", "data": [{"id": "md-1",
+                    "attributes": {"title": {"en": "Ink Road"}, "links": {"al": "30001"}}}]}));
+            }
+            "/md/manga/md-1/feed" => {
+                let chapter = |id: &str, n: &str, v: Option<&str>, external: Option<&str>| {
+                    json!({"id": id, "attributes": {"chapter": n, "volume": v,
+                        "translatedLanguage": "en", "pages": if external.is_some() { 0 } else { 2 },
+                        "externalUrl": external}, "relationships": []})
+                };
+                return reply(200, json!({"result": "ok", "total": 3, "data": [
+                    chapter("c1", "1", Some("1"), None), chapter("c2", "2", Some("1"), None),
+                    chapter("c5", "5", None, Some("https://publisher.example/read/5"))]}));
+            }
+            _ => {}
+        }
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let q = body["query"].as_str().unwrap_or_default();
+        let manga = json!({"id": 30001, "type": "MANGA", "title": {"english": "Ink Road"},
+            "format": "MANGA", "countryOfOrigin": "JP", "chapters": 8});
+        if q.contains("Media(id: $id)") {
+            return reply(200, json!({"data": {"Media": manga}}));
+        }
+        if q.contains("type: $type") {
+            return reply(200, json!({"data": {"Page": {"pageInfo": {"hasNextPage": false, "lastPage": 1},
+                "media": [manga]}}}));
+        }
+        reply(200, json!({"data": {}}))
+    }));
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server.clone());
+    *crate::seadex::SEADEX_BASE.lock().unwrap() = Some(format!("{server}/seadex"));
+    *crate::seadex::KITSU_BASE.lock().unwrap() = Some(format!("{server}/kitsu"));
+    *crate::mangadex::BASE.lock().unwrap() = Some(format!("{server}/md"));
+    *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = Some(server.clone());
+    let _reset = Reset;
+    let _nyaa = NyaaAt::new(&server);
+
+    let (base, out) = dir("manga-torrent-chapters");
+    let mut h = app_harness(base.path());
+    set_size(1440.0, 1500.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+    wait_until(&mut h, "the torrent engine", |g| {
+        matches!(g.app.engine, crate::app::EngineState::Ready(_))
+    });
+    click(&mut h, "Manga");
+    click(&mut h, "Discover");
+    wait_for(&mut h, "Ink Road");
+    click(&mut h, "Ink Road");
+    wait_until(&mut h, "MangaDex's chapters", |g| {
+        g.app.reader.list(30001).is_some()
+    });
+    wait_for(&mut h, "Chapter 4");
+
+    // Every chapter, in order: 3, 4 and 6 from the torrent, and 5 too
+    // (MangaDex only links to its publisher for it).
+    let all = h.app.chapters_of(30001);
+    let keys: Vec<String> = all.iter().map(|c| c.key()).collect();
+    assert_eq!(keys, ["1", "2", "3", "4", "5", "6"]);
+    let torrent: Vec<&str> = (all.iter())
+        .filter(|c| c.id.starts_with(crate::mangadex::TORRENT))
+        .map(|c| c.number.as_deref().unwrap())
+        .collect();
+    assert_eq!(torrent, ["3", "4", "5", "6"]);
+    assert!(shows_containing(
+        &h,
+        "In a torrent · Chapters 1–6 · digital"
+    ));
+    assert!(shows_containing(&h, "4 from torrents"));
+    assert!(shows(
+        &h,
+        "Not on MangaDex or in any torrent found: chapters 7–8"
+    ));
+    assert!(!shows_containing(&h, "publisher's site"));
+    save(&h, &out, "1-chapters");
+
+    // Reading on from chapter 2: chapter 3, from the torrent.
+    send(
+        &mut h,
+        [act(Action::Reader(
+            crate::app::reader_ui::ReaderAction::Open {
+                id: 30001,
+                key: "2".into(),
+            },
+        ))],
+    );
+    send(
+        &mut h,
+        [act(Action::Reader(
+            crate::app::reader_ui::ReaderAction::Next,
+        ))],
+    );
+    let r = h.app.reader.reading.as_ref().expect("reading");
+    assert_eq!(r.chapter.key(), "3");
+    assert!(matches!(r.count, crate::app::discover_ui::Loaded::Loading));
+    assert!(shows_containing(&h, "Getting it from a torrent"));
+    save(&h, &out, "2-getting");
+    wait_until(&mut h, "its torrent downloading", |g| {
+        g.app.engine().is_some_and(|e| {
+            e.torrents()
+                .iter()
+                .any(|(_, t)| t.info_hash().as_string().eq_ignore_ascii_case(&hash))
+        })
+    });
+    let engine = h.app.engine().unwrap();
+    let (_, handle) = engine.torrents().pop().unwrap();
+    assert_eq!(
+        handle
+            .only_files()
+            .map(|f| f.into_iter().collect::<Vec<_>>()),
+        Some(vec![2]),
+        "that chapter's file alone"
+    );
+
+    // Here: it opens.
+    let png = {
+        let img = image::RgbaImage::from_pixel(20, 30, image::Rgba([90, 120, 200, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    crate::manga::files::write_cbz(
+        &handle.output_folder().join("Ink Road c003 (Digital).cbz"),
+        &[(png.clone(), "png"), (png, "png")],
+        &Default::default(),
+    )
+    .unwrap();
+    h.app.manga.rescan(30001, true);
+    send(
+        &mut h,
+        [act(Action::Reader(
+            crate::app::reader_ui::ReaderAction::Go(0),
+        ))],
+    );
+    let r = h.app.reader.reading.as_ref().expect("reading");
+    assert_eq!((r.chapter.key().as_str(), r.saved), ("3", true));
+    assert!(matches!(r.count, crate::app::discover_ui::Loaded::Ready(2)));
+}
+
 /// Endless scrolling: a long shelf asks for its next page only once it's
 /// scrolled near its end, and then by itself (nothing to click); and the
 /// next again as that one is scrolled through.

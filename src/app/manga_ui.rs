@@ -16,6 +16,10 @@ use crate::media::MediaKind;
 
 /// How often the manga page's folder is looked in again.
 const RESCAN: Duration = Duration::from_secs(4);
+/// How long a manga's torrents found are kept before they're looked for
+/// again (when the search failed: tried again sooner).
+const FOUND_FOR: Duration = Duration::from_secs(6 * 60 * 60);
+const RETRY_LOOK: Duration = Duration::from_secs(5 * 60);
 
 pub(super) struct MangaState {
     pub(super) library: MangaLibrary,
@@ -35,6 +39,13 @@ pub(super) struct MangaState {
     /// What torrents are getting for each manga (its AniList ID, the
     /// torrent's info hash, what of it), until they're done.
     coming: Vec<(u64, String, crate::manga::volumes::Want)>,
+    /// Each manga's own torrents, as last looked for (none: the search
+    /// failed), and when.
+    found: HashMap<u64, (Option<Vec<crate::nyaa::NyaaItem>>, Instant)>,
+    /// A search for a manga's torrents under way (not its page's), and
+    /// when the last began.
+    looking: Option<u64>,
+    last_look: Option<Instant>,
 }
 
 /// A torrent to take a manga's files from, by itself.
@@ -67,7 +78,15 @@ impl MangaState {
             fetching: None,
             save_after_search: None,
             coming: Vec::new(),
+            found: HashMap::new(),
+            looking: None,
+            last_look: None,
         }
+    }
+
+    /// A manga's own torrents, once they've been looked for.
+    pub(super) fn found(&self, id: u64) -> Option<&[crate::nyaa::NyaaItem]> {
+        self.found.get(&id).and_then(|(f, _)| f.as_deref())
     }
 
     /// What's in a manga's folder (as last looked).
@@ -408,6 +427,11 @@ impl App {
             .or(shown)
     }
 
+    /// Save one chapter (by its key).
+    pub(super) fn save_chapter(&mut self, id: u64, key: String) {
+        self.save(id, Some(key));
+    }
+
     /// Save a chapter (or every one not read): from torrents first, the
     /// rest from MangaDex. Asked while the manga's torrents are still being
     /// searched for, it's done once they're in.
@@ -518,26 +542,11 @@ impl App {
         use crate::mangadex::Chapter;
         use std::collections::BTreeSet;
         let chapters = self.chapters_of(id);
-        // Its torrents (others' a search found too left out).
+        // Its own torrents.
         let details = self.details(id);
-        let mut names: Vec<String> = details
-            .map(|d| d.synonyms.iter().cloned().chain(d.native.clone()).collect())
-            .unwrap_or_default();
-        let items: Vec<crate::nyaa::NyaaItem> = match &self.page {
-            Page::Manga(mp) if mp.media.id == id => {
-                names.extend(mp.media.english.clone());
-                names.extend(mp.media.romaji.clone());
-                names.extend(mp.media.native.clone());
-                mp.volumes
-                    .results
-                    .iter()
-                    .filter(|i| crate::manga::volumes::relevant(&i.title, &names))
-                    .cloned()
-                    .collect()
-            }
-            _ => Vec::new(),
-        };
-        let items = &items;
+        let items = self.manga.found(id).unwrap_or_default();
+        // What torrents are getting already isn't asked for again.
+        let coming = self.coming_wants(id);
         let saved = |key: &str| self.manga.local_book(id, key).is_some();
         let in_saved_volume =
             |c: &Chapter| c.volume_number().is_some_and(|v| saved(&format!("v{v}")));
@@ -550,7 +559,12 @@ impl App {
                 .collect(),
         }
         .into_iter()
-        .filter(|c| !c.id.starts_with(LOCAL) && !saved(&c.key()) && !in_saved_volume(c))
+        .filter(|c| {
+            !c.id.starts_with(LOCAL)
+                && !saved(&c.key())
+                && !in_saved_volume(c)
+                && !coming.iter().any(|w| w.covers(c))
+        })
         .collect();
         // The volumes wanted: the chapter's; or every one not here or read.
         let need_v: BTreeSet<u32> = match one {
@@ -609,6 +623,20 @@ impl App {
                         last = last.max(n);
                     }
                 }
+                // A torrent saying which chapters the volumes coming hold
+                // ("001-130 as v01-13").
+                for c in items
+                    .iter()
+                    .map(|i| crate::manga::volumes::coverage(&i.title))
+                {
+                    if let Some((_, b)) = c.chapters
+                        && !c.novel
+                        && !c.volumes.is_empty()
+                        && c.volumes.iter().all(|v| have_v.contains(v))
+                    {
+                        last = last.max(b);
+                    }
+                }
                 let total = [
                     details.and_then(|d| d.chapters).map(f64::from),
                     chapters.iter().filter_map(number).reduce(f64::max),
@@ -632,7 +660,11 @@ impl App {
                     } else {
                         format!("{n}")
                     };
-                    !saved(&key)
+                    let probe = Chapter {
+                        number: Some(key.clone()),
+                        ..Default::default()
+                    };
+                    !saved(&key) && !coming.iter().any(|w| w.covers(&probe))
                 });
                 need.sort_by(f64::total_cmp);
                 need.dedup();
@@ -775,6 +807,7 @@ impl App {
                         "{} hasn't the files its name says: saving from MangaDex",
                         t.item.title
                     ));
+                    self.torrent_failed(t.anilist, "it hasn't the files its name says");
                     self.save_chapters(t.anilist, t.fallback);
                 } else {
                     self.download_files(listing, files, nzbs.to_vec(), t.folder.clone());
@@ -785,6 +818,7 @@ impl App {
                     "{e} ({}): saving from MangaDex instead",
                     t.item.title
                 ));
+                self.torrent_failed(t.anilist, e);
                 self.save_chapters(t.anilist, t.fallback);
             }
         }
@@ -803,7 +837,10 @@ impl App {
         };
         let (title, folder, rtl) = (s.title().to_owned(), s.folder.clone(), s.reading().1);
         for c in chapters {
-            if c.external.is_none() && !c.id.starts_with(LOCAL) {
+            if c.external.is_none()
+                && !c.id.starts_with(LOCAL)
+                && !c.id.starts_with(crate::mangadex::TORRENT)
+            {
                 self.manga.jobs.add(id, &title, c, folder.clone(), rtl);
             }
         }
@@ -895,6 +932,12 @@ impl App {
             Ok(items) => mp.volumes.results = items,
             Err(e) => mp.volumes.error = Some(e),
         }
+        if let Page::Manga(mp) = &self.page
+            && mp.volumes.error.is_none()
+        {
+            let items = mp.volumes.results.clone();
+            self.found_torrents(id, Ok(items));
+        }
         // A save asked for meanwhile.
         if let Some((saving, key)) = self.manga.save_after_search.take() {
             if saving == id {
@@ -942,6 +985,8 @@ impl App {
     pub(super) fn manga_tick(&mut self) {
         self.tidy_manga_torrents();
         self.next_torrent();
+        self.look_for_torrents();
+        self.awaiting_tick();
         if let Page::Manga(mp) = &self.page
             && !mp.volumes.searched
         {
@@ -987,11 +1032,110 @@ impl App {
                 }
                 ctx.request_repaint();
             });
-            if let Page::Manga(mp) = &self.page {
-                let id = mp.media.id;
+            let owner = (self.manga.library.series.iter())
+                .find(|s| handle.output_folder().starts_with(&s.folder))
+                .map(|s| s.anilist_id);
+            if let Some(id) = owner {
                 self.manga.rescan(id, true);
             }
         }
+    }
+
+    /// The names a manga goes by (its torrents have one in theirs).
+    fn manga_names(&self, id: u64) -> Vec<String> {
+        let mut names = Vec::new();
+        if let Some(s) = self.manga.library.find(id) {
+            names.extend(s.english.clone());
+            names.extend(s.romaji.clone());
+        }
+        if let Some(d) = self.details(id) {
+            names.extend(d.synonyms.iter().cloned());
+            names.extend(d.native.clone());
+        }
+        if let Page::Manga(mp) = &self.page
+            && mp.media.id == id
+        {
+            names.extend(mp.media.english.clone());
+            names.extend(mp.media.romaji.clone());
+            names.extend(mp.media.native.clone());
+            names.push(mp.volumes.query.clone());
+        }
+        names
+    }
+
+    /// A manga's torrents found: its own kept (others a search finds with
+    /// a word or two the same left out).
+    pub(super) fn found_torrents(
+        &mut self,
+        id: u64,
+        result: Result<Vec<crate::nyaa::NyaaItem>, String>,
+    ) {
+        if self.manga.looking == Some(id) {
+            self.manga.looking = None;
+        }
+        let names = self.manga_names(id);
+        let own = result.ok().map(|items| {
+            items
+                .into_iter()
+                .filter(|i| crate::manga::volumes::relevant(&i.title, &names))
+                .collect()
+        });
+        let at = if own.is_some() {
+            Instant::now()
+        } else {
+            Instant::now()
+                .checked_sub(FOUND_FOR - RETRY_LOOK)
+                .unwrap_or_else(Instant::now)
+        };
+        self.manga.found.insert(id, (own, at));
+    }
+
+    /// Now and then, the torrents of a manga in the library (the one being
+    /// read first) looked for, so its chapters only torrents have are
+    /// there to read away from its page too.
+    fn look_for_torrents(&mut self) {
+        if self.manga.looking.is_some()
+            || self
+                .manga
+                .last_look
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
+            || (self.kind() != MediaKind::Manga && self.reader.reading.is_none())
+        {
+            return;
+        }
+        let stale = |id: &u64| {
+            self.manga
+                .found
+                .get(id)
+                .is_none_or(|(_, at)| at.elapsed() > FOUND_FOR)
+        };
+        let on_page = |id: &u64| matches!(&self.page, Page::Manga(mp) if mp.media.id == *id);
+        let next = (self.reader.reading.as_ref().map(|r| r.id).into_iter())
+            .chain(self.manga.library.series.iter().map(|s| s.anilist_id))
+            .find(|id| self.manga.library.find(*id).is_some() && stale(id) && !on_page(id));
+        let Some(id) = next else { return };
+        let Some(s) = self.manga.library.find(id) else {
+            return;
+        };
+        let query = s.english.clone().or(s.romaji.clone()).unwrap_or_default();
+        if query.trim().is_empty() {
+            return;
+        }
+        let site = if s.adult {
+            crate::nyaa::Site::Sukebei
+        } else {
+            crate::nyaa::Site::Nyaa
+        };
+        self.manga.looking = Some(id);
+        self.manga.last_look = Some(Instant::now());
+        let client = self.http.clone();
+        self.spawn(async move {
+            let result =
+                crate::nyaa::search_in(&client, site, crate::nyaa::literature(site), &query)
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+            Msg::MangaTorrents { id, result }
+        });
     }
 
     /// Whether a manga's torrents are queued or being read (not

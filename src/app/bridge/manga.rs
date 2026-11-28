@@ -148,6 +148,13 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
         }
         note += &format!("{saved} saved here");
     }
+    let (from_torrents, nowhere) = app.torrent_notes(id);
+    if let Some(t) = from_torrents {
+        if !note.is_empty() {
+            note += " · ";
+        }
+        note += &t;
+    }
     let jobs: std::collections::HashMap<String, crate::manga::jobs::Live> = app
         .manga
         .jobs
@@ -275,6 +282,7 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
             s.folder.display()
         )),
         "list": list,
+        "missing": nowhere,
     })
 }
 
@@ -341,7 +349,7 @@ pub(super) fn reader(ui: &mut Ui) -> Value {
     let (count, state) = match &r.count {
         Loaded::Loading => (
             Value::Null,
-            json!({"text": "Finding the pages on MangaDex…"}),
+            json!({"text": r.note.as_deref().unwrap_or("Finding the pages on MangaDex…")}),
         ),
         Loaded::Failed(e) => (
             Value::Null,

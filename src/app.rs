@@ -345,6 +345,11 @@ enum Msg {
         seq: u64,
         result: Result<Vec<NyaaItem>, String>,
     },
+    /// A manga's torrents, looked for away from its page.
+    MangaTorrents {
+        id: u64,
+        result: Result<Vec<NyaaItem>, String>,
+    },
     /// Files chosen to add to a manga's folder.
     MangaFilesPicked {
         id: u64,
@@ -1429,6 +1434,7 @@ impl App {
                 Msg::ChapterReady { seq, result } => self.handle_chapter_ready(seq, result),
                 Msg::MangaFilesPicked { id, paths } => self.import_manga_files(id, paths),
                 Msg::Volumes { seq, result } => self.handle_volumes(seq, result),
+                Msg::MangaTorrents { id, result } => self.found_torrents(id, result),
                 Msg::SeriesEntry { id, result } => self.handle_series_entry(id, result),
                 Msg::Discovered {
                     filter,

@@ -98,6 +98,7 @@
       {/each}
     </div>
   {/if}
+  {#if page.chapters.missing}<p class="muted small">{page.chapters.missing}</p>{/if}
   {#if page.chapters.folder}<p class="faint small">{page.chapters.folder}</p>{/if}
 
   <h2>Volumes <span class="muted small">{page.volumes.note}</span></h2>

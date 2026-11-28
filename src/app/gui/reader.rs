@@ -345,7 +345,14 @@ impl Gui {
 
         let area = iced::Size::new(self.window.width, self.window.height - BAR);
         let body: Element<'_, Message> = match &r.count {
-            Loaded::Loading => center(weak("Finding the pages on MangaDex…").into()),
+            Loaded::Loading => center(
+                weak(
+                    r.note
+                        .clone()
+                        .unwrap_or_else(|| "Finding the pages on MangaDex…".into()),
+                )
+                .into(),
+            ),
             Loaded::Failed(e) => center(
                 column![
                     error_text(format!("Couldn't get the pages: {e}")),

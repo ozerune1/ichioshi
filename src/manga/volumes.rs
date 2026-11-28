@@ -228,13 +228,24 @@ pub fn plan(
         .map(|i| (i, coverage(&i.title)))
         .filter(|(_, c)| !c.novel)
         .collect();
+    let has = |c: &Coverage, n: f64| c.chapters.is_some_and(|(a, b)| n >= a && n <= b);
+    // How much of what's wanted each has (counted once).
+    let reach: Vec<(usize, usize)> = candidates
+        .iter()
+        .map(|(_, c)| {
+            (
+                c.volumes.intersection(volumes).count(),
+                chapters.iter().filter(|x| has(c, **x)).count(),
+            )
+        })
+        .collect();
     let mut picks: Vec<Pick> = Vec::new();
     let mut left_v = BTreeSet::new();
     for &v in volumes {
-        let best = candidates
-            .iter()
-            .filter(|(_, c)| c.volumes.contains(&v))
-            .max_by_key(|(i, c)| (quality(i, c), c.volumes.intersection(volumes).count()));
+        let best = (candidates.iter().zip(&reach))
+            .filter(|((_, c), _)| c.volumes.contains(&v))
+            .max_by_key(|((i, c), r)| (quality(i, c), r.0))
+            .map(|(x, _)| x);
         let Some((item, c)) = best else {
             left_v.insert(v);
             continue;
@@ -256,17 +267,11 @@ pub fn plan(
         }
     }
     let mut left_c = Vec::new();
-    let has = |c: &Coverage, n: f64| c.chapters.is_some_and(|(a, b)| n >= a && n <= b);
     for &n in chapters {
-        let best = candidates
-            .iter()
-            .filter(|(_, c)| has(c, n))
-            .max_by_key(|(i, c)| {
-                (
-                    quality(i, c),
-                    chapters.iter().filter(|x| has(c, **x)).count(),
-                )
-            });
+        let best = (candidates.iter().zip(&reach))
+            .filter(|((_, c), _)| has(c, n))
+            .max_by_key(|((i, c), r)| (quality(i, c), r.1))
+            .map(|(x, _)| x);
         let Some((item, c)) = best else {
             left_c.push(n);
             continue;
@@ -495,5 +500,26 @@ mod tests {
             println!("PICK {what} from {}", p.item.title);
         }
         println!("left: volumes {left:?}, {} chapters", left_c.len());
+        // What each pick's files are, and which are taken (metadata only).
+        for p in &picks {
+            let bytes = rt
+                .block_on(crate::nyaa::fetch_torrent(&client, p.item.torrent()))
+                .unwrap();
+            let listing = crate::engine::listing_from_bytes(bytes).unwrap();
+            let taken: Vec<&str> = (listing.files.iter())
+                .filter(|f| wanted(&f.path, &p.want))
+                .map(|f| f.path.as_str())
+                .collect();
+            let wants = match &p.want {
+                Want::Volumes(v) => v.len(),
+                Want::Chapters(c) => c.len(),
+            };
+            println!(
+                "FILES {} of {} taken for {wants} wanted; e.g. {:?}",
+                taken.len(),
+                listing.files.len(),
+                taken.iter().take(2).collect::<Vec<_>>()
+            );
+        }
     }
 }

@@ -57,6 +57,8 @@ pub struct Chapter {
 
 /// A chapter only on disk (not MangaDex's) has an ID that starts so.
 pub const LOCAL: &str = "local:";
+/// One only a torrent has (or MangaDex only links to): so.
+pub const TORRENT: &str = "torrent:";
 
 impl Chapter {
     /// What it's known by in the library: its number, else its ID (one on
@@ -90,18 +92,6 @@ impl Chapter {
             .as_deref()
             .and_then(|v| v.parse::<f64>().ok())
             .map(|v| v.floor() as u32)
-    }
-
-    /// Where it goes among a manga's chapters and volumes: by volume (a
-    /// whole volume before its chapters), then number; chapters in no
-    /// volume yet (the newest) after them all.
-    pub fn position(&self) -> (f64, f64) {
-        let volume = self.volume.as_deref().and_then(|v| v.parse::<f64>().ok());
-        match (&self.number, volume) {
-            (None, Some(v)) => (v, f64::NEG_INFINITY),
-            (Some(_), Some(v)) => (v, self.order()),
-            (_, None) => (f64::INFINITY, self.order()),
-        }
     }
 
     /// The list's chapter count it makes (12.5 counts as 12).

@@ -179,6 +179,31 @@ pub struct LocalBook {
     pub volume: Option<String>,
     /// Its name, to show.
     pub name: String,
+    /// The chapters it holds (a volume), first and last, as its pages'
+    /// names say.
+    pub chapters: Option<(f64, f64)>,
+}
+
+/// The chapters pages' names say they're from ("… - c095 (v10) - p001
+/// [Digital].jpg", "Ch. 95/001.jpg"), first and last; when most of them say.
+pub fn chapters_in(names: &[String]) -> Option<(f64, f64)> {
+    static CHAPTER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)(?:^|[\s_/\-\[(])(?:ch(?:apter)?\.?\s*|c)(\d{1,4}(?:\.\d+)?)(?:[\s_\-\])./(]|$)",
+        )
+        .unwrap()
+    });
+    let mut hits = 0;
+    let mut range: Option<(f64, f64)> = None;
+    for n in names {
+        if let Some(x) = CHAPTER.captures(n).and_then(|c| c[1].parse::<f64>().ok()) {
+            hits += 1;
+            range = Some(range.map_or((x, x), |(a, b)| (a.min(x), b.max(x))));
+        }
+    }
+    (!names.is_empty() && hits * 2 >= names.len())
+        .then_some(range)
+        .flatten()
 }
 
 /// "012" is 12, "12.50" 12.5.
@@ -235,25 +260,38 @@ fn scan_in(folder: &Path, deeper: bool) -> Vec<LocalBook> {
         let path = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
         let lower = name.to_ascii_lowercase();
+        let chapters;
         let (number, volume) = if path.is_dir() {
-            let has_pictures = std::fs::read_dir(&path).is_ok_and(|mut d| {
-                d.any(|f| f.is_ok_and(|f| is_image(&f.file_name().to_string_lossy())))
-            });
-            if !has_pictures {
+            let pictures: Vec<String> = std::fs::read_dir(&path)
+                .map(|d| {
+                    d.flatten()
+                        .map(|f| f.file_name().to_string_lossy().into_owned())
+                        .filter(|n| is_image(n))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if pictures.is_empty() {
                 if deeper {
                     out.extend(scan_in(&path, false));
                 }
                 continue;
             }
+            chapters = chapters_in(&pictures);
             numbers_in(&name)
         } else if lower.ends_with(".cbz") || lower.ends_with(".zip") {
             match read_pages(&path) {
                 Ok((pages, _)) if pages.is_empty() => continue,
-                Ok((_, Some(info))) if info.number.is_some() || info.volume.is_some() => (
-                    info.number.as_deref().map(tidy_number),
-                    info.volume.as_deref().map(tidy_number),
-                ),
-                Ok(_) => numbers_in(&name),
+                Ok((pages, Some(info))) if info.number.is_some() || info.volume.is_some() => {
+                    chapters = chapters_in(&pages);
+                    (
+                        info.number.as_deref().map(tidy_number),
+                        info.volume.as_deref().map(tidy_number),
+                    )
+                }
+                Ok((pages, _)) => {
+                    chapters = chapters_in(&pages);
+                    numbers_in(&name)
+                }
                 Err(e) => {
                     tracing::warn!("{}: {e:#}", path.display());
                     continue;
@@ -273,6 +311,7 @@ fn scan_in(folder: &Path, deeper: bool) -> Vec<LocalBook> {
             number,
             volume,
             name,
+            chapters,
         });
     }
     out
@@ -417,5 +456,31 @@ mod tests {
             crate::engine::sanitize_folder_name("Ink: Road - Ch. 012.5 [Scans].cbz")
         );
         assert_eq!(chapter_file("Ink", None, None), "Ink - Oneshot.cbz");
+    }
+
+    #[test]
+    fn chapters_a_volume_holds() {
+        let pages = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            chapters_in(&pages(&[
+                "Ink Road - c095 (v10) - p000 [Cover] [Digital].jpg",
+                "Ink Road - c095 (v10) - p001 [Digital].jpg",
+                "Ink Road - c104 (v10) - p180 [Digital].jpg",
+            ])),
+            Some((95.0, 104.0))
+        );
+        assert_eq!(
+            chapters_in(&pages(&[
+                "Ch. 7/001.jpg",
+                "Ch. 7.5/001.png",
+                "Chapter 8/02.jpg"
+            ])),
+            Some((7.0, 8.0))
+        );
+        // Pages that don't say.
+        assert_eq!(
+            chapters_in(&pages(&["001.jpg", "002.jpg", "cover.jpg"])),
+            None
+        );
     }
 }

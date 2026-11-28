@@ -297,6 +297,13 @@ impl Gui {
             }
             note += &format!("{saved} saved here");
         }
+        let (from_torrents, nowhere) = a.torrent_notes(id);
+        if let Some(t) = from_torrents {
+            if !note.is_empty() {
+                note += " · ";
+            }
+            note += &t;
+        }
         // What's being saved, by MangaDex's chapter ID.
         let jobs: std::collections::HashMap<String, crate::manga::jobs::Live> = a
             .manga
@@ -460,6 +467,9 @@ impl Gui {
             c = c.push(n);
         }
         c = c.push(top.wrap().vertical_spacing(8)).push(rows);
+        if let Some(n) = nowhere {
+            c = c.push(weak(n));
+        }
         if let Some(s) = in_library {
             c = c.push(weak(format!(
                 "Saved chapters go in {}. Put .cbz or .zip files there to read them here too.",

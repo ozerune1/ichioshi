@@ -39,6 +39,8 @@ pub(super) struct ReaderState {
     pub(super) store: Arc<PageStore>,
     pub(super) chapters: HashMap<u64, (Loaded<ChapterList>, Instant)>,
     pub(super) reading: Option<Reading>,
+    /// A chapter being got from a torrent, to open once it's here.
+    pub(super) awaiting: Option<(u64, String)>,
     /// Read marks changed and not saved yet: since when.
     dirty: Option<Instant>,
     seq: u64,
@@ -46,7 +48,7 @@ pub(super) struct ReaderState {
 
 impl ReaderState {
     /// A manga's chapters: MangaDex's (when it's been asked), and those on
-    /// disk it hasn't got (imported volumes, say); in order.
+    /// disk it hasn't got (imported volumes, say).
     pub(super) fn contents_with(
         &self,
         id: u64,
@@ -68,11 +70,6 @@ impl ReaderState {
                 ..Default::default()
             });
         }
-        // By volume (each before its chapters), then number.
-        out.sort_by(|a, b| {
-            let (x, y) = (a.position(), b.position());
-            x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1))
-        });
         out
     }
 
@@ -81,6 +78,7 @@ impl ReaderState {
             store,
             chapters: HashMap::new(),
             reading: None,
+            awaiting: None,
             dirty: None,
             seq: 0,
         }
@@ -112,6 +110,8 @@ pub(super) struct Reading {
     pub(super) at: usize,
     pub(super) mode: ReadMode,
     pub(super) rtl: bool,
+    /// What's said while its pages are coming (from a torrent, say).
+    pub(super) note: Option<String>,
     seq: u64,
 }
 
@@ -217,7 +217,7 @@ impl App {
                 };
                 let id = r.id;
                 let key = r.chapter.key();
-                let contents = self.reader.contents_with(id, self.manga.local(id));
+                let contents = self.chapters_of(id);
                 let Some(i) = contents.iter().position(|c| c.key() == key) else {
                     return;
                 };
@@ -254,14 +254,17 @@ impl App {
     /// pages asked for. Reading a manga adds it to the library, as
     /// downloading an anime does. One only another site has opens there.
     fn open_chapter(&mut self, id: u64, key: &str) {
-        let Some(chapter) = self
-            .reader
-            .contents_with(id, self.manga.local(id))
-            .into_iter()
-            .find(|c| c.key() == key)
-        else {
+        let Some(chapter) = self.chapters_of(id).into_iter().find(|c| c.key() == key) else {
             return;
         };
+        if self
+            .reader
+            .awaiting
+            .as_ref()
+            .is_some_and(|(m, k)| *m == id && k != key)
+        {
+            self.reader.awaiting = None;
+        }
         // A chapter in a volume saved here: read in the volume.
         if self.manga.local_book(id, key).is_none()
             && let Some(v) = chapter.volume_number()
@@ -279,6 +282,11 @@ impl App {
             && let Some(url) = &chapter.external
         {
             self.ctx.open_url(url);
+            return;
+        }
+        // Only a torrent has it: from there, opened once it's here.
+        if saved.is_none() && chapter.id.starts_with(crate::mangadex::TORRENT) {
+            self.get_from_torrent(id, chapter);
             return;
         }
         if self.manga.library.find(id).is_none()
@@ -327,6 +335,7 @@ impl App {
                 at,
                 mode,
                 rtl,
+                note: None,
                 seq,
             });
             if ready {
@@ -345,6 +354,7 @@ impl App {
             at,
             mode,
             rtl,
+            note: None,
             seq,
         });
         let store = self.reader.store.clone();
@@ -526,9 +536,203 @@ impl App {
         self.reader.chapters.insert(id, (loaded, Instant::now()));
     }
 
-    /// A manga's chapters: MangaDex's, and those only saved here.
+    /// A manga's chapters, in order: MangaDex's, those only saved here,
+    /// and those only a torrent of it has (or MangaDex only links to).
     pub(super) fn chapters_of(&self, id: u64) -> Vec<Chapter> {
-        self.reader.contents_with(id, self.manga.local(id))
+        self.contents(id).0
+    }
+
+    /// What the chapter list says of torrents: how many chapters come
+    /// from them ("72 from torrents"), and those nowhere to be had (not on
+    /// MangaDex, here, or in any of its torrents, once they've been looked
+    /// for).
+    pub(super) fn torrent_notes(&self, id: u64) -> (Option<String>, Option<String>) {
+        let (all, missing) = self.contents(id);
+        let n = all
+            .iter()
+            .filter(|c| c.id.starts_with(crate::mangadex::TORRENT))
+            .count();
+        let from = (n > 0).then(|| format!("{n} from torrents"));
+        let nowhere = (!missing.is_empty()).then(|| {
+            format!(
+                "Not on MangaDex or in any torrent found: {}",
+                chapter_ranges(&missing)
+            )
+        });
+        (from, nowhere)
+    }
+
+    /// A manga's chapters in order, and those missing everywhere.
+    fn contents(&self, id: u64) -> (Vec<Chapter>, Vec<f64>) {
+        let local = self.manga.local(id);
+        let mut all = self.reader.contents_with(id, local);
+        let number = |c: &Chapter| c.number.as_deref().and_then(|n| n.parse::<f64>().ok());
+        let mut missing = Vec::new();
+        if let Some(items) = self.manga.found(id) {
+            // Every chapter up to the last anyone counts: those MangaDex
+            // and this computer haven't got (or MangaDex only links to)
+            // from the best torrent that has each.
+            let readable: Vec<f64> = all
+                .iter()
+                .filter(|c| c.external.is_none())
+                .filter_map(number)
+                .collect();
+            let top = [
+                self.chapter_count(id).map(f64::from),
+                readable.iter().copied().reduce(f64::max),
+                items
+                    .iter()
+                    .map(|i| crate::manga::volumes::coverage(&i.title))
+                    .filter(|c| !c.novel)
+                    .filter_map(|c| c.chapters.map(|(_, b)| b))
+                    .reduce(f64::max),
+            ]
+            .into_iter()
+            .flatten()
+            .fold(0.0_f64, f64::max)
+            .min(5000.0);
+            let mut want: Vec<f64> = (1..=top.floor() as u32)
+                .map(f64::from)
+                .filter(|n| !readable.contains(n))
+                .collect();
+            want.extend(
+                all.iter()
+                    .filter(|c| c.external.is_some())
+                    .filter_map(number),
+            );
+            want.sort_by(f64::total_cmp);
+            want.dedup();
+            let (picks, left) = crate::manga::volumes::plan_chapters(items, &want);
+            for p in &picks {
+                let crate::manga::volumes::Want::Chapters(list) = &p.want else {
+                    continue;
+                };
+                for &n in list {
+                    let (title, volume) = match all.iter().position(|c| number(c) == Some(n)) {
+                        Some(i) => {
+                            let c = all.remove(i);
+                            (c.title, c.volume)
+                        }
+                        None => (None, None),
+                    };
+                    let key = if n.fract() == 0.0 {
+                        format!("{n:.0}")
+                    } else {
+                        format!("{n}")
+                    };
+                    all.push(Chapter {
+                        id: format!("{}{key}", crate::mangadex::TORRENT),
+                        number: Some(key),
+                        volume,
+                        title,
+                        group: Some(format!("In a torrent · {}", p.coverage.describe())),
+                        ..Default::default()
+                    });
+                }
+            }
+            missing = left
+                .into_iter()
+                .filter(|n| !all.iter().any(|c| number(c) == Some(*n)))
+                .collect();
+        }
+        // Chapters in no volume: the one here whose pages say they're in
+        // it, else their neighbours' when both are in the same one.
+        let held: Vec<(String, (f64, f64))> = local
+            .iter()
+            .filter(|b| b.number.is_none())
+            .filter_map(|b| Some((b.volume.clone()?, b.chapters?)))
+            .collect();
+        let mut known: Vec<(f64, String)> = all
+            .iter()
+            .filter_map(|c| Some((number(c)?, c.volume.clone()?)))
+            .collect();
+        known.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for c in all.iter_mut().filter(|c| c.volume.is_none()) {
+            let Some(n) = number(c) else { continue };
+            if let Some((v, _)) = held.iter().find(|(_, (a, b))| n >= *a && n <= *b) {
+                c.volume = Some(v.clone());
+                continue;
+            }
+            let before = known.iter().rev().find(|(x, _)| *x < n);
+            let after = known.iter().find(|(x, _)| *x > n);
+            if let (Some((_, a)), Some((_, b))) = (before, after)
+                && a == b
+            {
+                c.volume = Some(a.clone());
+            }
+        }
+        sort_contents(&mut all, local);
+        (all, missing)
+    }
+
+    /// A chapter only a torrent has: got from it (that chapter's file
+    /// alone), the reader waiting, and opened once it's here.
+    fn get_from_torrent(&mut self, id: u64, chapter: Chapter) {
+        let key = chapter.key();
+        let series = self.manga.library.find(id);
+        let (mode, rtl) = series.map_or((ReadMode::Single, true), |s| s.reading());
+        let title = series.map(|s| s.title().to_owned()).unwrap_or_default();
+        let coming = self.coming_wants(id).iter().any(|w| w.covers(&chapter));
+        let count = match self.download_ready() {
+            Err(why) if !coming => Loaded::Failed(format!("It's only in a torrent, and {why}")),
+            _ => Loaded::Loading,
+        };
+        let waiting = matches!(count, Loaded::Loading);
+        self.reader.seq += 1;
+        self.reader.reading = Some(Reading {
+            id,
+            title,
+            chapter,
+            token: String::new(),
+            saved: false,
+            count,
+            at: 0,
+            mode,
+            rtl,
+            note: Some("Getting it from a torrent: it opens once it's here…".into()),
+            seq: self.reader.seq,
+        });
+        if !waiting {
+            return;
+        }
+        self.reader.awaiting = Some((id, key.clone()));
+        if !coming {
+            self.save_chapter(id, key);
+        }
+    }
+
+    /// The chapter being got from a torrent: opened once it's here (its
+    /// folder looked in now and then); told when it can't be had.
+    pub(super) fn awaiting_tick(&mut self) {
+        let Some((id, key)) = self.reader.awaiting.clone() else {
+            return;
+        };
+        let still = self
+            .reader
+            .reading
+            .as_ref()
+            .is_some_and(|r| r.id == id && r.chapter.key() == key);
+        if !still {
+            self.reader.awaiting = None;
+            return;
+        }
+        self.manga.rescan(id, false);
+        if self.manga.local_book(id, &key).is_some() {
+            self.reader.awaiting = None;
+            self.open_chapter(id, &key);
+        }
+    }
+
+    /// A manga's torrent couldn't be had: the chapter waiting on it says so.
+    pub(super) fn torrent_failed(&mut self, id: u64, why: &str) {
+        if self.reader.awaiting.as_ref().is_some_and(|(m, _)| *m == id)
+            && let Some(r) = &mut self.reader.reading
+            && r.id == id
+            && matches!(r.count, Loaded::Loading)
+        {
+            r.count = Loaded::Failed(format!("Couldn't get it from the torrent: {why}"));
+            self.reader.awaiting = None;
+        }
     }
 
     /// Whether a chapter is in a volume saved here (read as the volume).
@@ -577,6 +781,96 @@ impl App {
     }
 }
 
+/// "chapter 7", "chapters 95–99 and 120".
+fn chapter_ranges(numbers: &[f64]) -> String {
+    let mut runs: Vec<(f64, f64)> = Vec::new();
+    for &n in numbers {
+        match runs.last_mut() {
+            Some((_, b)) if n == *b + 1.0 => *b = n,
+            _ => runs.push((n, n)),
+        }
+    }
+    let one = |n: f64| {
+        if n.fract() == 0.0 {
+            format!("{n:.0}")
+        } else {
+            format!("{n}")
+        }
+    };
+    let parts: Vec<String> = runs
+        .iter()
+        .map(|&(a, b)| {
+            if a == b {
+                one(a)
+            } else {
+                format!("{}–{}", one(a), one(b))
+            }
+        })
+        .collect();
+    let word = if numbers.len() == 1 {
+        "chapter"
+    } else {
+        "chapters"
+    };
+    match parts.split_last() {
+        Some((last, rest)) if !rest.is_empty() => {
+            format!("{word} {} and {last}", rest.join(", "))
+        }
+        _ => format!("{word} {}", parts.join("")),
+    }
+}
+
+/// A manga's chapters and volumes in reading order: chapters by number, a
+/// volume before the first chapter it holds (one nothing's known of after
+/// the chapters of the volume before), a oneshot first.
+fn sort_contents(all: &mut [Chapter], local: &[crate::manga::files::LocalBook]) {
+    use std::collections::BTreeMap;
+    let number = |c: &Chapter| c.number.as_deref().and_then(|n| n.parse::<f64>().ok());
+    let mut starts: BTreeMap<u32, f64> = BTreeMap::new();
+    let mut ends: BTreeMap<u32, f64> = BTreeMap::new();
+    let mut note = |v: u32, a: f64, b: f64| {
+        let s = starts.entry(v).or_insert(a);
+        *s = s.min(a);
+        let e = ends.entry(v).or_insert(b);
+        *e = e.max(b);
+    };
+    for c in all.iter() {
+        if let (Some(n), Some(v)) = (number(c), c.volume_number()) {
+            note(v, n, n);
+        }
+    }
+    for b in local.iter().filter(|b| b.number.is_none()) {
+        if let (Some(v), Some((a, z))) = (
+            b.volume.as_deref().and_then(|v| v.parse::<f64>().ok()),
+            b.chapters,
+        ) {
+            note(v.floor() as u32, a, z);
+        }
+    }
+    let key = |c: &Chapter| -> (f64, u8, f64) {
+        match (number(c), c.volume_number()) {
+            (Some(n), _) => (n, 1, 0.0),
+            (None, Some(v)) if c.id.starts_with(crate::mangadex::LOCAL) => {
+                let v_at = f64::from(v);
+                if let Some(s) = starts.get(&v) {
+                    (*s, 0, v_at)
+                } else if let Some((_, e)) = ends.range(..v).next_back() {
+                    (*e, 2, v_at)
+                } else {
+                    (f64::NEG_INFINITY, 0, v_at)
+                }
+            }
+            _ => (-1.0, 1, 0.0),
+        }
+    };
+    all.sort_by(|a, b| {
+        let (x, y) = (key(a), key(b));
+        x.0.total_cmp(&y.0)
+            .then(x.1.cmp(&y.1))
+            .then(x.2.total_cmp(&y.2))
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use crate::manga::ReadMode;
@@ -593,6 +887,7 @@ mod tests {
             at: 0,
             mode: ReadMode::Single,
             rtl: true,
+            note: None,
             seq: 0,
         };
         assert_eq!(r.step(), 1);
@@ -600,5 +895,56 @@ mod tests {
         assert_eq!(r.step(), 2);
         r.at = 10;
         assert!(r.at_end());
+    }
+
+    /// Reading order: chapters by number, a volume before the first one it
+    /// holds (as its pages say, or as MangaDex says), a volume nothing's
+    /// known of after the volume before it.
+    #[test]
+    fn orders_chapters_and_volumes() {
+        use crate::manga::files::LocalBook;
+        use crate::mangadex::{Chapter, LOCAL, TORRENT};
+        let ch = |n: &str, v: Option<&str>, id: &str| Chapter {
+            id: id.into(),
+            number: Some(n.into()),
+            volume: v.map(Into::into),
+            ..Default::default()
+        };
+        let vol = |v: &str| Chapter {
+            id: format!("{LOCAL}v{v}"),
+            volume: Some(v.into()),
+            ..Default::default()
+        };
+        let book = |v: &str, chapters| LocalBook {
+            path: Default::default(),
+            key: format!("v{v}"),
+            number: None,
+            volume: Some(v.into()),
+            name: String::new(),
+            chapters,
+        };
+        let mut all = vec![
+            ch("5", None, "c5"),
+            vol("3"),
+            ch("3", None, &format!("{TORRENT}3")),
+            vol("2"),
+            ch("2", Some("1"), "c2"),
+            ch("1", Some("1"), "c1"),
+            vol("1"),
+            ch("2.5", Some("1"), "c2.5"),
+        ];
+        let local = [
+            book("1", None),
+            book("2", Some((3.0, 4.0))),
+            book("3", None),
+        ];
+        super::sort_contents(&mut all, &local);
+        let keys: Vec<String> = all.iter().map(Chapter::key).collect();
+        assert_eq!(keys, ["v1", "1", "2", "2.5", "v2", "3", "v3", "5"]);
+        assert_eq!(
+            super::chapter_ranges(&[95.0, 96.0, 97.0, 120.0, 130.5]),
+            "chapters 95–97, 120 and 130.5"
+        );
+        assert_eq!(super::chapter_ranges(&[7.0]), "chapter 7");
     }
 }
