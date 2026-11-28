@@ -352,6 +352,7 @@ impl Gui {
         let jobs = a.debrid.manager.views();
         let usenet_jobs = a.usenet.manager.views();
         let streams = a.streams.views();
+        let chapters = a.manga.jobs.views();
         let torrents = a.engine().map(|e| e.torrents()).unwrap_or_default();
         let active = a.active_downloads();
         let order = match (a.usenet.active(), a.debrid.service()) {
@@ -387,7 +388,12 @@ impl Gui {
                 ));
             }
         }
-        if jobs.is_empty() && usenet_jobs.is_empty() && torrents.is_empty() && streams.is_empty() {
+        if jobs.is_empty()
+            && usenet_jobs.is_empty()
+            && torrents.is_empty()
+            && streams.is_empty()
+            && chapters.is_empty()
+        {
             if !matches!(
                 a.engine,
                 EngineState::Starting | EngineState::WaitingForVpn(_)
@@ -412,6 +418,7 @@ impl Gui {
         all.extend(usenet_jobs.iter().map(|v| Picked::Usenet(v.job.id)));
         all.extend(jobs.iter().map(|v| Picked::Debrid(v.job.id)));
         all.extend(streams.iter().map(|v| Picked::Stream(v.job.id)));
+        all.extend(chapters.iter().map(|v| Picked::Chapter(v.job.id)));
         all.extend(torrents.iter().rev().map(|(id, _)| Picked::Torrent(*id)));
         list = list.push(self.pick_bar(all, false));
         for v in &usenet_jobs {
@@ -422,6 +429,9 @@ impl Gui {
         }
         for v in &streams {
             list = list.push(self.download_card(stream_card(v)));
+        }
+        for v in &chapters {
+            list = list.push(self.download_card(chapter_card(v)));
         }
         for (id, handle) in torrents.iter().rev() {
             list = list.push(self.download_card(torrent_card(*id, handle)));
@@ -868,6 +878,64 @@ fn stream_card<'a>(v: &crate::streams::View) -> Card<'a> {
         note: None,
         buttons: b,
         files: vec![(fraction, job.episode.title.clone())],
+    }
+}
+
+/// A manga chapter being saved from MangaDex.
+fn chapter_card<'a>(v: &crate::manga::jobs::View) -> Card<'a> {
+    use crate::app::manga_ui::MangaAction;
+    use crate::manga::jobs::Phase;
+    let job = &v.job;
+    let id = job.id;
+    let pages = format!("{} of {} pages", v.live.done, v.live.total);
+    let detail = match &v.live.phase {
+        Phase::Queued => "Waiting for the chapters before it".to_owned(),
+        Phase::Starting => "Asking MangaDex where its pages are…".to_owned(),
+        Phase::Downloading => format!("{pages}  ·  Saving from MangaDex"),
+        Phase::Done => "Saved · from MangaDex".to_owned(),
+        Phase::Paused => format!("{pages}  ·  Paused"),
+        Phase::Failed(_) => pages,
+    };
+    let manga = |a: MangaAction| act(Action::Manga(a));
+    let mut b = Vec::new();
+    match &v.live.phase {
+        Phase::Queued | Phase::Starting | Phase::Downloading => {
+            b.push(small("Pause", Some(manga(MangaAction::JobPause(id)))))
+        }
+        Phase::Paused => b.push(small("Resume", Some(manga(MangaAction::JobResume(id))))),
+        Phase::Failed(_) => b.push(small("Retry", Some(manga(MangaAction::JobResume(id))))),
+        Phase::Done => {}
+    }
+    if DESKTOP {
+        b.push(small(
+            "Open folder",
+            Some(act(Action::OpenFolder(job.folder.clone()))),
+        ));
+    }
+    b.push(small(
+        "Remove",
+        Some(manga(MangaAction::JobRemove {
+            job: id,
+            delete_files: false,
+        })),
+    ));
+    let fraction = v.live.fraction();
+    Card {
+        key: format!("m{id}"),
+        picked: Picked::Chapter(id),
+        source: "MangaDex",
+        color: GOLD,
+        name: format!("{} · {}", job.series, job.chapter.label()),
+        hash: String::new(),
+        fraction,
+        detail,
+        error: match &v.live.phase {
+            Phase::Failed(e) => Some(e.clone()),
+            _ => None,
+        },
+        note: None,
+        buttons: b,
+        files: vec![(fraction, job.file_name())],
     }
 }
 

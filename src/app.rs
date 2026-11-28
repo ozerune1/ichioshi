@@ -337,6 +337,11 @@ enum Msg {
         id: u64,
         result: Box<Result<reader_ui::ChapterList, String>>,
     },
+    /// Files chosen to add to a manga's folder.
+    MangaFilesPicked {
+        id: u64,
+        paths: Vec<PathBuf>,
+    },
     /// The chapter opened: how many pages it has.
     ChapterReady {
         seq: u64,
@@ -552,6 +557,8 @@ enum Picked {
     Usenet(u64),
     /// An episode from a streaming site.
     Stream(u64),
+    /// A manga chapter being saved.
+    Chapter(u64),
     /// In Sonarr's or Radarr's queue.
     Queued(crate::servers::arr::Kind, u64),
 }
@@ -996,6 +1003,7 @@ impl App {
         );
 
         let pages = crate::manga::pages::PageStore::new(http.clone());
+        let manga = manga_ui::MangaState::load(&state_dir, rt.clone(), ctx.clone());
         let mut app = Self {
             rt,
             ctx,
@@ -1032,7 +1040,7 @@ impl App {
             usenet,
             streams,
             tracking: tracking_ui::TrackingState::load(&state_dir),
-            manga: manga_ui::MangaState::load(&state_dir),
+            manga,
             reader: reader_ui::ReaderState::new(pages),
             servers,
             manage: None,
@@ -1138,6 +1146,7 @@ impl App {
         self.describe_episodes();
         self.refresh_library_stats();
         self.request_details();
+        self.manga_tick();
         self.reader_tick();
         self.request_release_files();
         self.request_browse();
@@ -1154,6 +1163,7 @@ impl App {
         self.debrid.manager.stop();
         self.usenet.manager.stop();
         self.streams.stop();
+        self.manga.jobs.stop();
         // Pause torrents cleanly so they resume quickly next time.
         if let Some(engine) = self.engine() {
             let stop = async {
@@ -1394,6 +1404,7 @@ impl App {
                 Msg::Details { id, result } => self.handle_details(id, result),
                 Msg::Chapters { id, result } => self.handle_chapters(id, *result),
                 Msg::ChapterReady { seq, result } => self.handle_chapter_ready(seq, result),
+                Msg::MangaFilesPicked { id, paths } => self.import_manga_files(id, paths),
                 Msg::SeriesEntry { id, result } => self.handle_series_entry(id, result),
                 Msg::Discovered {
                     filter,
@@ -1535,6 +1546,7 @@ impl App {
                         Picked::Debrid(id) => self.debrid_remove(id, delete_files),
                         Picked::Usenet(id) => self.usenet_remove(id, delete_files),
                         Picked::Stream(id) => self.streams.remove(id, delete_files),
+                        Picked::Chapter(job) => self.manga.jobs.remove(job, delete_files),
                         Picked::Queued(kind, id) => queued.entry(kind).or_default().push(id),
                     }
                 }
@@ -2369,6 +2381,13 @@ impl App {
             .count()
             + self
                 .streams
+                .views()
+                .iter()
+                .filter(|v| v.live.active())
+                .count()
+            + self
+                .manga
+                .jobs
                 .views()
                 .iter()
                 .filter(|v| v.live.active())

@@ -55,10 +55,16 @@ pub struct Chapter {
     pub external: Option<String>,
 }
 
+/// A chapter only on disk (not MangaDex's) has an ID that starts so.
+pub const LOCAL: &str = "local:";
+
 impl Chapter {
-    /// What it's known by in the library (its number, else its ID).
+    /// What it's known by in the library: its number, else its ID (one on
+    /// disk: what it's known by there, "v2").
     pub fn key(&self) -> String {
-        self.number.clone().unwrap_or_else(|| self.id.clone())
+        self.number
+            .clone()
+            .unwrap_or_else(|| self.id.strip_prefix(LOCAL).unwrap_or(&self.id).to_owned())
     }
 
     /// Its number, to sort by (a oneshot first).

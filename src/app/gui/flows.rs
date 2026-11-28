@@ -3921,6 +3921,175 @@ fn reads_manga_chapters() {
     assert!(shows(&h, "✓ Read"));
 }
 
+/// Saving manga to read offline: a chapter saved from MangaDex as a .cbz
+/// in the manga's folder (shown on Downloads while it's saved), read from
+/// there with MangaDex out of reach; a volume put in the folder is listed
+/// and read too.
+#[test]
+fn saves_manga_to_read_offline() {
+    let _net = crate::mock_http::mocked();
+    use crate::mock_http::{Resp, mock, reply};
+    use serde_json::{Value, json};
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+            *crate::seadex::SEADEX_BASE.lock().unwrap() = None;
+            *crate::seadex::KITSU_BASE.lock().unwrap() = None;
+            *crate::mangadex::BASE.lock().unwrap() = None;
+        }
+    }
+    let png = {
+        let img = image::RgbaImage::from_pixel(40, 60, image::Rgba([90, 120, 200, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let page = png.clone();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(mock(move |req| {
+        let path = req.target.split('?').next().unwrap().to_owned();
+        let host = req.headers.get("host").cloned().unwrap_or_default();
+        match path.as_str() {
+            "/md/manga" => {
+                return reply(200, json!({"result": "ok", "data": [{"id": "md-1",
+                    "attributes": {"title": {"en": "Ink Road"}, "links": {"al": "30001"}}}]}));
+            }
+            "/md/manga/md-1/feed" => {
+                let chapter = |id: &str, n: &str| json!({"id": id, "attributes": {"chapter": n,
+                    "translatedLanguage": "en", "pages": 2},
+                    "relationships": [{"type": "scanlation_group", "attributes": {"name": "Ink Scans"}}]});
+                return reply(200, json!({"result": "ok", "total": 2,
+                    "data": [chapter("c1", "1"), chapter("c2", "2")]}));
+            }
+            p if p.starts_with("/md/at-home/server/") => {
+                return reply(200, json!({"result": "ok", "baseUrl": format!("http://{host}/node"),
+                    "chapter": {"hash": "h", "data": ["1.png", "2.png"], "dataSaver": []}}));
+            }
+            p if p.starts_with("/node/") => return Resp::binary(200, page.clone()),
+            _ => {}
+        }
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let q = body["query"].as_str().unwrap_or_default();
+        let manga = json!({"id": 30001, "type": "MANGA", "title": {"english": "Ink Road"},
+            "format": "MANGA", "chapters": 2, "countryOfOrigin": "JP"});
+        if q.contains("Media(id: $id)") {
+            return reply(200, json!({"data": {"Media": manga}}));
+        }
+        if q.contains("type: $type") {
+            return reply(200, json!({"data": {"Page": {"pageInfo": {"hasNextPage": false, "lastPage": 1},
+                "media": [manga]}}}));
+        }
+        reply(200, json!({"data": {}}))
+    }));
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server.clone());
+    *crate::seadex::SEADEX_BASE.lock().unwrap() = Some(format!("{server}/seadex"));
+    *crate::seadex::KITSU_BASE.lock().unwrap() = Some(format!("{server}/kitsu"));
+    *crate::mangadex::BASE.lock().unwrap() = Some(format!("{server}/md"));
+    let _reset = Reset;
+
+    let (base, out) = dir("manga-offline");
+    let mut h = app_harness(base.path());
+    set_size(1440.0, 1300.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+
+    click(&mut h, "Manga");
+    click(&mut h, "Discover");
+    wait_for(&mut h, "Ink Road");
+    click(&mut h, "Ink Road");
+    wait_for(&mut h, "Chapter 2");
+    click(&mut h, "+  Add to library");
+    let folder = h.app.manga.library.find(30001).unwrap().folder.clone();
+
+    // Saved: a .cbz in its folder, on Downloads while it's saved.
+    send(
+        &mut h,
+        [act(Action::Manga(
+            crate::app::manga_ui::MangaAction::Save {
+                id: 30001,
+                key: "1".into(),
+            },
+        ))],
+    );
+    assert_eq!(h.app.manga.jobs.views().len(), 1);
+    wait_until(&mut h, "chapter 1 saved", |g| {
+        g.app.manga.local_book(30001, "1").is_some()
+    });
+    let file = folder.join(crate::manga::files::chapter_file(
+        "Ink Road",
+        Some("1"),
+        Some("Ink Scans"),
+    ));
+    assert!(file.exists(), "{}", file.display());
+    assert!(shows(&h, "Saved") && shows_containing(&h, "1 saved here"));
+    save(&h, &out, "1-saved");
+    click(&mut h, "Downloads");
+    assert!(shows(&h, "Ink Road · Chapter 1"));
+    assert!(shows(&h, "Saved · from MangaDex"));
+    send(&mut h, [act(Action::Back)]);
+
+    // A volume put in its folder: listed, and read.
+    crate::manga::files::write_cbz(
+        &folder.join("Ink Road v02.cbz"),
+        &[
+            (png.clone(), "png"),
+            (png.clone(), "png"),
+            (png.clone(), "png"),
+        ],
+        &Default::default(),
+    )
+    .unwrap();
+    send(
+        &mut h,
+        [act(Action::Manga(
+            crate::app::manga_ui::MangaAction::OpenSaved(30001),
+        ))],
+    );
+    wait_for(&mut h, "Volume 2 · Ink Road v02.cbz");
+
+    // MangaDex out of reach: the saved chapter reads from its file.
+    *crate::mangadex::BASE.lock().unwrap() = Some("http://127.0.0.1:9".into());
+    send(
+        &mut h,
+        [act(Action::Reader(
+            crate::app::reader_ui::ReaderAction::Open {
+                id: 30001,
+                key: "1".into(),
+            },
+        ))],
+    );
+    let r = h.app.reader.reading.as_ref().expect("reading");
+    assert!(r.saved && r.pages() == Some(2), "from its file, at once");
+    wait_until(&mut h, "its page drawn", |g| {
+        matches!(
+            g.reader_images.get("saved-30001-1", 0),
+            Some(super::reader::PageImage::Ready(_))
+        )
+    });
+    assert!(shows(&h, "saved here"));
+    save(&h, &out, "2-offline-page");
+    send(
+        &mut h,
+        [act(Action::Reader(
+            crate::app::reader_ui::ReaderAction::Close,
+        ))],
+    );
+    send(
+        &mut h,
+        [act(Action::Reader(
+            crate::app::reader_ui::ReaderAction::Open {
+                id: 30001,
+                key: "v2".into(),
+            },
+        ))],
+    );
+    assert_eq!(
+        h.app.reader.reading.as_ref().and_then(|r| r.pages()),
+        Some(3)
+    );
+}
+
 /// Endless scrolling: a long shelf asks for its next page only once it's
 /// scrolled near its end, and then by itself (nothing to click); and the
 /// next again as that one is scrolled through.

@@ -298,6 +298,9 @@ impl Gui {
             label = format!("{label} · {t}");
         }
         bar = bar.push(text(clip(&label, 48)).size(14).font(SEMI).color(TEXT));
+        if r.saved {
+            bar = bar.push(text("saved here").size(12).color(GREEN));
+        }
         bar = bar.push(space::horizontal());
         if let Some(n) = n {
             let shown = match r.mode {

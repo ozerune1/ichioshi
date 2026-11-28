@@ -2,6 +2,8 @@
 //! folder), kept apart from anime's, which Sonarr, Jellyfin and the player
 //! are built around.
 
+pub mod files;
+pub mod jobs;
 pub mod library;
 pub mod pages;
 

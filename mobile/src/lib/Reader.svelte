@@ -77,7 +77,7 @@
   {#if chrome}
     <div class="bar">
       <button class="close" onclick={() => press(r.close)} aria-label="Close">←</button>
-      <span class="what"><b>{r.title}</b><span>{r.chapter}</span></span>
+      <span class="what"><b>{r.title}</b><span>{r.chapter}{r.saved ? " · saved here" : ""}</span></span>
       {#if r.count != null}<span class="count">{Math.min(r.at + 1, r.count)} / {r.count}</span>{/if}
     </div>
   {/if}

@@ -2,22 +2,64 @@
 //! (AniList's details, your lists, what AniList's users recommend), and
 //! adding and removing them.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use super::{App, Origin, Page};
+use super::{App, Msg, Origin, Page, Waker};
 use crate::browse::Media;
+use crate::manga::files::LocalBook;
+use crate::manga::jobs::Manager;
 use crate::manga::{MangaLibrary, MangaSeries};
 use crate::media::MediaKind;
 
+/// How often the manga page's folder is looked in again.
+const RESCAN: Duration = Duration::from_secs(4);
+
 pub(super) struct MangaState {
     pub(super) library: MangaLibrary,
+    /// Chapters being saved.
+    pub(super) jobs: Arc<Manager>,
+    /// What's in each manga's folder, and when it was looked in.
+    local: HashMap<u64, (Vec<LocalBook>, Instant)>,
 }
 
 impl MangaState {
-    pub(super) fn load(state_dir: &Path) -> Self {
+    pub(super) fn load(state_dir: &Path, rt: tokio::runtime::Handle, ctx: Waker) -> Self {
         Self {
             library: MangaLibrary::load(state_dir.join("manga-library.json")),
+            jobs: Manager::load(state_dir, rt, move || ctx.request_repaint()),
+            local: HashMap::new(),
         }
+    }
+
+    /// What's in a manga's folder (as last looked).
+    pub(super) fn local(&self, id: u64) -> &[LocalBook] {
+        self.local.get(&id).map_or(&[], |(b, _)| b.as_slice())
+    }
+
+    /// A chapter (or volume) of a manga on disk.
+    pub(super) fn local_book(&self, id: u64, key: &str) -> Option<&LocalBook> {
+        self.local(id).iter().find(|b| b.key == key)
+    }
+
+    /// Look in a manga's folder (now, or if it's a while since).
+    pub(super) fn rescan(&mut self, id: u64, now: bool) {
+        if !now
+            && self
+                .local
+                .get(&id)
+                .is_some_and(|(_, at)| at.elapsed() < RESCAN)
+        {
+            return;
+        }
+        let books = self
+            .library
+            .find(id)
+            .map(|s| crate::manga::files::scan(&s.folder))
+            .unwrap_or_default();
+        self.local.insert(id, (books, Instant::now()));
     }
 }
 
@@ -42,7 +84,25 @@ pub(super) enum MangaAction {
     Add,
     /// Out of the library.
     Remove(u64),
+    /// A chapter saved to read offline (by its key).
+    Save {
+        id: u64,
+        key: String,
+    },
+    /// Every chapter not read or saved yet.
+    SaveUnread(u64),
+    JobPause(u64),
+    JobResume(u64),
+    JobRemove {
+        job: u64,
+        delete_files: bool,
+    },
+    /// Files to add to a manga's folder (.cbz, .zip): chosen (desktop).
+    AddFiles(u64),
 }
+
+/// What a chapter only on disk is known by (its ID starts so).
+pub(super) use crate::mangadex::LOCAL;
 
 /// The manga folder's default: Documents/Manga (a phone says where).
 pub(super) fn default_manga_dir() -> PathBuf {
@@ -163,6 +223,50 @@ impl App {
                 self.manga.library.save_or_warn();
                 self.set_info(format!("{title} is in your manga library"));
             }
+            MangaAction::Save { id, key } => {
+                let chapter = self
+                    .reader
+                    .contents(id)
+                    .into_iter()
+                    .find(|c| c.key() == key);
+                if let Some(c) = chapter {
+                    self.save_chapters(id, vec![c]);
+                }
+            }
+            MangaAction::SaveUnread(id) => {
+                let s = self.manga.library.find(id);
+                let unread: Vec<crate::mangadex::Chapter> = self
+                    .reader
+                    .contents(id)
+                    .into_iter()
+                    .filter(|c| c.external.is_none() && !c.id.starts_with(LOCAL))
+                    .filter(|c| self.manga.local_book(id, &c.key()).is_none())
+                    .filter(|c| !s.is_some_and(|s| s.read.get(&c.key()).is_some_and(|m| m.done)))
+                    .collect();
+                let n = unread.len();
+                self.save_chapters(id, unread);
+                self.set_info(format!("Saving {n} chapters"));
+            }
+            MangaAction::JobPause(job) => self.manga.jobs.pause(job),
+            MangaAction::JobResume(job) => self.manga.jobs.resume(job),
+            MangaAction::JobRemove { job, delete_files } => {
+                self.manga.jobs.remove(job, delete_files)
+            }
+            MangaAction::AddFiles(id) => {
+                let Some(folder) = self.manga.library.find(id).map(|s| s.folder.clone()) else {
+                    return;
+                };
+                let start = dirs::download_dir().unwrap_or_else(|| folder.clone());
+                self.spawn(async move {
+                    let paths = crate::pick::files(
+                        "Add chapters or volumes",
+                        ("Comic books", &["cbz", "zip"]),
+                        &start,
+                    )
+                    .await;
+                    Msg::MangaFilesPicked { id, paths }
+                });
+            }
             MangaAction::Remove(id) => {
                 if let Some(s) = self.manga.library.remove(id) {
                     // Its details stay for its page.
@@ -225,6 +329,74 @@ impl App {
             .and_then(MangaSeries::chapter_count)
             .or_else(|| self.pages.details.get(&id).and_then(|d| d.chapters))
             .or(shown)
+    }
+
+    /// Chapters into the save queue (the manga into the library first).
+    fn save_chapters(&mut self, id: u64, chapters: Vec<crate::mangadex::Chapter>) {
+        if self.manga.library.find(id).is_none()
+            && matches!(&self.page, Page::Manga(mp) if mp.media.id == id)
+        {
+            self.manga_action(MangaAction::Add);
+        }
+        let Some(s) = self.manga.library.find(id) else {
+            return;
+        };
+        let (title, folder, rtl) = (s.title().to_owned(), s.folder.clone(), s.reading().1);
+        for c in chapters {
+            if c.external.is_none() && !c.id.starts_with(LOCAL) {
+                self.manga.jobs.add(id, &title, c, folder.clone(), rtl);
+            }
+        }
+    }
+
+    /// Files chosen for a manga's folder: copied in (.cbz and .zip as
+    /// they are; a name already there isn't copied over).
+    pub(super) fn import_manga_files(&mut self, id: u64, paths: Vec<PathBuf>) {
+        let Some(folder) = self.manga.library.find(id).map(|s| s.folder.clone()) else {
+            return;
+        };
+        if paths.is_empty() {
+            return;
+        }
+        let mut added = 0;
+        let mut failed = Vec::new();
+        for p in paths {
+            let Some(name) = p.file_name() else { continue };
+            let name = crate::engine::sanitize_folder_name(&name.to_string_lossy());
+            let to = folder.join(&name);
+            if to.exists() {
+                continue;
+            }
+            match std::fs::create_dir_all(&folder).and_then(|()| std::fs::copy(&p, &to)) {
+                Ok(_) => added += 1,
+                Err(e) => failed.push(format!("{name}: {e}")),
+            }
+        }
+        self.manga.rescan(id, true);
+        if failed.is_empty() {
+            self.set_info(format!("Added {added} to {}", folder.display()));
+        } else {
+            self.set_error(format!("Couldn't add {}", failed.join("; ")));
+        }
+    }
+
+    /// Every tick: the manga page's folder looked in now and then (and as
+    /// chapters finish saving).
+    pub(super) fn manga_tick(&mut self) {
+        let Page::Manga(mp) = &self.page else { return };
+        let id = mp.media.id;
+        if self.manga.library.find(id).is_none() {
+            return;
+        }
+        let saved = self
+            .manga
+            .jobs
+            .views()
+            .iter()
+            .filter(|v| v.job.anilist == id && v.live.phase == crate::manga::jobs::Phase::Done)
+            .count();
+        let known = self.manga.local(id).len();
+        self.manga.rescan(id, saved > known);
     }
 
     /// Whether manga lists are wanted: manga shown, or some in the library.

@@ -222,11 +222,10 @@ impl Gui {
         let id = mp.media.id;
         let mut buttons = Row::new().spacing(10).align_y(Alignment::Center);
         match self.app.manga.library.find(id) {
-            Some(s) => {
+            Some(_) => {
                 buttons = buttons
                     .push(badge("In your manga library", GREEN))
                     .push(secondary("Remove", Some(manga(MangaAction::Remove(id)))));
-                buttons = buttons.push(weak(s.folder.display().to_string()));
             }
             None => {
                 buttons = buttons.push(primary("+  Add to library", Some(manga(MangaAction::Add))));
@@ -249,56 +248,72 @@ impl Gui {
         }
     }
 
-    /// Its chapters on MangaDex, to read: carry on where you were, or any.
+    /// Its chapters (MangaDex's, and those saved here), to read: carry on
+    /// where you were, or any; saved to read offline.
     fn chapters(&self, id: u64) -> Element<'_, Message> {
+        use crate::manga::jobs::Phase;
         let a = &self.app;
-        let refresh = || link("Look again", Some(reader(ReaderAction::Refresh(id))));
-        let list = match a.reader.chapters.get(&id).map(|(l, _)| l) {
-            None | Some(Loaded::Loading) => {
-                return column![section("Chapters", None), weak("Looking on MangaDex…")]
-                    .spacing(8)
-                    .into();
-            }
+        let in_library = a.manga.library.find(id);
+        let chapters = a.chapters_of(id);
+        let saved_here = |key: &str| a.manga.local_book(id, key).is_some();
+        // How MangaDex answered, when it's worth saying.
+        let mut notes: Vec<Element<'_, Message>> = Vec::new();
+        let mut note = String::new();
+        match a.reader.chapters.get(&id).map(|(l, _)| l) {
+            None | Some(Loaded::Loading) => notes.push(weak("Looking on MangaDex…").into()),
             Some(Loaded::Failed(e)) => {
-                return column![
-                    section("Chapters", None),
-                    error_text(format!("Couldn't read MangaDex: {e}")),
-                    refresh(),
-                ]
-                .spacing(8)
-                .into();
+                notes.push(error_text(format!("Couldn't read MangaDex: {e}")).into())
             }
-            Some(Loaded::Ready(list)) => list,
-        };
-        if list.title.is_none() {
-            return column![
-                section("Chapters", None),
+            Some(Loaded::Ready(list)) if list.title.is_none() => notes.push(
                 weak(
-                    "MangaDex hasn't got it (or hasn't linked it to AniList), so it can't be \
-                     read here. AniList's page says where it's published."
-                ),
-                refresh(),
-            ]
-            .spacing(8)
-            .into();
+                    "MangaDex hasn't got it (or hasn't linked it to AniList). AniList's page \
+                     says where it's published.",
+                )
+                .into(),
+            ),
+            Some(Loaded::Ready(list)) if list.chapters.is_empty() => notes.push(
+                weak(
+                    "MangaDex has no chapters of it to read (licensed manga often have none \
+                     there).",
+                )
+                .into(),
+            ),
+            Some(Loaded::Ready(list)) => {
+                note = format!(
+                    "{} on MangaDex, in {}",
+                    list.chapters.len(),
+                    crate::mangadex::language_name(&list.lang)
+                );
+                if list.fallback {
+                    note += " (none in yours)";
+                }
+            }
         }
-        let lang = crate::mangadex::language_name(&list.lang);
-        if list.chapters.is_empty() {
-            return column![
-                section("Chapters", None),
-                weak(format!(
-                    "MangaDex has no chapters of it to read (licensed manga often have \
-                     none there): {lang} or English."
-                )),
-                refresh(),
-            ]
-            .spacing(8)
-            .into();
+        let saved = a.manga.local(id).len();
+        if saved > 0 {
+            if !note.is_empty() {
+                note += " · ";
+            }
+            note += &format!("{saved} saved here");
         }
-        let mut note = format!("{} on MangaDex, in {lang}", list.chapters.len());
-        if list.fallback {
-            note += " (none in yours)";
-        }
+        // What's being saved, by MangaDex's chapter ID.
+        let jobs: std::collections::HashMap<String, crate::manga::jobs::Live> = a
+            .manga
+            .jobs
+            .views()
+            .into_iter()
+            .filter(|v| v.job.anilist == id)
+            .map(|v| (v.job.chapter.id.clone(), v.live))
+            .collect();
+        let saveable = |c: &crate::mangadex::Chapter| {
+            c.external.is_none()
+                && !c.id.starts_with(crate::app::manga_ui::LOCAL)
+                && !saved_here(&c.key())
+                && !jobs
+                    .get(&c.id)
+                    .is_some_and(|l| l.active() || l.phase == Phase::Done)
+        };
+
         let mut top = Row::new().spacing(12).align_y(Alignment::Center);
         if let Some(next) = a.next_to_read(id) {
             let mark = a
@@ -306,7 +321,7 @@ impl Gui {
                 .filter(|m| !m.done && m.page > 0);
             let label = match mark {
                 Some(m) => format!("▶  Continue {} · page {}", next.label(), m.page + 1),
-                None if a.manga.library.find(id).is_some_and(|s| !s.read.is_empty()) => {
+                None if in_library.is_some_and(|s| !s.read.is_empty()) => {
                     format!("▶  Read {}", next.label())
                 }
                 None => format!("▶  Start reading · {}", next.label()),
@@ -319,28 +334,75 @@ impl Gui {
                 })),
             ));
         }
-        top = top.push(refresh());
+        if chapters.iter().any(saveable) {
+            top = top.push(secondary(
+                "↓  Save all unread",
+                Some(manga(MangaAction::SaveUnread(id))),
+            ));
+        }
+        if DESKTOP && in_library.is_some() {
+            top = top.push(secondary(
+                "Add files…",
+                Some(manga(MangaAction::AddFiles(id))),
+            ));
+        }
+        top = top.push(link("Look again", Some(reader(ReaderAction::Refresh(id)))));
+
         let mut rows = Column::new().spacing(4);
-        for c in &list.chapters {
-            let mark = a.read_mark(id, &c.key());
-            let state: Element<'_, Message> = match (mark, &c.external) {
-                (_, Some(_)) => text("On its publisher's site ↗")
+        for c in &chapters {
+            let key = c.key();
+            let mark = a.read_mark(id, &key);
+            let here = saved_here(&key);
+            let mut right = Row::new().spacing(10).align_y(Alignment::Center);
+            match mark {
+                Some(m) if m.done => right = right.push(text("✓ Read").size(12).color(GREEN)),
+                Some(m) if m.page > 0 => {
+                    right = right.push(
+                        text(format!("Page {} of {}", m.page + 1, m.pages))
+                            .size(12)
+                            .color(GOLD),
+                    )
+                }
+                _ => {}
+            }
+            if here {
+                right = right.push(badge("Saved", GREEN));
+            } else if let Some(l) = jobs.get(&c.id) {
+                right = right.push(
+                    text(match &l.phase {
+                        Phase::Queued => "Waiting to save".to_owned(),
+                        Phase::Starting => "Saving…".to_owned(),
+                        Phase::Downloading => {
+                            format!("Saving {:.0}%", l.fraction() * 100.0)
+                        }
+                        Phase::Paused => "Saving paused".to_owned(),
+                        Phase::Failed(_) => "Couldn't save".to_owned(),
+                        Phase::Done => "Saved".to_owned(),
+                    })
                     .size(12)
-                    .color(ACCENT)
-                    .into(),
-                (Some(m), _) if m.done => text("✓ Read").size(12).color(GREEN).into(),
-                (Some(m), _) if m.page > 0 => text(format!("Page {} of {}", m.page + 1, m.pages))
-                    .size(12)
-                    .color(GOLD)
-                    .into(),
-                _ => space().into(),
-            };
+                    .color(MUTED),
+                );
+            }
+            if c.external.is_some() && !here {
+                right = right.push(text("On its publisher's site ↗").size(12).color(ACCENT));
+            } else if saveable(c) {
+                right = right.push(small(
+                    "Save",
+                    Some(manga(MangaAction::Save {
+                        id,
+                        key: key.clone(),
+                    })),
+                ));
+            }
             let mut what = c.label();
+            if c.number.is_none() && c.volume.is_some() {
+                what = format!("Volume {}", c.volume.as_deref().unwrap_or_default());
+            }
             if let Some(t) = &c.title {
                 what = format!("{what} · {t}");
             }
             let mut by = Vec::new();
-            if let Some(v) = &c.volume {
+            if let Some(v) = c.volume.as_ref().filter(|_| c.number.is_some()) {
                 by.push(format!("Vol. {v}"));
             }
             if let Some(g) = &c.group {
@@ -361,7 +423,7 @@ impl Gui {
                 ]
                 .spacing(2)
                 .width(Fill),
-                state,
+                right,
             ]
             .spacing(12)
             .align_y(Alignment::Center);
@@ -372,13 +434,22 @@ impl Gui {
                         .width(Fill)
                         .style(|_| card_style(SURFACE)),
                 )
-                .on_press(reader(ReaderAction::Open { id, key: c.key() }))
+                .on_press(reader(ReaderAction::Open { id, key }))
                 .interaction(iced::mouse::Interaction::Pointer),
             );
         }
-        column![section("Chapters", Some(note)), top, rows]
-            .spacing(12)
-            .into()
+        let mut c = column![section("Chapters", (!note.is_empty()).then_some(note))].spacing(12);
+        for n in notes {
+            c = c.push(n);
+        }
+        c = c.push(top.wrap().vertical_spacing(8)).push(rows);
+        if let Some(s) = in_library {
+            c = c.push(weak(format!(
+                "Saved chapters go in {}. Put .cbz or .zip files there to read them here too.",
+                s.folder.display()
+            )));
+        }
+        c.into()
     }
 
     // ── The manga library ─────────────────────────────────────────────

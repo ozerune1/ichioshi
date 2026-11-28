@@ -66,6 +66,7 @@ pub(super) fn page(ui: &mut Ui) -> Value {
     let usenet = app.usenet.manager.views();
     let debrid = app.debrid.manager.views();
     let streams = app.streams.views();
+    let chapters = app.manga.jobs.views();
     let torrents = app.engine().map(|e| e.torrents()).unwrap_or_default();
     let mut own = Vec::new();
     for v in &usenet {
@@ -82,6 +83,11 @@ pub(super) fn page(ui: &mut Ui) -> Value {
         let key = format!("s{}", v.job.id);
         picks.insert(key.clone(), Picked::Stream(v.job.id));
         own.push(stream_card(ui, v, key));
+    }
+    for v in &chapters {
+        let key = format!("m{}", v.job.id);
+        picks.insert(key.clone(), Picked::Chapter(v.job.id));
+        own.push(chapter_card(ui, v, key));
     }
     for (id, handle) in torrents.iter().rev() {
         let key = format!("t{id}");
@@ -469,6 +475,58 @@ fn torrent_card(
 }
 
 /// An 18+ episode from a streaming site.
+/// A manga chapter being saved from MangaDex.
+fn chapter_card(ui: &mut Ui, v: &crate::manga::jobs::View, key: String) -> Value {
+    use crate::app::manga_ui::MangaAction;
+    use crate::manga::jobs::Phase;
+    let job = &v.job;
+    let id = job.id;
+    let pages = format!("{} of {} pages", v.live.done, v.live.total);
+    let detail = match &v.live.phase {
+        Phase::Queued => "Waiting for the chapters before it".to_owned(),
+        Phase::Starting => "Asking MangaDex where its pages are…".to_owned(),
+        Phase::Downloading => format!("{pages} · Saving from MangaDex"),
+        Phase::Done => "Saved · from MangaDex".to_owned(),
+        Phase::Paused => format!("{pages} · Paused"),
+        Phase::Failed(_) => pages,
+    };
+    let manga = |a: MangaAction| Some(Action::Manga(a));
+    let mut buttons = Vec::new();
+    match &v.live.phase {
+        Phase::Queued | Phase::Starting | Phase::Downloading => {
+            buttons.push(ui.button("Pause", manga(MangaAction::JobPause(id))))
+        }
+        Phase::Paused => buttons.push(ui.button("Resume", manga(MangaAction::JobResume(id)))),
+        Phase::Failed(_) => buttons.push(ui.button("Retry", manga(MangaAction::JobResume(id)))),
+        Phase::Done => {}
+    }
+    buttons.push(ui.button(
+        "Remove",
+        manga(MangaAction::JobRemove {
+            job: id,
+            delete_files: false,
+        }),
+    ));
+    let fraction = v.live.fraction();
+    card(
+        ui,
+        key,
+        "MangaDex",
+        "warn",
+        &format!("{} · {}", job.series, job.chapter.label()),
+        "",
+        fraction,
+        detail,
+        match &v.live.phase {
+            Phase::Failed(e) => Some(e.clone()),
+            _ => None,
+        },
+        None,
+        buttons,
+        vec![(fraction, job.file_name())],
+    )
+}
+
 fn stream_card(ui: &mut Ui, v: &crate::streams::View, key: String) -> Value {
     use crate::streams::Phase;
     let job = &v.job;

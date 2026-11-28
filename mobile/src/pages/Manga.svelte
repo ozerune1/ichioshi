@@ -78,22 +78,26 @@
 
   <h2>Chapters {#if page.chapters.note}<span class="muted small">{page.chapters.note}</span>{/if}</h2>
   {#if page.chapters.text}<p class="small" class:error={page.chapters.error} class:muted={!page.chapters.error}>{page.chapters.text}</p>{/if}
-  {#if page.chapters.continue || page.chapters.refresh}
-    <div class="actions">
-      {#if page.chapters.continue}<Button b={page.chapters.continue} kind="primary" />{/if}
-      {#if page.chapters.refresh}<Button b={page.chapters.refresh} kind="link" small />{/if}
-    </div>
-  {/if}
+  <div class="actions">
+    {#if page.chapters.continue}<Button b={page.chapters.continue} kind="primary" />{/if}
+    {#if page.chapters.save_unread}<Button b={page.chapters.save_unread} kind="secondary" small />{/if}
+    {#if page.chapters.refresh}<Button b={page.chapters.refresh} kind="link" small />{/if}
+  </div>
   {#if page.chapters.list?.length}
     <div class="chapters">
       {#each page.chapters.list as c}
-        <button class="chapter" class:read={c.read} onclick={() => press(c.open)}>
-          <span class="cw"><span class="cl">{c.label}</span>{#if c.by}<span class="cb">{c.by}</span>{/if}</span>
-          {#if c.state}<span class="cs" class:ext={c.external} class:done={c.read}>{c.state}</span>{/if}
-        </button>
+        <div class="chapter" class:read={c.read}>
+          <button class="copen" onclick={() => press(c.open)}>
+            <span class="cw"><span class="cl">{c.label}</span>{#if c.by}<span class="cb">{c.by}</span>{/if}</span>
+            {#if c.state}<span class="cs" class:ext={c.external} class:done={c.read}>{c.state}</span>{/if}
+            {#if c.saved}<span class="cs saved">{c.saved}</span>{/if}
+          </button>
+          {#if c.save}<button class="save" onclick={() => press(c.save)} aria-label="Save">↓</button>{/if}
+        </div>
       {/each}
     </div>
   {/if}
+  {#if page.chapters.folder}<p class="faint small">{page.chapters.folder}</p>{/if}
 
   {#if page.recommended?.length}
     <h2>Recommended <span class="muted small">by AniList's users</span></h2>
@@ -138,7 +142,10 @@
   .staff p { margin: 0 0 4px; font-size: 14px; }
   .error { color: var(--red); }
   .chapters { display: flex; flex-direction: column; gap: 4px; }
-  .chapter { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 10px; border: none; background: var(--surface); color: var(--text); font: inherit; text-align: left; }
+  .chapter { display: flex; align-items: center; border-radius: 10px; background: var(--surface); }
+  .copen { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: none; background: none; color: var(--text); font: inherit; text-align: left; }
+  .save { flex: none; width: 44px; align-self: stretch; border: none; border-left: 1px solid var(--line); background: none; color: var(--accent); font-size: 18px; }
+  .cs.saved { color: var(--green); }
   .chapter.read .cl { color: var(--muted); }
   .cw { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
   .cl { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

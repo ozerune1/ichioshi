@@ -45,6 +45,40 @@ pub(super) struct ReaderState {
 }
 
 impl ReaderState {
+    /// A manga's chapters: MangaDex's (when it's been asked), and those on
+    /// disk it hasn't got (imported volumes, say); in order.
+    pub(super) fn contents_with(
+        &self,
+        id: u64,
+        local: &[crate::manga::files::LocalBook],
+    ) -> Vec<Chapter> {
+        let mut out: Vec<Chapter> = self
+            .list(id)
+            .map(|l| l.chapters.clone())
+            .unwrap_or_default();
+        for b in local {
+            if out.iter().any(|c| c.key() == b.key) {
+                continue;
+            }
+            out.push(Chapter {
+                id: format!("{}{}", super::manga_ui::LOCAL, b.key),
+                number: b.number.clone(),
+                volume: b.volume.clone(),
+                title: Some(b.name.clone()),
+                ..Default::default()
+            });
+        }
+        // Volumes before their chapters, then by number.
+        out.sort_by(|a, b| a.order().total_cmp(&b.order()));
+        out
+    }
+
+    /// [`Self::contents_with`] without what's on disk (for MangaDex's
+    /// chapters alone).
+    pub(super) fn contents(&self, id: u64) -> Vec<Chapter> {
+        self.contents_with(id, &[])
+    }
+
     pub(super) fn new(store: Arc<PageStore>) -> Self {
         Self {
             store,
@@ -69,6 +103,11 @@ pub(super) struct Reading {
     pub(super) id: u64,
     pub(super) title: String,
     pub(super) chapter: Chapter,
+    /// What its pages are registered by (a MangaDex chapter's ID, or a
+    /// saved one's).
+    token: String,
+    /// Read from a file here (not MangaDex).
+    pub(super) saved: bool,
     /// Its page count, once MangaDex says where they are.
     pub(super) count: Loaded<usize>,
     /// The page shown (from 0); the count itself is past the end (what's
@@ -82,7 +121,7 @@ pub(super) struct Reading {
 impl Reading {
     /// What its pages are registered by.
     pub(super) fn token(&self) -> &str {
-        &self.chapter.id
+        &self.token
     }
 
     /// Pages shown at once.
@@ -181,16 +220,14 @@ impl App {
                 };
                 let id = r.id;
                 let key = r.chapter.key();
-                let Some(list) = self.reader.list(id) else {
-                    return;
-                };
-                let Some(i) = list.chapters.iter().position(|c| c.key() == key) else {
+                let contents = self.reader.contents_with(id, self.manga.local(id));
+                let Some(i) = contents.iter().position(|c| c.key() == key) else {
                     return;
                 };
                 let to = if matches!(action, ReaderAction::Next) {
-                    list.chapters.get(i + 1)
+                    contents.get(i + 1)
                 } else {
-                    i.checked_sub(1).and_then(|i| list.chapters.get(i))
+                    i.checked_sub(1).and_then(|i| contents.get(i))
                 };
                 match to.map(Chapter::key) {
                     Some(k) => self.open_chapter(id, &k),
@@ -222,13 +259,20 @@ impl App {
     fn open_chapter(&mut self, id: u64, key: &str) {
         let Some(chapter) = self
             .reader
-            .list(id)
-            .and_then(|l| l.chapters.iter().find(|c| c.key() == key))
-            .cloned()
+            .contents_with(id, self.manga.local(id))
+            .into_iter()
+            .find(|c| c.key() == key)
         else {
             return;
         };
-        if let Some(url) = &chapter.external {
+        // Saved here: read from its file (no network wanted).
+        let saved = self
+            .manga
+            .local_book(id, key)
+            .map(|b| crate::manga::files::pages_of(&b.path).map_err(|e| format!("{e:#}")));
+        if saved.is_none()
+            && let Some(url) = &chapter.external
+        {
             self.ctx.open_url(url);
             return;
         }
@@ -247,11 +291,51 @@ impl App {
         let title = series.map(|s| s.title().to_owned()).unwrap_or_default();
         self.reader.seq += 1;
         let seq = self.reader.seq;
+        if let Some(pages) = saved {
+            let token: String = format!("saved-{id}-{key}")
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let count = match pages {
+                Ok(p) if p.is_empty() => Loaded::Failed("it has no pages".into()),
+                Ok(p) => {
+                    let n = p.len();
+                    self.reader.store.register(&token, p);
+                    Loaded::Ready(n)
+                }
+                Err(e) => Loaded::Failed(e),
+            };
+            let ready = matches!(count, Loaded::Ready(_));
+            self.reader.reading = Some(Reading {
+                id,
+                title,
+                chapter,
+                token,
+                saved: true,
+                count,
+                at,
+                mode,
+                rtl,
+                seq,
+            });
+            if ready {
+                self.mark_read();
+            }
+            return;
+        }
         let token = chapter.id.clone();
         self.reader.reading = Some(Reading {
             id,
             title,
             chapter,
+            token: token.clone(),
+            saved: false,
             count: Loaded::Loading,
             at,
             mode,
@@ -421,19 +505,24 @@ impl App {
         self.reader.chapters.insert(id, (loaded, Instant::now()));
     }
 
+    /// A manga's chapters: MangaDex's, and those only saved here.
+    pub(super) fn chapters_of(&self, id: u64) -> Vec<Chapter> {
+        self.reader.contents_with(id, self.manga.local(id))
+    }
+
     /// The chapter to carry on with: one left part-read (the latest), else
     /// the first after those read (here, or as your list counts them).
-    pub(super) fn next_to_read(&self, id: u64) -> Option<&Chapter> {
-        let list = self.reader.list(id)?;
+    pub(super) fn next_to_read(&self, id: u64) -> Option<Chapter> {
+        let chapters = self.chapters_of(id);
         let series = self.manga.library.find(id);
         if let Some((key, _)) = series.and_then(|s| {
             s.read
                 .iter()
                 .filter(|(_, m)| !m.done && m.page > 0)
                 .max_by_key(|(_, m)| m.at)
-        }) && let Some(c) = list.chapters.iter().find(|c| c.key() == *key)
+        }) && let Some(c) = chapters.iter().find(|c| c.key() == *key)
         {
-            return Some(c);
+            return Some(c.clone());
         }
         let done =
             |c: &Chapter| series.is_some_and(|s| s.read.get(&c.key()).is_some_and(|m| m.done));
@@ -441,16 +530,19 @@ impl App {
             .tracking
             .shown_of(MediaKind::Manga, id)
             .map_or(0.0, |e| f64::from(e.progress));
-        let read_to = list
-            .chapters
+        let read_to = chapters
             .iter()
             .filter(|c| done(c))
             .map(Chapter::order)
             .fold(listed, f64::max);
-        list.chapters
+        let readable =
+            |c: &&Chapter| c.external.is_none() || self.manga.local_book(id, &c.key()).is_some();
+        chapters
             .iter()
-            .find(|c| c.external.is_none() && c.order() > read_to && !done(c))
-            .or_else(|| list.chapters.iter().find(|c| c.external.is_none()))
+            .filter(readable)
+            .find(|c| c.order() > read_to && !done(c))
+            .or_else(|| chapters.iter().find(readable))
+            .cloned()
     }
 
     /// A chapter's read mark, if it's been opened.
@@ -469,6 +561,8 @@ mod tests {
             id: 1,
             title: String::new(),
             chapter: Default::default(),
+            token: String::new(),
+            saved: false,
             count: super::Loaded::Ready(10),
             at: 0,
             mode: ReadMode::Single,
