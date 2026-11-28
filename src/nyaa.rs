@@ -332,6 +332,8 @@ mod tests {
 
     #[test]
     fn parses_view_urls() {
+        // (Its URLs read the test stand-ins' bases: none while this runs.)
+        let _net = crate::mock_http::real();
         assert_eq!(view_id("https://nyaa.si/view/1961373"), Some(1961373));
         assert_eq!(view_id("http://www.nyaa.si/view/12/"), Some(12));
         assert_eq!(view_id("https://nyaa.si/view/5?foo=bar"), Some(5));
@@ -353,6 +355,8 @@ mod tests {
 
     #[test]
     fn sukebei_links_and_magnets() {
+        // (Its URLs read the test stand-ins' bases: none while this runs.)
+        let _net = crate::mock_http::real();
         let t = TorrentId {
             site: Site::Sukebei,
             id: 4734397,
@@ -369,6 +373,8 @@ mod tests {
 
     #[test]
     fn parses_rss() {
+        // (Its URLs read the test stand-ins' bases: none while this runs.)
+        let _net = crate::mock_http::real();
         let xml = r#"<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel>
             <item>
               <title>[SubsPlease] Sousou no Frieren S2 (01-10) (1080p) [Batch]</title>
@@ -395,6 +401,8 @@ mod tests {
 
     #[test]
     fn parses_sukebei_rss() {
+        // (Its URLs read the test stand-ins' bases: none while this runs.)
+        let _net = crate::mock_http::real();
         // As Sukebei sends it (its own namespace URL).
         let xml = r#"<rss xmlns:atom="http://www.w3.org/2005/Atom" xmlns:nyaa="https://sukebei.nyaa.si/xmlns/nyaa" version="2.0"><channel>
             <item>
@@ -423,6 +431,8 @@ mod tests {
 
     #[test]
     fn builds_urls() {
+        // (Its URLs read the test stand-ins' bases: none while this runs.)
+        let _net = crate::mock_http::real();
         let _net = crate::mock_http::real();
         assert_eq!(
             torrent_url(TorrentId::nyaa(42)),

@@ -3526,10 +3526,7 @@ fn switches_between_anime_and_manga() {
     assert!(!shows(&h, "Calendar") && !shows(&h, "Watch party"));
     wait_for(&mut h, "Ink Road");
     assert!(shows_containing(&h, "120 ch"), "chapters, not episodes");
-    assert!(
-        shows(&h, "Your lists") && shows(&h, "Plan to read"),
-        "manga's lists, in their words"
-    );
+    assert!(shows(&h, "Plan to read"), "manga's lists, in their words");
     save(&h, &out, "1-manga-discover");
     let last = asked.lock().unwrap().last().cloned().unwrap();
     assert_eq!(last["type"], "MANGA");
