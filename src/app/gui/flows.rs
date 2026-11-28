@@ -4356,7 +4356,14 @@ fn saves_manga_from_torrents_first() {
         .unwrap();
     }
     h.app.manga.rescan(30001, true);
-    wait_for(&mut h, "In volume 1 · saved");
+    // In their volumes' rows, not listed again.
+    wait_until(&mut h, "volume 1's row", |g| {
+        g.app.shown_chapters(30001).iter().any(|c| c.key() == "v1")
+    });
+    let shown = h.app.shown_chapters(30001);
+    let keys: Vec<String> = shown.iter().map(|c| c.key()).collect();
+    assert_eq!(keys, ["v1", "v2", "4"]);
+    assert_eq!(shown[0].group.as_deref(), Some("Chapters 1–2"));
     send(
         &mut h,
         [act(Action::Reader(
@@ -4828,6 +4835,139 @@ fn reads_and_saves_chapters_from_other_sites() {
         referers.lock().unwrap().last().map(String::as_str),
         Some(format!("{server}/mp/").as_str())
     );
+}
+
+/// A volume saved here whose pages say which chapters they're from holds
+/// them: they're in its row ("Chapters 4–6"), not listed again after it,
+/// and reading on goes from the chapter before it to it, then past it.
+#[test]
+fn a_saved_volume_holds_its_chapters() {
+    use std::io::Write;
+    let base = tempfile::tempdir().unwrap();
+    let mut h = app_harness(base.path());
+    h.app.settings.manga_dir = base.path().join("Manga");
+    let media = crate::browse::Media {
+        id: 30001,
+        english: Some("Ink Road".into()),
+        ..Default::default()
+    };
+    let root = h.app.settings.manga_dir.clone();
+    let folder = h.app.manga.library.add(&media, &root).folder.clone();
+    std::fs::create_dir_all(&folder).unwrap();
+    let png = {
+        let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    for n in [1, 2, 3, 4, 5, 6, 7] {
+        crate::manga::files::write_cbz(
+            &folder.join(format!("Ink Road - Ch. {n:03} [Ink Scans].cbz")),
+            &[(png.clone(), "png")],
+            &crate::manga::files::ComicInfo {
+                number: Some(n.to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    // A digital volume: its pages named by chapter.
+    let mut zip = zip::ZipWriter::new(
+        std::fs::File::create(folder.join("Ink Road v02 (Digital).cbz")).unwrap(),
+    );
+    for (c, p) in [(4, 1), (4, 2), (5, 3), (6, 4)] {
+        zip.start_file(
+            format!("Ink Road - c{c:03} (v02) - p{p:03} [Digital].png"),
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(&png).unwrap();
+    }
+    zip.finish().unwrap();
+    h.app.manga.rescan(30001, true);
+
+    let shown = h.app.shown_chapters(30001);
+    let keys: Vec<String> = shown.iter().map(|c| c.key()).collect();
+    assert_eq!(keys, ["1", "2", "3", "v2", "7"]);
+    assert_eq!(shown[3].group.as_deref(), Some("Chapters 4–6"));
+    // Reading on: 3, the volume, 7.
+    send(
+        &mut h,
+        [act(Action::Reader(
+            crate::app::reader_ui::ReaderAction::Open {
+                id: 30001,
+                key: "3".into(),
+            },
+        ))],
+    );
+    for want in ["v2", "7"] {
+        send(
+            &mut h,
+            [act(Action::Reader(
+                crate::app::reader_ui::ReaderAction::Next,
+            ))],
+        );
+        let r = h.app.reader.reading.as_ref().expect("reading");
+        assert_eq!(r.chapter.key(), want);
+    }
+}
+
+/// "Save all unread" taking volumes from a torrent that nobody says the
+/// chapters of: the volumes first, the chapters once they're here (their
+/// pages say which they hold), not every chapter as well.
+#[test]
+fn chapters_wait_for_volumes_nobody_knows_the_chapters_of() {
+    let _net = crate::mock_http::mocked();
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = None;
+        }
+    }
+    // Its torrents' files asked for nowhere.
+    *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = Some("http://127.0.0.1:9".into());
+    let _reset = Reset;
+    let base = tempfile::tempdir().unwrap();
+    let mut h = app_harness(base.path());
+    h.app.settings.manga_dir = base.path().join("Manga");
+    wait_until(&mut h, "the torrent engine", |g| {
+        matches!(g.app.engine, crate::app::EngineState::Ready(_))
+    });
+    let media = crate::browse::Media {
+        id: 30001,
+        english: Some("Ink Road".into()),
+        ..Default::default()
+    };
+    let root = h.app.settings.manga_dir.clone();
+    h.app.manga.library.add(&media, &root);
+    let item = |id: u64, title: &str| crate::nyaa::NyaaItem {
+        site: crate::nyaa::Site::Nyaa,
+        id,
+        title: title.into(),
+        seeders: 9,
+        size: 1,
+        info_hash: format!("{id:040}"),
+        trusted: true,
+        remake: false,
+    };
+    h.app.found_torrents(
+        30001,
+        Ok(vec![
+            item(1, "Ink Road v01-03 (Digital)"),
+            item(2, "Ink Road c001-030 (Digital)"),
+        ]),
+    );
+    send(
+        &mut h,
+        [act(Action::Manga(
+            crate::app::manga_ui::MangaAction::SaveUnread(30001),
+        ))],
+    );
+    assert_eq!(
+        h.app.status.as_ref().map(|s| s.text.as_str()),
+        Some("Saving volumes 1–3 from 1 torrent; the chapters past them once they're here")
+    );
+    assert!(h.app.manga.jobs.views().is_empty(), "no chapters yet");
 }
 
 /// Endless scrolling: a long shelf asks for its next page only once it's

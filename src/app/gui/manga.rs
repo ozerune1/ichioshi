@@ -255,7 +255,7 @@ impl Gui {
         use crate::manga::jobs::Phase;
         let a = &self.app;
         let in_library = a.manga.library.find(id);
-        let chapters = a.chapters_of(id);
+        let chapters = a.shown_chapters(id);
         let saved_here = |key: &str| a.manga.local_book(id, key).is_some();
         // How MangaDex answered, when it's worth saying.
         let mut notes: Vec<Element<'_, Message>> = Vec::new();

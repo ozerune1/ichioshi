@@ -228,7 +228,7 @@ impl App {
                 };
                 let id = r.id;
                 let key = r.chapter.key();
-                let contents = self.chapters_of(id);
+                let contents = self.shown_chapters(id);
                 let Some(i) = contents.iter().position(|c| c.key() == key) else {
                     return;
                 };
@@ -693,10 +693,10 @@ impl App {
                     None => best.push(c),
                 }
             }
+            let local_only = |x: &Chapter| x.id.starts_with(super::manga_ui::LOCAL);
             for c in best {
                 let n = number(c);
-                let at = (all.iter())
-                    .position(|x| number(x) == n && !x.id.starts_with(super::manga_ui::LOCAL));
+                let at = (all.iter()).position(|x| number(x) == n && !local_only(x));
                 match at {
                     Some(i) => {
                         let was = &all[i];
@@ -707,8 +707,16 @@ impl App {
                             all[i] = c;
                         }
                     }
-                    None if !all.iter().any(|x| number(x) == n) => all.push(c.clone()),
-                    None => {}
+                    // One saved here from it (or elsewhere): shown as the
+                    // site's (its file still read), not by its file's name.
+                    None => match (all.iter()).position(|x| number(x) == n && local_only(x)) {
+                        Some(i) => {
+                            let mut c = c.clone();
+                            c.volume = c.volume.or(all[i].volume.clone());
+                            all[i] = c;
+                        }
+                        None => all.push(c.clone()),
+                    },
                 }
             }
         }
@@ -806,8 +814,47 @@ impl App {
                 c.volume = Some(a.clone());
             }
         }
+        // A volume here says which chapters it holds.
+        for i in 0..all.len() {
+            let c = &all[i];
+            if c.number.is_some() || !c.id.starts_with(super::manga_ui::LOCAL) {
+                continue;
+            }
+            let Some(v) = c.volume.clone() else { continue };
+            let range = held
+                .iter()
+                .find(|(w, _)| *w == v)
+                .map(|(_, r)| *r)
+                .or_else(|| {
+                    let inside: Vec<f64> = (all.iter())
+                        .filter(|x| x.volume.as_deref() == Some(v.as_str()))
+                        .filter_map(number)
+                        .collect();
+                    Some((
+                        inside.iter().copied().reduce(f64::min)?,
+                        inside.iter().copied().reduce(f64::max)?,
+                    ))
+                });
+            if let Some((a, b)) = range {
+                let one = |n: f64| chapter_ranges(&[n]).replace("chapter ", "");
+                all[i].group = Some(if a == b {
+                    format!("Chapter {}", one(a))
+                } else {
+                    format!("Chapters {}–{}", one(a), one(b))
+                });
+            }
+        }
         sort_contents(&mut all, local);
         (all, missing)
+    }
+
+    /// A manga's chapters as listed (and read on through): those a volume
+    /// saved here holds are in its row.
+    pub(super) fn shown_chapters(&self, id: u64) -> Vec<Chapter> {
+        self.chapters_of(id)
+            .into_iter()
+            .filter(|c| !self.in_saved_volume(id, c))
+            .collect()
     }
 
     /// A chapter only a torrent has: got from it (that chapter's file

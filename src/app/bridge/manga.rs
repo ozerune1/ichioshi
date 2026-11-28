@@ -107,7 +107,7 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
     use crate::manga::jobs::Phase;
     let app = ui.app;
     let in_library = app.manga.library.find(id);
-    let all = app.chapters_of(id);
+    let all = app.shown_chapters(id);
     let mut text = None;
     let mut error = false;
     let mut note = String::new();
