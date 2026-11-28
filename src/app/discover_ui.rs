@@ -102,8 +102,8 @@ pub(crate) const LIST_CHOICES: [Option<Status>; 7] = [
 ];
 
 /// What a list status is called in Discover's filter.
-pub(crate) fn list_choice_name(s: Option<Status>) -> &'static str {
-    s.map_or("Not on your lists", Status::name)
+pub(crate) fn list_choice_name(s: Option<Status>, kind: MediaKind) -> &'static str {
+    s.map_or("Not on your lists", |s| s.label(kind))
 }
 
 impl DiscoverState {
@@ -393,12 +393,10 @@ impl App {
     /// all but those of the others. By your AniList list, else your
     /// MyAnimeList one; with neither, every anime is on neither.
     pub(crate) fn list_ids(&self, filter: &Filter) -> browse::ListIds {
-        // Your lists are anime's (manga's lists are still to come).
-        if filter.kind != MediaKind::Anime {
-            return browse::ListIds::Any;
-        }
+        // The kind's lists (anime's, or manga's).
         let t = &self.tracking;
-        let entries = match (t.lists.get(&Service::AniList), t.lists.get(&Service::Mal)) {
+        let lists = t.lists_of(filter.kind);
+        let entries = match (lists.get(&Service::AniList), lists.get(&Service::Mal)) {
             (Some(l), _) => Some((l, false)),
             (None, Some(l)) => Some((l, true)),
             (None, None) => None,

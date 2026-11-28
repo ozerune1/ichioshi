@@ -185,9 +185,12 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
     let lists: Vec<Value> = LIST_CHOICES
         .into_iter()
         .map(|s| {
-            tri(ui, list_choice_name(s), d.list_choice(s), move |app| {
-                app.discover.cycle_list(s)
-            })
+            tri(
+                ui,
+                list_choice_name(s, f.kind),
+                d.list_choice(s),
+                move |app| app.discover.cycle_list(s),
+            )
         })
         .collect();
     let (list, state) = match d.cache.get(&f).map(|(l, _)| l) {
@@ -232,9 +235,8 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
         "tag_query": ui.field(&app.discover.tag_query, |app, q| app.discover.tag_query = q),
         "found_tags": found_tags,
         "tag_note": tag_note,
-        // (Your lists are anime's, for now.)
-        "lists": if anime { lists } else { Vec::new() },
-        "lists_note": (anime && !app.tracking.any())
+        "lists": lists,
+        "lists_note": (!app.tracking.any())
             .then_some("Sign in to AniList or MyAnimeList (More › Lists) to choose by your lists."),
         "clear": app.discover.narrowed().then(|| ui.edit(|app| app.discover.clear_choices())),
         "list": list,

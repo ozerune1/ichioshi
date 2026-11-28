@@ -197,7 +197,7 @@ impl Gui {
         let mut lists = Row::new().spacing(8);
         for status in LIST_CHOICES {
             lists = lists.push(tri_chip(
-                list_choice_name(status),
+                list_choice_name(status, f.kind),
                 d.list_choice(status),
                 edit(move |g| g.app.discover.cycle_list(status)),
             ));
@@ -222,15 +222,12 @@ impl Gui {
         if let Some(note) = tag_note {
             choices = choices.push(note);
         }
-        // (Your lists are anime's, for now.)
-        if f.kind == crate::media::MediaKind::Anime {
-            choices = choices
-                .push(gap(6.0))
-                .push(label("Your lists"))
-                .push(lists.wrap().vertical_spacing(8));
-            if let Some(note) = lists_note {
-                choices = choices.push(note);
-            }
+        choices = choices
+            .push(gap(6.0))
+            .push(label("Your lists"))
+            .push(lists.wrap().vertical_spacing(8));
+        if let Some(note) = lists_note {
+            choices = choices.push(note);
         }
         choices = choices.push(weak(format!(
             "Tap a choice to want it, again for {} without it, again to let it go.",
