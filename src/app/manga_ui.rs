@@ -496,10 +496,17 @@ impl App {
         if plan.later {
             self.manga.after_volumes.insert(id);
         }
+        // Those a volume saved here holds aren't wanted either.
+        let held: std::collections::HashSet<String> = (self.chapters_of(id).iter())
+            .filter(|c| self.in_saved_volume(id, c))
+            .map(|c| c.key())
+            .collect();
         for v in self.manga.jobs.views() {
             if v.job.anilist == id
                 && v.live.phase == crate::manga::jobs::Phase::Queued
-                && (plan.later || covered.contains(&v.job.chapter.id))
+                && (plan.later
+                    || covered.contains(&v.job.chapter.id)
+                    || held.contains(&v.job.chapter.key()))
             {
                 self.manga.jobs.remove(v.job.id, false);
             }
