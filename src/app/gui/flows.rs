@@ -4970,6 +4970,169 @@ fn chapters_wait_for_volumes_nobody_knows_the_chapters_of() {
     assert!(h.app.manga.jobs.views().is_empty(), "no chapters yet");
 }
 
+/// An 18+ manga's chapters from nhentai (18+ on): its own galleries in
+/// your language ("Ch. 1-2" one row for both, "Ch. 3"), not another work's
+/// with a word of its name; read from there, the app saying who it is.
+#[test]
+fn reads_adult_manga_from_nhentai() {
+    let _net = crate::mock_http::mocked();
+    use crate::mock_http::{Resp, mock, reply};
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+            *crate::mangadex::BASE.lock().unwrap() = None;
+            *crate::manga::online::NHENTAI_BASE.lock().unwrap() = None;
+        }
+    }
+    let png = {
+        let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([9, 9, 9, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let asked: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
+    let seen = asked.clone();
+    let base: Arc<Mutex<String>> = Arc::default();
+    let base_in = base.clone();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(mock(move |req| {
+        let path = req.target.split('?').next().unwrap().to_owned();
+        let at = base_in.lock().unwrap().clone();
+        let header = |k: &str| req.headers.get(k).cloned().unwrap_or_default();
+        seen.lock()
+            .unwrap()
+            .push((req.target.clone(), header("user-agent"), header("referer")));
+        if path.starts_with("/nyaa") {
+            return Resp::html(200, r#"<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel>
+                <item><title>Other Tale v01</title><guid>https://nyaa.si/view/5</guid><nyaa:seeders>5</nyaa:seeders>
+                <nyaa:infoHash>0000000000000000000000000000000000000005</nyaa:infoHash><nyaa:size>1 MiB</nyaa:size>
+                <nyaa:trusted>No</nyaa:trusted><nyaa:remake>No</nyaa:remake></item></channel></rss>"#);
+        }
+        if path.starts_with("/pics/") {
+            return Resp::binary(200, png.clone());
+        }
+        match path.as_str() {
+            "/nh/api/v2/search" => {
+                let g = |id: u64, title: &str, fav: u64| json!({"id": id, "media_id": "1",
+                    "english_title": title, "japanese_title": "", "num_pages": 2, "num_favorites": fav});
+                return reply(200, json!({"num_pages": 1, "result": [
+                    g(501, "[Some Artist] Plum Lantern Ch. 1-2 [English]", 10),
+                    g(503, "[Some Artist] Plum Lantern Ch. 3 [English]", 5),
+                    g(504, "[Some Artist] Plum Lanterns of Autumn [English]", 99),
+                ]}));
+            }
+            "/nh/api/v2/cdn" => {
+                return reply(200, json!({"image_servers": [format!("{at}/pics")]}));
+            }
+            p if p.starts_with("/nh/api/v2/galleries/") => {
+                return reply(200, json!({"pages": [{"path": "galleries/1/1.png"}, {"path": "galleries/1/2.png"}]}));
+            }
+            "/md/manga" => return reply(200, json!({"result": "ok", "data": []})),
+            _ => {}
+        }
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let q = body["query"].as_str().unwrap_or_default();
+        if q.contains("Media(id: $id)") {
+            return reply(200, json!({"data": {"Media": {"id": 30002, "type": "MANGA",
+                "title": {"english": "Plum Lantern"}, "format": "MANGA", "isAdult": true, "chapters": 4}}}));
+        }
+        reply(200, json!({"data": {}}))
+    }));
+    *base.lock().unwrap() = server.clone();
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server.clone());
+    *crate::mangadex::BASE.lock().unwrap() = Some(format!("{server}/md"));
+    *crate::manga::online::NHENTAI_BASE.lock().unwrap() = Some(format!("{server}/nh"));
+    let _reset = Reset;
+    let _nyaa = NyaaAt::new(&server);
+
+    let (dirs, out) = dir("manga-nhentai");
+    let mut h = app_harness(dirs.path());
+    set_size(1440.0, 1300.0);
+    h.app.settings.adult = true;
+    h.app.settings.manga_dir = dirs.path().join("Manga");
+    let media = crate::browse::Media {
+        id: 30002,
+        english: Some("Plum Lantern".into()),
+        adult: true,
+        chapters: Some(4),
+        ..Default::default()
+    };
+    let root = h.app.settings.manga_dir.clone();
+    h.app.manga.library.add(&media, &root);
+    send(
+        &mut h,
+        [act(Action::Manga(
+            crate::app::manga_ui::MangaAction::OpenSaved(30002),
+        ))],
+    );
+    wait_until(&mut h, "nhentai's galleries and its torrents", |g| {
+        g.app.reader.online_list(30002).is_some() && g.app.manga.found(30002).is_some()
+    });
+    let all = h.app.chapters_of(30002);
+    let got: Vec<(String, String)> = all.iter().map(|c| (c.id.clone(), c.label())).collect();
+    let want = |id: &str, l: &str| (id.to_owned(), l.to_owned());
+    assert_eq!(
+        got,
+        [want("nh:501", "Chapters 1–2"), want("nh:503", "Chapter 3")],
+        "not the other work"
+    );
+    wait_until(&mut h, "its rows", |g| shows_containing(g, "Chapters 1–2"));
+    assert!(shows_containing(&h, "2 from nhentai"));
+    assert!(shows(
+        &h,
+        "Not on any site or in any torrent found: chapter 4"
+    ));
+    save(&h, &out, "1-chapters");
+    // Searched in your language, by its name.
+    let searched = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(t, _, _)| t.starts_with("/nh/api/v2/search"))
+        .map(|(t, ua, _)| (t.clone(), ua.clone()))
+        .unwrap();
+    assert!(searched.0.contains("language%3Aenglish"), "{}", searched.0);
+    assert!(
+        searched.1.starts_with("Ichioshi/"),
+        "the app says who it is"
+    );
+
+    // Read from there.
+    send(
+        &mut h,
+        [act(Action::Reader(
+            crate::app::reader_ui::ReaderAction::Open {
+                id: 30002,
+                key: "3".into(),
+            },
+        ))],
+    );
+    wait_until(&mut h, "its pages", |g| {
+        g.app
+            .reader
+            .reading
+            .as_ref()
+            .is_some_and(|r| matches!(r.count, crate::app::discover_ui::Loaded::Ready(2)))
+    });
+    let store = h.app.reader.store.clone();
+    let page = rt.block_on(store.get("nh:503", 0)).unwrap();
+    assert_eq!(&page[..4], b"\x89PNG");
+    let picture = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|(t, _, _)| t.starts_with("/pics/"))
+        .cloned()
+        .unwrap();
+    assert!(picture.1.starts_with("Ichioshi/"));
+    assert_eq!(picture.2, format!("{server}/nh/"));
+}
+
 /// Endless scrolling: a long shelf asks for its next page only once it's
 /// scrolled near its end, and then by itself (nothing to click); and the
 /// next again as that one is scrolled through.

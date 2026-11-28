@@ -470,8 +470,8 @@ impl App {
         }
     }
 
-    /// A manga's chapters on the other sites (not for 18+ manga), found by
-    /// its names; asked again now and then.
+    /// A manga's chapters on the other sites (an 18+ one's on nhentai,
+    /// when 18+ is on), found by its names; asked again now and then.
     fn request_online(&mut self, id: u64) {
         let fresh = match self.reader.online.get(&id) {
             Some((Loaded::Loading, _)) => true,
@@ -483,9 +483,12 @@ impl App {
             Page::Manga(mp) if mp.media.id == id => mp.media.adult,
             _ => self.manga.library.find(id).is_some_and(|s| s.adult),
         };
-        if fresh || adult {
+        if fresh || (adult && !self.adult_on()) {
             return;
         }
+        let language =
+            crate::manga::online::nhentai_language(self.settings.prefs.subtitles.as_deref());
+        let total = self.chapter_count(id);
         // Its English and romaji titles first.
         let mut names: Vec<String> = match &self.page {
             Page::Manga(mp) if mp.media.id == id => {
@@ -510,6 +513,13 @@ impl App {
             .online
             .insert(id, (Loaded::Loading, Instant::now()));
         self.spawn(async move {
+            if adult {
+                let result =
+                    crate::manga::online::nhentai_galleries(&http, &names, language, total)
+                        .await
+                        .map_err(|e| format!("{e:#}"));
+                return Msg::OnlineChapters { id, result };
+            }
             let mut all = Vec::new();
             let mut failed = Vec::new();
             for site in crate::manga::online::SITES {
@@ -649,7 +659,10 @@ impl App {
     pub(super) fn torrent_notes(&self, id: u64) -> (Option<String>, Option<String>) {
         let (all, missing) = self.contents(id);
         let mut from: Vec<String> = Vec::new();
-        for site in crate::manga::online::SITES {
+        for site in crate::manga::online::SITES
+            .into_iter()
+            .chain(crate::manga::online::ADULT_SITES)
+        {
             let n = (all.iter())
                 .filter(|c| crate::manga::online::Site::of(&c.id) == Some(site))
                 .count();
@@ -720,19 +733,30 @@ impl App {
                 }
             }
         }
+        // One holding several chapters (a book of 1-3) stands for them.
+        let spans: Vec<(f64, f64)> = (all.iter())
+            .filter(|c| c.to.is_some())
+            .filter_map(Chapter::span)
+            .collect();
+        all.retain(|c| {
+            c.id.starts_with(super::manga_ui::LOCAL)
+                || c.to.is_some()
+                || number(c).is_none_or(|n| !spans.iter().any(|(a, b)| n > *a && n <= *b))
+        });
         let mut missing = Vec::new();
         if let Some(items) = self.manga.found(id) {
             // Every chapter up to the last anyone counts: those MangaDex
             // and this computer haven't got (or MangaDex only links to)
             // from the best torrent that has each.
-            let readable: Vec<f64> = all
+            let had: Vec<(f64, f64)> = all
                 .iter()
                 .filter(|c| c.external.is_none())
-                .filter_map(number)
+                .filter_map(Chapter::span)
                 .collect();
+            let readable = |n: f64| had.iter().any(|(a, b)| n >= *a && n <= *b);
             let top = [
                 self.chapter_count(id).map(f64::from),
-                readable.iter().copied().reduce(f64::max),
+                had.iter().map(|(_, b)| *b).reduce(f64::max),
                 items
                     .iter()
                     .map(|i| crate::manga::volumes::coverage(&i.title))
@@ -746,7 +770,7 @@ impl App {
             .min(5000.0);
             let mut want: Vec<f64> = (1..=top.floor() as u32)
                 .map(f64::from)
-                .filter(|n| !readable.contains(n))
+                .filter(|n| !readable(*n))
                 .collect();
             want.extend(
                 all.iter()

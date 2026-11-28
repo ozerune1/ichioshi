@@ -53,6 +53,9 @@ pub struct Chapter {
     pub group: Option<String>,
     /// Read on another site (its publisher's): MangaDex has no pages.
     pub external: Option<String>,
+    /// The last chapter it holds, when it's several in one (a book of
+    /// chapters 1-3): it's numbered by its first.
+    pub to: Option<String>,
 }
 
 /// A chapter only on disk (not MangaDex's) has an ID that starts so.
@@ -80,6 +83,16 @@ impl Chapter {
     /// "Chapter 12.5", "Volume 3" (a whole volume), "Oneshot".
     pub fn label(&self) -> String {
         match (&self.number, &self.volume) {
+            // A site's whole book, its chapters not counted.
+            _ if self.to.is_none()
+                && self
+                    .group
+                    .as_deref()
+                    .is_some_and(|g| g.ends_with("whole book")) =>
+            {
+                "Whole book".into()
+            }
+            (Some(n), _) if let Some(to) = &self.to => format!("Chapters {n}–{to}"),
             (Some(n), _) => format!("Chapter {n}"),
             (None, Some(v)) if self.id.starts_with(LOCAL) => format!("Volume {v}"),
             (None, _) => "Oneshot".into(),
@@ -96,8 +109,23 @@ impl Chapter {
 
     /// The list's chapter count it makes (12.5 counts as 12).
     pub fn whole(&self) -> Option<u32> {
-        let n = self.order();
+        let n = self
+            .to
+            .as_deref()
+            .and_then(|t| t.parse::<f64>().ok())
+            .unwrap_or_else(|| self.order());
         (n >= 1.0).then(|| n.floor() as u32)
+    }
+
+    /// The chapters it holds, first and last (one: the same).
+    pub fn span(&self) -> Option<(f64, f64)> {
+        let a = self.number.as_deref()?.parse::<f64>().ok()?;
+        let b = self
+            .to
+            .as_deref()
+            .and_then(|t| t.parse::<f64>().ok())
+            .unwrap_or(a);
+        Some((a, b.max(a)))
     }
 }
 
@@ -296,6 +324,7 @@ pub async fn feed(
                     .find(|r| r["type"] == "scanlation_group")
                     .and_then(|r| text(&r["attributes"]["name"])),
                 external: text(&a["externalUrl"]),
+                to: None,
             });
         }
         offset += data.len();
