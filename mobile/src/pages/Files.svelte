@@ -15,7 +15,7 @@
     <div class="tools">
       {#each page.tools as t}<button class="tool" onclick={() => press(t.id)}>{t.label}</button>{/each}
     </div>
-    <Field f={page.filter} hint="Filter, e.g. S01E0 or NCOP" />
+    <Field f={page.filter} hint={page.hint} />
     <p class="faint small">{page.heading}</p>
     {#each page.rows as r}
       <button class="row" class:on={r.on} onclick={() => press(r.id)}>

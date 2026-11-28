@@ -518,7 +518,7 @@ pub(super) fn files(ui: &mut Ui, fp: &FilesPage) -> Value {
         json!({"label": "None", "id": ui.edit(on_files(|fp| fp.checked.fill(false)))}),
         json!({"label": "Invert", "id": ui.edit(on_files(|fp| fp.checked.iter_mut().for_each(|c| *c = !*c)))}),
     ];
-    if matches!(fp.picker, Picker::Files(_)) {
+    if matches!(fp.picker, Picker::Files(_)) && fp.manga.is_none() {
         tools.push(json!({"label": "Videos only", "id": ui.edit(on_files(|fp| {
             let videos: Vec<bool> = fp.rows.iter().map(|r| is_video(&r.label)).collect();
             fp.checked = videos;
@@ -600,6 +600,7 @@ pub(super) fn files(ui: &mut Ui, fp: &FilesPage) -> Value {
         "notes": notes,
         "tools": tools,
         "filter": ui.field(&fp.filter, |app, f| if let Page::Files(fp) = &mut app.page { fp.filter = f }),
+        "hint": if fp.manga.is_some() { "Filter, e.g. v01" } else { "Filter, e.g. S01E0 or NCOP" },
         "heading": format!("{} ({} shown)", match fp.picker { Picker::Files(_) => "Files", Picker::Episodes { .. } => "Episodes" }, visible.len()),
         "rows": rows,
         "summary": format!("{count} of {} {} · {}", fp.rows.len(), fp.unit(), fmt_bytes(size)),

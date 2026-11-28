@@ -66,6 +66,11 @@ impl TorrentId {
             id,
         }
     }
+
+    /// Its ID on Nyaa (Usenet indexers know Nyaa's, not Sukebei's).
+    pub fn nyaa_id(&self) -> Option<u64> {
+        (self.site == Site::Nyaa).then_some(self.id)
+    }
 }
 
 /// One search result from Nyaa's (or Sukebei's) RSS feed.
@@ -210,13 +215,32 @@ fn search_url(site: Site) -> String {
 /// Search a site's anime, most-seeded first (Nyaa's English-translated
 /// releases; Sukebei's anime). Each returns at most 75 results per query.
 pub async fn search(client: &reqwest::Client, site: Site, query: &str) -> Result<Vec<NyaaItem>> {
+    search_in(client, site, site.category(), query).await
+}
+
+/// What's searched for manga: Nyaa's "Literature - English-translated";
+/// Sukebei's "Art - Manga".
+pub fn literature(site: Site) -> &'static str {
+    match site {
+        Site::Sukebei => "1_4",
+        _ => "3_1",
+    }
+}
+
+/// [`search`] in one of a site's categories ("3_1").
+pub async fn search_in(
+    client: &reqwest::Client,
+    site: Site,
+    category: &str,
+    query: &str,
+) -> Result<Vec<NyaaItem>> {
     let name = site.name();
     let resp = client
         .get(search_url(site))
         .query(&[
             ("page", "rss"),
             ("q", query),
-            ("c", site.category()),
+            ("c", category),
             ("f", "0"),
             ("s", "seeders"),
             ("o", "desc"),

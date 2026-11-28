@@ -33,6 +33,7 @@ fn changes_entries() {
         status: Status::Watching,
         score: 0.0,
         progress: 3,
+        volumes: 0,
     };
     let done = Change::Status(Status::Completed).apply(Some(&watching), Some(12));
     assert_eq!(
@@ -40,7 +41,8 @@ fn changes_entries() {
         Entry {
             status: Status::Completed,
             score: 0.0,
-            progress: 12
+            progress: 12,
+            volumes: 0,
         }
     );
     assert_eq!(
@@ -60,7 +62,8 @@ fn changes_entries() {
         Entry {
             status: Status::Planning,
             score: 0.0,
-            progress: 0
+            progress: 0,
+            volumes: 0,
         }
     );
     assert_eq!(
@@ -75,6 +78,7 @@ fn watched_episodes_move_entries_along() {
         status,
         score,
         progress,
+        volumes: 0,
     };
     let watched = |entry: Option<Entry>, n, total| Change::Watched(n).apply(entry.as_ref(), total);
     use Status::*;
@@ -211,7 +215,8 @@ async fn anilist_signs_in_reads_and_saves() {
         Entry {
             status: Status::Watching,
             score: 7.5,
-            progress: 3
+            progress: 3,
+            volumes: 0,
         }
     );
     assert_eq!(list[&2].status, Status::Completed);
@@ -225,6 +230,7 @@ async fn anilist_signs_in_reads_and_saves() {
                 status: Status::Paused,
                 score: 8.5,
                 progress: 4,
+                volumes: 0,
             },
         )
         .await
@@ -234,7 +240,8 @@ async fn anilist_signs_in_reads_and_saves() {
         Entry {
             status: Status::Paused,
             score: 8.5,
-            progress: 4
+            progress: 4,
+            volumes: 0,
         }
     );
     let last = seen.lock().unwrap().last().unwrap()["variables"].clone();
@@ -423,7 +430,8 @@ async fn mal_signs_in_with_pkce_refreshes_and_saves() {
         Entry {
             status: Status::Watching,
             score: 8.0,
-            progress: 3
+            progress: 3,
+            volumes: 0,
         }
     );
     assert_eq!(
@@ -444,6 +452,7 @@ async fn mal_signs_in_with_pkce_refreshes_and_saves() {
                 status: Status::Rewatching,
                 score: 7.5,
                 progress: 2,
+                volumes: 0,
             },
         )
         .await
@@ -453,7 +462,8 @@ async fn mal_signs_in_with_pkce_refreshes_and_saves() {
         Entry {
             status: Status::Rewatching,
             score: 8.0,
-            progress: 2
+            progress: 2,
+            volumes: 0,
         }
     );
     let sent = patches.lock().unwrap().last().unwrap().clone();
@@ -566,7 +576,8 @@ async fn manga_lists_read_and_save() {
         Entry {
             status: Status::Watching,
             score: 7.0,
-            progress: 40
+            progress: 40,
+            volumes: 0,
         },
         "reading, 40 chapters in"
     );
@@ -585,6 +596,7 @@ async fn manga_lists_read_and_save() {
                 status: Status::Planning,
                 score: 0.0,
                 progress: 41,
+                volumes: 0,
             },
         )
         .await
@@ -596,4 +608,17 @@ async fn manga_lists_read_and_save() {
     assert_eq!(sent["num_chapters_read"], "41");
     assert_eq!(sent["is_rereading"], "false");
     assert!(!sent.contains_key("num_watched_episodes"));
+}
+
+#[test]
+fn volumes_read_move_entries_along() {
+    let planned = Entry {
+        status: Status::Planning,
+        score: 0.0,
+        progress: 0,
+        volumes: 1,
+    };
+    let e = Change::Volumes(3).apply(Some(&planned), None);
+    assert_eq!((e.status, e.volumes, e.progress), (Status::Watching, 3, 0));
+    assert_eq!(Change::Volumes(2).apply(Some(&e), None), e, "never back");
 }

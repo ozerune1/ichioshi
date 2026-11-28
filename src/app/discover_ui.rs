@@ -558,6 +558,7 @@ mod tests {
             status,
             score: 0.0,
             progress: 0,
+            volumes: 0,
         };
         let list: HashMap<u64, Entry> = HashMap::from([
             (1, entry(Status::Watching)),

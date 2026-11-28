@@ -23,6 +23,8 @@ pub(super) struct MangaState {
     pub(super) jobs: Arc<Manager>,
     /// What's in each manga's folder, and when it was looked in.
     local: HashMap<u64, (Vec<LocalBook>, Instant)>,
+    /// Finished volume torrents being taken off the list.
+    finishing: std::collections::HashSet<String>,
 }
 
 impl MangaState {
@@ -31,6 +33,7 @@ impl MangaState {
             library: MangaLibrary::load(state_dir.join("manga-library.json")),
             jobs: Manager::load(state_dir, rt, move || ctx.request_repaint()),
             local: HashMap::new(),
+            finishing: Default::default(),
         }
     }
 
@@ -72,6 +75,20 @@ pub(super) struct MangaPage {
     /// The manga page it was opened from (a recommendation): Back goes
     /// there.
     pub(super) back: Option<Box<MangaPage>>,
+    /// Its volumes on Nyaa.
+    pub(super) volumes: VolumeSearch,
+}
+
+/// A manga's volumes as torrents (Nyaa's literature, Sukebei's manga for
+/// 18+ ones), searched by its title.
+#[derive(Clone, Debug, Default)]
+pub(super) struct VolumeSearch {
+    pub(super) query: String,
+    pub(super) results: Vec<crate::nyaa::NyaaItem>,
+    pub(super) loading: bool,
+    pub(super) searched: bool,
+    pub(super) error: Option<String>,
+    seq: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -99,6 +116,10 @@ pub(super) enum MangaAction {
     },
     /// Files to add to a manga's folder (.cbz, .zip): chosen (desktop).
     AddFiles(u64),
+    /// The page's volume search, again (its query as typed).
+    SearchVolumes,
+    /// A volume torrent's files to choose from (by its place in the results).
+    ChooseVolume(usize),
 }
 
 /// What a chapter only on disk is known by (its ID starts so).
@@ -202,6 +223,7 @@ impl App {
                     media: *media,
                     origin,
                     back,
+                    volumes: VolumeSearch::default(),
                 });
             }
             MangaAction::Add => {
@@ -252,6 +274,23 @@ impl App {
             MangaAction::JobRemove { job, delete_files } => {
                 self.manga.jobs.remove(job, delete_files)
             }
+            MangaAction::SearchVolumes => self.search_volumes(),
+            MangaAction::ChooseVolume(i) => {
+                let Page::Manga(mp) = &self.page else { return };
+                let Some(item) = mp.volumes.results.get(i).cloned() else {
+                    return;
+                };
+                if !self.usenet.active()
+                    && let Err(why) = self.download_ready()
+                {
+                    self.set_error(why);
+                    return;
+                }
+                if self.manga.library.find(mp.media.id).is_none() {
+                    self.manga_action(MangaAction::Add);
+                }
+                self.fetch_listing(item.torrent(), Some(item.info_hash.clone()), item.title);
+            }
             MangaAction::AddFiles(id) => {
                 let Some(folder) = self.manga.library.find(id).map(|s| s.folder.clone()) else {
                     return;
@@ -294,6 +333,7 @@ impl App {
             media,
             origin,
             back: None,
+            volumes: VolumeSearch::default(),
         });
     }
 
@@ -380,9 +420,103 @@ impl App {
         }
     }
 
+    /// Search for the manga page's volumes (by its title, the first time).
+    fn search_volumes(&mut self) {
+        let Page::Manga(mp) = &mut self.page else {
+            return;
+        };
+        if mp.volumes.query.trim().is_empty() {
+            mp.volumes.query = mp
+                .media
+                .english
+                .clone()
+                .or(mp.media.romaji.clone())
+                .unwrap_or_default();
+        }
+        let query = mp.volumes.query.trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        // 18+ manga are on Sukebei.
+        let site = if mp.media.adult {
+            crate::nyaa::Site::Sukebei
+        } else {
+            crate::nyaa::Site::Nyaa
+        };
+        mp.volumes.seq += 1;
+        mp.volumes.loading = true;
+        mp.volumes.searched = true;
+        mp.volumes.error = None;
+        let seq = mp.volumes.seq;
+        let client = self.http.clone();
+        self.spawn(async move {
+            let result =
+                crate::nyaa::search_in(&client, site, crate::nyaa::literature(site), &query)
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+            Msg::Volumes { seq, result }
+        });
+    }
+
+    pub(super) fn handle_volumes(
+        &mut self,
+        seq: u64,
+        result: Result<Vec<crate::nyaa::NyaaItem>, String>,
+    ) {
+        let Page::Manga(mp) = &mut self.page else {
+            return;
+        };
+        if mp.volumes.seq != seq {
+            return;
+        }
+        mp.volumes.loading = false;
+        match result {
+            Ok(items) => mp.volumes.results = items,
+            Err(e) => mp.volumes.error = Some(e),
+        }
+    }
+
+    /// A volume torrent's files, to choose: its pages' files ticked (.cbz,
+    /// .zip and pictures; all of them when there are none), into the
+    /// manga's folder.
+    pub(super) fn choose_manga_files(
+        &mut self,
+        listing: crate::engine::Listing,
+        subtitle: String,
+        nzbs: Vec<crate::usenet::indexers::NzbLink>,
+    ) {
+        let Page::Manga(mp) = std::mem::replace(&mut self.page, Page::Home) else {
+            return;
+        };
+        let folder = self
+            .manga
+            .library
+            .find(mp.media.id)
+            .map(|s| s.folder.clone());
+        let manga_file = |p: &str| {
+            let lower = p.to_ascii_lowercase();
+            lower.ends_with(".cbz") || lower.ends_with(".zip") || crate::manga::files::is_image(p)
+        };
+        let mut page = super::FilesPage::new(listing, None, subtitle);
+        let wanted: Vec<bool> = page.rows.iter().map(|r| manga_file(&r.label)).collect();
+        if wanted.iter().any(|w| *w) {
+            page.checked = wanted;
+        }
+        page.nzbs = nzbs;
+        page.folder = folder;
+        page.manga = Some(Box::new(mp));
+        self.page = Page::Files(page);
+    }
+
     /// Every tick: the manga page's folder looked in now and then (and as
-    /// chapters finish saving).
+    /// chapters finish saving); its volumes searched for once.
     pub(super) fn manga_tick(&mut self) {
+        self.tidy_manga_torrents();
+        if let Page::Manga(mp) = &self.page
+            && !mp.volumes.searched
+        {
+            self.search_volumes();
+        }
         let Page::Manga(mp) = &self.page else { return };
         let id = mp.media.id;
         if self.manga.library.find(id).is_none() {
@@ -397,6 +531,40 @@ impl App {
             .count();
         let known = self.manga.local(id).len();
         self.manga.rescan(id, saved > known);
+    }
+
+    /// Volume torrents finished in a manga's folder: off the list (their
+    /// files stay where they are, read from there; never seeded).
+    fn tidy_manga_torrents(&mut self) {
+        let Some(engine) = self.engine() else { return };
+        let root = self.settings.manga_dir.clone();
+        for (id, handle) in engine.torrents() {
+            let stats = handle.stats();
+            if !stats.finished
+                || matches!(
+                    stats.state,
+                    librqbit::TorrentStatsState::Initializing { .. }
+                )
+                || !handle.output_folder().starts_with(&root)
+            {
+                continue;
+            }
+            let hash = handle.info_hash().as_string();
+            if !self.manga.finishing.insert(hash) {
+                continue;
+            }
+            let (engine, ctx) = (engine.clone(), self.ctx.clone());
+            self.rt.spawn(async move {
+                if let Err(e) = engine.remove(id, false).await {
+                    tracing::warn!("taking a finished volume torrent off the list: {e:#}");
+                }
+                ctx.request_repaint();
+            });
+            if let Page::Manga(mp) = &self.page {
+                let id = mp.media.id;
+                self.manga.rescan(id, true);
+            }
+        }
     }
 
     /// Whether manga lists are wanted: manga shown, or some in the library.

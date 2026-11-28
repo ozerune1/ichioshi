@@ -337,6 +337,11 @@ enum Msg {
         id: u64,
         result: Box<Result<reader_ui::ChapterList, String>>,
     },
+    /// A manga's volumes on Nyaa (or Sukebei).
+    Volumes {
+        seq: u64,
+        result: Result<Vec<NyaaItem>, String>,
+    },
     /// Files chosen to add to a manga's folder.
     MangaFilesPicked {
         id: u64,
@@ -741,6 +746,8 @@ struct FilesPage {
     /// Where the download goes (the series' library folder), unless it's
     /// already downloading somewhere.
     folder: Option<PathBuf>,
+    /// The manga page to go back to (a manga's volumes).
+    manga: Option<Box<manga_ui::MangaPage>>,
 }
 
 impl FilesPage {
@@ -775,6 +782,7 @@ impl FilesPage {
             filter: String::new(),
             nzbs: Vec::new(),
             folder: None,
+            manga: None,
         }
     }
 
@@ -807,6 +815,7 @@ impl FilesPage {
             filter: String::new(),
             nzbs: Vec::new(),
             folder: None,
+            manga: None,
         }
     }
 
@@ -1292,6 +1301,9 @@ impl App {
                     }
                     self.loading_listing = false;
                     match result {
+                        Ok(listing) if matches!(self.page, Page::Manga(_)) => {
+                            self.choose_manga_files(listing, subtitle, nzbs);
+                        }
                         Ok(listing) => {
                             if matches!(self.page, Page::Anime(_))
                                 && let Page::Anime(ap) =
@@ -1343,9 +1355,10 @@ impl App {
                                 && let Page::Files(fp) =
                                     std::mem::replace(&mut self.page, Page::Home)
                             {
-                                self.page = match fp.back {
-                                    Some(ap) => Page::Anime(ap),
-                                    None => self.home_or_results(),
+                                self.page = match (fp.back, fp.manga) {
+                                    (Some(ap), _) => Page::Anime(ap),
+                                    (None, Some(mp)) => Page::Manga(*mp),
+                                    (None, None) => self.home_or_results(),
                                 };
                             }
                         }
@@ -1405,6 +1418,7 @@ impl App {
                 Msg::Chapters { id, result } => self.handle_chapters(id, *result),
                 Msg::ChapterReady { seq, result } => self.handle_chapter_ready(seq, result),
                 Msg::MangaFilesPicked { id, paths } => self.import_manga_files(id, paths),
+                Msg::Volumes { seq, result } => self.handle_volumes(seq, result),
                 Msg::SeriesEntry { id, result } => self.handle_series_entry(id, result),
                 Msg::Discovered {
                     filter,
@@ -1450,6 +1464,9 @@ impl App {
                 self.cancel_listing();
                 self.page = match std::mem::replace(&mut self.page, Page::Home) {
                     Page::Files(FilesPage { back: Some(ap), .. }) => Page::Anime(ap),
+                    Page::Files(FilesPage {
+                        manga: Some(mp), ..
+                    }) => Page::Manga(*mp),
                     Page::Anime(AnimePage { origin, .. }) if origin != Origin::Results => {
                         match origin {
                             Origin::Discover => Page::Discover,
@@ -2017,7 +2034,19 @@ impl App {
                 )
             }
         };
+        self.fetch_listing(nyaa::TorrentId::nyaa(nyaa_id), info_hash, subtitle);
+    }
+
+    /// What's in a release's torrent (from Usenet's copy, a debrid
+    /// service, or BitTorrent), for its files to be chosen.
+    fn fetch_listing(
+        &mut self,
+        torrent: nyaa::TorrentId,
+        info_hash: Option<String>,
+        subtitle: String,
+    ) {
         let client = self.http.clone();
+        // With a Usenet provider, a release on Usenet comes from there.        let client = self.http.clone();
         // With a Usenet provider, a release on Usenet comes from there.
         let usenet = self.usenet.active().then(|| {
             let cached = info_hash
@@ -2045,7 +2074,7 @@ impl App {
             if let Some((indexers, usenet, cached)) = usenet {
                 let links = match (cached, &info_hash) {
                     (Some(links), _) => links,
-                    (None, Some(hash)) => indexers.lookup(hash, Some(nyaa_id)).await,
+                    (None, Some(hash)) => indexers.lookup(hash, torrent.nyaa_id()).await,
                     (None, None) => Vec::new(),
                 };
                 // A download stays with whatever started it.
@@ -2056,8 +2085,7 @@ impl App {
                 });
                 if !links.is_empty() && !elsewhere {
                     let result: anyhow::Result<Listing> = async {
-                        let bytes =
-                            nyaa::fetch_torrent(&client, nyaa::TorrentId::nyaa(nyaa_id)).await?;
+                        let bytes = nyaa::fetch_torrent(&client, torrent).await?;
                         let mut listing = crate::engine::listing_from_bytes(bytes)?;
                         listing.existing =
                             info_hash_of(&listing.torrent_bytes).and_then(|h| usenet.existing(&h));
@@ -2076,11 +2104,9 @@ impl App {
                 // No BitTorrent: read the .torrent file here.
                 (Some(manager), _) => {
                     async {
-                        let bytes = nyaa::fetch_torrent(&client, nyaa::TorrentId::nyaa(nyaa_id))
-                            .await
-                            .map_err(|e| {
-                                anyhow::anyhow!("{e:#} (debrid downloads need the .torrent file)")
-                            })?;
+                        let bytes = nyaa::fetch_torrent(&client, torrent).await.map_err(|e| {
+                            anyhow::anyhow!("{e:#} (debrid downloads need the .torrent file)")
+                        })?;
                         let mut listing = crate::engine::listing_from_bytes(bytes)?;
                         listing.existing =
                             info_hash_of(&listing.torrent_bytes).and_then(|h| manager.existing(&h));
@@ -2090,12 +2116,7 @@ impl App {
                 }
                 (None, Some(engine)) => {
                     async {
-                        let source = match nyaa::fetch_torrent(
-                            &client,
-                            nyaa::TorrentId::nyaa(nyaa_id),
-                        )
-                        .await
-                        {
+                        let source = match nyaa::fetch_torrent(&client, torrent).await {
                             Ok(bytes) => Source::TorrentFile(bytes),
                             Err(e) => match info_hash {
                                 Some(hash) => {

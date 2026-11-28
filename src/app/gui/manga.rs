@@ -6,10 +6,10 @@ use iced::{Alignment, Background, Color, Element, Fill, gradient};
 
 use super::series::open_url;
 use super::{Gui, Message, act, edit};
-use crate::app::Action;
 use crate::app::discover_ui::Loaded;
 use crate::app::manga_ui::{MangaAction, MangaPage, facts};
 use crate::app::reader_ui::ReaderAction;
+use crate::app::{Action, Page};
 use crate::manga::MangaSeries;
 use crate::media::MediaKind;
 use crate::tracking::Status;
@@ -74,6 +74,7 @@ impl Gui {
             }
         }
         rest = rest.push(self.chapters(id));
+        rest = rest.push(self.volumes(mp));
         if let Some(recommended) = self.recommended(id) {
             rest = rest.push(recommended);
         }
@@ -450,6 +451,78 @@ impl Gui {
             )));
         }
         c.into()
+    }
+
+    /// Its volumes as torrents (Nyaa's literature; Sukebei's for 18+ ones),
+    /// to choose files from.
+    fn volumes<'a>(&'a self, mp: &'a MangaPage) -> Element<'a, Message> {
+        let v = &mp.volumes;
+        let site = if mp.media.adult { "Sukebei" } else { "Nyaa" };
+        let search = row![
+            field("Search for its volumes", &v.query)
+                .on_input(|q| edit(move |g| {
+                    if let Page::Manga(mp) = &mut g.app.page {
+                        mp.volumes.query = q.clone();
+                    }
+                }))
+                .on_submit(manga(MangaAction::SearchVolumes))
+                .width(if compact() {
+                    Fill
+                } else {
+                    iced::Length::Fixed(420.0)
+                }),
+            secondary(
+                if v.loading { "Searching…" } else { "Search" },
+                (!v.loading).then(|| manga(MangaAction::SearchVolumes)),
+            ),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        let mut c = column![
+            section(
+                "Volumes",
+                Some(format!("torrents on {site} · never seeded"))
+            ),
+            search
+        ]
+        .spacing(12);
+        if let Some(e) = &v.error {
+            c = c.push(error_text(format!("Couldn't search {site}: {e}")));
+        } else if v.searched && !v.loading && v.results.is_empty() {
+            c = c.push(weak(format!("Nothing on {site} for “{}”.", v.query)));
+        }
+        let mut rows = Column::new().spacing(4);
+        for (i, item) in v.results.iter().take(15).enumerate() {
+            let mut facts = vec![
+                crate::app::fmt_bytes(item.size),
+                format!("{} seeders", item.seeders),
+            ];
+            if item.trusted {
+                facts.push("trusted".into());
+            }
+            rows = rows.push(
+                container(
+                    row![
+                        column![
+                            text(clip(&item.title, 110))
+                                .size(14)
+                                .font(MEDIUM)
+                                .color(TEXT),
+                            text(facts.join(" · ")).size(12).color(FAINT),
+                        ]
+                        .spacing(2)
+                        .width(Fill),
+                        small("Choose files…", Some(manga(MangaAction::ChooseVolume(i)))),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                )
+                .padding([8, 12])
+                .width(Fill)
+                .style(|_| card_style(SURFACE)),
+            );
+        }
+        c.push(rows).into()
     }
 
     // ── The manga library ─────────────────────────────────────────────

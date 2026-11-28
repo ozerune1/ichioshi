@@ -180,7 +180,14 @@ impl Gui {
             desktop_layout(
                 row![
                     link("← Back", Some(act(Action::Back))),
-                    text("Choose episodes").size(26).font(BOLD).color(TEXT),
+                    text(if fp.manga.is_some() {
+                        "Choose volumes"
+                    } else {
+                        "Choose episodes"
+                    })
+                    .size(26)
+                    .font(BOLD)
+                    .color(TEXT),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center)
@@ -249,7 +256,7 @@ impl Gui {
         ]
         .spacing(6)
         .align_y(Alignment::Center);
-        if matches!(fp.picker, Picker::Files(_)) {
+        if matches!(fp.picker, Picker::Files(_)) && fp.manga.is_none() {
             tools = tools.push(with_tip(
                 small(
                     "Videos only",
@@ -262,7 +269,12 @@ impl Gui {
                 "Select video files and deselect everything else".into(),
             ));
         }
-        let filter = field("Filter, e.g. S01E0 or NCOP", &fp.filter)
+        let hint = if fp.manga.is_some() {
+            "Filter, e.g. v01"
+        } else {
+            "Filter, e.g. S01E0 or NCOP"
+        };
+        let filter = field(hint, &fp.filter)
             .id("filter")
             .on_input(|f| on_files(move |fp| fp.filter = f.clone()))
             .width(w(260.0))

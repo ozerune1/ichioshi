@@ -215,8 +215,18 @@ pub fn numbers_in(name: &str) -> (Option<String>, Option<String>) {
 }
 
 /// What's in a series' folder: its .cbz and .zip files and folders of
-/// pictures, each as the chapter (or volume) it is; in order.
+/// pictures, each as the chapter (or volume) it is; and those in folders in
+/// it (a torrent of volumes comes in one); in order.
 pub fn scan(folder: &Path) -> Vec<LocalBook> {
+    let mut out = scan_in(folder, true);
+    out.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+    // The same chapter twice (saved, and in a torrent): the first.
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|b| seen.insert(b.key.clone()));
+    out
+}
+
+fn scan_in(folder: &Path, deeper: bool) -> Vec<LocalBook> {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return Vec::new();
     };
@@ -230,6 +240,9 @@ pub fn scan(folder: &Path) -> Vec<LocalBook> {
                 d.any(|f| f.is_ok_and(|f| is_image(&f.file_name().to_string_lossy())))
             });
             if !has_pictures {
+                if deeper {
+                    out.extend(scan_in(&path, false));
+                }
                 continue;
             }
             numbers_in(&name)
@@ -262,7 +275,6 @@ pub fn scan(folder: &Path) -> Vec<LocalBook> {
             name,
         });
     }
-    out.sort_by(|a, b| natural_cmp(&a.name, &b.name));
     out
 }
 
@@ -384,9 +396,17 @@ mod tests {
         std::fs::create_dir(d.join("notes")).unwrap();
         std::fs::write(d.join("notes").join("readme.txt"), "hi").unwrap();
         std::fs::write(d.join("broken.cbz"), "not a zip").unwrap();
+        // A torrent's folder of volumes.
+        std::fs::create_dir(d.join("Series (Digital)")).unwrap();
+        write_cbz(
+            &d.join("Series (Digital)").join("Series v05.cbz"),
+            &page,
+            &ComicInfo::default(),
+        )
+        .unwrap();
         let books = scan(d);
         let keys: Vec<&str> = books.iter().map(|b| b.key.as_str()).collect();
-        assert_eq!(keys, ["3", "10", "v1", "2"], "by name");
+        assert_eq!(keys, ["3", "10", "v1", "v5", "2"], "by name");
         assert_eq!(
             pages_of(&books[0].path).unwrap().len(),
             1,

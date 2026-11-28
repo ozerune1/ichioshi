@@ -165,6 +165,7 @@ pub async fn make(dir: &Path) -> anyhow::Result<()> {
                 status: *status,
                 score: *score,
                 progress: *watched,
+                volumes: 0,
             },
         );
     }

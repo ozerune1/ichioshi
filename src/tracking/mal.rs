@@ -194,6 +194,8 @@ struct ListStatus {
     #[serde(default)]
     num_chapters_read: u32,
     #[serde(default)]
+    num_volumes_read: u32,
+    #[serde(default)]
     is_rereading: bool,
 }
 
@@ -206,6 +208,7 @@ impl ListStatus {
             )?,
             score: self.score as f32,
             progress: self.num_episodes_watched.max(self.num_chapters_read),
+            volumes: self.num_volumes_read,
         })
     }
 }
@@ -378,12 +381,16 @@ impl Session {
             MediaKind::Manga => ("is_rereading", "num_chapters_read"),
             _ => ("is_rewatching", "num_watched_episodes"),
         };
-        let form = [
+        let volumes = e.volumes.to_string();
+        let mut form = vec![
             ("status", status_name(e.status, kind)),
             (again_field, again),
             ("score", score.as_str()),
             (progress_field, progress.as_str()),
         ];
+        if kind == MediaKind::Manga {
+            form.push(("num_volumes_read", volumes.as_str()));
+        }
         let saved: ListStatus = Self::json(
             self.send(|t| self.http.patch(&url).bearer_auth(t).form(&form))
                 .await?,

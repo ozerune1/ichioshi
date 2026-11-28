@@ -153,6 +153,8 @@ struct RawEntry {
     progress: Option<u32>,
     #[serde(default)]
     score: Option<f32>,
+    #[serde(default)]
+    progress_volumes: Option<u32>,
 }
 
 impl RawEntry {
@@ -161,6 +163,7 @@ impl RawEntry {
             status: status_from(self.status.as_deref()?)?,
             score: self.score.unwrap_or(0.0),
             progress: self.progress.unwrap_or(0),
+            volumes: self.progress_volumes.unwrap_or(0),
         })
     }
 }
@@ -218,7 +221,7 @@ impl Session {
     /// The whole anime (or manga) list, by AniList ID.
     pub async fn list(&self, kind: crate::media::MediaKind) -> Result<HashMap<u64, Entry>> {
         const QUERY: &str = "query ($user: Int, $chunk: Int, $type: MediaType) { MediaListCollection(userId: $user, type: $type, chunk: $chunk, perChunk: 500) \
-            { hasNextChunk lists { entries { mediaId status progress score(format: POINT_10_DECIMAL) } } } }";
+            { hasNextChunk lists { entries { mediaId status progress progressVolumes score(format: POINT_10_DECIMAL) } } } }";
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Collection {
@@ -260,20 +263,25 @@ impl Session {
 
     /// Save an entry (adding the anime to the list if it isn't on it).
     pub async fn save(&self, media_id: u64, e: &Entry) -> Result<Entry> {
-        const MUTATION: &str = "mutation ($media: Int, $status: MediaListStatus, $score: Int, $progress: Int) \
-            { SaveMediaListEntry(mediaId: $media, status: $status, scoreRaw: $score, progress: $progress) \
-            { mediaId status progress score(format: POINT_10_DECIMAL) } }";
+        const MUTATION: &str = "mutation ($media: Int, $status: MediaListStatus, $score: Int, $progress: Int, \
+            $volumes: Int) { SaveMediaListEntry(mediaId: $media, status: $status, scoreRaw: $score, \
+            progress: $progress, progressVolumes: $volumes) \
+            { mediaId status progress progressVolumes score(format: POINT_10_DECIMAL) } }";
         #[derive(Deserialize)]
         struct Data {
             #[serde(rename = "SaveMediaListEntry")]
             saved: RawEntry,
         }
-        let vars = json!({
+        let mut vars = json!({
             "media": media_id,
             "status": status_name(e.status),
             "score": (e.score * 10.0).round() as i64,
             "progress": e.progress,
         });
+        // A manga's volumes read (left out, AniList keeps what it has).
+        if e.volumes > 0 {
+            vars["volumes"] = json!(e.volumes);
+        }
         let d: Data = self.graphql(MUTATION, vars).await?;
         d.saved
             .entry()

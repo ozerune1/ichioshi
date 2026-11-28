@@ -47,6 +47,22 @@ fn dir(name: &str) -> (tempfile::TempDir, PathBuf) {
     (base, out)
 }
 
+/// Nyaa's searches go to a stand-in while it's kept (then back).
+struct NyaaAt;
+
+impl NyaaAt {
+    fn new(server: &str) -> Self {
+        *crate::nyaa::SEARCH_BASE.lock().unwrap() = Some(format!("{server}/nyaa"));
+        NyaaAt
+    }
+}
+
+impl Drop for NyaaAt {
+    fn drop(&mut self) {
+        *crate::nyaa::SEARCH_BASE.lock().unwrap() = None;
+    }
+}
+
 /// How many widgets show `label`.
 fn count(h: &Gui, label: &str) -> usize {
     let n = Arc::new(AtomicUsize::new(0));
@@ -3649,6 +3665,7 @@ fn manga_pages_library_and_lists() {
     *crate::seadex::KITSU_BASE.lock().unwrap() = Some(format!("{server}/kitsu"));
     let _reset = Reset;
 
+    let _nyaa = NyaaAt::new(&server);
     let (base, out) = dir("manga");
     let mut h = app_harness(base.path());
     set_size(1440.0, 1400.0);
@@ -3827,6 +3844,7 @@ fn reads_manga_chapters() {
     *crate::mangadex::BASE.lock().unwrap() = Some(format!("{server}/md"));
     let _reset = Reset;
 
+    let _nyaa = NyaaAt::new(&server);
     let (base, out) = dir("reader");
     let mut h = app_harness(base.path());
     set_size(1440.0, 1100.0);
@@ -3989,6 +4007,7 @@ fn saves_manga_to_read_offline() {
     *crate::mangadex::BASE.lock().unwrap() = Some(format!("{server}/md"));
     let _reset = Reset;
 
+    let _nyaa = NyaaAt::new(&server);
     let (base, out) = dir("manga-offline");
     let mut h = app_harness(base.path());
     set_size(1440.0, 1300.0);
@@ -4088,6 +4107,120 @@ fn saves_manga_to_read_offline() {
         h.app.reader.reading.as_ref().and_then(|r| r.pages()),
         Some(3)
     );
+}
+
+/// A manga's volumes on Nyaa (its Literature category): one's files chosen,
+/// its pages' files ticked (not the rest), into the manga's folder; Back
+/// comes back to the manga.
+#[test]
+fn chooses_manga_volumes_from_nyaa() {
+    let _net = crate::mock_http::mocked();
+    use crate::debrid::jobs::tests::make_torrent;
+    use crate::mock_http::{Resp, mock, reply};
+    use serde_json::{Value, json};
+    use std::sync::Mutex;
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+            *crate::seadex::SEADEX_BASE.lock().unwrap() = None;
+            *crate::seadex::KITSU_BASE.lock().unwrap() = None;
+            *crate::mangadex::BASE.lock().unwrap() = None;
+            *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = None;
+        }
+    }
+    let torrent = make_torrent(
+        "Ink Road (Digital)",
+        &[
+            ("Ink Road v01.cbz", 40_000),
+            ("Ink Road v02.cbz", 40_000),
+            ("release.nfo", 900),
+        ],
+    );
+    let hash = crate::engine::info_hash_of(&torrent).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = asked.clone();
+    let server = rt.block_on(mock(move |req| {
+        let path = req.target.split('?').next().unwrap().to_owned();
+        if path.starts_with("/nyaa/") {
+            log.lock().unwrap().push(req.target.clone());
+            return Resp::html(200, &format!(r#"<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel>
+                <item><title>Ink Road v01-02 (Digital)</title><link>https://nyaa.si/download/901.torrent</link>
+                <guid isPermaLink="true">https://nyaa.si/view/901</guid><nyaa:seeders>12</nyaa:seeders>
+                <nyaa:infoHash>{hash}</nyaa:infoHash><nyaa:size>78.2 KiB</nyaa:size>
+                <nyaa:trusted>Yes</nyaa:trusted><nyaa:remake>No</nyaa:remake></item></channel></rss>"#));
+        }
+        if path == "/download/901.torrent" {
+            return Resp::binary(200, torrent.clone());
+        }
+        if path.starts_with("/md/") {
+            return reply(200, json!({"result": "ok", "data": [], "total": 0}));
+        }
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let q = body["query"].as_str().unwrap_or_default();
+        let manga = json!({"id": 30001, "type": "MANGA", "title": {"english": "Ink Road"},
+            "format": "MANGA", "countryOfOrigin": "JP"});
+        if q.contains("Media(id: $id)") {
+            return reply(200, json!({"data": {"Media": manga}}));
+        }
+        if q.contains("type: $type") {
+            return reply(200, json!({"data": {"Page": {"pageInfo": {"hasNextPage": false, "lastPage": 1},
+                "media": [manga]}}}));
+        }
+        reply(200, json!({"data": {}}))
+    }));
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server.clone());
+    *crate::seadex::SEADEX_BASE.lock().unwrap() = Some(format!("{server}/seadex"));
+    *crate::seadex::KITSU_BASE.lock().unwrap() = Some(format!("{server}/kitsu"));
+    *crate::mangadex::BASE.lock().unwrap() = Some(format!("{server}/md"));
+    *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = Some(server.clone());
+    let _reset = Reset;
+    let _nyaa = NyaaAt::new(&server);
+
+    let (base, out) = dir("manga-volumes");
+    let mut h = app_harness(base.path());
+    set_size(1440.0, 1300.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+    wait_until(&mut h, "the torrent engine", |g| {
+        matches!(g.app.engine, crate::app::EngineState::Ready(_))
+    });
+
+    click(&mut h, "Manga");
+    click(&mut h, "Discover");
+    wait_for(&mut h, "Ink Road");
+    click(&mut h, "Ink Road");
+    wait_for(&mut h, "Ink Road v01-02 (Digital)");
+    let q = asked.lock().unwrap()[0].clone();
+    assert!(
+        q.contains("c=3_1") && q.contains("q=Ink+Road"),
+        "literature, by its title: {q}"
+    );
+    assert!(shows_containing(&h, "12 seeders · trusted"));
+    save(&h, &out, "1-volumes");
+
+    click(&mut h, "Choose files…");
+    assert!(
+        h.app.manga.library.find(30001).is_some(),
+        "added to the library"
+    );
+    wait_until(&mut h, "its files", |g| {
+        matches!(g.app.page, Page::Files(_))
+    });
+    let Page::Files(fp) = &h.app.page else {
+        unreachable!()
+    };
+    assert_eq!(
+        fp.checked,
+        [true, true, false],
+        "the pages' files, not the .nfo"
+    );
+    let folder = h.app.manga.library.find(30001).unwrap().folder.clone();
+    assert_eq!(fp.folder.as_ref(), Some(&folder));
+    save(&h, &out, "2-files");
+    send(&mut h, [act(Action::Back)]);
+    assert!(matches!(&h.app.page, Page::Manga(mp) if mp.media.id == 30001));
 }
 
 /// Endless scrolling: a long shelf asks for its next page only once it's
@@ -4355,6 +4488,7 @@ fn discovers_schedules_and_discusses() {
         status,
         score: 0.0,
         progress: 0,
+        volumes: 0,
     };
     h.app.tracking.pretend_lists(HashMap::from([
         (1, entry(Status::Watching)),

@@ -2,6 +2,7 @@
   // A manga: what it is, the library, your lists, who made it, and what
   // AniList's users recommend.
   import Button from "../lib/Button.svelte";
+  import Field from "../lib/Field.svelte";
   import Poster from "../lib/Poster.svelte";
   import Select from "../lib/Select.svelte";
   import { press } from "../lib/api";
@@ -99,6 +100,23 @@
   {/if}
   {#if page.chapters.folder}<p class="faint small">{page.chapters.folder}</p>{/if}
 
+  <h2>Volumes <span class="muted small">{page.volumes.note}</span></h2>
+  <form class="vsearch" onsubmit={(e) => { e.preventDefault(); if (page.volumes.search.id) press(page.volumes.search.id); }}>
+    <div class="grow"><Field f={page.volumes.query} hint="Search for its volumes" /></div>
+    <Button b={page.volumes.search} kind="secondary" />
+  </form>
+  {#if page.volumes.text}<p class="small" class:error={page.volumes.error} class:muted={!page.volumes.error}>{page.volumes.text}</p>{/if}
+  {#if page.volumes.list.length}
+    <div class="chapters">
+      {#each page.volumes.list as v}
+        <button class="chapter copen" onclick={() => press(v.choose)}>
+          <span class="cw"><span class="cl wrap">{v.title}</span><span class="cb">{v.facts}</span></span>
+          <span class="cs ext">Choose files…</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
+
   {#if page.recommended?.length}
     <h2>Recommended <span class="muted small">by AniList's users</span></h2>
     <div class="recs">
@@ -146,6 +164,8 @@
   .copen { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: none; background: none; color: var(--text); font: inherit; text-align: left; }
   .save { flex: none; width: 44px; align-self: stretch; border: none; border-left: 1px solid var(--line); background: none; color: var(--accent); font-size: 18px; }
   .cs.saved { color: var(--green); }
+  .vsearch { display: flex; gap: 10px; align-items: flex-end; }
+  .cl.wrap { white-space: normal; font-size: 13px; }
   .chapter.read .cl { color: var(--muted); }
   .cw { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
   .cl { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

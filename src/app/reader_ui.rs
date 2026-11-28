@@ -376,6 +376,13 @@ impl App {
         };
         let Some(n) = r.pages() else { return };
         let (id, key, whole) = (r.id, r.chapter.key(), r.chapter.whole());
+        let volume = r
+            .chapter
+            .volume
+            .as_deref()
+            .filter(|_| r.chapter.number.is_none())
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|v| v.floor() as u32);
         let page = r.at.min(n.saturating_sub(1)) as u32;
         let done_now = r.at + r.step() >= n;
         let Some(s) = self.manga.library.find_mut(id) else {
@@ -392,6 +399,15 @@ impl App {
         self.reader.dirty = Some(Instant::now());
         if newly && let Some(chapter) = whole {
             self.sync_watched(id, chapter);
+        }
+        // A whole volume read: your lists' volumes (when lists are synced).
+        if newly
+            && let Some(v) = volume
+            && self.tracking.config.sync_watched
+            && self.tracking.any()
+            && !self.tracking.pending_of(MediaKind::Manga, id)
+        {
+            self.change_list_entry(id, crate::tracking::Change::Volumes(v));
         }
     }
 

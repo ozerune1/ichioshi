@@ -53,6 +53,7 @@ pub(super) fn page(ui: &mut Ui, mp: &MangaPage) -> Value {
         "library": library,
         "lists": super::series::lists(ui, id),
         "chapters": chapters(ui, id),
+        "volumes": volumes(ui, mp),
         "recommended": super::series::recommended(ui, id),
     })
 }
@@ -259,6 +260,55 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
             "Saved chapters go in {}. Put .cbz or .zip files there to read them here too.",
             s.folder.display()
         )),
+        "list": list,
+    })
+}
+
+/// Its volumes as torrents (Nyaa's literature; Sukebei's for 18+ ones).
+fn volumes(ui: &mut Ui, mp: &MangaPage) -> Value {
+    let v = &mp.volumes;
+    let site = if mp.media.adult { "Sukebei" } else { "Nyaa" };
+    let text = match &v.error {
+        Some(e) => Some(format!("Couldn't search {site}: {e}")),
+        None if v.loading => Some(format!("Searching {site}…")),
+        None if v.searched && v.results.is_empty() => {
+            Some(format!("Nothing on {site} for “{}”.", v.query))
+        }
+        None => None,
+    };
+    let list: Vec<Value> = v
+        .results
+        .iter()
+        .take(15)
+        .enumerate()
+        .map(|(i, item)| {
+            let mut facts = vec![
+                crate::app::fmt_bytes(item.size),
+                format!("{} seeders", item.seeders),
+            ];
+            if item.trusted {
+                facts.push("trusted".into());
+            }
+            json!({
+                "title": item.title,
+                "facts": facts.join(" · "),
+                "choose": ui.act(Action::Manga(MangaAction::ChooseVolume(i))),
+            })
+        })
+        .collect();
+    json!({
+        "note": format!("torrents on {site} · never seeded"),
+        "query": ui.field(&v.query, |app, q| {
+            if let crate::app::Page::Manga(mp) = &mut app.page {
+                mp.volumes.query = q;
+            }
+        }),
+        "search": ui.button(
+            if v.loading { "Searching…" } else { "Search" },
+            (!v.loading).then_some(Action::Manga(MangaAction::SearchVolumes)),
+        ),
+        "text": text,
+        "error": v.error.is_some(),
         "list": list,
     })
 }

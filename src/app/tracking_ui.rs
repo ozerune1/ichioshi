@@ -770,7 +770,7 @@ impl App {
 
     /// Change an entry on every list signed in to (each keeps its other
     /// fields); shown at once, put back if saving fails.
-    fn change_list_entry(&mut self, id: u64, change: Change) -> Vec<Service> {
+    pub(super) fn change_list_entry(&mut self, id: u64, change: Change) -> Vec<Service> {
         // 18+ anime stay off the lists unless that's the setting.
         if !self.may_list(id) {
             return Vec::new();

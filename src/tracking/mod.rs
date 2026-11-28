@@ -125,6 +125,9 @@ pub struct Entry {
     pub score: f32,
     /// Episodes watched (manga: chapters read).
     pub progress: u32,
+    /// A manga's volumes read.
+    #[serde(default)]
+    pub volumes: u32,
 }
 
 impl Entry {
@@ -170,6 +173,9 @@ pub enum Change {
     /// Episode n was watched (in the player): progress up to it (never
     /// back), and the status follows: watching, or completed at the end.
     Watched(u32),
+    /// A manga's volume n was read: its volumes up to it (never back), and
+    /// it's being read.
+    Volumes(u32),
 }
 
 impl Change {
@@ -180,6 +186,7 @@ impl Change {
             status: Status::Watching,
             score: 0.0,
             progress: 0,
+            volumes: 0,
         });
         match *self {
             Change::Status(s) => {
@@ -192,6 +199,18 @@ impl Change {
             }
             Change::Score(s) => e.score = s.clamp(0.0, 10.0),
             Change::Progress(p) => e.progress = episodes.filter(|n| *n > 0).map_or(p, |n| p.min(n)),
+            Change::Volumes(n) => {
+                if n <= e.volumes && entry.is_some() {
+                    return e;
+                }
+                e.volumes = n;
+                if matches!(
+                    e.status,
+                    Status::Planning | Status::Paused | Status::Dropped
+                ) {
+                    e.status = Status::Watching;
+                }
+            }
             Change::Watched(n) => {
                 let n = episodes.filter(|t| *t > 0).map_or(n, |t| n.min(t));
                 if n <= e.progress && entry.is_some() {
