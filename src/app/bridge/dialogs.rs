@@ -64,6 +64,26 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
     let app = ui.app;
     let close = |app: &mut App| app.confirm_delete = None;
     let cancel = button_edit(ui, "Cancel", "secondary", Some(Box::new(close)));
+    // A series (or manga) leaving its library, with what it has here.
+    if let DeleteTarget::Series(id) | DeleteTarget::Manga(id) = target {
+        let note = app.removal_note(&target, &name);
+        let confirm = match target {
+            DeleteTarget::Manga(_) => Action::Manga(crate::app::manga_ui::MangaAction::Remove(id)),
+            _ => Action::RemoveSeries(id),
+        };
+        let buttons = vec![
+            cancel,
+            button(ui, "Remove and delete", "danger", Some(confirm)),
+        ];
+        return sheet(
+            ui,
+            format!("Remove {name}?"),
+            Some(note),
+            Vec::new(),
+            buttons,
+            close,
+        );
+    }
     if let DeleteTarget::Queued(kind, id) = target {
         use crate::app::servers_ui::ServersAction;
         let n = kind.name();
@@ -213,17 +233,6 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
         );
     }
     let note = match &target {
-        DeleteTarget::Series(id) => {
-            let folder = app
-                .library
-                .find(*id)
-                .map(|s| s.folder.display().to_string())
-                .unwrap_or_default();
-            format!(
-                "This removes “{name}” from your library and deletes its folder, {folder}, with \
-                 everything in it. It can't be undone."
-            )
-        }
         DeleteTarget::Remux(path) if path.is_dir() => format!(
             "This deletes the remuxed copies of “{name}” ({}). The episodes in your library \
              stay. It can't be undone.",
@@ -253,12 +262,10 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
             id,
             delete_files: true,
         },
-        DeleteTarget::Series(id) => Action::RemoveSeries {
-            id,
-            delete_files: true,
-        },
         DeleteTarget::Remux(path) => Action::DeleteRemux(path),
-        DeleteTarget::Queued(..)
+        DeleteTarget::Series(_)
+        | DeleteTarget::Manga(_)
+        | DeleteTarget::Queued(..)
         | DeleteTarget::Many(_)
         | DeleteTarget::ArrFiles(_)
         | DeleteTarget::ArrOwner => {

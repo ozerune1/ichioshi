@@ -639,6 +639,8 @@ fn downloads_through_a_debrid_service() {
                         "progress": 0.62, "download_speed": 48_000_000, "seeds": 31,
                         "download_finished": ready, "download_present": ready, "files": fs}))
                 }
+                // Off the service once it's here.
+                "/torrents/controltorrent" => ok(json!({})),
                 "/torrents/requestdl" => {
                     let file = req.query()["file_id"].clone();
                     ok(json!(format!("{}/cdn/{file}", base_cell.lock().unwrap())))
@@ -706,18 +708,22 @@ fn downloads_through_a_debrid_service() {
     assert!(shows(&h, "62%"));
     assert!(shows_containing(&h, "TorBox is getting it"));
 
+    // Episodes… reopens the picker with the job's selection.
+    click(&mut h, "Episodes…");
+    let Page::Files(fp) = &h.app.page else {
+        panic!("files page")
+    };
+    assert_eq!(fp.checked, vec![true, false, true]);
+    assert!(shows(&h, "Update download"));
+    click(&mut h, "Downloads");
+
+    // Done: off the list, its files where they went.
     release.store(true, Ordering::SeqCst);
-    wait_until(&mut h, "done", |g| {
-        g.app
-            .debrid
-            .manager
-            .views()
-            .first()
-            .is_some_and(|v| v.live.phase == Phase::Done)
-    });
-    click(&mut h, "Files (2)");
-    save(&h, &out, "debrid-4-done");
     let got = base.join("downloads").join("[Group] Show S01");
+    wait_until(&mut h, "done and off the list", |g| {
+        g.app.debrid.manager.views().is_empty() && got.join("Show - 03.mkv").exists()
+    });
+    save(&h, &out, "debrid-4-done");
     assert_eq!(
         std::fs::read_to_string(got.join("Show - 01.mkv")).unwrap(),
         bodies[0]
@@ -731,22 +737,6 @@ fn downloads_through_a_debrid_service() {
         matches!(h.app.engine, EngineState::Off),
         "still no BitTorrent"
     );
-
-    // Episodes… reopens the picker with the job's selection.
-    click(&mut h, "Episodes…");
-    let Page::Files(fp) = &h.app.page else {
-        panic!("files page")
-    };
-    assert_eq!(fp.checked, vec![true, false, true]);
-    assert!(shows(&h, "Update download"));
-
-    // Remux… opens the remux page with the downloaded episodes.
-    click(&mut h, "Downloads");
-    click(&mut h, "Remux…");
-    let Page::Remux(rp) = &h.app.page else {
-        panic!("remux page")
-    };
-    assert_eq!(rp.series.files.len(), 2);
 }
 
 /// Torrents over a VPN (PIA, through a stand-in `piactl`), with loopback
@@ -1143,7 +1133,6 @@ fn per_episode_releases_prefer_usenet() {
     use crate::nyaa::NyaaItem;
     use crate::usenet::fake::{FakeProvider, Options, upload};
     use crate::usenet::indexers::Indexers;
-    use crate::usenet::jobs::Phase;
     use serde_json::json;
 
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -1265,11 +1254,12 @@ fn per_episode_releases_prefer_usenet() {
     }
     save(&h, &out, "episodes-2-usenet");
     click(&mut h, "↓  Download from Usenet");
-    wait_until(&mut h, "both done", |g| {
-        let v = g.app.usenet.manager.views();
-        v.len() == 2 && v.iter().all(|v| v.live.phase == Phase::Done)
-    });
+    // Done: off the list, their files where they went.
     let folder = base.join("downloads").join("Show [Group]");
+    wait_until(&mut h, "both done and off the list", |g| {
+        g.app.usenet.manager.views().is_empty()
+            && names[..2].iter().all(|n| folder.join(n).exists())
+    });
     for i in 0..2 {
         assert!(
             std::fs::read(folder.join(names[i])).unwrap() == data[i],
@@ -2623,13 +2613,13 @@ fn library_and_series_pages() {
         "back to the series"
     );
 
-    // Out of the library, files kept.
+    // Out of the library: asked first, then its files go.
     click(&mut h, "Remove");
+    assert!(shows(&h, "Remove Frieren?"));
+    save(&h, &out, "library-8-remove");
+    click(&mut h, "Remove and delete");
     assert!(h.app.library.find(1).is_none());
-    assert!(
-        library.join("Frieren").join("Frieren - 01.mkv").exists(),
-        "files kept"
-    );
+    assert!(!library.join("Frieren").exists(), "files deleted");
     assert!(matches!(h.app.page, Page::Home));
 }
 
@@ -3382,7 +3372,7 @@ fn searches_and_downloads_live() {
     // from the Sintel open movie torrent.
     let engine = h.app.engine().unwrap();
     let downloads = base.join("downloads");
-    h._rt_handle().block_on(async {
+    let poster_file = h._rt_handle().block_on(async {
         let bytes = reqwest::get("https://webtorrent.io/torrents/sintel.torrent")
             .await
             .unwrap()
@@ -3399,28 +3389,18 @@ fn searches_and_downloads_live() {
             .index;
         let out = listing.output_folder(&downloads);
         engine
-            .download(listing.torrent_bytes, Some(vec![poster]), out)
+            .download(listing.torrent_bytes, Some(vec![poster]), out.clone())
             .await
             .unwrap();
-    });
-    // Finished, then stopped by the engine: nothing seeds.
-    wait_until(&mut h, "download to finish and stop", |g| {
-        g.app.engine().is_some_and(|e| {
-            e.torrents()
-                .iter()
-                .all(|(_, t)| t.stats().finished && t.is_paused())
-        })
+        out.join("poster.jpg")
     });
     click(&mut h, "Downloads");
-    click_with(&mut h, "Files", || containing("Files (".into()));
     save(&h, &out, "9-downloads");
-
-    // The delete confirmation.
-    click(&mut h, "Delete…");
-    assert!(h.app.confirm_delete.is_some());
-    save(&h, &out, "10-delete-dialog");
-    click(&mut h, "Cancel");
-    assert!(h.app.confirm_delete.is_none());
+    // Finished: stopped (nothing seeds) and off the list, its file kept.
+    wait_until(&mut h, "download to finish and leave the list", |g| {
+        g.app.engine().is_some_and(|e| e.torrents().is_empty())
+    });
+    assert!(poster_file.is_file(), "{}", poster_file.display());
     h._rt_handle().block_on(engine.stop());
 }
 
@@ -4043,9 +4023,10 @@ fn saves_manga_to_read_offline() {
     assert!(file.exists(), "{}", file.display());
     assert!(shows(&h, "Saved") && shows_containing(&h, "1 saved here"));
     save(&h, &out, "1-saved");
+    // Saved: off the Downloads list (it's in the library).
     click(&mut h, "Downloads");
-    assert!(shows(&h, "Ink Road · Chapter 1"));
-    assert!(shows(&h, "Saved · from MangaDex"));
+    assert!(!shows(&h, "Ink Road · Chapter 1"));
+    assert!(h.app.manga.jobs.views().is_empty());
     send(&mut h, [act(Action::Back)]);
 
     // A volume put in its folder: listed, and read.
@@ -4391,6 +4372,29 @@ fn saves_manga_from_torrents_first() {
         ("v1", true),
         "in its volume"
     );
+
+    // Out of the library: its torrent and chapter downloads stopped, its
+    // folder deleted.
+    send(
+        &mut h,
+        [act(Action::Reader(
+            crate::app::reader_ui::ReaderAction::Close,
+        ))],
+    );
+    send(
+        &mut h,
+        [act(Action::Manga(
+            crate::app::manga_ui::MangaAction::AskRemove(30001),
+        ))],
+    );
+    assert!(shows(&h, "Remove Ink Road?"));
+    click(&mut h, "Remove and delete");
+    assert!(h.app.manga.library.find(30001).is_none());
+    assert!(!folder.exists(), "its folder deleted");
+    assert!(h.app.manga.jobs.views().is_empty(), "its chapters stopped");
+    wait_until(&mut h, "its torrent stopped", |g| {
+        g.app.engine().is_some_and(|e| e.torrents().is_empty())
+    });
 }
 
 /// Endless scrolling: a long shelf asks for its next page only once it's
@@ -5098,6 +5102,62 @@ fn signs_in_with_the_built_in_client() {
     save(&h, &out, "built-in-2-own-client");
     click(&mut h, "Use Ichioshi's client instead");
     assert_eq!(count(&h, "Use your own API client"), 1);
+}
+
+/// Removing a series from the library takes what it has here with it: its
+/// downloads stopped (a stream download from an 18+ site, here), its folder
+/// deleted, after asking; one with nothing here just goes.
+#[test]
+fn removing_a_series_deletes_its_files_and_downloads() {
+    const TIDE: u64 = 990_001;
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path();
+    let mut h = app_harness(base);
+    let root = h.app.library_dir();
+    for (id, name) in [(TIDE, "Night Tide"), (TIDE + 1, "Empty Shore")] {
+        let new = crate::library::NewSeries {
+            anilist_id: id,
+            english: Some(name.into()),
+            adult: id == TIDE,
+            ..Default::default()
+        };
+        h.app.library.add(&new, &root);
+    }
+    let folder = h.app.library.find(TIDE).unwrap().folder.clone();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("Night Tide - 01.mp4"), b"episode").unwrap();
+    // A download that won't finish (nothing answers there).
+    h.app.streams.add(
+        crate::streams::StreamEpisode {
+            site: crate::streams::StreamSite::Hstream,
+            episode: 2,
+            url: "http://127.0.0.1:9/episode-2".into(),
+            title: "Night Tide 2".into(),
+        },
+        "Night Tide",
+        folder.clone(),
+    );
+    assert_eq!(h.app.streams.views().len(), 1);
+
+    send(&mut h, [act(Action::AskRemoveSeries(TIDE))]);
+    assert!(shows(&h, "Remove Night Tide?"));
+    assert!(shows_containing(&h, "stops its download"));
+    assert!(shows_containing(&h, &folder.display().to_string()));
+    click(&mut h, "Remove and delete");
+    assert!(h.app.library.find(TIDE).is_none());
+    assert!(!folder.exists(), "its folder deleted");
+    assert!(h.app.streams.views().is_empty(), "its download stopped");
+    assert_eq!(
+        h.app.status.as_ref().map(|s| s.text.as_str()),
+        Some(
+            "Removed Night Tide from your library: its files are deleted, and its download stopped"
+        )
+    );
+
+    // Nothing of it here: no question.
+    send(&mut h, [act(Action::AskRemoveSeries(TIDE + 1))]);
+    assert!(h.app.confirm_delete.is_none());
+    assert!(h.app.library.find(TIDE + 1).is_none());
 }
 
 /// 18+ anime: off until turned on in Settings; then kept on this computer

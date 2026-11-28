@@ -91,7 +91,6 @@
         {#if b.remove}
           <div class="actions">
             <Button b={b.remove} small />
-            <Button b={b.delete} kind="danger" small />
           </div>
         {/if}
       {/if}

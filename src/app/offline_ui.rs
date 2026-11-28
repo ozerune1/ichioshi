@@ -91,6 +91,24 @@ impl App {
             .find(|j| j.anilist == id && j.episode == episode)
     }
 
+    /// Where a series' offline copies go.
+    pub(super) fn offline_dir(&self, title: &str) -> PathBuf {
+        self.library_dir()
+            .join("Offline")
+            .join(crate::engine::sanitize_folder_name(title))
+    }
+
+    /// A series leaving the library: its offline saves stopped.
+    pub(super) fn stop_offline(&mut self, id: u64) {
+        self.offline.jobs.retain(|j| {
+            if j.anilist == id {
+                j.cancel.store(true, Ordering::Relaxed);
+            }
+            j.anilist != id
+        });
+        self.offline_tick();
+    }
+
     pub(super) fn offline_action(&mut self, action: OfflineAction) {
         match action {
             OfflineAction::Save { id, episodes } => {
@@ -197,10 +215,7 @@ impl App {
             self.offline.jobs[i].state = Saving::Failed("Jellyfin doesn't have it".into());
             return;
         };
-        let folder = self
-            .library_dir()
-            .join("Offline")
-            .join(crate::engine::sanitize_folder_name(series.title()));
+        let folder = self.offline_dir(series.title());
         let job = &mut self.offline.jobs[i];
         job.state = Saving::Getting;
         let (have, len, speed, cancel) = (

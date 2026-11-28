@@ -126,6 +126,25 @@ impl Gui {
         name: &str,
     ) -> Element<'a, Message> {
         let cancel = edit(|g| g.app.confirm_delete = None);
+        // A series (or manga) leaving its library, with what it has here.
+        if let DeleteTarget::Series(id) | DeleteTarget::Manga(id) = target {
+            let note = self.app.removal_note(&target, name);
+            let confirm = match target {
+                DeleteTarget::Manga(_) => {
+                    Action::Manga(crate::app::manga_ui::MangaAction::Remove(id))
+                }
+                _ => Action::RemoveSeries(id),
+            };
+            let content = column![
+                dialog_title(format!("Remove {name}?"), Some(note)),
+                gap(20.0),
+                buttons(vec![
+                    secondary("Cancel", Some(cancel.clone())),
+                    danger("Remove and delete", Some(act(confirm))),
+                ]),
+            ];
+            return dialog(base, content.into(), 520.0, cancel);
+        }
         // Sonarr's or Radarr's queue: removing it, maybe for good.
         if let DeleteTarget::Queued(kind, id) = target {
             use crate::app::servers_ui::ServersAction;
@@ -278,18 +297,6 @@ impl Gui {
             return dialog(base, content.into(), 520.0, cancel);
         }
         let note = match target {
-            DeleteTarget::Series(id) => {
-                let folder = self
-                    .app
-                    .library
-                    .find(id)
-                    .map(|s| s.folder.display().to_string())
-                    .unwrap_or_default();
-                format!(
-                    "This removes “{name}” from your library and deletes its folder, {folder}, \
-                     with everything in it. It can't be undone."
-                )
-            }
             DeleteTarget::Remux(ref path) if path.is_dir() => format!(
                 "This deletes the remuxed copies of “{name}” ({}). The episodes in your \
                  library stay. It can't be undone.",
@@ -321,12 +328,10 @@ impl Gui {
                 id,
                 delete_files: true,
             },
-            DeleteTarget::Series(id) => Action::RemoveSeries {
-                id,
-                delete_files: true,
-            },
             DeleteTarget::Remux(path) => Action::DeleteRemux(path),
-            DeleteTarget::Queued(..)
+            DeleteTarget::Series(_)
+            | DeleteTarget::Manga(_)
+            | DeleteTarget::Queued(..)
             | DeleteTarget::Many(_)
             | DeleteTarget::ArrFiles(_)
             | DeleteTarget::ArrOwner => unreachable!("asked above"),

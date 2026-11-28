@@ -23,7 +23,7 @@ pub(super) fn page(ui: &mut Ui, mp: &MangaPage) -> Value {
         Some(s) => json!({
             "in": true,
             "folder": s.folder.display().to_string(),
-            "remove": ui.button("Remove", Some(Action::Manga(MangaAction::Remove(id)))),
+            "remove": ui.button("Remove", Some(Action::Manga(MangaAction::AskRemove(id)))),
         }),
         None => json!({
             "in": false,

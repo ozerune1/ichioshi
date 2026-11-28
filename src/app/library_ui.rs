@@ -17,6 +17,8 @@ pub(super) struct LibraryState {
     moving: HashSet<String>,
     /// Moves that failed: not tried again until the app restarts.
     failed: HashSet<String>,
+    /// Finished torrents no series takes in, being taken off the list.
+    pub(super) clearing: HashSet<String>,
     last_defaults: Option<Instant>,
     /// Default tracks are being set on some files.
     applying: bool,
@@ -1138,31 +1140,33 @@ impl App {
         self.set_info(format!("Added {title} to your library"));
     }
 
-    pub(super) fn remove_series(&mut self, id: u64, delete_files: bool) {
+    /// A series out of the library with everything it has here: its
+    /// downloads stopped and deleted, its folder (when it's this
+    /// computer's) and offline copies deleted.
+    pub(super) fn remove_series(&mut self, id: u64) {
+        let Some(series) = self.library.find(id) else {
+            return;
+        };
+        let title = series.title().to_owned();
+        let mut dirs = vec![self.offline_dir(&title)];
+        if series.remote.is_none() {
+            dirs.push(series.folder.clone());
+        }
+        dirs.retain(|d| self.deletable(d));
+        let folder = dirs.iter().find(|d| **d == series.folder).cloned();
+        let downloads = self.downloads_for(folder.as_deref(), &series.downloads);
+        let files: Vec<PathBuf> = series.offline.values().cloned().collect();
+        self.stop_offline(id);
         let Some(series) = self.library.remove(id) else {
             return;
         };
-        if delete_files {
-            match std::fs::remove_dir_all(&series.folder) {
-                Ok(()) => {
-                    self.set_info(format!("Removed {} and deleted its folder", series.title()))
-                }
-                Err(e) => self.set_error(format!(
-                    "Removed {}, but couldn't delete {}: {e}",
-                    series.title(),
-                    series.folder.display()
-                )),
-            }
-        } else {
-            self.set_info(format!(
-                "Removed {} from your library (its files are still in {})",
-                series.title(),
-                series.folder.display()
-            ));
-        }
+        let stopped = downloads.len();
+        let result = self.delete_everything(downloads, dirs, files);
+        self.say_removed(&title, "your library", stopped, result);
         if let Some(d) = series.details {
             self.pages.details.insert(id, d);
         }
+        self.pages.last_stats = None;
         if matches!(&self.page, Page::Anime(ap) if ap.anime.anilist_id == id && ap.opened_from_library())
         {
             self.page = Page::Home;

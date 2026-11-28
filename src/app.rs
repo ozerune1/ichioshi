@@ -43,6 +43,7 @@ mod party_share;
 mod party_ui;
 mod playlist_page;
 mod reader_ui;
+mod removing;
 mod remux_page;
 mod servers_ui;
 mod tracking_ui;
@@ -317,6 +318,8 @@ enum Msg {
         name: String,
         result: Result<Vec<(PathBuf, PathBuf)>, String>,
     },
+    /// Removed series' folders, to look at once more.
+    Sweep(Vec<PathBuf>),
     DefaultsApplied {
         anilist_id: u64,
         rel: String,
@@ -511,10 +514,9 @@ enum Action {
     DiscussionPost,
     OpenSeries(u64),
     AddToLibrary,
-    RemoveSeries {
-        id: u64,
-        delete_files: bool,
-    },
+    /// Out of the library, with its files and downloads.
+    RemoveSeries(u64),
+    /// That, asked first if it has files or downloads here.
     AskRemoveSeries(u64),
     OpenLanguages,
     SetSeriesPrefs {
@@ -574,8 +576,10 @@ enum DeleteTarget {
     Torrent(TorrentId),
     Debrid(u64),
     Usenet(u64),
-    /// A series' whole folder.
+    /// A series leaving the library, with its files and downloads.
     Series(u64),
+    /// A manga leaving its library, the same.
+    Manga(u64),
     /// A remuxed copy, or a folder of them.
     Remux(PathBuf),
     /// Something in Sonarr's or Radarr's queue.
@@ -1151,6 +1155,7 @@ impl App {
         self.sync_engine();
         self.request_nzb_lookups();
         self.tidy_library();
+        self.clear_finished_downloads();
         self.apply_defaults();
         self.describe_episodes();
         self.refresh_library_stats();
@@ -1402,6 +1407,7 @@ impl App {
                     self.handle_usenet_msg(msg)
                 }
                 Msg::Moved { key, name, result } => self.handle_moved(key, name, result),
+                Msg::Sweep(dirs) => self.sweep(dirs),
                 Msg::DefaultsApplied {
                     anilist_id,
                     rel,
@@ -1655,12 +1661,11 @@ impl App {
                 self.servers_action(servers_ui::ServersAction::Add)
             }
             Action::AddToLibrary => self.add_to_library(),
-            Action::RemoveSeries { id, delete_files } => self.remove_series(id, delete_files),
-            Action::AskRemoveSeries(id) => {
-                if let Some(s) = self.library.find(id) {
-                    self.confirm_delete = Some((DeleteTarget::Series(id), s.title().to_owned()));
-                }
+            Action::RemoveSeries(id) => {
+                self.confirm_delete = None;
+                self.remove_series(id);
             }
+            Action::AskRemoveSeries(id) => self.ask_remove(DeleteTarget::Series(id)),
             Action::OpenLanguages => self.pages.languages = Some(self.settings.prefs.clone()),
             Action::SetSeriesPrefs { id, prefs } => self.set_series_prefs(id, prefs),
             Action::RemuxLibrary { id, files } => self.remux_library(id, files),

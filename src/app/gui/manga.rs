@@ -226,7 +226,7 @@ impl Gui {
             Some(_) => {
                 buttons = buttons
                     .push(badge("In your manga library", GREEN))
-                    .push(secondary("Remove", Some(manga(MangaAction::Remove(id)))));
+                    .push(secondary("Remove", Some(manga(MangaAction::AskRemove(id)))));
             }
             None => {
                 buttons = buttons.push(primary("+  Add to library", Some(manga(MangaAction::Add))));

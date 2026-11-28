@@ -331,8 +331,7 @@ fn library_box(ui: &mut Ui, ap: &AnimePage) -> Value {
         "t": "in_library",
         "title": "In your library",
         "note": series.folder.display().to_string(),
-        "remove": ui.button("Remove", Some(Action::RemoveSeries { id, delete_files: false })),
-        "delete": ui.button("Delete folder…", Some(Action::AskRemoveSeries(id))),
+        "remove": ui.button("Remove", Some(Action::AskRemoveSeries(id))),
         "languages": languages(ui, series),
     })
 }

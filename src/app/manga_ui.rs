@@ -132,8 +132,10 @@ pub(super) enum MangaAction {
     Recommended(Box<Media>),
     /// The page's manga, into the library.
     Add,
-    /// Out of the library.
+    /// Out of the library, with its files and downloads.
     Remove(u64),
+    /// That, asked first if it has files or downloads here.
+    AskRemove(u64),
     /// A chapter saved to read offline (by its key).
     Save {
         id: u64,
@@ -317,13 +319,37 @@ impl App {
                     Msg::MangaFilesPicked { id, paths }
                 });
             }
+            MangaAction::AskRemove(id) => self.ask_remove(super::DeleteTarget::Manga(id)),
             MangaAction::Remove(id) => {
-                if let Some(s) = self.manga.library.remove(id) {
-                    // Its details stay for its page.
-                    if let Some(d) = s.details.clone() {
-                        self.pages.details.insert(id, d);
-                    }
-                    self.set_info(format!("{} is out of your manga library", s.title()));
+                self.confirm_delete = None;
+                let Some(s) = self.manga.library.find(id) else {
+                    return;
+                };
+                let (title, folder) = (s.title().to_owned(), s.folder.clone());
+                let folder = self.deletable(&folder).then_some(folder);
+                let downloads = self.downloads_for(folder.as_deref(), &Default::default());
+                // What torrents were to get for it: not any more.
+                self.manga.torrents.retain(|t| t.anilist != id);
+                self.manga.coming.retain(|(m, _, _)| *m != id);
+                if self
+                    .manga
+                    .save_after_search
+                    .as_ref()
+                    .is_some_and(|(m, _)| *m == id)
+                {
+                    self.manga.save_after_search = None;
+                }
+                self.manga.local.remove(&id);
+                let Some(s) = self.manga.library.remove(id) else {
+                    return;
+                };
+                let stopped = downloads.len();
+                let result =
+                    self.delete_everything(downloads, folder.into_iter().collect(), Vec::new());
+                self.say_removed(&title, "your manga library", stopped, result);
+                // Its details stay for its page.
+                if let Some(d) = s.details {
+                    self.pages.details.insert(id, d);
                 }
             }
         }
@@ -724,6 +750,10 @@ impl App {
             return false;
         }
         let (_, t) = self.manga.fetching.take().expect("checked");
+        // Its manga's gone from the library since: nothing to get.
+        if self.manga.library.find(t.anilist).is_none() {
+            return true;
+        }
         let gone = |m: &mut MangaState| {
             let hash = t.item.info_hash.to_ascii_lowercase();
             m.coming.retain(|(_, h, _)| *h != hash);
@@ -922,15 +952,9 @@ impl App {
         if self.manga.library.find(id).is_none() {
             return;
         }
-        let saved = self
-            .manga
-            .jobs
-            .views()
-            .iter()
-            .filter(|v| v.job.anilist == id && v.live.phase == crate::manga::jobs::Phase::Done)
-            .count();
-        let known = self.manga.local(id).len();
-        self.manga.rescan(id, saved > known);
+        // Files put in its folder (chapters saved are rescanned as they're
+        // done).
+        self.manga.rescan(id, false);
     }
 
     /// Volume torrents finished in a manga's folder: off the list (their
@@ -968,6 +992,16 @@ impl App {
                 self.manga.rescan(id, true);
             }
         }
+    }
+
+    /// Whether a manga's torrents are queued or being read (not
+    /// downloading yet).
+    pub(super) fn manga_torrents_coming(&self, id: u64) -> bool {
+        self.manga
+            .torrents
+            .iter()
+            .chain(self.manga.fetching.iter().map(|(_, t)| t))
+            .any(|t| t.anilist == id)
     }
 
     /// What torrents are still getting for a manga (queued, being read,

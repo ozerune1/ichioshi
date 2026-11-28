@@ -1366,14 +1366,7 @@ impl Gui {
                 "Open folder",
                 Some(act(Action::OpenFolder(folder.clone())))
             )),
-            secondary(
-                "Remove",
-                Some(act(Action::RemoveSeries {
-                    id,
-                    delete_files: false
-                }))
-            ),
-            danger("Delete folder…", Some(act(Action::AskRemoveSeries(id)))),
+            secondary("Remove", Some(act(Action::AskRemoveSeries(id)))),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
