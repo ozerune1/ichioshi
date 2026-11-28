@@ -7,6 +7,8 @@
   import Library from "./pages/Library.svelte";
   import More from "./pages/More.svelte";
   import Series from "./pages/Series.svelte";
+  import Manga from "./pages/Manga.svelte";
+  import MangaLibrary from "./pages/MangaLibrary.svelte";
   import Discover from "./pages/Discover.svelte";
   import Search from "./pages/Search.svelte";
   import Files from "./pages/Files.svelte";
@@ -33,6 +35,7 @@
 
   const names: Record<string, string> = {
     library: "Library",
+    manga_library: "Library",
     discover: "Discover",
     downloads: "Downloads",
     more: "More",
@@ -41,11 +44,11 @@
     remux: "Remux",
     playlist: "Playlist",
   };
-  const deep = ["series", "files", "remux", "playlist", "search"];
+  const deep = ["series", "manga", "files", "remux", "playlist", "search"];
 
   let page = $derived(app.view?.page);
   let title = $derived(
-    page?.kind === "series"
+    page?.kind === "series" || page?.kind === "manga"
       ? page.title
       : page?.kind === "more" && app.section
         ? app.section.name
@@ -53,7 +56,7 @@
   );
   let deeper = $derived(deep.includes(page?.kind) || (page?.kind === "more" && !!app.section));
   // Pages of one kind (anime or manga) say which; their title picks another.
-  let switchable = $derived(["library", "discover", "search"].includes(page?.kind));
+  let switchable = $derived(["library", "manga_library", "discover", "search"].includes(page?.kind));
   let kinds = $state(false);
   function pickKind(id: string) {
     kinds = false;
@@ -108,7 +111,7 @@
     {:else}
       <h1>{title}</h1>
     {/if}
-    {#if page?.kind === "library" || page?.kind === "discover"}
+    {#if page?.kind === "library" || page?.kind === "manga_library" || page?.kind === "discover"}
       <button class="icon" onclick={() => app.view && press(app.view.search)} aria-label="Search">⌕</button>
     {/if}
   </header>
@@ -138,6 +141,10 @@
       <More {page} />
     {:else if page.kind === "series"}
       <Series {page} />
+    {:else if page.kind === "manga"}
+      <Manga {page} />
+    {:else if page.kind === "manga_library"}
+      <MangaLibrary {page} />
     {:else if page.kind === "discover"}
       <Discover {page} />
     {:else if page.kind === "search"}

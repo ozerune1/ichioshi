@@ -946,8 +946,16 @@ impl App {
     /// AniList details for what's on screen, a couple at a time.
     pub(super) fn request_details(&mut self) {
         let wanted: Vec<u64> = match &self.page {
+            Page::Home if self.kind() == crate::media::MediaKind::Manga => self
+                .manga
+                .library
+                .series
+                .iter()
+                .map(|s| s.anilist_id)
+                .collect(),
             Page::Home => self.library.series.iter().map(|s| s.anilist_id).collect(),
             Page::Anime(ap) => vec![ap.anime.anilist_id],
+            Page::Manga(mp) => vec![mp.media.id],
             _ => Vec::new(),
         };
         let now = chrono::Utc::now().timestamp();
@@ -1004,6 +1012,7 @@ impl App {
         self.library
             .find(id)
             .and_then(|s| s.details.as_ref())
+            .or_else(|| self.manga.library.find(id)?.details.as_ref())
             .or_else(|| self.pages.details.get(&id))
     }
 
@@ -1016,6 +1025,12 @@ impl App {
                     series.cover = series.cover.take().or(details.cover.clone());
                     series.details = Some(*details);
                     self.library.save_or_warn();
+                } else if let Some(m) = self.manga.library.find_mut(id) {
+                    m.chapters = details.chapters.or(m.chapters);
+                    m.volumes = details.volumes.or(m.volumes);
+                    m.cover = m.cover.take().or(details.cover.clone());
+                    m.details = Some(*details);
+                    self.manga.library.save_or_warn();
                 } else {
                     self.pages.details.insert(id, *details);
                 }

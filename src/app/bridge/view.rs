@@ -5,7 +5,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::ui::{Handler, Handles, Ui};
-use super::{Core, browse, dialogs, discussion, downloads, library, pages, play, series, settings};
+use super::{
+    Core, browse, dialogs, discussion, downloads, library, manga, pages, play, series, settings,
+};
 use crate::app::watching::PlayerAction;
 use crate::app::{Action, App, Origin, Page};
 
@@ -134,6 +136,14 @@ fn tab(app: &App) -> Tab {
                 Tab::Library
             }
         }
+        Page::Manga(mp) => {
+            let found = matches!(mp.origin, Origin::Discover | Origin::Results);
+            if found && app.manga.library.find(mp.media.id).is_none() {
+                Tab::Discover
+            } else {
+                Tab::Library
+            }
+        }
         Page::Downloads => Tab::Downloads,
         Page::Playlist(_) | Page::Settings | Page::Party => Tab::More,
     }
@@ -148,6 +158,7 @@ pub(super) fn view(app: &App, handles: &mut Handles) -> Value {
         Page::Discover => browse::discover(&mut ui),
         Page::Calendar => browse::calendar(&mut ui),
         Page::Anime(ap) => series::page(&mut ui, ap),
+        Page::Manga(mp) => manga::page(&mut ui, mp),
         Page::Results => browse::search(&mut ui),
         Page::Files(fp) => browse::files(&mut ui, fp),
         Page::Remux(rp) => pages::remux(&mut ui, rp),

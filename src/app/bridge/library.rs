@@ -11,19 +11,8 @@ use crate::tracking::Status;
 
 pub(super) fn page(ui: &mut Ui) -> Value {
     let app = ui.app;
-    // The manga library is still to come: where to find manga meanwhile.
     if app.kind() != crate::media::MediaKind::Anime {
-        return json!({
-            "kind": "library",
-            "coming": {
-                "title": "Your manga library",
-                "note": "Manga, manhwa and manhua you add will be here, to read here or \
-                         offline. Find them in Discover or Search.",
-                "discover": ui.button("✦  Discover manga", Some(Action::GoDiscover)),
-            },
-            "series": [],
-            "continue": [],
-        });
+        return super::manga::library(ui);
     }
     let stats = &app.pages.stats;
     let episodes: usize = stats.values().map(|s| s.files.len()).sum();

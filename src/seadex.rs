@@ -315,7 +315,7 @@ async fn anilist_page(
 
 const DETAILS_QUERY: &str = r#"
 query ($id: Int) {
-  Media(id: $id, type: ANIME) {
+  Media(id: $id) {
     idMal
     title { romaji english native }
     synonyms
@@ -325,11 +325,15 @@ query ($id: Int) {
     status
     format
     episodes
+    chapters
+    volumes
+    countryOfOrigin
     duration
     season
     seasonYear
     source
     studios(isMain: true) { nodes { name } }
+    staff(sort: [RELEVANCE, ROLE], perPage: 6) { edges { role node { name { full } } } }
     startDate { year month day }
     endDate { year month day }
     nextAiringEpisode { episode airingAt }
@@ -341,9 +345,10 @@ query ($id: Int) {
       nodes {
         rating
         mediaRecommendation {
-          id idMal title { english romaji native } coverImage { extraLarge large }
-          bannerImage format episodes status season seasonYear averageScore
-          popularity genres isAdult nextAiringEpisode { episode airingAt }
+          id idMal type title { english romaji native } coverImage { extraLarge large }
+          bannerImage format episodes chapters volumes countryOfOrigin status season
+          seasonYear startDate { year } averageScore popularity genres isAdult
+          nextAiringEpisode { episode airingAt }
         }
       }
     }
@@ -392,7 +397,7 @@ pub async fn anilist_details(client: &reqwest::Client, id: u64) -> Result<crate:
     }
     let m = &body["data"]["Media"];
     if !m.is_object() {
-        bail!("AniList has no anime {id}");
+        bail!("AniList has nothing numbered {id}");
     }
     let text = |v: &serde_json::Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     let list = |v: &serde_json::Value| {
@@ -481,8 +486,32 @@ pub async fn anilist_details(client: &reqwest::Client, id: u64) -> Result<crate:
         episodes: m["episodes"].as_u64().map(|v| v as u32),
         duration: m["duration"].as_u64().map(|v| v as u32),
         season: text(&m["season"]),
-        year: m["seasonYear"].as_i64().map(|v| v as i32),
+        year: m["seasonYear"]
+            .as_i64()
+            .or_else(|| m["startDate"]["year"].as_i64())
+            .map(|v| v as i32),
         source: text(&m["source"]),
+        chapters: m["chapters"].as_u64().map(|v| v as u32),
+        volumes: m["volumes"].as_u64().map(|v| v as u32),
+        country: text(&m["countryOfOrigin"]),
+        // The same person in two roles is one line.
+        staff: {
+            let mut staff: Vec<(String, String)> = Vec::new();
+            for e in m["staff"]["edges"].as_array().into_iter().flatten() {
+                let (Some(name), Some(role)) = (text(&e["node"]["name"]["full"]), text(&e["role"]))
+                else {
+                    continue;
+                };
+                match staff.iter_mut().find(|(n, _)| *n == name) {
+                    Some((_, roles)) => {
+                        roles.push_str(" & ");
+                        roles.push_str(&role);
+                    }
+                    None => staff.push((name, role)),
+                }
+            }
+            staff
+        },
         studios: m["studios"]["nodes"]
             .as_array()
             .map(|a| a.iter().filter_map(|n| text(&n["name"])).collect())

@@ -63,13 +63,6 @@
 </script>
 
 <div class="page">
-  {#if page.coming}
-    <div class="empty">
-      <h2>{page.coming.title}</h2>
-      <p class="muted">{page.coming.note}</p>
-      <Button b={page.coming.discover} kind="primary" />
-    </div>
-  {:else}
   <p class="muted small">{page.summary}</p>
   {#if page.about.servers}
     <p class="small about">
@@ -168,7 +161,6 @@
         </button>
       {/each}
     </div>
-  {/if}
   {/if}
 </div>
 

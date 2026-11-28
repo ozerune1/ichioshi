@@ -1,0 +1,132 @@
+<script lang="ts">
+  // A manga: what it is, the library, your lists, who made it, and what
+  // AniList's users recommend.
+  import Button from "../lib/Button.svelte";
+  import Poster from "../lib/Poster.svelte";
+  import Select from "../lib/Select.svelte";
+  import { press } from "../lib/api";
+
+  let { page }: { page: any } = $props();
+
+  let more = $state(false);
+  let lastId = 0;
+  $effect(() => {
+    if (page.id !== lastId) {
+      lastId = page.id;
+      more = false;
+    }
+  });
+</script>
+
+<div class="hero">
+  {#if page.banner}<img class="banner" src={page.banner} alt="" />{/if}
+  <div class="shade"></div>
+  <div class="head">
+    <span class="cover"><Poster src={page.cover} radius={10} /></span>
+    <span class="names">
+      <b>{page.title}</b>
+      {#if page.alt}<span>{page.alt}</span>{/if}
+    </span>
+  </div>
+</div>
+
+<div class="page">
+  <p class="facts">{page.facts}</p>
+  <div class="tags">
+    {#each page.genres as g}<span class="genre">{g}</span>{/each}
+    {#each page.links as l}<button class="link" onclick={() => press(l.id)}>{l.label}</button>{/each}
+  </div>
+
+  <div class="actions">
+    {#if page.library.in}
+      <span class="in">In your manga library</span>
+      <Button b={page.library.remove} kind="secondary" small />
+    {:else}
+      <Button b={page.library.add} kind="primary" />
+    {/if}
+  </div>
+
+  {#if page.lists}
+    <div class="box lists">
+      <div class="row2">
+        <Select options={page.lists.status.length ? [{ label: "Add to list", on: !page.lists.key, id: null }, ...page.lists.status] : []} />
+        {#if page.lists.score}<Select options={page.lists.score} />{/if}
+      </div>
+      {#if page.lists.progress}
+        <div class="progress">
+          <Button b={page.lists.progress.minus} small />
+          <b>{page.lists.progress.text}</b>
+          <Button b={page.lists.progress.plus} small />
+          <span class="grow"></span>
+          <Button b={page.lists.refresh} kind="link" small />
+        </div>
+      {/if}
+      {#each page.lists.says as s}<p class="faint small">{s}</p>{/each}
+    </div>
+  {/if}
+
+  {#if page.description}
+    <div class="desc" class:more role="button" tabindex="0" onclick={() => (more = !more)} onkeydown={() => (more = !more)}>{page.description}</div>
+  {/if}
+
+  {#if page.staff.length}
+    <h2>Made by</h2>
+    <div class="staff">
+      {#each page.staff as p}<p><b>{p.name}</b> <span class="muted">{p.role}</span></p>{/each}
+    </div>
+  {/if}
+
+  <div class="box">
+    <b>Chapters</b>
+    <p class="muted small">{page.chapters_note}</p>
+  </div>
+
+  {#if page.recommended?.length}
+    <h2>Recommended <span class="muted small">by AniList's users</span></h2>
+    <div class="recs">
+      {#each page.recommended as m (m.id)}
+        <button class="rec" onclick={() => press(m.open)}>
+          <span class="rcover">
+            <Poster src={m.cover} />
+            {#if m.in_library}<span class="pill">In library</span>{/if}
+          </span>
+          <span class="rt">{m.title}</span>
+          <span class="rm">{m.facts}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
+</div>
+
+<style>
+  .hero { position: relative; height: 230px; overflow: hidden; background: var(--surface); }
+  .banner { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .shade { position: absolute; inset: 0; background: linear-gradient(rgba(13, 15, 20, 0.35), rgba(13, 15, 20, 0.75) 55%, var(--bg)); }
+  .head { position: absolute; left: 16px; right: 16px; bottom: 10px; display: flex; gap: 14px; align-items: flex-end; }
+  .cover { width: 96px; flex: none; }
+  .names { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .names b { font-size: 22px; line-height: 1.15; color: white; }
+  .names span { font-size: 13px; color: var(--muted); }
+  .page { padding: 10px 16px 28px; display: flex; flex-direction: column; gap: 12px; }
+  .facts { margin: 0; font-size: 13px; color: #c9ceda; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .genre { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); }
+  .link { background: none; border: none; color: var(--accent); font: inherit; font-size: 13px; padding: 2px 4px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .in { font-size: 12px; font-weight: 600; color: white; background: var(--green); padding: 4px 10px; border-radius: 999px; }
+  .box { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .box p { margin: 0; }
+  .lists .row2 { display: grid; grid-template-columns: 3fr 2fr; gap: 8px; }
+  .progress { display: flex; align-items: center; gap: 10px; }
+  .grow { flex: 1; }
+  .desc { color: var(--muted); font-size: 14px; line-height: 1.55; white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 4; line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+  .desc.more { display: block; }
+  .staff p { margin: 0 0 4px; font-size: 14px; }
+  h2 { margin: 10px 0 0; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .recs { display: flex; gap: 10px; overflow-x: auto; margin: 0 -16px; padding: 0 16px 4px; scrollbar-width: none; }
+  .rec { flex: none; width: 112px; display: flex; flex-direction: column; gap: 2px; padding: 0; border: none; background: none; color: inherit; text-align: left; font: inherit; }
+  .rcover { position: relative; margin-bottom: 4px; }
+  .rcover .pill { position: absolute; top: 6px; left: 6px; font-size: 10px; font-weight: 600; color: white; padding: 2px 7px; border-radius: 999px; background: var(--green); }
+  .rt { font-size: 12px; font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .rm { font-size: 11px; color: var(--muted); }
+</style>

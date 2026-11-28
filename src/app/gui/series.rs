@@ -67,7 +67,7 @@ impl Gui {
 
     /// AniList's users' recommendations: posters in a strip to scroll
     /// sideways (18+ ones only when they're shown).
-    fn recommended(&self, id: u64) -> Option<Element<'_, Message>> {
+    pub(super) fn recommended(&self, id: u64) -> Option<Element<'_, Message>> {
         let adult = self.app.adult_on();
         let shown: Vec<&crate::browse::Media> = self
             .app
@@ -379,21 +379,27 @@ impl Gui {
 
     /// Your lists: status, score and episodes watched, and what each list
     /// says.
-    fn lists_panel(&self, id: u64) -> Element<'_, Message> {
+    pub(super) fn lists_panel(&self, id: u64) -> Element<'_, Message> {
         if !self.app.may_list(id) {
             return weak("Kept off your lists: it's 18+ (Settings › 18+ anime puts them on).")
                 .into();
         }
         let t = &self.app.tracking;
+        // Anime are watched, manga read.
+        let kind = self.app.kind_of(id);
+        let done = match kind {
+            crate::media::MediaKind::Manga => "read",
+            crate::media::MediaKind::Anime => "watched",
+        };
         let episodes = self.app.episode_count(id);
         let mut top = row![text("Your lists").size(12).font(SEMI).color(FAINT)]
             .spacing(10)
             .align_y(Alignment::Center);
-        if let Some(e) = t.shown(id) {
+        if let Some(e) = t.shown_of(kind, id) {
             top = top.push(dot(status_color(e.status)));
         }
         top = top.push(self.list_pickers(id, false));
-        if let Some(e) = t.shown(id) {
+        if let Some(e) = t.shown_of(kind, id) {
             let max = episodes.filter(|n| *n > 0).unwrap_or(9999);
             let p = e.progress;
             top = top.push(
@@ -401,7 +407,7 @@ impl Gui {
                     small("−", (p > 0).then(|| change(id, Change::Progress(p - 1)))),
                     text(match episodes {
                         Some(n) => format!("{p} / {n}"),
-                        None => format!("{p} watched"),
+                        None => format!("{p} {done}"),
                     })
                     .size(13)
                     .color(TEXT),
@@ -421,15 +427,19 @@ impl Gui {
         let mut says: Vec<Element<'_, Message>> = Vec::new();
         let mut entries = Vec::new();
         for service in t.services() {
-            let line = match (t.entry(service, id), t.key(service, id)) {
-                _ if !t.lists.contains_key(&service) => "reading your list…".to_owned(),
+            let line = match (t.entry_of(kind, service, id), t.key(service, id)) {
+                _ if !t.lists_of(kind).contains_key(&service) => "reading your list…".to_owned(),
                 (Some(e), _) => {
                     entries.push(e);
                     let progress = match episodes {
                         Some(n) => format!("{}/{n}", e.progress),
-                        None => format!("{} watched", e.progress),
+                        None => format!("{} {done}", e.progress),
                     };
-                    format!("{} · ★ {} · {progress}", e.status.name(), e.score_text())
+                    format!(
+                        "{} · ★ {} · {progress}",
+                        e.status.label(kind),
+                        e.score_text()
+                    )
                 }
                 (None, None) if t.no_mal.contains(&id) => "not on MyAnimeList".to_owned(),
                 (None, None) => "finding it…".to_owned(),

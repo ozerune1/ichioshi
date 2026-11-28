@@ -37,6 +37,7 @@ mod handover;
 mod import_ui;
 mod library_ui;
 mod manage_ui;
+mod manga_ui;
 mod offline_ui;
 mod party_share;
 mod party_ui;
@@ -91,6 +92,8 @@ struct Settings {
     adult_lists: bool,
     /// Anime or manga: what Library, Discover and Search show.
     kind: crate::media::MediaKind,
+    /// The manga library: a folder per manga.
+    manga_dir: PathBuf,
 }
 
 impl Default for Settings {
@@ -112,6 +115,7 @@ impl Default for Settings {
             adult: false,
             adult_lists: false,
             kind: Default::default(),
+            manga_dir: manga_ui::default_manga_dir(),
         }
     }
 }
@@ -464,6 +468,8 @@ enum Action {
     GoCalendar,
     /// Show anime or manga (Library, Discover and Search).
     SetKind(crate::media::MediaKind),
+    /// Manga: their pages, and the manga library.
+    Manga(manga_ui::MangaAction),
     /// Discover's shelf scrolled to its end: its next page.
     MoreDiscover,
     /// Search results scrolled to their end: the next page.
@@ -577,6 +583,8 @@ enum Page {
     /// Everything downloading (and whatever's not in the library).
     Downloads,
     Anime(AnimePage),
+    /// A manga's page.
+    Manga(manga_ui::MangaPage),
     Files(FilesPage),
     Remux(RemuxPage),
     Playlist(PlaylistPage),
@@ -910,6 +918,8 @@ pub struct App {
     streams: Arc<crate::streams::Manager>,
     /// AniList and MyAnimeList accounts, and your lists on them.
     tracking: tracking_ui::TrackingState,
+    /// The manga library.
+    manga: manga_ui::MangaState,
     /// Jellyfin, Sonarr and Radarr, when the library is there.
     servers: servers_ui::ServersState,
     /// The page's series, managed as in Sonarr (on the servers).
@@ -1006,6 +1016,7 @@ impl App {
             usenet,
             streams,
             tracking: tracking_ui::TrackingState::load(&state_dir),
+            manga: manga_ui::MangaState::load(&state_dir),
             servers,
             manage: None,
             offline: Default::default(),
@@ -1403,6 +1414,7 @@ impl App {
                     self.reopen(*to);
                 }
             }
+            Action::Back if matches!(self.page, Page::Manga(_)) => self.manga_back(),
             Action::Back => {
                 self.cancel_listing();
                 self.page = match std::mem::replace(&mut self.page, Page::Home) {
@@ -1576,6 +1588,7 @@ impl App {
                 self.page = Page::Calendar;
             }
             Action::SetKind(kind) => self.set_kind(kind),
+            Action::Manga(a) => self.manga_action(a),
             Action::MoreDiscover => self.discover_more(),
             Action::MoreResults => self.search_more(),
             Action::OpenMedia(media, origin) => self.open_media(*media, origin),
@@ -1728,7 +1741,9 @@ impl App {
     /// Whether an anime is 18+: in the library as one, or on the page now.
     pub(super) fn is_adult(&self, id: u64) -> bool {
         self.library.find(id).is_some_and(|s| s.adult)
+            || self.manga.library.find(id).is_some_and(|s| s.adult)
             || matches!(&self.page, Page::Anime(ap) if ap.anime.anilist_id == id && ap.anime.adult)
+            || matches!(&self.page, Page::Manga(mp) if mp.media.id == id && mp.media.adult)
     }
 
     /// Whether an anime may go on your AniList and MyAnimeList lists: 18+

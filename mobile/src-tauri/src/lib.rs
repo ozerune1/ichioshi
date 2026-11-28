@@ -294,6 +294,7 @@ fn state_dir(app: &tauri::App) -> Result<std::path::PathBuf, Box<dyn std::error:
         // SAFETY: before the core (and its threads) start.
         unsafe {
             std::env::set_var("ICHIOSHI_LIBRARY_DIR", shared.join("Library"));
+            std::env::set_var("ICHIOSHI_MANGA_DIR", shared.join("Manga"));
             std::env::set_var("ICHIOSHI_DOWNLOAD_DIR", shared.join("Downloads"));
             // Android 14 and later keep the CAs in Conscrypt's module.
             std::env::set_var(

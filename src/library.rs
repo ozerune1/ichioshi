@@ -63,6 +63,13 @@ pub struct Details {
     pub episode_list: Vec<EpisodeInfo>,
     /// AniList's users' recommendations, most recommended first.
     pub recommendations: Vec<crate::browse::Media>,
+    /// A manga's chapters and volumes, as AniList counts them.
+    pub chapters: Option<u32>,
+    pub volumes: Option<u32>,
+    /// Where it's from ("JP", "KR").
+    pub country: Option<String>,
+    /// Who made it, and what they did ("Story & Art"), most relevant first.
+    pub staff: Vec<(String, String)>,
     /// Whether recommendations were asked for (details saved before they
     /// were aren't fresh).
     pub recommended: bool,
@@ -402,6 +409,26 @@ pub struct NewSeries {
     pub adult: bool,
 }
 
+/// A series' folder under `root`: its title as this system can name it,
+/// then with its year, then its AniList ID, until one isn't `taken`.
+pub fn series_folder(
+    root: &Path,
+    title: &str,
+    year: Option<i32>,
+    anilist_id: u64,
+    taken: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    let name = sanitize_folder_name(title);
+    let plain = root.join(&name);
+    if !taken(&plain) {
+        return plain;
+    }
+    match year.map(|y| root.join(format!("{name} ({y})"))) {
+        Some(p) if !taken(&p) => p,
+        _ => root.join(format!("{name} [{anilist_id}]")),
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
     series: Vec<Series>,
@@ -528,17 +555,9 @@ impl Library {
             .as_deref()
             .or(new.romaji.as_deref())
             .unwrap_or("Untitled");
-        let name = sanitize_folder_name(title);
-        let taken = |p: &Path| self.series.iter().any(|s| s.folder == p);
-        let plain = root.join(&name);
-        if !taken(&plain) {
-            return plain;
-        }
-        let with_year = new.year.map(|y| root.join(format!("{name} ({y})")));
-        match with_year {
-            Some(p) if !taken(&p) => p,
-            _ => root.join(format!("{name} [{}]", new.anilist_id)),
-        }
+        series_folder(root, title, new.year, new.anilist_id, |p| {
+            self.series.iter().any(|s| s.folder == p)
+        })
     }
 
     /// Add a series (or return it if it's there), and save.

@@ -432,9 +432,8 @@ impl App {
     /// An anime from Discover or the calendar: its page (the library's, if
     /// it's there), its SeaDex entry looked up.
     pub(super) fn open_media(&mut self, media: Media, origin: Origin) {
-        // Manga have no page here yet: AniList's.
-        if media.kind != crate::media::MediaKind::Anime {
-            self.ctx.open_url(&media.kind.anilist_url(media.id));
+        if media.kind == MediaKind::Manga {
+            self.open_manga(media, origin);
             return;
         }
         if self.library.find(media.id).is_some() {
@@ -450,6 +449,10 @@ impl App {
     /// An anime the anime page shown recommends: its page, which goes back
     /// to this one (and this one where it would have).
     pub(super) fn open_recommended(&mut self, media: Media) {
+        if media.kind == MediaKind::Manga {
+            self.manga_action(super::manga_ui::MangaAction::Recommended(Box::new(media)));
+            return;
+        }
         let from = match &self.page {
             Page::Anime(ap) => Some(Box::new(super::BackTo {
                 anime: ap.anime.clone(),

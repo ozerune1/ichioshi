@@ -105,6 +105,14 @@ impl Gui {
                     Tab::Library
                 }
             }
+            Page::Manga(mp) => {
+                let found = matches!(mp.origin, Origin::Discover | Origin::Results);
+                if found && self.app.manga.library.find(mp.media.id).is_none() {
+                    Tab::Discover
+                } else {
+                    Tab::Library
+                }
+            }
             Page::Downloads => Tab::Downloads,
             Page::Playlist(_) | Page::Settings | Page::Party => Tab::More,
         }
@@ -182,6 +190,7 @@ impl Gui {
                 Some(edit(|g| g.app.page = Page::Settings)),
             ),
             Page::Anime(ap) => (ap.anime.title.clone(), Some(act(Action::Back))),
+            Page::Manga(mp) => (mp.media.title().to_owned(), Some(act(Action::Back))),
             Page::Files(_) => ("Choose files".into(), Some(act(Action::Back))),
             Page::Remux(_) => ("Remux".into(), Some(act(Action::Back))),
         };

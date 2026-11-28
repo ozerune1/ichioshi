@@ -53,7 +53,7 @@ pub(super) fn page(ui: &mut Ui, ap: &AnimePage) -> Value {
 }
 
 /// AniList's users' recommendations (18+ ones only when they're shown).
-fn recommended(ui: &mut Ui, id: u64) -> Vec<Value> {
+pub(super) fn recommended(ui: &mut Ui, id: u64) -> Vec<Value> {
     let adult = ui.app.adult_on();
     let shown: Vec<crate::browse::Media> = ui
         .app
@@ -185,20 +185,26 @@ fn actions(ui: &mut Ui, ap: &AnimePage, rows: &[EpisodeRow]) -> Vec<Value> {
 }
 
 /// Your lists: status, score, episodes watched; what each list says.
-fn lists(ui: &mut Ui, id: u64) -> Value {
+pub(super) fn lists(ui: &mut Ui, id: u64) -> Value {
     let app = ui.app;
     let t = &app.tracking;
     if !t.any() || !app.may_list(id) {
         return Value::Null;
     }
+    // Anime are watched, manga read.
+    let kind = app.kind_of(id);
+    let done = match kind {
+        crate::media::MediaKind::Manga => "read",
+        crate::media::MediaKind::Anime => "watched",
+    };
     let change = |c: Change| Action::Tracking(TrackingAction::Change { id, change: c });
-    let ready = !t.pending(id);
-    let shown = t.shown(id);
+    let ready = !t.pending_of(kind, id);
+    let shown = t.shown_of(kind, id);
     let statuses: Vec<Value> = Status::ALL
         .into_iter()
         .map(|s| {
             json!({
-                "label": s.name(),
+                "label": s.label(kind),
                 "on": shown.is_some_and(|e| e.status == s),
                 "id": ready.then(|| ui.act(change(Change::Status(s)))),
             })
@@ -228,7 +234,7 @@ fn lists(ui: &mut Ui, id: u64) -> Value {
         panel["progress"] = json!({
             "text": match episodes {
                 Some(n) => format!("{p} / {n}"),
-                None => format!("{p} watched"),
+                None => format!("{p} {done}"),
             },
             "minus": ui.button("−", (p > 0).then(|| change(Change::Progress(p - 1)))),
             "plus": ui.button("+1", (p < max).then(|| change(Change::Progress(p + 1)))),
@@ -240,14 +246,18 @@ fn lists(ui: &mut Ui, id: u64) -> Value {
         .services()
         .into_iter()
         .map(|service| {
-            let line = match (t.entry(service, id), t.key(service, id)) {
-                _ if !t.lists.contains_key(&service) => "reading your list…".to_owned(),
+            let line = match (t.entry_of(kind, service, id), t.key(service, id)) {
+                _ if !t.lists_of(kind).contains_key(&service) => "reading your list…".to_owned(),
                 (Some(e), _) => {
                     let progress = match episodes {
                         Some(n) => format!("{}/{n}", e.progress),
-                        None => format!("{} watched", e.progress),
+                        None => format!("{} {done}", e.progress),
                     };
-                    format!("{} · ★ {} · {progress}", e.status.name(), e.score_text())
+                    format!(
+                        "{} · ★ {} · {progress}",
+                        e.status.label(kind),
+                        e.score_text()
+                    )
                 }
                 (None, None) if t.no_mal.contains(&id) => "not on MyAnimeList".to_owned(),
                 (None, None) => "finding it…".to_owned(),

@@ -3537,7 +3537,7 @@ fn switches_between_anime_and_manga() {
 
     // The library says where manga will be.
     click(&mut h, "Library");
-    assert!(shows(&h, "Your manga library"));
+    assert!(shows(&h, "Your manga library is empty"));
 
     // Back to anime: as it was left.
     click(&mut h, "Anime");
@@ -3567,6 +3567,175 @@ fn switches_between_anime_and_manga() {
     set_size(1440.0, 900.0);
     super::style::set_width(1440.0);
     picked.unwrap();
+}
+
+/// A manga's page: from Discover, with who made it; into the manga
+/// library (its own file, a folder named portably); onto your list as
+/// Reading; a recommendation and back; and the manga library by status.
+#[test]
+fn manga_pages_library_and_lists() {
+    let _net = crate::mock_http::mocked();
+    use crate::mock_http::{mock, reply};
+    use serde_json::{Value, json};
+    use std::sync::Mutex;
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+            *crate::seadex::SEADEX_BASE.lock().unwrap() = None;
+            *crate::seadex::KITSU_BASE.lock().unwrap() = None;
+        }
+    }
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let saves: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let log = saves.clone();
+    let manga = |id: u64, title: &str| {
+        json!({"id": id, "type": "MANGA", "title": {"english": title}, "format": "MANGA",
+               "chapters": 120, "countryOfOrigin": "KR", "startDate": {"year": 2019}})
+    };
+    let server = rt.block_on(mock(move |req| {
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let q = body["query"].as_str().unwrap_or_default();
+        let v = body["variables"].clone();
+        if q.contains("SaveMediaListEntry") {
+            log.lock().unwrap().push(v.clone());
+            return reply(
+                200,
+                json!({"data": {"SaveMediaListEntry": {"mediaId": v["media"],
+                "status": v["status"], "progress": v["progress"], "score": 0}}}),
+            );
+        }
+        if q.contains("MediaListCollection") {
+            return reply(
+                200,
+                json!({"data": {"MediaListCollection": {"hasNextChunk": false, "lists": []}}}),
+            );
+        }
+        if q.contains("Media(id: $id)") {
+            let id = v["id"].as_u64().unwrap();
+            let mut m = manga(
+                id,
+                if id == 30001 {
+                    "Ink Road: Again?"
+                } else {
+                    "Paper Moon"
+                },
+            );
+            m["description"] = json!("A courier crosses a city of ink.");
+            m["volumes"] = json!(14);
+            m["staff"] = json!({"edges": [
+                {"role": "Story", "node": {"name": {"full": "Mira Okon"}}},
+                {"role": "Art", "node": {"name": {"full": "Mira Okon"}}},
+                {"role": "Original Creator", "node": {"name": {"full": "Dae Han"}}}]});
+            if id == 30001 {
+                m["recommendations"] = json!({"nodes": [{"rating": 5,
+                    "mediaRecommendation": manga(30002, "Paper Moon")}]});
+            }
+            return reply(200, json!({"data": {"Media": m}}));
+        }
+        if q.contains("type: $type") && v["type"] == "MANGA" {
+            return reply(
+                200,
+                json!({"data": {"Page": {"pageInfo": {"hasNextPage": false, "lastPage": 1},
+                "media": [manga(30001, "Ink Road: Again?")]}}}),
+            );
+        }
+        reply(200, json!({"data": {}}))
+    }));
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server.clone());
+    *crate::seadex::SEADEX_BASE.lock().unwrap() = Some(format!("{server}/seadex"));
+    *crate::seadex::KITSU_BASE.lock().unwrap() = Some(format!("{server}/kitsu"));
+    let _reset = Reset;
+
+    let (base, out) = dir("manga");
+    let mut h = app_harness(base.path());
+    set_size(1440.0, 1400.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+    // Signed in to AniList (its saves go to the stand-in).
+    h.app
+        .tracking
+        .pretend_lists(std::collections::HashMap::new());
+    h.app.tracking.endpoints.anilist_api = server.clone();
+    h.app.tracking.anilist = None;
+
+    click(&mut h, "Manga");
+    click(&mut h, "Discover");
+    wait_for(&mut h, "Ink Road: Again?");
+    click(&mut h, "Ink Road: Again?");
+    assert!(matches!(h.app.page, Page::Manga(_)));
+    wait_for(&mut h, "Mira Okon");
+    assert!(shows(&h, "Story & Art"), "one person, both roles");
+    assert!(shows_containing(&h, "120 chapters in 14 volumes"));
+    assert!(
+        shows_containing(&h, "Manhwa"),
+        "what it is, by where it's from"
+    );
+    save(&h, &out, "1-manga-page");
+
+    // Into the manga library: its own file, a folder phones can make.
+    click(&mut h, "+  Add to library");
+    let s = h
+        .app
+        .manga
+        .library
+        .find(30001)
+        .expect("in the manga library");
+    assert!(s.folder.starts_with(base.path().join("Manga")));
+    let name = s.folder.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.starts_with("Ink Road"), "{name}");
+    let saved =
+        std::fs::read_to_string(base.path().join("state").join("manga-library.json")).unwrap();
+    assert!(saved.contains("\"anilist_id\": 30001"));
+    assert!(h.app.library.find(30001).is_none(), "not an anime");
+    assert!(shows(&h, "In your manga library"));
+
+    // On your list, as Reading (manga's words).
+    send(
+        &mut h,
+        [act(Action::Tracking(
+            crate::app::tracking_ui::TrackingAction::Change {
+                id: 30001,
+                change: crate::tracking::Change::Status(crate::tracking::Status::Watching),
+            },
+        ))],
+    );
+    wait_until(&mut h, "saved to AniList", |g| {
+        g.app.tracking.saving.is_empty() && !saves.lock().unwrap().is_empty()
+    });
+    assert_eq!(saves.lock().unwrap()[0]["status"], "CURRENT");
+    let e = h
+        .app
+        .tracking
+        .shown_of(crate::media::MediaKind::Manga, 30001)
+        .expect("on the manga list");
+    assert_eq!(e.status, crate::tracking::Status::Watching);
+    assert!(
+        h.app.tracking.shown(30001).is_none(),
+        "not on the anime list"
+    );
+    assert!(shows_containing(&h, "AniList: Reading"));
+    assert!(shows_containing(&h, "0 / 120"));
+
+    // A recommendation, and back.
+    click(&mut h, "Paper Moon");
+    assert!(matches!(&h.app.page, Page::Manga(mp) if mp.media.id == 30002));
+    click(&mut h, "Ink Road: Again?");
+    assert!(matches!(&h.app.page, Page::Manga(mp) if mp.media.id == 30001));
+    click(&mut h, "Discover");
+    assert!(matches!(h.app.page, Page::Discover));
+
+    // The manga library, by status; the anime library hasn't got it.
+    click(&mut h, "Library");
+    assert!(shows(&h, "Ink Road: Again?"));
+    assert!(shows(&h, "Reading  1"));
+    save(&h, &out, "2-manga-library");
+    click(&mut h, "Anime");
+    assert!(!shows(&h, "Ink Road: Again?"));
+    click(&mut h, "Manga");
+    click(&mut h, "Ink Road: Again?");
+    click(&mut h, "Remove");
+    assert!(h.app.manga.library.find(30001).is_none());
 }
 
 /// Endless scrolling: a long shelf asks for its next page only once it's

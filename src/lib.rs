@@ -37,6 +37,7 @@ mod hstream;
 mod library;
 #[cfg(test)]
 mod live_tests;
+mod manga;
 mod media;
 mod mkv;
 #[cfg(test)]
@@ -425,6 +426,7 @@ fn android_main(app: iced_winit::android::AndroidApp) {
     // SAFETY: nothing else runs yet.
     unsafe {
         std::env::set_var("ICHIOSHI_LIBRARY_DIR", shared.join("Library"));
+        std::env::set_var("ICHIOSHI_MANGA_DIR", shared.join("Manga"));
         std::env::set_var("ICHIOSHI_DOWNLOAD_DIR", shared.join("Downloads"));
         // Servers' certificates are checked against the phone's own CAs
         // (Android 14 and later keep them in Conscrypt's module).

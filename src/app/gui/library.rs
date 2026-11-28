@@ -17,13 +17,14 @@ use crate::tracking::{Change, Status};
 
 use super::style::*;
 
-/// A list status to pick (or "Add to list").
+/// A list status to pick (or "Add to list"), named for its kind ("Plan
+/// to read").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct StatusChoice(pub Option<Status>);
+pub(super) struct StatusChoice(pub Option<Status>, pub MediaKind);
 
 impl std::fmt::Display for StatusChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0.map_or("Add to list", Status::name))
+        f.write_str(self.0.map_or("Add to list", |s| s.label(self.1)))
     }
 }
 
@@ -77,19 +78,28 @@ impl Gui {
         let page = &self.app.page;
         let in_library = |id: u64| self.app.library.find(id).is_some();
         let came_from = |o: Origin| matches!(page, Page::Anime(ap) if ap.origin == o);
+        let manga_from = |o: Origin| matches!(page, Page::Manga(mp) if mp.origin == o);
+        let manga_saved = |id: u64| self.app.manga.library.find(id).is_some();
         let on_library = match page {
             Page::Home => true,
             Page::Anime(ap) => {
                 ap.opened_from_library()
                     || (ap.origin == Origin::Results && in_library(ap.anime.anilist_id))
             }
+            Page::Manga(mp) => {
+                mp.origin == Origin::Library
+                    || (mp.origin == Origin::Results && manga_saved(mp.media.id))
+            }
             _ => false,
         };
-        let on_discover = matches!(page, Page::Discover) || came_from(Origin::Discover);
+        let on_discover = matches!(page, Page::Discover)
+            || came_from(Origin::Discover)
+            || manga_from(Origin::Discover);
         let on_calendar = matches!(page, Page::Calendar) || came_from(Origin::Calendar);
         let on_search = match page {
             Page::Results | Page::Files(_) => true,
             Page::Anime(ap) => ap.origin == Origin::Results && !in_library(ap.anime.anilist_id),
+            Page::Manga(mp) => mp.origin == Origin::Results && !manga_saved(mp.media.id),
             _ => false,
         };
         let active = self.app.active_downloads();
@@ -628,25 +638,6 @@ impl Gui {
         page(body.push(grid))
     }
 
-    /// The manga library (to come): for now, where to find manga.
-    fn manga_library_page(&self) -> Element<'_, Message> {
-        let empty = column![
-            text("Your manga library").size(22).font(BOLD).color(TEXT),
-            weak(
-                "Manga, manhwa and manhua you add will be here, to read here or offline. \
-                 Find them in Discover or Search."
-            ),
-            gap(8.0),
-            primary("✦  Discover manga", Some(act(Action::GoDiscover))),
-        ]
-        .spacing(8)
-        .align_x(Alignment::Center);
-        page(column![
-            page_title("Library", "Manga".into()),
-            container(empty).center_x(Fill).padding([120, 0])
-        ])
-    }
-
     /// A poster: list status, how much is watched, downloading; with the
     /// status and score to change under it.
     fn cover_card<'a>(&'a self, s: &'a Series) -> Element<'a, Message> {
@@ -772,15 +763,16 @@ impl Gui {
     /// are being read).
     pub(super) fn list_pickers(&self, id: u64, compact: bool) -> Element<'_, Message> {
         let t = &self.app.tracking;
-        let shown = t.shown(id);
-        let ready = !t.pending(id);
+        let kind = self.app.kind_of(id);
+        let shown = t.shown_of(kind, id);
+        let ready = !t.pending_of(kind, id);
         let statuses: Vec<StatusChoice> = Status::ALL
             .into_iter()
-            .map(|s| StatusChoice(Some(s)))
+            .map(|s| StatusChoice(Some(s), kind))
             .collect();
         let status = iced::widget::pick_list(
             statuses,
-            Some(StatusChoice(shown.map(|e| e.status))),
+            Some(StatusChoice(shown.map(|e| e.status), kind)),
             move |c: StatusChoice| match c.0 {
                 Some(s) if ready => change(id, Change::Status(s)),
                 _ => Message::Wake,

@@ -15,6 +15,7 @@ mod downloads;
 mod form;
 mod library;
 mod manage;
+mod manga;
 mod pages;
 mod play;
 mod series;

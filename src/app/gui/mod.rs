@@ -18,6 +18,7 @@ mod flows;
 mod images;
 mod library;
 mod manage;
+mod manga;
 mod party;
 #[cfg(test)]
 mod party_tests;
@@ -272,6 +273,9 @@ pub(super) struct Gui {
     cal_day: Option<chrono::NaiveDate>,
     /// A phone's list of kinds (anime, manga), open under its title.
     kind_menu: bool,
+    /// The manga library's filter and type shown ("Manhwa").
+    manga_filter: manga::MangaFilter,
+    manga_type: Option<&'static str>,
     /// The library page's search and filter.
     lib_search: String,
     filter: Filter,
@@ -325,6 +329,8 @@ impl Gui {
             settings_section: None,
             cal_day: None,
             kind_menu: false,
+            manga_filter: manga::MangaFilter::All,
+            manga_type: None,
             lib_search: String::new(),
             filter: Filter::All,
             lib_type: None,
@@ -1238,6 +1244,7 @@ impl Gui {
         }
         let page: Element<'_, Message> = match &self.app.page {
             Page::Anime(ap) => self.series_page(ap),
+            Page::Manga(mp) => self.manga_page(mp),
             Page::Home => self.library_page(),
             Page::Results => self.search_page(),
             Page::Files(fp) => self.files_page(fp),

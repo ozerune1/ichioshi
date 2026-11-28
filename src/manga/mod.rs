@@ -1,0 +1,7 @@
+//! Manga: their own library (a file, and a folder each under the manga
+//! folder), kept apart from anime's, which Sonarr, Jellyfin and the player
+//! are built around.
+
+pub mod library;
+
+pub use library::{MangaLibrary, MangaSeries};
