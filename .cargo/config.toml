@@ -1,0 +1,6 @@
+# Tests draw the app with iced's software renderer: building a GPU
+# renderer (Vulkan) on several test threads at once crashes inside the
+# Vulkan loader (vkEnumerateInstanceExtensionProperties). Only iced_test
+# reads this; the app itself is unaffected.
+[env]
+ICED_TEST_BACKEND = "tiny-skia"
