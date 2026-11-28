@@ -204,7 +204,7 @@ async fn anilist_signs_in_reads_and_saves() {
 
     // The list, in two chunks.
     let session = anilist::Session::new(http.clone(), ep.anilist_api.clone(), "tok".into(), 77);
-    let list = session.list().await.unwrap();
+    let list = session.list(crate::media::MediaKind::Anime).await.unwrap();
     assert_eq!(list.len(), 3);
     assert_eq!(
         list[&1],
@@ -417,7 +417,7 @@ async fn mal_signs_in_with_pkce_refreshes_and_saves() {
         String::new(),
         tokens,
     );
-    let list = session.list().await.unwrap();
+    let list = session.list(crate::media::MediaKind::Anime).await.unwrap();
     assert_eq!(
         list[&52991],
         Entry {
@@ -438,6 +438,7 @@ async fn mal_signs_in_with_pkce_refreshes_and_saves() {
     // Saving: whole-number scores; rewatching is "completed" + rewatching.
     let saved = session
         .save(
+            crate::media::MediaKind::Anime,
             52991,
             &Entry {
                 status: Status::Rewatching,
@@ -481,7 +482,10 @@ async fn mal_signs_out_when_the_tokens_are_dead() {
         String::new(),
         tokens,
     );
-    let err = session.list().await.unwrap_err();
+    let err = session
+        .list(crate::media::MediaKind::Anime)
+        .await
+        .unwrap_err();
     assert!(err.is::<SignedOut>(), "{err:#}");
 }
 
@@ -502,4 +506,94 @@ fn own_client_else_the_built_in_one() {
         Some(built_in)
     );
     assert_eq!(super::client("", "", None), None);
+}
+
+/// Manga lists: AniList's by its MANGA type; MyAnimeList's from its
+/// manga list (chapters read, reading, rereading), saved to its manga.
+#[tokio::test]
+async fn manga_lists_read_and_save() {
+    let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let log = asked.clone();
+    type Patches = Vec<(String, HashMap<String, String>)>;
+    let patches: Arc<Mutex<Patches>> = Arc::default();
+    let plog = patches.clone();
+    let server = mock(move |req: &Req| {
+        let path = req.target.split('?').next().unwrap().to_owned();
+        match (req.method.as_str(), path.as_str()) {
+            ("POST", "/graphql") => {
+                let body: Value = serde_json::from_slice(&req.body).unwrap();
+                log.lock().unwrap().push(body["variables"].clone());
+                reply(200, json!({"data": {"MediaListCollection": {"hasNextChunk": false, "lists": [
+                    {"entries": [{"mediaId": 30001, "status": "CURRENT", "progress": 12, "score": 9.0}]}]}}}))
+            }
+            ("GET", "/mal/api/users/@me/mangalist") => reply(200, json!({"data": [
+                {"node": {"id": 5}, "list_status": {"status": "reading", "score": 7, "num_chapters_read": 40, "is_rereading": false}},
+                {"node": {"id": 6}, "list_status": {"status": "plan_to_read", "score": 0, "num_chapters_read": 0}},
+                {"node": {"id": 7}, "list_status": {"status": "completed", "score": 0, "num_chapters_read": 90, "is_rereading": true}}],
+                "paging": {}})),
+            ("PATCH", p) if p.starts_with("/mal/api/manga/") => {
+                let f = req.form();
+                plog.lock().unwrap().push((p.to_owned(), f.clone()));
+                reply(200, json!({"status": f["status"], "score": f["score"].parse::<u32>().unwrap(),
+                    "num_chapters_read": f["num_chapters_read"].parse::<u32>().unwrap(),
+                    "is_rereading": f["is_rereading"] == "true"}))
+            }
+            _ => reply(404, json!({})),
+        }
+    })
+    .await;
+    let ep = endpoints(&server);
+    let http = reqwest::Client::new();
+    let anilist = anilist::Session::new(http.clone(), ep.anilist_api.clone(), "tok".into(), 77);
+    let list = anilist.list(crate::media::MediaKind::Manga).await.unwrap();
+    assert_eq!(list[&30001].progress, 12);
+    assert_eq!(asked.lock().unwrap()[0]["type"], "MANGA");
+
+    let mal = mal::Session::new(
+        http,
+        ep,
+        "abc".into(),
+        String::new(),
+        mal::Tokens {
+            access: "a".into(),
+            refresh: "r".into(),
+            expires_at: chrono::Utc::now().timestamp() + 86_400,
+        },
+    );
+    let list = mal.list(crate::media::MediaKind::Manga).await.unwrap();
+    assert_eq!(
+        list[&5],
+        Entry {
+            status: Status::Watching,
+            score: 7.0,
+            progress: 40
+        },
+        "reading, 40 chapters in"
+    );
+    assert_eq!(list[&6].status, Status::Planning);
+    assert_eq!(
+        list[&7].status,
+        Status::Rewatching,
+        "completed and rereading"
+    );
+
+    let saved = mal
+        .save(
+            crate::media::MediaKind::Manga,
+            5,
+            &Entry {
+                status: Status::Planning,
+                score: 0.0,
+                progress: 41,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved.progress, 41);
+    let (path, sent) = patches.lock().unwrap().last().unwrap().clone();
+    assert_eq!(path, "/mal/api/manga/5/my_list_status");
+    assert_eq!(sent["status"], "plan_to_read");
+    assert_eq!(sent["num_chapters_read"], "41");
+    assert_eq!(sent["is_rereading"], "false");
+    assert!(!sent.contains_key("num_watched_episodes"));
 }

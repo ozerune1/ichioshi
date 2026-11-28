@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::{App, Msg, Page};
+use crate::media::MediaKind;
 use crate::tracking::{Change, Config, Endpoints, Entry, Service, SignedOut, anilist, mal};
 
 /// How often the lists are read again (changes made on the sites show up).
@@ -29,12 +30,15 @@ pub(super) struct TrackingState {
     pub(super) endpoints: Endpoints,
     pub(super) anilist: Option<Arc<anilist::Session>>,
     mal: Option<Arc<mal::Session>>,
-    /// The lists: AniList's by AniList ID, MyAnimeList's by its own.
+    /// The anime lists: AniList's by AniList ID, MyAnimeList's by its own.
     pub(super) lists: HashMap<Service, HashMap<u64, Entry>>,
-    fetching: HashSet<Service>,
-    fetched: HashMap<Service, Instant>,
+    /// The manga lists, the same way (MyAnimeList numbers manga apart from
+    /// anime: its manga 5 isn't its anime 5).
+    pub(super) manga_lists: HashMap<Service, HashMap<u64, Entry>>,
+    fetching: HashSet<(Service, MediaKind)>,
+    fetched: HashMap<(Service, MediaKind), Instant>,
     /// Lists that couldn't be read: when to try again.
-    retry_at: HashMap<Service, Instant>,
+    retry_at: HashMap<(Service, MediaKind), Instant>,
     /// AniList IDs being looked up for MyAnimeList's, and ones it hasn't got.
     looking_up: HashSet<u64>,
     pub(super) no_mal: HashSet<u64>,
@@ -85,10 +89,12 @@ pub(super) enum TrackingMsg {
     },
     Listed {
         service: Service,
+        kind: MediaKind,
         result: Result<HashMap<u64, Entry>, Failure>,
     },
     Saved {
         service: Service,
+        kind: MediaKind,
         key: u64,
         before: Option<Entry>,
         result: Result<Entry, Failure>,
@@ -118,6 +124,7 @@ impl TrackingState {
             anilist: None,
             mal: None,
             lists: HashMap::new(),
+            manga_lists: HashMap::new(),
             fetching: HashSet::new(),
             fetched: HashMap::new(),
             retry_at: HashMap::new(),
@@ -189,8 +196,57 @@ impl TrackingState {
             name: "jake".into(),
         });
         self.endpoints.anilist_api = "http://127.0.0.1:9".into();
-        self.fetched.insert(Service::AniList, Instant::now());
+        self.fetched
+            .insert((Service::AniList, MediaKind::Anime), Instant::now());
+        self.fetched
+            .insert((Service::AniList, MediaKind::Manga), Instant::now());
         self.lists.insert(Service::AniList, list);
+        self.manga_lists.insert(Service::AniList, HashMap::new());
+    }
+
+    /// A kind's lists.
+    pub(super) fn lists_of(&self, kind: MediaKind) -> &HashMap<Service, HashMap<u64, Entry>> {
+        match kind {
+            MediaKind::Anime => &self.lists,
+            MediaKind::Manga => &self.manga_lists,
+        }
+    }
+
+    fn lists_of_mut(&mut self, kind: MediaKind) -> &mut HashMap<Service, HashMap<u64, Entry>> {
+        match kind {
+            MediaKind::Anime => &mut self.lists,
+            MediaKind::Manga => &mut self.manga_lists,
+        }
+    }
+
+    /// An entry on a kind's list.
+    pub(super) fn entry_of(
+        &self,
+        kind: MediaKind,
+        service: Service,
+        anilist_id: u64,
+    ) -> Option<&Entry> {
+        self.lists_of(kind)
+            .get(&service)?
+            .get(&self.key(service, anilist_id)?)
+    }
+
+    /// [`Self::shown`], for a kind.
+    pub(super) fn shown_of(&self, kind: MediaKind, anilist_id: u64) -> Option<&Entry> {
+        self.services()
+            .into_iter()
+            .find_map(|s| self.entry_of(kind, s, anilist_id))
+    }
+
+    /// Still working out where it is (a kind's lists loading, or its
+    /// MyAnimeList ID being looked up).
+    pub(super) fn pending_of(&self, kind: MediaKind, anilist_id: u64) -> bool {
+        self.services()
+            .iter()
+            .any(|s| !self.lists_of(kind).contains_key(s))
+            || (self.signed_in(Service::Mal)
+                && self.key(Service::Mal, anilist_id).is_none()
+                && !self.no_mal.contains(&anilist_id))
     }
 
     pub(super) fn signed_in(&self, service: Service) -> bool {
@@ -217,27 +273,15 @@ impl TrackingState {
         }
     }
 
+    /// An anime's entry on a service's list.
     pub(super) fn entry(&self, service: Service, anilist_id: u64) -> Option<&Entry> {
-        self.lists
-            .get(&service)?
-            .get(&self.key(service, anilist_id)?)
+        self.entry_of(MediaKind::Anime, service, anilist_id)
     }
 
     /// The entry to show: AniList's when you're signed in to it, else
     /// MyAnimeList's.
     pub(super) fn shown(&self, anilist_id: u64) -> Option<&Entry> {
-        self.services()
-            .into_iter()
-            .find_map(|s| self.entry(s, anilist_id))
-    }
-
-    /// Still working out where the anime is (lists loading, or its
-    /// MyAnimeList ID being looked up).
-    pub(super) fn pending(&self, anilist_id: u64) -> bool {
-        self.services().iter().any(|s| !self.lists.contains_key(s))
-            || (self.signed_in(Service::Mal)
-                && self.key(Service::Mal, anilist_id).is_none()
-                && !self.no_mal.contains(&anilist_id))
+        self.shown_of(MediaKind::Anime, anilist_id)
     }
 
     fn sign_out_locally(&mut self, service: Service) {
@@ -254,7 +298,8 @@ impl TrackingState {
             }
         }
         self.lists.remove(&service);
-        self.fetched.remove(&service);
+        self.manga_lists.remove(&service);
+        self.fetched.retain(|(s, _), _| *s != service);
         self.save();
     }
 }
@@ -292,17 +337,25 @@ impl App {
             t.config.mal.tokens = Some(tokens);
             t.save();
         }
-        let due: Vec<Service> = t
+        // Manga lists once manga have been looked at.
+        let kinds: &[MediaKind] = if self.wants_manga_lists() {
+            &[MediaKind::Anime, MediaKind::Manga]
+        } else {
+            &[MediaKind::Anime]
+        };
+        let t = &self.tracking;
+        let due: Vec<(Service, MediaKind)> = t
             .services()
             .into_iter()
-            .filter(|s| {
-                !t.fetching.contains(s)
-                    && t.fetched.get(s).is_none_or(|at| at.elapsed() > REFRESH)
-                    && t.retry_at.get(s).is_none_or(|at| Instant::now() >= *at)
+            .flat_map(|s| kinds.iter().map(move |k| (s, *k)))
+            .filter(|key| {
+                !t.fetching.contains(key)
+                    && t.fetched.get(key).is_none_or(|at| at.elapsed() > REFRESH)
+                    && t.retry_at.get(key).is_none_or(|at| Instant::now() >= *at)
             })
             .collect();
-        for service in due {
-            self.fetch_list(service);
+        for (service, kind) in due {
+            self.fetch_list(service, kind);
         }
         if self.tracking.signed_in(Service::Mal) {
             self.look_up_mal_ids();
@@ -331,7 +384,7 @@ impl App {
             .tracking
             .to_sync
             .iter()
-            .filter(|(id, _)| !self.tracking.pending(**id))
+            .filter(|(id, _)| !self.tracking.pending_of(self.kind_of(**id), **id))
             .map(|(id, ep)| (*id, *ep))
             .collect();
         for (id, episode) in ready {
@@ -339,32 +392,41 @@ impl App {
             let saved = self.change_list_entry(id, Change::Watched(episode));
             if !saved.is_empty() {
                 let names: Vec<&str> = saved.iter().map(|s| s.name()).collect();
-                self.set_info(format!(
-                    "Episode {episode} watched: updated {}",
-                    names.join(" and ")
-                ));
+                let what = match self.kind_of(id) {
+                    MediaKind::Manga => format!("Chapter {episode} read"),
+                    MediaKind::Anime => format!("Episode {episode} watched"),
+                };
+                self.set_info(format!("{what}: updated {}", names.join(" and ")));
             }
         }
     }
 
-    fn fetch_list(&mut self, service: Service) {
+    fn fetch_list(&mut self, service: Service, kind: MediaKind) {
         let t = &mut self.tracking;
-        t.fetched.insert(service, Instant::now());
+        t.fetched.insert((service, kind), Instant::now());
         match service {
             Service::AniList => {
                 let Some(s) = t.anilist.clone() else { return };
-                t.fetching.insert(service);
+                t.fetching.insert((service, kind));
                 self.spawn(async move {
-                    let result = s.list().await.map_err(Failure::from);
-                    Msg::Tracking(TrackingMsg::Listed { service, result })
+                    let result = s.list(kind).await.map_err(Failure::from);
+                    Msg::Tracking(TrackingMsg::Listed {
+                        service,
+                        kind,
+                        result,
+                    })
                 });
             }
             Service::Mal => {
                 let Some(s) = t.mal.clone() else { return };
-                t.fetching.insert(service);
+                t.fetching.insert((service, kind));
                 self.spawn(async move {
-                    let result = s.list().await.map_err(Failure::from);
-                    Msg::Tracking(TrackingMsg::Listed { service, result })
+                    let result = s.list(kind).await.map_err(Failure::from);
+                    Msg::Tracking(TrackingMsg::Listed {
+                        service,
+                        kind,
+                        result,
+                    })
                 });
             }
         }
@@ -379,8 +441,11 @@ impl App {
             return;
         }
         let mut want: Vec<u64> = self.library.series.iter().map(|s| s.anilist_id).collect();
-        if let Page::Anime(ap) = &self.page {
-            want.push(ap.anime.anilist_id);
+        want.extend(self.manga.library.series.iter().map(|s| s.anilist_id));
+        match &self.page {
+            Page::Anime(ap) => want.push(ap.anime.anilist_id),
+            Page::Manga(mp) => want.push(mp.media.id),
+            _ => {}
         }
         want.retain(|id| !t.config.mal_ids.contains_key(id) && !t.no_mal.contains(id));
         want.sort_unstable();
@@ -434,7 +499,7 @@ impl App {
                         t.config.anilist.expires_at = s.expires_at;
                         t.config.anilist.user = Some(s.user);
                         t.anilist = None;
-                        t.fetched.remove(&Service::AniList);
+                        t.fetched.retain(|(s, _), _| *s != Service::AniList);
                         t.errors.remove(&Service::AniList);
                         t.save();
                         self.set_info(format!("Signed in to AniList as {name}"));
@@ -443,7 +508,7 @@ impl App {
                         t.config.mal.tokens = Some(tokens);
                         t.config.mal.user = Some(name.clone());
                         t.mal = None;
-                        t.fetched.remove(&Service::Mal);
+                        t.fetched.retain(|(s, _), _| *s != Service::Mal);
                         t.errors.remove(&Service::Mal);
                         t.save();
                         self.set_info(format!("Signed in to MyAnimeList as {name}"));
@@ -457,23 +522,27 @@ impl App {
                     }
                 }
             }
-            TrackingMsg::Listed { service, result } => {
-                self.tracking.fetching.remove(&service);
+            TrackingMsg::Listed {
+                service,
+                kind,
+                result,
+            } => {
+                self.tracking.fetching.remove(&(service, kind));
                 match result {
                     Ok(list) => {
-                        self.tracking.lists.insert(service, list);
+                        self.tracking.lists_of_mut(kind).insert(service, list);
                         self.tracking.errors.remove(&service);
-                        self.tracking.retry_at.remove(&service);
+                        self.tracking.retry_at.remove(&(service, kind));
                     }
                     Err(f) if f.signed_out => self.tracking_failed(service, f),
                     Err(f) => {
                         // Again in a minute, not at the next refresh: the
                         // connection may have dropped (on a phone, while the
                         // app was in the background).
-                        self.tracking.fetched.remove(&service);
+                        self.tracking.fetched.remove(&(service, kind));
                         self.tracking
                             .retry_at
-                            .insert(service, Instant::now() + LIST_RETRY);
+                            .insert((service, kind), Instant::now() + LIST_RETRY);
                         let message = format!(
                             "Couldn't read your list: {}. Trying again in a minute.",
                             f.cause
@@ -484,6 +553,7 @@ impl App {
             }
             TrackingMsg::Saved {
                 service,
+                kind,
                 key,
                 before,
                 result,
@@ -492,13 +562,13 @@ impl App {
                 match result {
                     Ok(entry) => {
                         self.tracking
-                            .lists
+                            .lists_of_mut(kind)
                             .entry(service)
                             .or_default()
                             .insert(key, entry);
                     }
                     Err(f) => {
-                        let list = self.tracking.lists.entry(service).or_default();
+                        let list = self.tracking.lists_of_mut(kind).entry(service).or_default();
                         match before {
                             Some(b) => list.insert(key, b),
                             None => list.remove(&key),
@@ -627,8 +697,21 @@ impl App {
         });
     }
 
-    /// How many episodes an anime has, if known.
+    /// Whether an AniList ID is a manga's (in the manga library, or the
+    /// manga page open), else an anime's.
+    pub(super) fn kind_of(&self, id: u64) -> MediaKind {
+        if self.manga_known(id) {
+            MediaKind::Manga
+        } else {
+            MediaKind::Anime
+        }
+    }
+
+    /// How many episodes an anime has (a manga: chapters), if known.
     pub(super) fn episode_count(&self, id: u64) -> Option<u32> {
+        if self.kind_of(id) == MediaKind::Manga {
+            return self.chapter_count(id);
+        }
         let shown = match &self.page {
             Page::Anime(ap) if ap.anime.anilist_id == id => ap.anime.episodes,
             _ => None,
@@ -692,19 +775,20 @@ impl App {
         if !self.may_list(id) {
             return Vec::new();
         }
+        let kind = self.kind_of(id);
         let episodes = self.episode_count(id);
         let mut saved = Vec::new();
         for service in self.tracking.services() {
             let Some(key) = self.tracking.key(service, id) else {
                 continue;
             };
-            let before = self.tracking.entry(service, id).cloned();
+            let before = self.tracking.entry_of(kind, service, id).cloned();
             let after = change.apply(before.as_ref(), episodes);
             if before.as_ref() == Some(&after) {
                 continue;
             }
             self.tracking
-                .lists
+                .lists_of_mut(kind)
                 .entry(service)
                 .or_default()
                 .insert(key, after.clone());
@@ -719,6 +803,7 @@ impl App {
                         let result = s.save(key, &after).await.map_err(Failure::from);
                         Msg::Tracking(TrackingMsg::Saved {
                             service,
+                            kind,
                             key,
                             before,
                             result,
@@ -730,9 +815,10 @@ impl App {
                         continue;
                     };
                     self.spawn(async move {
-                        let result = s.save(key, &after).await.map_err(Failure::from);
+                        let result = s.save(kind, key, &after).await.map_err(Failure::from);
                         Msg::Tracking(TrackingMsg::Saved {
                             service,
+                            kind,
                             key,
                             before,
                             result,

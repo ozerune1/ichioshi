@@ -11,6 +11,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 
 use super::{Endpoints, Entry, SignedOut, Status, callback};
+use crate::media::MediaKind;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tokens {
@@ -155,8 +156,8 @@ async fn token_request(http: &reqwest::Client, url: &str, form: &[(&str, &str)])
 
 fn status_from(s: &str, rewatching: bool) -> Option<Status> {
     Some(match s {
-        "watching" => Status::Watching,
-        "plan_to_watch" => Status::Planning,
+        "watching" | "reading" => Status::Watching,
+        "plan_to_watch" | "plan_to_read" => Status::Planning,
         "completed" if rewatching => Status::Rewatching,
         "completed" => Status::Completed,
         "on_hold" => Status::Paused,
@@ -165,8 +166,11 @@ fn status_from(s: &str, rewatching: bool) -> Option<Status> {
     })
 }
 
-fn status_name(s: Status) -> &'static str {
+fn status_name(s: Status, kind: MediaKind) -> &'static str {
+    let manga = kind == MediaKind::Manga;
     match s {
+        Status::Watching if manga => "reading",
+        Status::Planning if manga => "plan_to_read",
         Status::Watching => "watching",
         Status::Planning => "plan_to_watch",
         // MyAnimeList: rewatching is "completed", rewatching.
@@ -176,6 +180,8 @@ fn status_name(s: Status) -> &'static str {
     }
 }
 
+/// An entry as MyAnimeList says it (an anime's, or a manga's: chapters
+/// read, and rereading).
 #[derive(Deserialize)]
 struct ListStatus {
     status: Option<String>,
@@ -185,14 +191,21 @@ struct ListStatus {
     num_episodes_watched: u32,
     #[serde(default)]
     is_rewatching: bool,
+    #[serde(default)]
+    num_chapters_read: u32,
+    #[serde(default)]
+    is_rereading: bool,
 }
 
 impl ListStatus {
     fn entry(&self) -> Option<Entry> {
         Some(Entry {
-            status: status_from(self.status.as_deref()?, self.is_rewatching)?,
+            status: status_from(
+                self.status.as_deref()?,
+                self.is_rewatching || self.is_rereading,
+            )?,
             score: self.score as f32,
-            progress: self.num_episodes_watched,
+            progress: self.num_episodes_watched.max(self.num_chapters_read),
         })
     }
 }
@@ -302,8 +315,9 @@ impl Session {
         Ok(me.name)
     }
 
-    /// The whole anime list, by MyAnimeList ID.
-    pub async fn list(&self) -> Result<HashMap<u64, Entry>> {
+    /// The whole anime (or manga) list, by MyAnimeList ID (anime and manga
+    /// are numbered apart: the same number can be both).
+    pub async fn list(&self, kind: MediaKind) -> Result<HashMap<u64, Entry>> {
         #[derive(Deserialize)]
         struct Node {
             id: u64,
@@ -325,8 +339,9 @@ impl Session {
         }
         let mut out = HashMap::new();
         let mut next = Some(format!(
-            "{}/users/@me/animelist?fields=list_status&limit=1000&nsfw=true",
-            self.ep.mal_api
+            "{}/users/@me/{}list?fields=list_status&limit=1000&nsfw=true",
+            self.ep.mal_api,
+            kind.key()
         ));
         let mut pages = 0;
         while let Some(url) = next.take() {
@@ -348,21 +363,26 @@ impl Session {
         Ok(out)
     }
 
-    /// Save an entry (adding the anime to the list if it isn't on it).
-    pub async fn save(&self, mal_id: u64, e: &Entry) -> Result<Entry> {
-        let url = format!("{}/anime/{mal_id}/my_list_status", self.ep.mal_api);
+    /// Save an entry (adding the anime, or manga, to the list if it isn't
+    /// on it).
+    pub async fn save(&self, kind: MediaKind, mal_id: u64, e: &Entry) -> Result<Entry> {
+        let url = format!("{}/{}/{mal_id}/my_list_status", self.ep.mal_api, kind.key());
         let score = (e.score.round() as u32).min(10).to_string();
         let progress = e.progress.to_string();
-        let rewatching = if e.status == Status::Rewatching {
+        let again = if e.status == Status::Rewatching {
             "true"
         } else {
             "false"
         };
+        let (again_field, progress_field) = match kind {
+            MediaKind::Manga => ("is_rereading", "num_chapters_read"),
+            _ => ("is_rewatching", "num_watched_episodes"),
+        };
         let form = [
-            ("status", status_name(e.status)),
-            ("is_rewatching", rewatching),
+            ("status", status_name(e.status, kind)),
+            (again_field, again),
             ("score", score.as_str()),
-            ("num_watched_episodes", progress.as_str()),
+            (progress_field, progress.as_str()),
         ];
         let saved: ListStatus = Self::json(
             self.send(|t| self.http.patch(&url).bearer_auth(t).form(&form))

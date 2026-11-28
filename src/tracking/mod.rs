@@ -105,15 +105,25 @@ impl Status {
             Status::Dropped => "Dropped",
         }
     }
+
+    /// Its name for a kind: manga are read ("Reading", "Plan to read").
+    pub fn label(self, kind: crate::media::MediaKind) -> &'static str {
+        match (kind, self) {
+            (crate::media::MediaKind::Manga, Status::Watching) => "Reading",
+            (crate::media::MediaKind::Manga, Status::Planning) => "Plan to read",
+            (crate::media::MediaKind::Manga, Status::Rewatching) => "Rereading",
+            _ => self.name(),
+        }
+    }
 }
 
-/// An anime on a list.
+/// An anime (or manga) on a list.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub status: Status,
     /// Out of 10 (AniList keeps tenths); 0 is no score.
     pub score: f32,
-    /// Episodes watched.
+    /// Episodes watched (manga: chapters read).
     pub progress: u32,
 }
 

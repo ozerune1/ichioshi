@@ -215,9 +215,9 @@ impl Session {
         Ok(d.viewer)
     }
 
-    /// The whole anime list, by AniList ID.
-    pub async fn list(&self) -> Result<HashMap<u64, Entry>> {
-        const QUERY: &str = "query ($user: Int, $chunk: Int) { MediaListCollection(userId: $user, type: ANIME, chunk: $chunk, perChunk: 500) \
+    /// The whole anime (or manga) list, by AniList ID.
+    pub async fn list(&self, kind: crate::media::MediaKind) -> Result<HashMap<u64, Entry>> {
+        const QUERY: &str = "query ($user: Int, $chunk: Int, $type: MediaType) { MediaListCollection(userId: $user, type: $type, chunk: $chunk, perChunk: 500) \
             { hasNextChunk lists { entries { mediaId status progress score(format: POINT_10_DECIMAL) } } } }";
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -240,7 +240,10 @@ impl Session {
         let mut out = HashMap::new();
         for chunk in 1..=200 {
             let d: Data = crate::net::retrying(|| {
-                self.graphql(QUERY, json!({"user": self.user_id, "chunk": chunk}))
+                self.graphql(
+                    QUERY,
+                    json!({"user": self.user_id, "chunk": chunk, "type": kind.anilist_type()}),
+                )
             })
             .await?;
             for e in d.collection.lists.iter().flat_map(|l| &l.entries) {
@@ -280,7 +283,9 @@ impl Session {
 
 /// MyAnimeList's IDs for AniList's (no sign-in needed).
 pub async fn mal_ids(http: &reqwest::Client, api: &str, ids: &[u64]) -> Result<HashMap<u64, u64>> {
-    const QUERY: &str = "query ($ids: [Int]) { Page(perPage: 50) { media(id_in: $ids, type: ANIME) { id idMal } } }";
+    // (Anime and manga alike: AniList's IDs are one numbering.)
+    const QUERY: &str =
+        "query ($ids: [Int]) { Page(perPage: 50) { media(id_in: $ids) { id idMal } } }";
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Media {
