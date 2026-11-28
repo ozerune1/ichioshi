@@ -4223,6 +4223,176 @@ fn chooses_manga_volumes_from_nyaa() {
     assert!(matches!(&h.app.page, Page::Manga(mp) if mp.media.id == 30001));
 }
 
+/// Saving a manga takes torrents first: the most complete and best made
+/// (the digital one, not the more-seeded scans) for its volumes, MangaDex
+/// only for the chapters no torrent has; and a chapter in a volume that's
+/// here reads in the volume.
+#[test]
+fn saves_manga_from_torrents_first() {
+    let _net = crate::mock_http::mocked();
+    use crate::debrid::jobs::tests::make_torrent;
+    use crate::mock_http::{Resp, mock, reply};
+    use serde_json::{Value, json};
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+            *crate::seadex::SEADEX_BASE.lock().unwrap() = None;
+            *crate::seadex::KITSU_BASE.lock().unwrap() = None;
+            *crate::mangadex::BASE.lock().unwrap() = None;
+            *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = None;
+        }
+    }
+    let digital = make_torrent(
+        "Ink Road (Digital)",
+        &[
+            ("Ink Road v01 (Digital).cbz", 30_000),
+            ("Ink Road v02 (Digital).cbz", 30_000),
+        ],
+    );
+    let scans = make_torrent("Ink Road v01 [Scans]", &[("Ink Road v01.cbz", 20_000)]);
+    let (hd, hs) = (
+        crate::engine::info_hash_of(&digital).unwrap(),
+        crate::engine::info_hash_of(&scans).unwrap(),
+    );
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let digital_hash = hd.clone();
+    let server = rt.block_on(mock(move |req| {
+        let (hd, hs) = (&digital_hash, &hs);
+        let path = req.target.split('?').next().unwrap().to_owned();
+        if path.starts_with("/nyaa/") {
+            let item = |id: u32, title: &str, hash: &str, seeders: u32, trusted: &str| format!(
+                "<item><title>{title}</title><guid>https://nyaa.si/view/{id}</guid>\
+                 <nyaa:seeders>{seeders}</nyaa:seeders><nyaa:infoHash>{hash}</nyaa:infoHash>\
+                 <nyaa:size>60 KiB</nyaa:size><nyaa:trusted>{trusted}</nyaa:trusted>\
+                 <nyaa:remake>No</nyaa:remake></item>");
+            return Resp::html(200, &format!(
+                r#"<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel>{}{}</channel></rss>"#,
+                item(902, "Ink Road v01 [Scans]", hs, 50, "No"),
+                item(901, "Ink Road v01-02 (Digital)", hd, 5, "Yes"),
+            ));
+        }
+        match path.as_str() {
+            "/download/901.torrent" => return Resp::binary(200, digital.clone()),
+            "/download/902.torrent" => return Resp::binary(200, scans.clone()),
+            "/md/manga" => {
+                return reply(200, json!({"result": "ok", "data": [{"id": "md-1",
+                    "attributes": {"title": {"en": "Ink Road"}, "links": {"al": "30001"}}}]}));
+            }
+            "/md/manga/md-1/feed" => {
+                let chapter = |id: &str, n: &str, v: Option<&str>| json!({"id": id, "attributes": {
+                    "chapter": n, "volume": v, "translatedLanguage": "en", "pages": 2},
+                    "relationships": []});
+                return reply(200, json!({"result": "ok", "total": 4, "data": [
+                    chapter("c1", "1", Some("1")), chapter("c2", "2", Some("1")),
+                    chapter("c3", "3", Some("2")), chapter("c4", "4", None)]}));
+            }
+            _ => {}
+        }
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let q = body["query"].as_str().unwrap_or_default();
+        let manga = json!({"id": 30001, "type": "MANGA", "title": {"english": "Ink Road"},
+            "format": "MANGA", "countryOfOrigin": "JP", "volumes": 2});
+        if q.contains("Media(id: $id)") {
+            return reply(200, json!({"data": {"Media": manga}}));
+        }
+        if q.contains("type: $type") {
+            return reply(200, json!({"data": {"Page": {"pageInfo": {"hasNextPage": false, "lastPage": 1},
+                "media": [manga]}}}));
+        }
+        reply(200, json!({"data": {}}))
+    }));
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server.clone());
+    *crate::seadex::SEADEX_BASE.lock().unwrap() = Some(format!("{server}/seadex"));
+    *crate::seadex::KITSU_BASE.lock().unwrap() = Some(format!("{server}/kitsu"));
+    *crate::mangadex::BASE.lock().unwrap() = Some(format!("{server}/md"));
+    *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = Some(server.clone());
+    let _reset = Reset;
+    let _nyaa = NyaaAt::new(&server);
+
+    let (base, out) = dir("manga-torrents-first");
+    let mut h = app_harness(base.path());
+    set_size(1440.0, 1400.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+    wait_until(&mut h, "the torrent engine", |g| {
+        matches!(g.app.engine, crate::app::EngineState::Ready(_))
+    });
+
+    click(&mut h, "Manga");
+    click(&mut h, "Discover");
+    wait_for(&mut h, "Ink Road");
+    click(&mut h, "Ink Road");
+    wait_for(&mut h, "Chapter 4");
+    wait_for(&mut h, "Ink Road v01-02 (Digital)");
+    assert!(shows_containing(&h, "Volumes 1–2 · digital"));
+
+    // Volumes 1 and 2 from the digital torrent; chapter 4 (in no volume
+    // yet) from MangaDex.
+    click(&mut h, "↓  Save all unread");
+    let jobs = h.app.manga.jobs.views();
+    let ids: Vec<&str> = jobs.iter().map(|v| v.job.chapter.id.as_str()).collect();
+    assert_eq!(ids, ["c4"], "only what no torrent has");
+    assert!(
+        h.app.status.as_ref().is_some_and(
+            |s| s.text == "Saving volumes 1–2 from 1 torrent and 1 chapter from MangaDex"
+        ),
+        "{:?}",
+        h.app.status.as_ref().map(|s| &s.text)
+    );
+    let folder = h.app.manga.library.find(30001).unwrap().folder.clone();
+    wait_until(&mut h, "the digital torrent downloading", |g| {
+        g.app.engine().is_some_and(|e| {
+            e.torrents()
+                .iter()
+                .any(|(_, t)| t.info_hash().as_string().eq_ignore_ascii_case(&hd))
+        })
+    });
+    let engine = h.app.engine().unwrap();
+    let torrents = engine.torrents();
+    assert_eq!(torrents.len(), 1, "not the scans");
+    assert!(torrents[0].1.output_folder().starts_with(&folder));
+    assert!(
+        shows(&h, "Coming in a torrent") && !shows(&h, "Save"),
+        "no saving twice"
+    );
+    save(&h, &out, "1-saving");
+
+    // Its volumes here: a chapter in one reads as the volume.
+    let vols = folder.join("Ink Road (Digital)");
+    let png = {
+        let img = image::RgbaImage::from_pixel(20, 30, image::Rgba([200, 90, 90, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    for v in ["01", "02"] {
+        crate::manga::files::write_cbz(
+            &vols.join(format!("Ink Road v{v} (Digital).cbz")),
+            &[(png.clone(), "png")],
+            &Default::default(),
+        )
+        .unwrap();
+    }
+    h.app.manga.rescan(30001, true);
+    wait_for(&mut h, "In volume 1 · saved");
+    send(
+        &mut h,
+        [act(Action::Reader(
+            crate::app::reader_ui::ReaderAction::Open {
+                id: 30001,
+                key: "2".into(),
+            },
+        ))],
+    );
+    let r = h.app.reader.reading.as_ref().expect("reading");
+    assert_eq!(
+        (r.chapter.key().as_str(), r.saved),
+        ("v1", true),
+        "in its volume"
+    );
+}
+
 /// Endless scrolling: a long shelf asks for its next page only once it's
 /// scrolled near its end, and then by itself (nothing to click); and the
 /// next again as that one is scrolled through.

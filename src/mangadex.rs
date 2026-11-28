@@ -75,11 +75,32 @@ impl Chapter {
             .unwrap_or(-1.0)
     }
 
-    /// "Chapter 12.5", "Oneshot".
+    /// "Chapter 12.5", "Volume 3" (a whole volume), "Oneshot".
     pub fn label(&self) -> String {
-        match &self.number {
-            Some(n) => format!("Chapter {n}"),
-            None => "Oneshot".into(),
+        match (&self.number, &self.volume) {
+            (Some(n), _) => format!("Chapter {n}"),
+            (None, Some(v)) if self.id.starts_with(LOCAL) => format!("Volume {v}"),
+            (None, _) => "Oneshot".into(),
+        }
+    }
+
+    /// Its volume's number, if anyone says.
+    pub fn volume_number(&self) -> Option<u32> {
+        self.volume
+            .as_deref()
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|v| v.floor() as u32)
+    }
+
+    /// Where it goes among a manga's chapters and volumes: by volume (a
+    /// whole volume before its chapters), then number; chapters in no
+    /// volume yet (the newest) after them all.
+    pub fn position(&self) -> (f64, f64) {
+        let volume = self.volume.as_deref().and_then(|v| v.parse::<f64>().ok());
+        match (&self.number, volume) {
+            (None, Some(v)) => (v, f64::NEG_INFINITY),
+            (Some(_), Some(v)) => (v, self.order()),
+            (_, None) => (f64::INFINITY, self.order()),
         }
     }
 
@@ -326,20 +347,13 @@ pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<Pages> {
     })
 }
 
-/// One chapter a number, in order: each from the group with most of the
-/// manga's chapters (one group reads on best), else the first there is;
-/// chapters only another site has kept only when nobody has it here.
+/// One chapter a number, in order: for each the best there is, whichever
+/// group it's from (every chapter there is, at its best, comes before one
+/// group throughout): one MangaDex has the pages of (not only a link to
+/// its publisher), then the fullest (most pages), then the newest upload (a
+/// group's improved one).
 pub fn pick(all: Vec<Chapter>) -> Vec<Chapter> {
-    let mut groups: std::collections::HashMap<Option<String>, usize> = Default::default();
-    for c in all.iter().filter(|c| c.external.is_none()) {
-        *groups.entry(c.group.clone()).or_default() += 1;
-    }
-    let rank = |c: &Chapter| {
-        (
-            c.external.is_none(),
-            groups.get(&c.group).copied().unwrap_or(0),
-        )
-    };
+    let rank = |c: &Chapter| (c.external.is_none(), c.pages, c.published.clone());
     let mut by_key: Vec<Chapter> = Vec::new();
     for c in all {
         match by_key.iter_mut().find(|b| b.key() == c.key()) {
@@ -435,7 +449,7 @@ mod tests {
             assert_eq!(
                 picked[1].group.as_deref(),
                 Some("Ink Scans"),
-                "the group with most"
+                "the fuller one"
             );
             assert_eq!(picked[2].key(), "2.5");
             assert_eq!(picked[3].external, None, "a group's before the publisher's");
@@ -464,6 +478,32 @@ mod tests {
                 .all(|t| t.contains("erotica"))
         );
         *BASE.lock().unwrap() = None;
+    }
+
+    /// Each chapter at its best, whoever's it is.
+    #[test]
+    fn picks_each_chapter_at_its_best() {
+        let c = |id: &str, n: &str, group: &str, pages: u32, at: &str| Chapter {
+            id: id.into(),
+            number: Some(n.into()),
+            group: Some(group.into()),
+            pages,
+            published: Some(at.into()),
+            ..Default::default()
+        };
+        let picked = pick(vec![
+            c("a1", "1", "Most Chapters", 18, "2024-01-01"),
+            c("a2", "2", "Most Chapters", 18, "2024-01-08"),
+            c("b2", "2", "Careful Scans", 22, "2024-01-09"),
+            c("a3", "3", "Most Chapters", 20, "2024-01-15"),
+            c("b3", "3", "Careful Scans", 20, "2024-03-01"),
+        ]);
+        let ids: Vec<&str> = picked.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["a1", "b2", "b3"],
+            "fuller, then newer: not one group throughout"
+        );
     }
 
     #[test]

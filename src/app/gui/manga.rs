@@ -306,14 +306,20 @@ impl Gui {
             .filter(|v| v.job.anilist == id)
             .map(|v| (v.job.chapter.id.clone(), v.live))
             .collect();
+        // What torrents are getting.
+        let coming = a.coming_wants(id);
         let saveable = |c: &crate::mangadex::Chapter| {
             c.external.is_none()
                 && !c.id.starts_with(crate::app::manga_ui::LOCAL)
                 && !saved_here(&c.key())
+                && !a.in_saved_volume(id, c)
+                && !coming.iter().any(|w| w.covers(c))
                 && !jobs
                     .get(&c.id)
                     .is_some_and(|l| l.active() || l.phase == Phase::Done)
         };
+        let torrents = matches!(&a.page, Page::Manga(mp)
+            if mp.media.id == id && !mp.volumes.results.is_empty());
 
         let mut top = Row::new().spacing(12).align_y(Alignment::Center);
         if let Some(next) = a.next_to_read(id) {
@@ -335,7 +341,7 @@ impl Gui {
                 })),
             ));
         }
-        if chapters.iter().any(saveable) {
+        if chapters.iter().any(saveable) || torrents {
             top = top.push(secondary(
                 "↓  Save all unread",
                 Some(manga(MangaAction::SaveUnread(id))),
@@ -368,6 +374,16 @@ impl Gui {
             }
             if here {
                 right = right.push(badge("Saved", GREEN));
+            } else if a.in_saved_volume(id, c) {
+                right = right.push(badge(
+                    format!(
+                        "In volume {} · saved",
+                        c.volume.as_deref().unwrap_or_default()
+                    ),
+                    GREEN,
+                ));
+            } else if coming.iter().any(|w| w.covers(c)) {
+                right = right.push(text("Coming in a torrent").size(12).color(MUTED));
             } else if let Some(l) = jobs.get(&c.id) {
                 right = right.push(
                     text(match &l.phase {
@@ -384,7 +400,7 @@ impl Gui {
                     .color(MUTED),
                 );
             }
-            if c.external.is_some() && !here {
+            if c.external.is_some() && !here && !a.in_saved_volume(id, c) {
                 right = right.push(text("On its publisher's site ↗").size(12).color(ACCENT));
             } else if saveable(c) {
                 right = right.push(small(
@@ -493,10 +509,13 @@ impl Gui {
         }
         let mut rows = Column::new().spacing(4);
         for (i, item) in v.results.iter().take(15).enumerate() {
-            let mut facts = vec![
-                crate::app::fmt_bytes(item.size),
-                format!("{} seeders", item.seeders),
-            ];
+            let has = crate::manga::volumes::coverage(&item.title).describe();
+            let mut facts = Vec::new();
+            if !has.is_empty() {
+                facts.push(has);
+            }
+            facts.push(crate::app::fmt_bytes(item.size));
+            facts.push(format!("{} seeders", item.seeders));
             if item.trusted {
                 facts.push("trusted".into());
             }

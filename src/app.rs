@@ -1300,6 +1300,10 @@ impl App {
                         continue;
                     }
                     self.loading_listing = false;
+                    // A manga's torrent, read to take its files by itself.
+                    if self.take_auto_listing(seq, &result, &nzbs) {
+                        continue;
+                    }
                     match result {
                         Ok(listing) if matches!(self.page, Page::Manga(_)) => {
                             self.choose_manga_files(listing, subtitle, nzbs);

@@ -25,6 +25,35 @@ pub(super) struct MangaState {
     local: HashMap<u64, (Vec<LocalBook>, Instant)>,
     /// Finished volume torrents being taken off the list.
     finishing: std::collections::HashSet<String>,
+    /// Volume torrents to take files from, in turn; the one being read
+    /// (by its listing's number).
+    torrents: std::collections::VecDeque<AutoTorrent>,
+    fetching: Option<(u64, AutoTorrent)>,
+    /// A save asked for while the manga's torrents were being searched:
+    /// done once they're in (a chapter's key, or all unread).
+    save_after_search: Option<(u64, Option<String>)>,
+    /// What torrents are getting for each manga (its AniList ID, the
+    /// torrent's info hash, what of it), until they're done.
+    coming: Vec<(u64, String, crate::manga::volumes::Want)>,
+}
+
+/// A torrent to take a manga's files from, by itself.
+#[derive(Clone, Debug)]
+pub(super) struct AutoTorrent {
+    anilist: u64,
+    item: crate::nyaa::NyaaItem,
+    want: crate::manga::volumes::Want,
+    folder: PathBuf,
+    /// MangaDex's chapters it stands for: saved from there if it can't be
+    /// had.
+    fallback: Vec<crate::mangadex::Chapter>,
+}
+
+/// What saving a manga takes: torrents first (most complete, best made),
+/// MangaDex for what none has.
+pub(super) struct SavePlan {
+    torrents: Vec<(crate::manga::volumes::Pick, Vec<crate::mangadex::Chapter>)>,
+    mangadex: Vec<crate::mangadex::Chapter>,
 }
 
 impl MangaState {
@@ -34,6 +63,10 @@ impl MangaState {
             jobs: Manager::load(state_dir, rt, move || ctx.request_repaint()),
             local: HashMap::new(),
             finishing: Default::default(),
+            torrents: Default::default(),
+            fetching: None,
+            save_after_search: None,
+            coming: Vec::new(),
         }
     }
 
@@ -245,30 +278,8 @@ impl App {
                 self.manga.library.save_or_warn();
                 self.set_info(format!("{title} is in your manga library"));
             }
-            MangaAction::Save { id, key } => {
-                let chapter = self
-                    .reader
-                    .contents(id)
-                    .into_iter()
-                    .find(|c| c.key() == key);
-                if let Some(c) = chapter {
-                    self.save_chapters(id, vec![c]);
-                }
-            }
-            MangaAction::SaveUnread(id) => {
-                let s = self.manga.library.find(id);
-                let unread: Vec<crate::mangadex::Chapter> = self
-                    .reader
-                    .contents(id)
-                    .into_iter()
-                    .filter(|c| c.external.is_none() && !c.id.starts_with(LOCAL))
-                    .filter(|c| self.manga.local_book(id, &c.key()).is_none())
-                    .filter(|c| !s.is_some_and(|s| s.read.get(&c.key()).is_some_and(|m| m.done)))
-                    .collect();
-                let n = unread.len();
-                self.save_chapters(id, unread);
-                self.set_info(format!("Saving {n} chapters"));
-            }
+            MangaAction::Save { id, key } => self.save(id, Some(key)),
+            MangaAction::SaveUnread(id) => self.save(id, None),
             MangaAction::JobPause(job) => self.manga.jobs.pause(job),
             MangaAction::JobResume(job) => self.manga.jobs.resume(job),
             MangaAction::JobRemove { job, delete_files } => {
@@ -371,6 +382,385 @@ impl App {
             .or(shown)
     }
 
+    /// Save a chapter (or every one not read): from torrents first, the
+    /// rest from MangaDex. Asked while the manga's torrents are still being
+    /// searched for, it's done once they're in.
+    fn save(&mut self, id: u64, key: Option<String>) {
+        if let Page::Manga(mp) = &self.page
+            && mp.media.id == id
+            && (mp.volumes.loading || !mp.volumes.searched)
+        {
+            self.manga.save_after_search = Some((id, key));
+            self.set_info("Looking for its torrents first…");
+            return;
+        }
+        let one = match &key {
+            Some(k) => match self.chapters_of(id).into_iter().find(|c| c.key() == *k) {
+                Some(c) => Some(c),
+                None => return,
+            },
+            None => None,
+        };
+        let mut plan = self.plan_saving(id, one.as_ref());
+        // Torrents that can't be downloaded now: MangaDex instead.
+        if !plan.torrents.is_empty()
+            && !self.usenet.active()
+            && let Err(why) = self.download_ready()
+        {
+            for (_, fallback) in plan.torrents.drain(..) {
+                plan.mangadex.extend(fallback);
+            }
+            self.set_info(format!("Saving from MangaDex: {why}"));
+        }
+        if self.manga.library.find(id).is_none()
+            && matches!(&self.page, Page::Manga(mp) if mp.media.id == id)
+        {
+            self.manga_action(MangaAction::Add);
+        }
+        let Some(folder) = self.manga.library.find(id).map(|s| s.folder.clone()) else {
+            return;
+        };
+        // Chapters waiting for MangaDex that a torrent has now: not from
+        // MangaDex after all.
+        let covered: std::collections::HashSet<String> = plan
+            .torrents
+            .iter()
+            .flat_map(|(_, f)| f.iter().map(|c| c.id.clone()))
+            .collect();
+        for v in self.manga.jobs.views() {
+            if v.job.anilist == id
+                && v.live.phase == crate::manga::jobs::Phase::Queued
+                && covered.contains(&v.job.chapter.id)
+            {
+                self.manga.jobs.remove(v.job.id, false);
+            }
+        }
+        let mut said = Vec::new();
+        if !plan.torrents.is_empty() {
+            let what: Vec<String> = plan
+                .torrents
+                .iter()
+                .map(|(p, _)| match &p.want {
+                    crate::manga::volumes::Want::Volumes(v) => match (v.first(), v.last()) {
+                        (Some(a), Some(b)) if a == b => format!("volume {a}"),
+                        (Some(a), Some(b)) => format!("volumes {a}–{b}"),
+                        _ => "volumes".into(),
+                    },
+                    crate::manga::volumes::Want::Chapters(c) => format!("{} chapters", c.len()),
+                })
+                .collect();
+            let n = plan.torrents.len();
+            said.push(format!(
+                "{} from {n} torrent{}",
+                what.join(", "),
+                if n == 1 { "" } else { "s" }
+            ));
+        }
+        for (pick, fallback) in plan.torrents {
+            self.manga.coming.push((
+                id,
+                pick.item.info_hash.to_ascii_lowercase(),
+                pick.want.clone(),
+            ));
+            self.manga.torrents.push_back(AutoTorrent {
+                anilist: id,
+                item: pick.item,
+                want: pick.want,
+                folder: folder.clone(),
+                fallback,
+            });
+        }
+        let n = plan.mangadex.len();
+        if n > 0 {
+            said.push(format!(
+                "{n} chapter{} from MangaDex",
+                if n == 1 { "" } else { "s" }
+            ));
+        }
+        self.save_chapters(id, plan.mangadex);
+        if said.is_empty() {
+            self.set_info("Nothing to save: it's all here (or read)");
+        } else {
+            self.set_info(format!("Saving {}", said.join(" and ")));
+        }
+    }
+
+    /// What saving takes: `one` chapter, or every one not read (and every
+    /// volume not here or read).
+    fn plan_saving(&self, id: u64, one: Option<&crate::mangadex::Chapter>) -> SavePlan {
+        use crate::manga::volumes::Pick;
+        use crate::mangadex::Chapter;
+        use std::collections::BTreeSet;
+        let chapters = self.chapters_of(id);
+        // Its torrents (others' a search found too left out).
+        let details = self.details(id);
+        let mut names: Vec<String> = details
+            .map(|d| d.synonyms.iter().cloned().chain(d.native.clone()).collect())
+            .unwrap_or_default();
+        let items: Vec<crate::nyaa::NyaaItem> = match &self.page {
+            Page::Manga(mp) if mp.media.id == id => {
+                names.extend(mp.media.english.clone());
+                names.extend(mp.media.romaji.clone());
+                names.extend(mp.media.native.clone());
+                mp.volumes
+                    .results
+                    .iter()
+                    .filter(|i| crate::manga::volumes::relevant(&i.title, &names))
+                    .cloned()
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        let items = &items;
+        let saved = |key: &str| self.manga.local_book(id, key).is_some();
+        let in_saved_volume =
+            |c: &Chapter| c.volume_number().is_some_and(|v| saved(&format!("v{v}")));
+        let wanted: Vec<Chapter> = match one {
+            Some(c) => vec![c.clone()],
+            None => chapters
+                .iter()
+                .filter(|c| !self.chapter_done(id, c, &chapters))
+                .cloned()
+                .collect(),
+        }
+        .into_iter()
+        .filter(|c| !c.id.starts_with(LOCAL) && !saved(&c.key()) && !in_saved_volume(c))
+        .collect();
+        // The volumes wanted: the chapter's; or every one not here or read.
+        let need_v: BTreeSet<u32> = match one {
+            Some(c) => c.volume_number().into_iter().collect(),
+            None => {
+                let from_torrents = items
+                    .iter()
+                    .map(|i| crate::manga::volumes::coverage(&i.title))
+                    .filter(|c| !c.novel)
+                    .filter_map(|c| c.volumes.last().copied())
+                    .max();
+                let total = [
+                    self.details(id).and_then(|d| d.volumes),
+                    chapters.iter().filter_map(Chapter::volume_number).max(),
+                    from_torrents,
+                ]
+                .into_iter()
+                .flatten()
+                .max()
+                .unwrap_or(0);
+                (1..=total)
+                    .filter(|v| !saved(&format!("v{v}")) && !self.volume_read(id, *v, &chapters))
+                    .collect()
+            }
+        };
+        // Volumes first.
+        let (mut picks, left_v) = crate::manga::volumes::plan_volumes(items, &need_v);
+        // Then chapters past them (and past what's here or read): from
+        // torrents of chapters (a complete batch), as far as anyone counts.
+        let number = |c: &Chapter| c.number.as_deref().and_then(|n| n.parse::<f64>().ok());
+        let have_v: BTreeSet<u32> = need_v
+            .difference(&left_v)
+            .copied()
+            .chain(
+                chapters
+                    .iter()
+                    .filter(|c| c.number.is_none())
+                    .filter_map(Chapter::volume_number)
+                    .filter(|v| saved(&format!("v{v}"))),
+            )
+            .collect();
+        let need_c: Vec<f64> = match one {
+            Some(c) if c.volume_number().is_some_and(|v| have_v.contains(&v)) => Vec::new(),
+            Some(c) => number(c).into_iter().collect(),
+            None => {
+                let mut last = picks
+                    .iter()
+                    .filter_map(|p| p.coverage.chapters.map(|(_, b)| b))
+                    .fold(0.0_f64, f64::max);
+                for c in &chapters {
+                    if let Some(n) = number(c)
+                        && (c.volume_number().is_some_and(|v| have_v.contains(&v))
+                            || saved(&c.key())
+                            || self.chapter_done(id, c, &chapters))
+                    {
+                        last = last.max(n);
+                    }
+                }
+                let total = [
+                    details.and_then(|d| d.chapters).map(f64::from),
+                    chapters.iter().filter_map(number).reduce(f64::max),
+                    items
+                        .iter()
+                        .map(|i| crate::manga::volumes::coverage(&i.title))
+                        .filter(|c| !c.novel)
+                        .filter_map(|c| c.chapters.map(|(_, b)| b))
+                        .reduce(f64::max),
+                ]
+                .into_iter()
+                .flatten()
+                .fold(0.0_f64, f64::max);
+                let mut need: Vec<f64> = ((last.floor() as u32 + 1)..=(total.floor() as u32))
+                    .map(f64::from)
+                    .collect();
+                need.extend(wanted.iter().filter_map(number).filter(|n| *n > last));
+                need.retain(|n| {
+                    let key = if n.fract() == 0.0 {
+                        format!("{n:.0}")
+                    } else {
+                        format!("{n}")
+                    };
+                    !saved(&key)
+                });
+                need.sort_by(f64::total_cmp);
+                need.dedup();
+                need
+            }
+        };
+        let (chapter_picks, _) = crate::manga::volumes::plan_chapters(items, &need_c);
+        picks.extend(chapter_picks);
+        let covered = |c: &Chapter, p: &Pick| p.want.covers(c);
+        let torrents: Vec<(Pick, Vec<Chapter>)> = picks
+            .into_iter()
+            .map(|p| {
+                let f: Vec<Chapter> = wanted
+                    .iter()
+                    .filter(|c| c.external.is_none() && covered(c, &p))
+                    .cloned()
+                    .collect();
+                (p, f)
+            })
+            .collect();
+        // MangaDex for the rest it has.
+        let mangadex = wanted
+            .into_iter()
+            .filter(|c| c.external.is_none())
+            .filter(|c| !torrents.iter().any(|(p, _)| covered(c, p)))
+            .collect();
+        SavePlan { torrents, mangadex }
+    }
+
+    /// Whether a chapter (or volume) has been read: marked read here, in a
+    /// volume read here, or within your list's chapters read.
+    pub(super) fn chapter_done(
+        &self,
+        id: u64,
+        c: &crate::mangadex::Chapter,
+        all: &[crate::mangadex::Chapter],
+    ) -> bool {
+        let mark_done = |key: &str| self.read_mark(id, key).is_some_and(|m| m.done);
+        if mark_done(&c.key()) {
+            return true;
+        }
+        if c.number.is_none()
+            && let Some(v) = c.volume_number()
+        {
+            return self.volume_read(id, v, all);
+        }
+        if c.volume_number()
+            .is_some_and(|v| mark_done(&format!("v{v}")))
+        {
+            return true;
+        }
+        let listed = self
+            .tracking
+            .shown_of(MediaKind::Manga, id)
+            .map_or(0.0, |e| f64::from(e.progress));
+        c.number
+            .as_deref()
+            .and_then(|n| n.parse::<f64>().ok())
+            .is_some_and(|n| n >= 1.0 && n <= listed)
+    }
+
+    /// Whether a volume's been read: read here, or every chapter known to
+    /// be in it read (none known: one in a later volume read).
+    fn volume_read(&self, id: u64, v: u32, all: &[crate::mangadex::Chapter]) -> bool {
+        if self.read_mark(id, &format!("v{v}")).is_some_and(|m| m.done) {
+            return true;
+        }
+        let chapter_done =
+            |c: &crate::mangadex::Chapter| c.number.is_some() && self.chapter_done(id, c, &[]);
+        let mut in_it = all
+            .iter()
+            .filter(|c| c.number.is_some() && c.volume_number() == Some(v))
+            .peekable();
+        if in_it.peek().is_some() {
+            return in_it.all(chapter_done);
+        }
+        all.iter()
+            .any(|c| c.volume_number().is_some_and(|w| w > v) && chapter_done(c))
+    }
+
+    /// The next volume torrent read (one at a time), its files taken by
+    /// themselves; one whose reading was overtaken (files chosen by hand)
+    /// goes back in the queue.
+    fn next_torrent(&mut self) {
+        match &self.manga.fetching {
+            Some((seq, _)) if *seq != self.listing_seq => {
+                let (_, t) = self.manga.fetching.take().expect("matched");
+                self.manga.torrents.push_front(t);
+            }
+            Some(_) => {}
+            None if !self.loading_listing => {
+                if let Some(t) = self.manga.torrents.pop_front() {
+                    self.fetch_listing(
+                        t.item.torrent(),
+                        Some(t.item.info_hash.clone()),
+                        t.item.title.clone(),
+                    );
+                    self.manga.fetching = Some((self.listing_seq, t));
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// A torrent read by itself: its listing (number `seq`) taken, if it's
+    /// the one: the files wanted downloaded; none, or no torrent, and its
+    /// chapters come from MangaDex.
+    pub(super) fn take_auto_listing(
+        &mut self,
+        seq: u64,
+        result: &Result<crate::engine::Listing, String>,
+        nzbs: &[crate::usenet::indexers::NzbLink],
+    ) -> bool {
+        if !self.manga.fetching.as_ref().is_some_and(|(s, _)| *s == seq) {
+            return false;
+        }
+        let (_, t) = self.manga.fetching.take().expect("checked");
+        let gone = |m: &mut MangaState| {
+            let hash = t.item.info_hash.to_ascii_lowercase();
+            m.coming.retain(|(_, h, _)| *h != hash);
+        };
+        if !matches!(result, Ok(l) if l.files.iter().any(|f| crate::manga::volumes::wanted(&f.path, &t.want)))
+        {
+            gone(&mut self.manga);
+        }
+        match result {
+            Ok(listing) => {
+                let files: Vec<usize> = listing
+                    .files
+                    .iter()
+                    .filter(|f| crate::manga::volumes::wanted(&f.path, &t.want))
+                    .map(|f| f.index)
+                    .collect();
+                if files.is_empty() {
+                    self.set_info(format!(
+                        "{} hasn't the files its name says: saving from MangaDex",
+                        t.item.title
+                    ));
+                    self.save_chapters(t.anilist, t.fallback);
+                } else {
+                    self.download_files(listing, files, nzbs.to_vec(), t.folder.clone());
+                }
+            }
+            Err(e) => {
+                self.set_error(format!(
+                    "{e} ({}): saving from MangaDex instead",
+                    t.item.title
+                ));
+                self.save_chapters(t.anilist, t.fallback);
+            }
+        }
+        true
+    }
+
     /// Chapters into the save queue (the manga into the library first).
     fn save_chapters(&mut self, id: u64, chapters: Vec<crate::mangadex::Chapter>) {
         if self.manga.library.find(id).is_none()
@@ -470,9 +860,18 @@ impl App {
             return;
         }
         mp.volumes.loading = false;
+        let id = mp.media.id;
         match result {
             Ok(items) => mp.volumes.results = items,
             Err(e) => mp.volumes.error = Some(e),
+        }
+        // A save asked for meanwhile.
+        if let Some((saving, key)) = self.manga.save_after_search.take() {
+            if saving == id {
+                self.save(id, key);
+            } else {
+                self.manga.save_after_search = Some((saving, key));
+            }
         }
     }
 
@@ -512,6 +911,7 @@ impl App {
     /// chapters finish saving); its volumes searched for once.
     pub(super) fn manga_tick(&mut self) {
         self.tidy_manga_torrents();
+        self.next_torrent();
         if let Page::Manga(mp) = &self.page
             && !mp.volumes.searched
         {
@@ -550,6 +950,9 @@ impl App {
                 continue;
             }
             let hash = handle.info_hash().as_string();
+            self.manga
+                .coming
+                .retain(|(_, h, _)| !h.eq_ignore_ascii_case(&hash));
             if !self.manga.finishing.insert(hash) {
                 continue;
             }
@@ -565,6 +968,34 @@ impl App {
                 self.manga.rescan(id, true);
             }
         }
+    }
+
+    /// What torrents are still getting for a manga (queued, being read,
+    /// or downloading).
+    pub(super) fn coming_wants(&self, id: u64) -> Vec<&crate::manga::volumes::Want> {
+        let engine: Vec<String> = self
+            .engine()
+            .map(|e| {
+                e.torrents()
+                    .iter()
+                    .filter(|(_, h)| !h.stats().finished)
+                    .map(|(_, h)| h.info_hash().as_string().to_ascii_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let queued = |h: &str| {
+            self.manga
+                .torrents
+                .iter()
+                .chain(self.manga.fetching.iter().map(|(_, t)| t))
+                .any(|t| t.item.info_hash.eq_ignore_ascii_case(h))
+        };
+        self.manga
+            .coming
+            .iter()
+            .filter(|(m, h, _)| *m == id && (queued(h) || engine.contains(h)))
+            .map(|(_, _, w)| w)
+            .collect()
     }
 
     /// Whether manga lists are wanted: manga shown, or some in the library.

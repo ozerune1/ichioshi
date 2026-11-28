@@ -74,7 +74,7 @@ impl TorrentId {
 }
 
 /// One search result from Nyaa's (or Sukebei's) RSS feed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NyaaItem {
     pub site: Site,
     pub id: u64,

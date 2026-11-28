@@ -156,14 +156,19 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
         .filter(|v| v.job.anilist == id)
         .map(|v| (v.job.chapter.id.clone(), v.live))
         .collect();
+    let coming = app.coming_wants(id);
     let saveable = |c: &crate::mangadex::Chapter| {
         c.external.is_none()
             && !c.id.starts_with(crate::app::manga_ui::LOCAL)
             && app.manga.local_book(id, &c.key()).is_none()
+            && !app.in_saved_volume(id, c)
+            && !coming.iter().any(|w| w.covers(c))
             && !jobs
                 .get(&c.id)
                 .is_some_and(|l| l.active() || l.phase == Phase::Done)
     };
+    let torrents = matches!(&app.page, crate::app::Page::Manga(mp)
+        if mp.media.id == id && !mp.volumes.results.is_empty());
     let carry_on = app.next_to_read(id).map(|next| {
         let mark = app
             .read_mark(id, &next.key())
@@ -177,7 +182,7 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
         };
         (label, next.key())
     });
-    let any_saveable = all.iter().any(saveable);
+    let any_saveable = all.iter().any(saveable) || torrents;
     struct Row {
         label: String,
         by: String,
@@ -197,11 +202,20 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
             let state = match mark {
                 Some(m) if m.done => Some("✓ Read".to_owned()),
                 Some(m) if m.page > 0 => Some(format!("Page {} of {}", m.page + 1, m.pages)),
-                _ if c.external.is_some() && !here => Some("On its publisher's site ↗".to_owned()),
+                _ if c.external.is_some() && !here && !app.in_saved_volume(id, c) => {
+                    Some("On its publisher's site ↗".to_owned())
+                }
                 _ => None,
             };
             let saved = if here {
                 Some("Saved".to_owned())
+            } else if app.in_saved_volume(id, c) {
+                Some(format!(
+                    "In volume {} · saved",
+                    c.volume.as_deref().unwrap_or_default()
+                ))
+            } else if coming.iter().any(|w| w.covers(c)) {
+                Some("Coming in a torrent".to_owned())
             } else {
                 jobs.get(&c.id).map(|l| match &l.phase {
                     Phase::Queued => "Waiting to save".to_owned(),
@@ -231,7 +245,7 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
                 by: by.join(" · "),
                 state,
                 read: mark.is_some_and(|m| m.done),
-                external: c.external.is_some() && !here,
+                external: c.external.is_some() && !here && !app.in_saved_volume(id, c),
                 saved,
                 save: saveable(c),
                 key,
@@ -282,10 +296,13 @@ fn volumes(ui: &mut Ui, mp: &MangaPage) -> Value {
         .take(15)
         .enumerate()
         .map(|(i, item)| {
-            let mut facts = vec![
-                crate::app::fmt_bytes(item.size),
-                format!("{} seeders", item.seeders),
-            ];
+            let has = crate::manga::volumes::coverage(&item.title).describe();
+            let mut facts = Vec::new();
+            if !has.is_empty() {
+                facts.push(has);
+            }
+            facts.push(crate::app::fmt_bytes(item.size));
+            facts.push(format!("{} seeders", item.seeders));
             if item.trusted {
                 facts.push("trusted".into());
             }

@@ -68,15 +68,12 @@ impl ReaderState {
                 ..Default::default()
             });
         }
-        // Volumes before their chapters, then by number.
-        out.sort_by(|a, b| a.order().total_cmp(&b.order()));
+        // By volume (each before its chapters), then number.
+        out.sort_by(|a, b| {
+            let (x, y) = (a.position(), b.position());
+            x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1))
+        });
         out
-    }
-
-    /// [`Self::contents_with`] without what's on disk (for MangaDex's
-    /// chapters alone).
-    pub(super) fn contents(&self, id: u64) -> Vec<Chapter> {
-        self.contents_with(id, &[])
     }
 
     pub(super) fn new(store: Arc<PageStore>) -> Self {
@@ -265,6 +262,14 @@ impl App {
         else {
             return;
         };
+        // A chapter in a volume saved here: read in the volume.
+        if self.manga.local_book(id, key).is_none()
+            && let Some(v) = chapter.volume_number()
+            && self.manga.local_book(id, &format!("v{v}")).is_some()
+        {
+            self.open_chapter(id, &format!("v{v}"));
+            return;
+        }
         // Saved here: read from its file (no network wanted).
         let saved = self
             .manga
@@ -526,39 +531,44 @@ impl App {
         self.reader.contents_with(id, self.manga.local(id))
     }
 
-    /// The chapter to carry on with: one left part-read (the latest), else
-    /// the first after those read (here, or as your list counts them).
+    /// Whether a chapter is in a volume saved here (read as the volume).
+    pub(super) fn in_saved_volume(&self, id: u64, c: &Chapter) -> bool {
+        c.number.is_some()
+            && c.volume_number()
+                .is_some_and(|v| self.manga.local_book(id, &format!("v{v}")).is_some())
+    }
+
+    /// The chapter (or volume) to carry on with: one left part-read (the
+    /// latest), else the first readable one after the last read (here, or
+    /// as your list counts them). Chapters in a volume saved here are read
+    /// as the volume.
     pub(super) fn next_to_read(&self, id: u64) -> Option<Chapter> {
-        let chapters = self.chapters_of(id);
+        let all = self.chapters_of(id);
         let series = self.manga.library.find(id);
         if let Some((key, _)) = series.and_then(|s| {
             s.read
                 .iter()
                 .filter(|(_, m)| !m.done && m.page > 0)
                 .max_by_key(|(_, m)| m.at)
-        }) && let Some(c) = chapters.iter().find(|c| c.key() == *key)
+        }) && let Some(c) = all.iter().find(|c| c.key() == *key)
         {
             return Some(c.clone());
         }
-        let done =
-            |c: &Chapter| series.is_some_and(|s| s.read.get(&c.key()).is_some_and(|m| m.done));
-        let listed = self
-            .tracking
-            .shown_of(MediaKind::Manga, id)
-            .map_or(0.0, |e| f64::from(e.progress));
-        let read_to = chapters
+        let units: Vec<&Chapter> = all
             .iter()
-            .filter(|c| done(c))
-            .map(Chapter::order)
-            .fold(listed, f64::max);
+            .filter(|c| !self.in_saved_volume(id, c))
+            .collect();
         let readable =
-            |c: &&Chapter| c.external.is_none() || self.manga.local_book(id, &c.key()).is_some();
-        chapters
+            |c: &Chapter| c.external.is_none() || self.manga.local_book(id, &c.key()).is_some();
+        let after = units
             .iter()
-            .filter(readable)
-            .find(|c| c.order() > read_to && !done(c))
-            .or_else(|| chapters.iter().find(readable))
-            .cloned()
+            .rposition(|c| self.chapter_done(id, c, &all))
+            .map_or(0, |i| i + 1);
+        units[after.min(units.len())..]
+            .iter()
+            .find(|c| readable(c) && !self.chapter_done(id, c, &all))
+            .or_else(|| units.iter().find(|c| readable(c)))
+            .map(|c| (*c).clone())
     }
 
     /// A chapter's read mark, if it's been opened.

@@ -6,5 +6,6 @@ pub mod files;
 pub mod jobs;
 pub mod library;
 pub mod pages;
+pub mod volumes;
 
 pub use library::{MangaLibrary, MangaSeries, ReadMark, ReadMode};
