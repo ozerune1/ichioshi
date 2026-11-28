@@ -333,7 +333,7 @@ query ($id: Int) {
     seasonYear
     source
     studios(isMain: true) { nodes { name } }
-    staff(sort: [RELEVANCE, ROLE], perPage: 6) { edges { role node { name { full } } } }
+    staff(sort: [RELEVANCE, ROLE], perPage: 12) { edges { role node { name { full } } } }
     startDate { year month day }
     endDate { year month day }
     nextAiringEpisode { episode airingAt }
@@ -494,7 +494,8 @@ pub async fn anilist_details(client: &reqwest::Client, id: u64) -> Result<crate:
         chapters: m["chapters"].as_u64().map(|v| v as u32),
         volumes: m["volumes"].as_u64().map(|v| v as u32),
         country: text(&m["countryOfOrigin"]),
-        // The same person in two roles is one line.
+        // Who made it (not who translated or lettered an edition of it);
+        // the same person in two roles is one line.
         staff: {
             let mut staff: Vec<(String, String)> = Vec::new();
             for e in m["staff"]["edges"].as_array().into_iter().flatten() {
@@ -502,6 +503,17 @@ pub async fn anilist_details(client: &reqwest::Client, id: u64) -> Result<crate:
                 else {
                     continue;
                 };
+                const EDITIONS: [&str; 6] = [
+                    "Translator",
+                    "Lettering",
+                    "Touch-up",
+                    "Typesetting",
+                    "Editing",
+                    "Editor",
+                ];
+                if EDITIONS.iter().any(|w| role.contains(w)) || staff.len() >= 6 {
+                    continue;
+                }
                 match staff.iter_mut().find(|(n, _)| *n == name) {
                     Some((_, roles)) => {
                         roles.push_str(" & ");

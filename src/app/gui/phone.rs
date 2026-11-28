@@ -473,7 +473,9 @@ impl Gui {
             return iced::Task::none();
         }
         match &self.app.page {
-            Page::Anime(_) | Page::Files(_) | Page::Remux(_) => self.act(Action::Back),
+            Page::Anime(_) | Page::Manga(_) | Page::Files(_) | Page::Remux(_) => {
+                self.act(Action::Back)
+            }
             Page::Playlist(_) => {
                 self.app.page = Page::Settings;
                 iced::Task::none()

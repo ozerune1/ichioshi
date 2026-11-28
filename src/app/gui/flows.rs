@@ -3627,7 +3627,8 @@ fn manga_pages_library_and_lists() {
             m["staff"] = json!({"edges": [
                 {"role": "Story", "node": {"name": {"full": "Mira Okon"}}},
                 {"role": "Art", "node": {"name": {"full": "Mira Okon"}}},
-                {"role": "Original Creator", "node": {"name": {"full": "Dae Han"}}}]});
+                {"role": "Original Creator", "node": {"name": {"full": "Dae Han"}}},
+                {"role": "Translator (English)", "node": {"name": {"full": "Lee Park"}}}]});
             if id == 30001 {
                 m["recommendations"] = json!({"nodes": [{"rating": 5,
                     "mediaRecommendation": manga(30002, "Paper Moon")}]});
@@ -3666,6 +3667,10 @@ fn manga_pages_library_and_lists() {
     assert!(matches!(h.app.page, Page::Manga(_)));
     wait_for(&mut h, "Mira Okon");
     assert!(shows(&h, "Story & Art"), "one person, both roles");
+    assert!(
+        !shows(&h, "Lee Park"),
+        "who made it, not an edition's translator"
+    );
     assert!(shows_containing(&h, "120 chapters in 14 volumes"));
     assert!(
         shows_containing(&h, "Manhwa"),

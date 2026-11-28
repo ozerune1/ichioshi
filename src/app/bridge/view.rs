@@ -82,7 +82,9 @@ pub(super) fn command(app: &mut App, core: &mut Core, command: Command) -> Value
             }
             match &app.page {
                 Page::Home => return json!({"exit": true}),
-                Page::Anime(_) | Page::Files(_) | Page::Remux(_) => app.perform(Action::Back),
+                Page::Anime(_) | Page::Manga(_) | Page::Files(_) | Page::Remux(_) => {
+                    app.perform(Action::Back)
+                }
                 Page::Playlist(_) => app.page = Page::Settings,
                 Page::Calendar => app.perform(Action::GoDiscover),
                 _ => app.perform(Action::GoLibrary),

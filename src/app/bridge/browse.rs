@@ -37,7 +37,7 @@ pub(super) fn poster(ui: &mut Ui, m: &Media, open: Action) -> Value {
         // (Manga's "ONE_SHOT" reads "One-shot"; anime's stay as AniList has them.)
         facts.push(match m.kind {
             crate::media::MediaKind::Anime => format.replace('_', " "),
-            _ => browse::format_name(format),
+            _ => crate::manga::library::kind_name(Some(format), m.country.as_deref()).to_owned(),
         });
     }
     if let Some(n) = m.episodes.or(m.chapters) {
@@ -369,10 +369,10 @@ fn media_search(ui: &mut Ui) -> Value {
         .media_results
         .iter()
         .map(|m| {
-            let mut facts = Vec::new();
-            if let Some(f) = &m.format {
-                facts.push(browse::format_name(f));
-            }
+            let mut facts = vec![
+                crate::manga::library::kind_name(m.format.as_deref(), m.country.as_deref())
+                    .to_owned(),
+            ];
             if let Some(n) = m.chapters {
                 facts.push(format!("{n} {}", m.kind.unit_short()));
             }

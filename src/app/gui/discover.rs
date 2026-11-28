@@ -363,7 +363,9 @@ impl Gui {
             // (Manga's "ONE_SHOT" reads "One-shot"; anime's stay as AniList has them.)
             facts.push(match m.kind {
                 crate::media::MediaKind::Anime => format.replace('_', " "),
-                _ => browse::format_name(format),
+                _ => {
+                    crate::manga::library::kind_name(Some(format), m.country.as_deref()).to_owned()
+                }
             });
         }
         if let Some(n) = m.episodes.or(m.chapters) {
