@@ -251,11 +251,11 @@ class GameActivity : Activity() {
     private fun screenSize(): String {
         val m = resources.displayMetrics
         val (w, h) = maxOf(m.widthPixels, m.heightPixels) to minOf(m.widthPixels, m.heightPixels)
-        // A visual novel's own size is small, 1280×720 (or less), and some
-        // won't start unless their window, title bar and all, fits above the
-        // desktop's taskbar: at least 1080 high (and 1280 wide), the phone's
-        // shape.
-        val scale = maxOf(1280f / w, 1080f / h)
+        // The phone's own resolution (a game's full screen is then the
+        // phone's, and a 1920×1080 window, title bar and all, fits above the
+        // desktop's taskbar), and at least 1080 high and 1280 wide: some games
+        // won't start unless their window fits.
+        val scale = maxOf(1280f / w, 1080f / h, 1f)
         return "${(w * scale).toInt() / 2 * 2}x${(h * scale).toInt() / 2 * 2}"
     }
 
