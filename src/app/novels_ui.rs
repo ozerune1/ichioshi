@@ -75,6 +75,13 @@ impl App {
                 Told::Pending => out.pending += 1,
             }
         }
+        // The best first (as "Save all" picks).
+        let id = match &self.page {
+            Page::Manga(mp) => mp.media.id,
+            _ => 0,
+        };
+        out.own
+            .sort_by_key(|(_, item)| std::cmp::Reverse(self.novel_rank_of(id, item)));
         out
     }
 
@@ -155,15 +162,28 @@ impl App {
     /// fan translation of the web novel), the most of them (the biggest),
     /// then the most seeded.
     pub(super) fn best_novel_torrent(&self, id: u64) -> Option<NyaaItem> {
-        static WEB: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-            regex::Regex::new(r"(?i)\bweb\s*novels?\b|\bWN\b").unwrap()
-        });
         self.manga
             .found(id)?
             .iter()
             .filter(|i| self.torrent_told(i) == Told::Holds(Holds::Novel) && i.seeders > 0)
-            .max_by_key(|i| (!WEB.is_match(&i.title), i.size, i.seeders))
+            .max_by_key(|i| self.novel_rank_of(id, i))
             .cloned()
+    }
+
+    /// How good a novel's torrent is: seeded, the work itself (its name
+    /// alone, not a side story's), the publisher's (not the web novel's),
+    /// the most of it (the biggest), then the most seeded.
+    fn novel_rank_of(&self, id: u64, item: &NyaaItem) -> (bool, bool, bool, u64, u32) {
+        static WEB: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"(?i)\bweb\s*novels?\b|\bWN\b").unwrap()
+        });
+        (
+            item.seeders > 0,
+            crate::manga::volumes::just_named(&item.title, &self.manga_names(id)),
+            !WEB.is_match(&item.title),
+            item.size,
+            item.seeders,
+        )
     }
 }
 

@@ -273,6 +273,24 @@ pub fn relevant(title: &str, names: &[String]) -> bool {
         .any(|n| t.contains(&format!(" {n} ")))
 }
 
+/// Whether a torrent's name is the work's own, nothing more: what's left
+/// once its brackets ("[Publisher] [Ripper]", "(Digital)") and volume
+/// numbers are gone is one of its names ("Ink Road", not "Ink Road -
+/// Side Stories").
+pub fn just_named(title: &str, names: &[String]) -> bool {
+    static BRACKETS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\[[^\]]*\]|\([^)]*\)|【[^】]*】").unwrap());
+    static VOLUMES: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:v|vol\.?|volumes?)\s*\d+(?:\s*-\s*(?:v|vol\.?)?\s*\d+)?\b").unwrap()
+    });
+    let bare = BRACKETS.replace_all(title, " ");
+    let bare = plainly(&VOLUMES.replace_all(&bare, " "));
+    names
+        .iter()
+        .map(|n| plainly(n))
+        .any(|n| !n.is_empty() && n == bare)
+}
+
 /// A torrent to take files from, and which.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pick {
@@ -484,6 +502,20 @@ mod tests {
         assert_eq!(files(&[("readme.txt", 1)]), None);
         // A novel's files, taken whole.
         assert!(wanted("Ink Road/Ink Road Vol. 3.epub", &Want::Books));
+        // The work's own name, not a side story's.
+        let names = ["Ink Road: The Long Way".to_owned()];
+        assert!(just_named(
+            "Ink Road - The Long Way [Publisher] [Ripper]",
+            &names
+        ));
+        assert!(just_named(
+            "Ink Road: The Long Way v01-12 (Digital)",
+            &names
+        ));
+        assert!(!just_named(
+            "Ink Road - The Long Way - Recollections [Publisher]",
+            &names
+        ));
         assert!(!wanted("Ink Road/cover.jpg", &Want::Books));
     }
     use crate::nyaa::Site;

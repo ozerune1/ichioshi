@@ -7030,6 +7030,13 @@ fn a_novels_volumes_are_its_ebooks() {
     assert!(!shows(&h, "↓  Save unread"));
     save(&h, &out, "1-volumes");
 
+    // The novel's own first (by its name alone), as Save all picks.
+    let Page::Manga(mp) = &h.app.page else {
+        unreachable!()
+    };
+    let (rows, _) = h.app.volume_rows(mp);
+    assert_eq!(rows[0].item.title, "Lamp Street Tales [Publisher] [Ripper]");
+
     // Saved: the publisher's, its e-books, in the Novels folder.
     click(&mut h, "↓  Save all");
     let folder = h
@@ -7056,6 +7063,7 @@ fn a_novels_volumes_are_its_ebooks() {
     let torrents = engine.torrents();
     assert_eq!(torrents.len(), 1);
     assert!(torrents[0].1.output_folder().starts_with(&folder));
+    assert!(shows_containing(&h, "its volumes are on their way"));
     assert_eq!(
         torrents[0].1.only_files(),
         Some(vec![0, 1, 2]),

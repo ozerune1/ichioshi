@@ -745,6 +745,14 @@ impl App {
     /// MangaDex, here, or in any of its torrents, once they've been looked
     /// for).
     pub(super) fn torrent_notes(&self, id: u64) -> (Option<String>, Option<String>) {
+        // A novel: its volumes coming, if they are.
+        if self.book_kind(id) == MediaKind::Novel {
+            let coming = !self.coming_wants(id).is_empty();
+            return (
+                coming.then(|| "its volumes are on their way (see Downloads)".to_owned()),
+                None,
+            );
+        }
         let (all, missing) = self.contents(id);
         let mut from: Vec<String> = Vec::new();
         for site in crate::manga::online::SITES
