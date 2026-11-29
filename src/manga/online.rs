@@ -1,9 +1,10 @@
 //! Manga sites besides MangaDex to read and save chapters from directly:
-//! Weeb Central (its official translations, as lossless pictures) and
-//! MangaPill; and for 18+ manga, nhentai (its API, as its docs ask: the
-//! app named). Each is found by the manga's names, its chapter list read,
-//! and a chapter's pages listed; asked politely (spaced). A site that asks
-//! for a browser check is left alone.
+//! Weeb Central (its official translations, as lossless pictures),
+//! MangaPill and Mangadot (its API: series known by their AniList IDs,
+//! chapters publishers put up among them); and for 18+ manga, nhentai (its
+//! API, as its docs ask: the app named). Each is found by the manga's
+//! names, its chapter list read, and a chapter's pages listed; asked
+//! politely (spaced). A site that asks for a browser check is left alone.
 
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -16,6 +17,7 @@ use crate::net::Throttle;
 
 static WEEB_CENTRAL_PAGES: Throttle = Throttle::new(Duration::from_millis(400));
 static MANGAPILL_PAGES: Throttle = Throttle::new(Duration::from_millis(400));
+static MANGADOT_API: Throttle = Throttle::new(Duration::from_millis(400));
 // nhentai's limits for apps without an account: 20 galleries and 10
 // searches a minute.
 static NHENTAI_API: Throttle = Throttle::new(Duration::from_millis(3200));
@@ -24,6 +26,7 @@ static NHENTAI_SEARCH: Throttle = Throttle::new(Duration::from_millis(6500));
 /// Stand-ins for the sites, for tests.
 pub static WEEB_CENTRAL_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static MANGAPILL_BASE: Mutex<Option<String>> = Mutex::new(None);
+pub static MANGADOT_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static NHENTAI_BASE: Mutex<Option<String>> = Mutex::new(None);
 
 /// The browsers' own, as the sites see most.
@@ -41,11 +44,12 @@ const APP_AGENT: &str = concat!(
 pub enum Site {
     WeebCentral,
     MangaPill,
+    Mangadot,
     NHentai,
 }
 
-/// The sites for manga.
-pub const SITES: [Site; 2] = [Site::WeebCentral, Site::MangaPill];
+/// The sites for manga (where two have a chapter as good, the first's).
+pub const SITES: [Site; 3] = [Site::WeebCentral, Site::MangaPill, Site::Mangadot];
 /// Those for 18+ manga.
 pub const ADULT_SITES: [Site; 1] = [Site::NHentai];
 
@@ -54,6 +58,7 @@ impl Site {
         match self {
             Site::WeebCentral => "Weeb Central",
             Site::MangaPill => "MangaPill",
+            Site::Mangadot => "Mangadot",
             Site::NHentai => "nhentai",
         }
     }
@@ -63,6 +68,7 @@ impl Site {
         match self {
             Site::WeebCentral => "wc:",
             Site::MangaPill => "mp:",
+            Site::Mangadot => "dot:",
             Site::NHentai => "nh:",
         }
     }
@@ -87,6 +93,7 @@ impl Site {
         let (stand_in, real) = match self {
             Site::WeebCentral => (&WEEB_CENTRAL_BASE, "https://weebcentral.com"),
             Site::MangaPill => (&MANGAPILL_BASE, "https://mangapill.com"),
+            Site::Mangadot => (&MANGADOT_BASE, "https://mangadot.net"),
             Site::NHentai => (&NHENTAI_BASE, "https://nhentai.net"),
         };
         // Tests reach the real sites only when asked (the live check):
@@ -113,6 +120,7 @@ impl Site {
         match self {
             Site::WeebCentral => &WEEB_CENTRAL_PAGES,
             Site::MangaPill => &MANGAPILL_PAGES,
+            Site::Mangadot => &MANGADOT_API,
             Site::NHentai => &NHENTAI_API,
         }
     }
@@ -124,6 +132,10 @@ impl Site {
         Some(match site {
             Site::WeebCentral => format!("{}/chapters/{rest}", site.base()),
             Site::MangaPill => format!("{}{rest}", site.base()),
+            Site::Mangadot => {
+                let (source, id) = mangadot_source(rest)?;
+                format!("{}/chapter/{id}?source={source}", site.base())
+            }
             Site::NHentai => format!("{}/g/{rest}/", site.base()),
         })
     }
@@ -301,6 +313,153 @@ fn mangapill_pages(html: &str) -> Vec<String> {
     IMG.captures_iter(html).map(|c| unescape(&c[1])).collect()
 }
 
+/// A Mangadot chapter's ID: "u12" (uploaded), "c12" (its own); its kind
+/// as the site names it, and number.
+fn mangadot_source(rest: &str) -> Option<(&'static str, &str)> {
+    let (kind, id) = rest.split_at_checked(1)?;
+    let source = match kind {
+        "u" => "user",
+        "c" => "scraper",
+        _ => return None,
+    };
+    id.parse::<u64>().ok().map(|_| (source, id))
+}
+
+/// Mangadot's search results: each manga's ID and titles.
+fn mangadot_search(body: &str) -> Vec<Series> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    (v["manga_list"].as_array().into_iter().flatten())
+        .filter_map(|m| {
+            Some(Series {
+                site: Site::Mangadot,
+                path: m["id"].as_u64()?.to_string(),
+                titles: ["title", "title_romanized"]
+                    .iter()
+                    .filter_map(|k| m[*k].as_str())
+                    .map(|t| t.trim().to_owned())
+                    .filter(|t| !t.is_empty())
+                    .collect(),
+                official: false,
+            })
+        })
+        .collect()
+}
+
+/// A number as its chapters are called ("12", "12.5").
+fn number_text(v: &serde_json::Value) -> Option<String> {
+    let n = match v {
+        serde_json::Value::Number(n) => n.as_f64()?,
+        serde_json::Value::String(s) => s.trim().parse().ok()?,
+        _ => return None,
+    };
+    Some(if n.fract() == 0.0 {
+        format!("{n:.0}")
+    } else {
+        format!("{n}")
+    })
+}
+
+/// Mangadot's chapters of a manga, in English: uploads (a publisher's,
+/// as it flags them, said official) and its own.
+fn mangadot_chapters(body: &str) -> Vec<Chapter> {
+    static PLAIN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^\s*chapter\s*\d+(\.\d+)?\s*$").unwrap());
+    let Ok(serde_json::Value::Array(rows)) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter(|r| r["language"].as_str() == Some("en"))
+        .filter_map(|r| {
+            let kind = match r["source"].as_str()? {
+                "user" => "u",
+                "scraper" => "c",
+                _ => return None,
+            };
+            let group = r["group_name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|g| !g.is_empty());
+            let official = group.is_some() && r["group_is_scanlator"].as_bool() == Some(false);
+            Some(Chapter {
+                id: format!("{}{kind}{}", Site::Mangadot.prefix(), r["id"].as_u64()?),
+                number: Some(number_text(&r["chapter_number"])?),
+                volume: number_text(&r["volume_number"]),
+                title: (r["chapter_title"].as_str())
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty() && !PLAIN.is_match(t))
+                    .map(str::to_owned),
+                lang: "en".into(),
+                pages: r["page_count"].as_u64().unwrap_or(0) as u32,
+                published: r["date_added"].as_str().map(str::to_owned),
+                group: Some(match group {
+                    Some(g) if official => format!("{g} · official"),
+                    Some(g) => format!("{g} · Mangadot"),
+                    None => "Mangadot".to_owned(),
+                }),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
+/// A Mangadot chapter's pictures (addresses from its root, mostly).
+fn mangadot_pages(body: &str, base: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    (v["images"].as_array().into_iter().flatten())
+        .filter_map(|i| i["url"].as_str())
+        .map(|u| {
+            if u.starts_with("http") {
+                u.to_owned()
+            } else {
+                format!("{base}/{}", u.trim_start_matches('/'))
+            }
+        })
+        .collect()
+}
+
+/// The manga on Mangadot: among what its names find, the one AniList's ID
+/// is on (its page says); one without an ID, by its name.
+async fn mangadot_find(
+    http: &reqwest::Client,
+    anilist: Option<u64>,
+    wanted: &[String],
+    queries: &[String],
+) -> Result<Option<Series>> {
+    let site = Site::Mangadot;
+    let mut looked = Vec::new();
+    for q in queries {
+        let query: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
+        let found =
+            mangadot_search(&get(http, site, &format!("/api/search?search={query}")).await?);
+        let named = |s: &Series| s.titles.iter().any(|t| wanted.contains(&plainly(t)));
+        // Those of its name first, then the best found (its other names).
+        let mut order: Vec<&Series> = found.iter().filter(|s| named(s)).collect();
+        order.extend(found.iter().filter(|s| !named(s)).take(2));
+        for s in order.into_iter().take(3) {
+            if looked.contains(&s.path) {
+                continue;
+            }
+            looked.push(s.path.clone());
+            let page: serde_json::Value =
+                serde_json::from_str(&get(http, site, &format!("/api/manga/{}", s.path)).await?)
+                    .context("Mangadot's answer wasn't readable")?;
+            let on = page["manga"]["anilist_id"].as_u64();
+            let fits = match (anilist, on) {
+                (Some(a), Some(o)) => a == o,
+                _ => named(s),
+            };
+            if fits {
+                return Ok(Some(s.clone()));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// A page of a site, as a browser asks for it; one asking for a browser
 /// check is said, not gone around.
 async fn get(http: &reqwest::Client, site: Site, path_and_query: &str) -> Result<String> {
@@ -353,7 +512,12 @@ async fn get(http: &reqwest::Client, site: Site, path_and_query: &str) -> Result
 
 /// The manga on a site: the first of its search results (by each of the
 /// manga's names in turn) with one of its names.
-pub async fn find(http: &reqwest::Client, site: Site, names: &[String]) -> Result<Option<Series>> {
+pub async fn find(
+    http: &reqwest::Client,
+    site: Site,
+    anilist: Option<u64>,
+    names: &[String],
+) -> Result<Option<Series>> {
     let wanted: Vec<String> = names
         .iter()
         .map(|n| plainly(n))
@@ -380,6 +544,9 @@ pub async fn find(http: &reqwest::Client, site: Site, names: &[String]) -> Resul
             continue;
         }
         asked.push(q.clone());
+        if site == Site::Mangadot {
+            continue;
+        }
         let query: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
         let found = match site {
             Site::WeebCentral => weeb_central_search(
@@ -396,7 +563,7 @@ pub async fn find(http: &reqwest::Client, site: Site, names: &[String]) -> Resul
             Site::MangaPill => {
                 mangapill_search(&get(http, site, &format!("/search?q={query}")).await?)
             }
-            Site::NHentai => return Ok(None),
+            Site::Mangadot | Site::NHentai => return Ok(None),
         };
         if let Some(s) = found
             .into_iter()
@@ -404,6 +571,9 @@ pub async fn find(http: &reqwest::Client, site: Site, names: &[String]) -> Resul
         {
             return Ok(Some(s));
         }
+    }
+    if site == Site::Mangadot {
+        return mangadot_find(http, anilist, &wanted, &asked).await;
     }
     Ok(None)
 }
@@ -428,6 +598,14 @@ pub async fn chapters(http: &reqwest::Client, series: &Series) -> Result<Vec<Cha
             weeb_central_chapters(&html)
         }
         Site::MangaPill => mangapill_chapters(&get(http, series.site, &series.path).await?),
+        Site::Mangadot => mangadot_chapters(
+            &get(
+                http,
+                series.site,
+                &format!("/api/manga/{}/chapters/list", series.path),
+            )
+            .await?,
+        ),
         Site::NHentai => Vec::new(),
     })
 }
@@ -450,6 +628,17 @@ pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<(Vec<Stri
             .await?,
         ),
         Site::MangaPill => mangapill_pages(&get(http, site, rest).await?),
+        Site::Mangadot => {
+            let Some((source, id)) = mangadot_source(rest) else {
+                bail!("not a Mangadot chapter");
+            };
+            // Uploads and its own are listed apart.
+            let path = match source {
+                "user" => format!("/api/uploads/{id}/images"),
+                _ => format!("/api/chapters/{id}/images"),
+            };
+            mangadot_pages(&get(http, site, &path).await?, &site.base())
+        }
         Site::NHentai => {
             let gallery: serde_json::Value =
                 serde_json::from_str(&get(http, site, &format!("/api/v2/galleries/{rest}")).await?)
@@ -493,9 +682,13 @@ pub async fn picture(http: &reqwest::Client, url: &str, referer: &str) -> Result
 /// another site's. Bigger is better.
 pub fn rank(c: &Chapter) -> u8 {
     match Site::of(&c.id) {
-        Some(Site::WeebCentral) if c.group.as_deref().is_some_and(|g| g.ends_with("official")) => 3,
+        Some(Site::WeebCentral | Site::Mangadot)
+            if c.group.as_deref().is_some_and(|g| g.ends_with("official")) =>
+        {
+            3
+        }
         None => 2,
-        Some(Site::WeebCentral) | Some(Site::NHentai) => 1,
+        Some(Site::WeebCentral | Site::Mangadot | Site::NHentai) => 1,
         Some(Site::MangaPill) => 0,
     }
 }
@@ -1100,6 +1293,120 @@ mod tests {
         assert_eq!(mangapill_pages(pages).len(), 2);
     }
 
+    /// Mangadot: found by its names, the one AniList's ID is on (not
+    /// another of the name); its English chapters (a publisher's said
+    /// official, and first); a chapter's pages from where its kind's are.
+    #[test]
+    fn reads_mangadot() {
+        let _net = crate::mock_http::mocked();
+        use crate::mock_http::{Resp, mock};
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *MANGADOT_BASE.lock().unwrap() = None;
+            }
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(mock(|req| {
+            let path = req.target.split('?').next().unwrap();
+            let json = |v: serde_json::Value| Resp::html(200, &v.to_string());
+            match path {
+                "/api/search" => {
+                    assert_eq!(req.query()["search"], "ink road");
+                    json(serde_json::json!({"manga_list": [
+                        {"id": 7, "title": "Ink Road", "title_romanized": "Sumi no Michi"},
+                        {"id": 8, "title": "Ink Road", "title_romanized": "Sumi no Michi (2031)"},
+                    ]}))
+                }
+                "/api/manga/7" => json(serde_json::json!({"manga": {"id": 7, "anilist_id": 111}})),
+                "/api/manga/8" => json(serde_json::json!({"manga": {"id": 8, "anilist_id": 222}})),
+                "/api/manga/8/chapters/list" => json(serde_json::json!([
+                    {"id": 501, "chapter_number": 1, "volume_number": 1, "chapter_title": "Chapter 1",
+                     "language": "en", "group_name": "Lamp Books", "group_is_scanlator": false,
+                     "source": "user", "page_count": 30, "date_added": "2031-01-02 03:04:05+00"},
+                    {"id": 61, "chapter_number": "1.0", "chapter_title": "The Road Begins",
+                     "language": "en", "group_name": null, "group_is_scanlator": false,
+                     "source": "scraper", "page_count": 31},
+                    {"id": 62, "chapter_number": 2.5, "chapter_title": "Chapter 2.5",
+                     "language": "en", "group_name": "Night Tide Scans", "group_is_scanlator": true,
+                     "source": "user"},
+                    {"id": 63, "chapter_number": 3, "language": "es", "source": "scraper"},
+                ])),
+                "/api/uploads/501/images" => json(serde_json::json!({"images": [
+                    {"url": "/chapters/manga_8/chapter_1_en/001.jpg"},
+                    {"url": "/chapters/manga_8/chapter_1_en/002.jpg"}]})),
+                "/api/chapters/61/images" => json(serde_json::json!({"images": [
+                    {"url": "/chapters/manga_8/chapter_1/001.png"}]})),
+                other => panic!("unexpected {other}"),
+            }
+        }));
+        *MANGADOT_BASE.lock().unwrap() = Some(server.clone());
+        let _reset = Reset;
+        let http = reqwest::Client::new();
+        let names = vec!["Ink Road".to_owned()];
+        let series = rt
+            .block_on(find(&http, Site::Mangadot, Some(222), &names))
+            .unwrap()
+            .expect("found");
+        assert_eq!(series.path, "8", "the one AniList's 222 is on");
+        let list = rt.block_on(chapters(&http, &series)).unwrap();
+        let got: Vec<(&str, Option<&str>, Option<&str>, Option<&str>)> = list
+            .iter()
+            .map(|c| {
+                (
+                    c.id.as_str(),
+                    c.number.as_deref(),
+                    c.title.as_deref(),
+                    c.group.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("dot:u501", Some("1"), None, Some("Lamp Books · official")),
+                (
+                    "dot:c61",
+                    Some("1"),
+                    Some("The Road Begins"),
+                    Some("Mangadot")
+                ),
+                (
+                    "dot:u62",
+                    Some("2.5"),
+                    None,
+                    Some("Night Tide Scans · Mangadot")
+                ),
+            ]
+        );
+        assert_eq!(list[0].volume.as_deref(), Some("1"));
+        assert_eq!((rank(&list[0]), rank(&list[1])), (3, 1));
+        let (pages_of, referer) = rt.block_on(pages(&http, "dot:u501")).unwrap();
+        assert_eq!(
+            pages_of,
+            [
+                format!("{server}/chapters/manga_8/chapter_1_en/001.jpg"),
+                format!("{server}/chapters/manga_8/chapter_1_en/002.jpg"),
+            ]
+        );
+        assert_eq!(referer, format!("{server}/"));
+        let (own, _) = rt.block_on(pages(&http, "dot:c61")).unwrap();
+        assert_eq!(
+            own,
+            [format!("{server}/chapters/manga_8/chapter_1/001.png")]
+        );
+        assert_eq!(
+            Site::web("dot:c61"),
+            Some(format!("{server}/chapter/61?source=scraper"))
+        );
+        // Of its name, but AniList's ID on neither: none.
+        assert!(
+            rt.block_on(find(&http, Site::Mangadot, Some(333), &names))
+                .unwrap()
+                .is_none()
+        );
+    }
+
     #[test]
     fn official_translations_first() {
         let c = |id: &str, group: &str| Chapter {
@@ -1249,7 +1556,10 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let http = reqwest::Client::new();
         for site in SITES {
-            let found = rt.block_on(find(&http, site, std::slice::from_ref(&query)));
+            let anilist = std::env::var("ONLINE_ANILIST")
+                .ok()
+                .and_then(|a| a.parse().ok());
+            let found = rt.block_on(find(&http, site, anilist, std::slice::from_ref(&query)));
             println!(
                 "{}: {:?}",
                 site.name(),

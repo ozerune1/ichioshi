@@ -599,7 +599,7 @@ impl App {
             let mut failed = Vec::new();
             for site in crate::manga::online::SITES {
                 let found = async {
-                    match crate::manga::online::find(&http, site, &names).await? {
+                    match crate::manga::online::find(&http, site, Some(id), &names).await? {
                         Some(series) => crate::manga::online::chapters(&http, &series).await,
                         None => Ok(Vec::new()),
                     }
