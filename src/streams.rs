@@ -187,6 +187,9 @@ pub struct Job {
     /// The finished file.
     #[serde(default)]
     pub file: Option<PathBuf>,
+    /// Sites it failed at before (it's from another now).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tried: Vec<StreamSite>,
 }
 
 impl Job {
@@ -390,6 +393,7 @@ impl Manager {
                     folder,
                     paused: false,
                     file: None,
+                    tried: Vec::new(),
                 },
                 live: Arc::new(Mutex::new(Live {
                     phase: Phase::Queued,
@@ -446,6 +450,40 @@ impl Manager {
             e.job.paused = false;
             e.cancel = Arc::default();
             e.live.lock().unwrap().phase = Phase::Queued;
+            self.save(&entries);
+        }
+        self.start(id);
+    }
+
+    /// A failed job's episode from another site: what it got of the one
+    /// before goes, and it starts again.
+    pub fn switch(self: &Arc<Self>, id: u64, episode: StreamEpisode) {
+        {
+            let mut entries = self.entries.lock().unwrap();
+            let Some(e) = entries.iter_mut().find(|e| e.job.id == id) else {
+                return;
+            };
+            if e.live.lock().unwrap().active() {
+                return;
+            }
+            for f in self.files_of(&e.job) {
+                if f.extension().is_some_and(|x| x == "part") {
+                    let _ = std::fs::remove_file(&f);
+                }
+            }
+            let was = e.job.episode.site;
+            if !e.job.tried.contains(&was) {
+                e.job.tried.push(was);
+            }
+            e.job.episode = episode;
+            e.job.paused = false;
+            e.cancel = Arc::default();
+            *e.live.lock().unwrap() = Live {
+                phase: Phase::Queued,
+                done: 0,
+                total: None,
+                speed: 0.0,
+            };
             self.save(&entries);
         }
         self.start(id);
@@ -524,7 +562,12 @@ impl Manager {
                             break Err(e);
                         }
                         tracing::warn!("stream download {id}: {e:#}; trying again");
-                        tokio::time::sleep(Duration::from_secs(5 * u64::from(tries))).await;
+                        let wait = if cfg!(test) {
+                            Duration::from_millis(50)
+                        } else {
+                            Duration::from_secs(5 * u64::from(tries))
+                        };
+                        tokio::time::sleep(wait).await;
                     }
                 }
             };
@@ -541,7 +584,7 @@ impl Manager {
                     drop(entries);
                     live.lock().unwrap().phase = Phase::Done;
                 }
-                Err(e) => live.lock().unwrap().phase = Phase::Failed(format!("{e:#}")),
+                Err(e) => live.lock().unwrap().phase = Phase::Failed(plainer(&format!("{e:#}"))),
             }
             (me.notify)();
         });
@@ -690,6 +733,30 @@ fn portable_folder(folder: &Path) -> PathBuf {
     }
 }
 
+/// A failure said plainly: a host whose name no longer resolves is gone,
+/// not "failed to lookup address information".
+fn plainer(e: &str) -> String {
+    let gone = [
+        "No address associated with hostname",
+        "Name or service not known",
+        "nodename nor servname",
+    ]
+    .iter()
+    .any(|m| e.contains(m));
+    if !gone {
+        return e.to_owned();
+    }
+    let host = e
+        .split("://")
+        .nth(1)
+        .and_then(|rest| rest.split(['/', ':', ')', ' ']).next())
+        .filter(|h| !h.is_empty());
+    match host {
+        Some(h) => format!("its video server ({h}) doesn't exist any more: the site can't give it"),
+        None => format!("a server it needs doesn't exist any more ({e})"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -720,6 +787,7 @@ mod tests {
             folder: PathBuf::from("/lib/Kuroinu"),
             paused: false,
             file: None,
+            tried: Vec::new(),
         };
         let stem = job.stem();
         assert!(stem.ends_with(" - 03"), "{stem}");
@@ -806,5 +874,95 @@ mod tests {
         }
         assert_eq!(std::fs::read(&file).unwrap(), b"matroska episode");
         assert!(prepared.load(Ordering::Relaxed) >= 2, "readied first");
+    }
+
+    /// A host whose name is gone, said so; other failures as they were.
+    #[test]
+    fn says_a_gone_server_plainly() {
+        let e = "couldn't reach the site (https://video.example.top/x/c_000.jpg): error sending \
+                 request for url (https://video.example.top/x/c_000.jpg): client error \
+                 (Connect): dns error: failed to lookup address information: No address \
+                 associated with hostname";
+        assert_eq!(
+            plainer(e),
+            "its video server (video.example.top) doesn't exist any more: the site can't give it"
+        );
+        assert_eq!(plainer("HTTP 500"), "HTTP 500");
+    }
+
+    /// A failed job switched to another source: what it had goes, it
+    /// starts again from there, and it remembers where it failed.
+    #[test]
+    fn switches_a_failed_job_to_another_source() {
+        let _net = crate::mock_http::mocked();
+        use crate::mock_http::{Resp, mock, reply};
+        use serde_json::json;
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *crate::reanime::BASE.lock().unwrap() = None;
+            }
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(mock(|req| {
+            let path = req.target.split('?').next().unwrap();
+            match (req.method.as_str(), path) {
+                ("POST", "/api/v1/downloads/gone/prepare") => {
+                    reply(503, json!({"error": "TUS server is unreachable"}))
+                }
+                ("POST", "/api/v1/downloads/here/prepare") => {
+                    reply(200, json!({"status": "READY"}))
+                }
+                ("GET", "/api/v1/downloads/here/link") => reply(
+                    200,
+                    json!({"download_url": format!("{}/files/here",
+                        crate::reanime::BASE.lock().unwrap().clone().unwrap())}),
+                ),
+                (_, "/files/here") => Resp::binary(200, b"the episode".to_vec()),
+                other => panic!("unexpected {other:?}"),
+            }
+        }));
+        *crate::reanime::BASE.lock().unwrap() = Some(server);
+        let _reset = Reset;
+        let state = tempfile::tempdir().unwrap();
+        let lib = tempfile::tempdir().unwrap();
+        let folder = lib.path().join("Ink Road");
+        let manager = Manager::load_with(
+            state.path(),
+            rt.handle().clone(),
+            || {},
+            reqwest::Client::new(),
+        );
+        let ep = |url: &str| StreamEpisode {
+            site: StreamSite::ReAnime,
+            episode: 4,
+            url: url.into(),
+            title: "Ink.Road.S01E04.mkv".into(),
+        };
+        let id = manager.add(ep("gone"), "Ink Road", folder.clone());
+        let started = std::time::Instant::now();
+        while !matches!(manager.views()[0].live.phase, Phase::Failed(_)) {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "it never failed"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Ink Road - 04.mkv.part"), b"half").unwrap();
+
+        manager.switch(id, ep("here"));
+        let file = folder.join("Ink Road - 04.mkv");
+        let started = std::time::Instant::now();
+        while !file.exists() {
+            assert!(started.elapsed() < Duration::from_secs(30), "it never came");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), b"the episode");
+        let job = &manager.views()[0].job;
+        assert_eq!(
+            (job.episode.url.as_str(), job.tried.as_slice()),
+            ("here", &[StreamSite::ReAnime][..])
+        );
     }
 }

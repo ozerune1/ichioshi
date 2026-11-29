@@ -31,6 +31,7 @@ mod debrid_ui;
 mod discover_ui;
 mod discuss_ui;
 mod drive_ui;
+mod elsewhere_ui;
 #[cfg(feature = "gui")]
 pub(crate) mod gui;
 mod handover;
@@ -360,6 +361,11 @@ enum Msg {
     MangaTorrents {
         id: u64,
         result: Result<Vec<NyaaItem>, String>,
+    },
+    /// A failed 18+ download's episode on another site (or nowhere).
+    FoundElsewhere {
+        id: u64,
+        found: Option<crate::streams::StreamEpisode>,
     },
     /// What a torrent holds, as its files say (a novel's search).
     TorrentHolds {
@@ -989,6 +995,8 @@ pub struct App {
     manga: manga_ui::MangaState,
     /// What novels' torrents hold (their e-books, or the manga's pages).
     checks: novels_ui::Checks,
+    /// 18+ episodes their site couldn't give, looked for on the others.
+    elsewhere: elsewhere_ui::Elsewhere,
     /// Reading manga.
     reader: reader_ui::ReaderState,
     /// Jellyfin, Sonarr and Radarr, when the library is there.
@@ -1091,6 +1099,7 @@ impl App {
             tracking: tracking_ui::TrackingState::load(&state_dir),
             manga,
             checks: Default::default(),
+            elsewhere: Default::default(),
             reader: reader_ui::ReaderState::new(pages),
             servers,
             manage: None,
@@ -1199,6 +1208,7 @@ impl App {
         self.request_details();
         self.manga_tick();
         self.novels_tick();
+        self.elsewhere_tick();
         self.reader_tick();
         self.request_release_files();
         self.request_browse();
@@ -1469,6 +1479,7 @@ impl App {
                 Msg::Volumes { seq, result } => self.handle_volumes(seq, result),
                 Msg::MangaTorrents { id, result } => self.found_torrents(id, result),
                 Msg::TorrentHolds { hash, holds } => self.handle_torrent_holds(hash, holds),
+                Msg::FoundElsewhere { id, found } => self.handle_found_elsewhere(id, found),
                 Msg::OnlineChapters { id, result } => self.handle_online_chapters(id, result),
                 Msg::SeriesEntry { id, result } => self.handle_series_entry(id, result),
                 Msg::Discovered {
