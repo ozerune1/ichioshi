@@ -7070,7 +7070,7 @@ fn a_novels_volumes_are_its_ebooks() {
         "the e-books, not the cover"
     );
 
-    // One here: a volume of it (read in an e-book app, for now).
+    // One here: a volume of it.
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("Lamp Street Tales Vol. 1.epub"), b"an e-book").unwrap();
     h.app.manga.rescan(40001, true);
@@ -7094,12 +7094,91 @@ fn a_novels_volumes_are_its_ebooks() {
             },
         ))],
     );
-    assert!(h.app.reader.reading.is_none());
+    // (Not a real EPUB, this one: said so.)
+    assert!(h.app.reader.reading.is_none() && h.app.reader.novel.is_none());
     assert!(
         h.app.status.as_ref().is_some_and(|s| s
             .text
-            .starts_with("Reading novels in Ichioshi is coming soon")),
+            .starts_with("Couldn't open Lamp Street Tales Vol. 1.epub")),
         "{:?}",
         h.app.status.as_ref().map(|s| &s.text)
     );
+}
+
+/// A novel's EPUB, read here: from its first part, a part at a time (its
+/// text and pictures), its contents to go to a part; where it was left is
+/// where it opens again; through its last part, the volume's read.
+#[test]
+fn reads_a_novels_volume() {
+    use crate::app::novel_reader_ui::NovelAction;
+    use crate::app::reader_ui::ReaderAction;
+    let (base, out) = dir("novel-reader");
+    let mut h = app_harness(base.path());
+    set_size(1280.0, 900.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+    let media = crate::browse::Media {
+        id: 40001,
+        english: Some("Lamp Street Tales".into()),
+        format: Some("NOVEL".into()),
+        kind: crate::media::MediaKind::Novel,
+        ..Default::default()
+    };
+    let root = h.app.book_root(crate::media::MediaKind::Novel);
+    let folder = h.app.manga.library.add(&media, &root).folder.clone();
+    std::fs::create_dir_all(&folder).unwrap();
+    crate::manga::epub::tests::make_book(&folder.join("Lamp Street Tales Vol. 1.epub"));
+    h.app.manga.rescan(40001, true);
+    let novel = |a: NovelAction| act(Action::Reader(ReaderAction::Novel(a)));
+    let open = act(Action::Reader(ReaderAction::Open {
+        id: 40001,
+        key: "v1".into(),
+    }));
+
+    send(&mut h, [open.clone()]);
+    let r = h.app.reader.novel.as_ref().expect("reading it");
+    assert_eq!(
+        (r.part, r.title.as_str()),
+        (0, "Lamp Street Tales · Volume 1")
+    );
+    assert!(shows(&h, "Beginning"), "the cover, before any chapter");
+    send(&mut h, [novel(NovelAction::Next)]);
+    assert!(shows(&h, "Chapter 1: The Lamp") && shows(&h, "2 / 4"));
+    // (Its text is rich text, which the simulator doesn't find: what's
+    // drawn is the part's blocks.)
+    let r = h.app.reader.novel.as_ref().unwrap();
+    assert!(r.blocks.iter().any(|b| b.text() == "A quote."));
+    save(&h, &out, "1-chapter");
+
+    // Its contents: to the second chapter.
+    send(&mut h, [novel(NovelAction::Contents)]);
+    assert!(shows(&h, "Chapter 2"));
+    save(&h, &out, "2-contents");
+    send(
+        &mut h,
+        [novel(NovelAction::Part(1)), novel(NovelAction::Spot(0.4))],
+    );
+    // Bigger text.
+    let was = h.app.novel_font();
+    send(&mut h, [novel(NovelAction::Font(1))]);
+    assert_eq!(h.app.novel_font(), was + 2.0);
+
+    // Left, and opened again where it was.
+    send(&mut h, [act(Action::Reader(ReaderAction::Close))]);
+    assert!(h.app.reader.novel.is_none());
+    let mark = h.app.read_mark(40001, "v1").cloned().unwrap();
+    assert_eq!((mark.page, mark.pages, mark.done), (1, 4, false));
+    assert!((mark.spot - 0.4).abs() < 1e-6);
+    send(&mut h, [open.clone()]);
+    let r = h.app.reader.novel.as_ref().unwrap();
+    assert_eq!((r.part, r.spot), (1, 0.4));
+
+    // Through its last part: read.
+    send(&mut h, [novel(NovelAction::Part(3))]);
+    assert!(shows(&h, "Finish the volume"));
+    send(&mut h, [novel(NovelAction::Next)]);
+    assert!(h.app.reader.novel.is_none(), "closed at the end");
+    assert!(h.app.read_mark(40001, "v1").is_some_and(|m| m.done));
+    let all = h.app.chapters_of(40001);
+    let v1 = all.iter().find(|c| c.key() == "v1").unwrap();
+    assert!(h.app.chapter_read(40001, v1, &all));
 }

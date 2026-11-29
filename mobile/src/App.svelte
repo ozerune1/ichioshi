@@ -18,11 +18,13 @@
   import Sheet from "./lib/Sheet.svelte";
   import Discussion from "./lib/Discussion.svelte";
   import Reader from "./lib/Reader.svelte";
+  import NovelReader from "./lib/NovelReader.svelte";
 
   start();
   // Back: out of an open settings group first, then the app's own.
   function goBack() {
-    if (app.view?.reader) press(app.view.reader.close);
+    if (app.view?.novel) press(app.view.novel.close);
+    else if (app.view?.reader) press(app.view.reader.close);
     else if (app.section && !app.view?.dialog) app.section = null;
     else back();
   }
@@ -162,7 +164,9 @@
     {/if}
   </main>
 
-  {#if app.view?.reader}
+  {#if app.view?.novel}
+    <NovelReader n={app.view.novel} />
+  {:else if app.view?.reader}
     <Reader r={app.view.reader} />
   {/if}
   {#if app.view?.discussion}

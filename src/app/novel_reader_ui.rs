@@ -1,0 +1,286 @@
+//! Reading a novel's volume here (an EPUB): a part of it at a time, as the
+//! app draws it (its text, and its pictures); where you were kept (the
+//! part, and how far down it), and the volume read once you're through it.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use super::App;
+use crate::manga::ReadMark;
+use crate::manga::epub::{self, Block, Book};
+use crate::manga::pages::PageSrc;
+use crate::media::MediaKind;
+
+/// A volume being read.
+pub(super) struct NovelReading {
+    pub(super) id: u64,
+    /// The volume's key ("v3").
+    pub(super) key: String,
+    /// "Ink Road · Volume 3".
+    pub(super) title: String,
+    pub(super) book: Arc<Book>,
+    /// The part shown.
+    pub(super) part: usize,
+    pub(super) blocks: Vec<Block>,
+    /// How far down it you are, 0–1.
+    pub(super) spot: f32,
+    /// Where to put it (once it's drawn: opened, or another part).
+    pub(super) snap: Option<f32>,
+    /// Its contents shown, to go to a part.
+    pub(super) contents: bool,
+    /// What its pictures are served by (the phone's "pages" addresses:
+    /// `{token}~{n}`), and which, by entry.
+    pub(super) token: String,
+    pub(super) pictures: Vec<String>,
+    /// Their bytes (the desktop draws them from these).
+    pub(super) bytes: HashMap<String, Arc<Vec<u8>>>,
+    pub(super) error: Option<String>,
+}
+
+impl NovelReading {
+    /// What the part shown is called.
+    pub(super) fn part_title(&self) -> String {
+        self.book.part_title(self.part)
+    }
+
+    /// A picture's number among the part's (for its address).
+    pub(super) fn picture(&self, entry: &str) -> Option<usize> {
+        self.pictures.iter().position(|p| p == entry)
+    }
+
+    pub(super) fn last(&self) -> bool {
+        self.part + 1 >= self.book.parts.len()
+    }
+
+    /// What going on says: "Finish the volume" at its end; the next part's
+    /// name, when it has one of its own (a picture in this chapter
+    /// hasn't); else "Next".
+    pub(super) fn next_label(&self) -> String {
+        if self.last() {
+            return "Finish the volume".to_owned();
+        }
+        match &self.book.parts[self.part + 1].title {
+            Some(t) => format!("Next: {t}"),
+            None => "Next".to_owned(),
+        }
+    }
+}
+
+/// What's done in the novel reader.
+#[derive(Clone, Debug)]
+pub(super) enum NovelAction {
+    /// To a part (from its contents).
+    Part(usize),
+    Next,
+    Prev,
+    /// How far down the part you've scrolled (0–1).
+    Spot(f32),
+    /// Its contents shown or hidden.
+    Contents,
+    /// The text bigger (or smaller).
+    Font(i8),
+}
+
+/// Text sizes there are.
+const SMALLEST: f32 = 12.0;
+const BIGGEST: f32 = 32.0;
+
+/// Through a part once this far down it.
+const THROUGH: f32 = 0.97;
+
+impl App {
+    /// Open a volume's EPUB where it was left (from its start once read).
+    pub(super) fn open_novel(&mut self, id: u64, key: &str, path: &Path) {
+        let book = match epub::open(path) {
+            Ok(b) => b,
+            Err(e) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                self.set_error(format!("Couldn't open {name}: {e:#}"));
+                return;
+            }
+        };
+        let (part, spot) = match self.read_mark(id, key) {
+            Some(m) if !m.done => (m.page as usize, m.spot),
+            _ => (0, 0.0),
+        };
+        let series = self
+            .manga
+            .library
+            .find(id)
+            .map(|s| s.title().to_owned())
+            .unwrap_or_default();
+        let volume = self
+            .manga
+            .local_book(id, key)
+            .and_then(|b| b.volume.clone())
+            .map(|v| format!("Volume {v}"))
+            .or_else(|| book.title.clone())
+            .unwrap_or_default();
+        let title = [series, volume]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let part = part.min(book.parts.len().saturating_sub(1));
+        self.reader.reading = None;
+        self.reader.novel = Some(NovelReading {
+            id,
+            key: key.to_owned(),
+            title,
+            book: Arc::new(book),
+            part,
+            blocks: Vec::new(),
+            spot,
+            snap: None,
+            contents: false,
+            token: String::new(),
+            pictures: Vec::new(),
+            bytes: HashMap::new(),
+            error: None,
+        });
+        self.show_part(part, spot);
+    }
+
+    /// A part drawn: its blocks read, its pictures served, where you were
+    /// in it.
+    fn show_part(&mut self, part: usize, spot: f32) {
+        let store = self.reader.store.clone();
+        let Some(r) = &mut self.reader.novel else {
+            return;
+        };
+        let Some(p) = r.book.parts.get(part) else {
+            return;
+        };
+        let path = r.book.path.clone();
+        match epub::blocks(&path, &p.entry) {
+            Ok(b) => {
+                r.blocks = b;
+                r.error = None;
+            }
+            Err(e) => {
+                r.blocks = Vec::new();
+                r.error = Some(format!("{e:#}"));
+            }
+        }
+        let mut pictures: Vec<String> = Vec::new();
+        for b in &r.blocks {
+            if let Block::Image(e) = b
+                && !pictures.contains(e)
+            {
+                pictures.push(e.clone());
+            }
+        }
+        r.token = format!("novel-{}-{}-{part}", r.id, r.key);
+        store.register(
+            &r.token,
+            pictures
+                .iter()
+                .map(|entry| PageSrc::Zip {
+                    path: path.clone(),
+                    entry: entry.clone(),
+                })
+                .collect(),
+        );
+        r.bytes = pictures
+            .iter()
+            .filter_map(|e| Some((e.clone(), Arc::new(epub::entry_bytes(&path, e).ok()?))))
+            .collect();
+        r.pictures = pictures;
+        r.part = part;
+        r.spot = spot;
+        r.snap = Some(spot);
+        r.contents = false;
+        self.keep_novel_place(false);
+    }
+
+    /// Where you are, kept (read marks saved a moment later); the volume
+    /// read once you're through it: your lists' volumes go up to it.
+    fn keep_novel_place(&mut self, through: bool) {
+        let Some(r) = &self.reader.novel else {
+            return;
+        };
+        let (id, key, part, parts, spot) =
+            (r.id, r.key.clone(), r.part, r.book.parts.len(), r.spot);
+        let volume = self
+            .manga
+            .local_book(id, &key)
+            .and_then(|b| b.volume.as_deref()?.parse::<f64>().ok())
+            .map(|v| v.floor() as u32);
+        let Some(s) = self.manga.library.find_mut(id) else {
+            return;
+        };
+        if through && s.marks.get(&key) == Some(&false) {
+            s.marks.remove(&key);
+        }
+        let mark = s.read.entry(key).or_insert_with(ReadMark::default);
+        let newly = through && !mark.done;
+        *mark = ReadMark {
+            page: part as u32,
+            pages: parts as u32,
+            done: mark.done || through,
+            at: chrono::Utc::now().timestamp(),
+            spot,
+        };
+        self.reader.dirty = Some(Instant::now());
+        if newly
+            && let Some(v) = volume
+            && self.tracking.config.sync_watched
+            && self.tracking.any()
+            && self.may_list(id)
+            && !self.tracking.pending_of(MediaKind::Manga, id)
+        {
+            self.change_list_entry(id, crate::tracking::Change::Volumes(v));
+        }
+    }
+
+    pub(super) fn novel_action(&mut self, action: NovelAction) {
+        let Some(r) = &mut self.reader.novel else {
+            return;
+        };
+        match action {
+            NovelAction::Part(i) => {
+                if i < r.book.parts.len() {
+                    self.show_part(i, 0.0);
+                }
+            }
+            NovelAction::Next if r.last() => {
+                // The end: read.
+                r.spot = 1.0;
+                self.keep_novel_place(true);
+                self.save_read_marks();
+                self.reader.novel = None;
+                self.set_info("Volume read");
+            }
+            NovelAction::Next => {
+                let next = r.part + 1;
+                self.show_part(next, 0.0);
+            }
+            NovelAction::Prev => {
+                if r.part > 0 {
+                    let prev = r.part - 1;
+                    self.show_part(prev, 0.0);
+                }
+            }
+            NovelAction::Spot(y) => {
+                r.spot = y.clamp(0.0, 1.0);
+                let through = r.last() && r.spot >= THROUGH;
+                self.keep_novel_place(through);
+            }
+            NovelAction::Contents => r.contents = !r.contents,
+            NovelAction::Font(by) => {
+                let size = self.settings.novel_font + 2.0 * f32::from(by);
+                self.settings.novel_font = size.clamp(SMALLEST, BIGGEST);
+                if let Some(r) = &mut self.reader.novel {
+                    r.snap = Some(r.spot);
+                }
+            }
+        }
+    }
+
+    /// The novel's text size.
+    pub(super) fn novel_font(&self) -> f32 {
+        self.settings.novel_font.clamp(SMALLEST, BIGGEST)
+    }
+}

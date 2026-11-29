@@ -58,6 +58,13 @@ pub struct ReadMark {
     pub done: bool,
     /// When (Unix time).
     pub at: i64,
+    /// A novel's: how far down its part (`page`) it was left, 0–1.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub spot: f32,
+}
+
+fn is_zero(x: &f32) -> bool {
+    *x == 0.0
 }
 
 /// How pages are shown.

@@ -19,6 +19,7 @@ mod images;
 mod library;
 mod manage;
 mod manga;
+mod novel;
 mod party;
 #[cfg(test)]
 mod party_tests;
@@ -278,6 +279,8 @@ pub(super) struct Gui {
     kind_menu: bool,
     /// The manga reader's pages, decoded.
     reader_images: reader::ReaderImages,
+    /// The novel's pictures, as images.
+    novel_images: novel::NovelImages,
     /// The manga library's filter and type shown ("Manhwa").
     manga_filter: manga::MangaFilter,
     manga_type: Option<&'static str>,
@@ -335,6 +338,7 @@ impl Gui {
             cal_day: None,
             kind_menu: false,
             reader_images: Default::default(),
+            novel_images: Default::default(),
             manga_filter: manga::MangaFilter::All,
             manga_type: None,
             lib_search: String::new(),
@@ -455,7 +459,8 @@ impl Gui {
             task
         };
         let pages = self.reader_fetch();
-        Task::batch([task, self.images.fetch(&self.app.http), pages])
+        let novel = self.novel_update();
+        Task::batch([task, self.images.fetch(&self.app.http), pages, novel])
     }
 
     /// The player in a small window of its own, over other windows.
@@ -1167,6 +1172,17 @@ impl Gui {
         if modifiers.control() || modifiers.alt() {
             return Task::none();
         }
+        // Reading a novel: its keys.
+        if self.player.is_none() && self.app.reader.novel.is_some() {
+            if key == Key::Named(Named::BrowserBack) {
+                self.app
+                    .perform(Action::Reader(crate::app::reader_ui::ReaderAction::Close));
+                return Task::none();
+            }
+            if let Some(task) = self.novel_key(&key) {
+                return task;
+            }
+        }
         // Reading a manga: its keys (Android's back closes it).
         if self.player.is_none() && self.app.reader.reading.is_some() {
             if key == Key::Named(Named::BrowserBack) {
@@ -1239,6 +1255,12 @@ impl Gui {
     // ── Drawing ───────────────────────────────────────────────────────
 
     fn view(&self) -> Element<'_, Message> {
+        // A novel's volume, over everything.
+        if let Some(r) = &self.app.reader.novel
+            && self.player.is_none()
+        {
+            return self.with_note(self.novel_view(r));
+        }
         // A manga's chapter, over everything.
         if let Some(r) = &self.app.reader.reading
             && self.player.is_none()

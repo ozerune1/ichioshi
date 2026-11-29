@@ -40,6 +40,7 @@ mod library_ui;
 mod manage_ui;
 mod manga_ui;
 mod nhentai_ui;
+mod novel_reader_ui;
 mod novels_ui;
 mod offline_ui;
 mod party_share;
@@ -102,6 +103,8 @@ struct Settings {
     /// Torrents wanted (here, or through the debrid service): off, episodes
     /// come from direct downloads only.
     torrents: bool,
+    /// Novels' text size (points).
+    novel_font: f32,
 }
 
 impl Default for Settings {
@@ -125,6 +128,7 @@ impl Default for Settings {
             kind: Default::default(),
             manga_dir: manga_ui::default_manga_dir(),
             torrents: true,
+            novel_font: 18.0,
         }
     }
 }

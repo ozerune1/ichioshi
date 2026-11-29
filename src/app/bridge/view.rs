@@ -186,9 +186,11 @@ pub(super) fn view(app: &App, handles: &mut Handles) -> Value {
         })
         .collect();
     let reader = super::manga::reader(&mut ui);
+    let novel = super::manga::novel(&mut ui);
     json!({
         "page": page,
         "reader": reader,
+        "novel": novel,
         "kind": {"key": now.key(), "name": now.name(), "choices": kinds},
         "dialog": dialog,
         "discussion": discussion,

@@ -426,3 +426,82 @@ pub(super) fn reader(ui: &mut Ui) -> Value {
         "close": ui.act(act(ReaderAction::Close)),
     })
 }
+
+/// A novel's volume being read, over everything: its part's blocks (text
+/// set in spans, pictures by their "pages" address), where you were in it
+/// (`place` changes when it should be put there: another part, another
+/// size), its contents, and what moves on.
+pub(super) fn novel(ui: &mut Ui) -> Value {
+    use crate::app::novel_reader_ui::NovelAction;
+    use crate::manga::epub::{Block, Span};
+    let app = ui.app;
+    let Some(r) = &app.reader.novel else {
+        return Value::Null;
+    };
+    let spans = |s: &[Span]| -> Vec<Value> {
+        s.iter()
+            .map(|x| json!({"t": x.text, "b": x.bold, "i": x.italic}))
+            .collect()
+    };
+    let blocks: Vec<Value> = r
+        .blocks
+        .iter()
+        .map(|b| match b {
+            Block::Para(s) => json!({"k": "p", "s": spans(s)}),
+            Block::Heading(n, s) => json!({"k": "h", "l": n, "s": spans(s)}),
+            Block::Quote(s) => json!({"k": "q", "s": spans(s)}),
+            Block::Rule => json!({"k": "hr"}),
+            Block::Image(e) => json!({"k": "img", "n": r.picture(e)}),
+        })
+        .collect();
+    let size = app.novel_font();
+    let (title, part, at, of, token, spot) = (
+        r.title.clone(),
+        r.part_title(),
+        r.part + 1,
+        r.book.parts.len(),
+        r.token.clone(),
+        r.spot,
+    );
+    let place = format!("{token}@{size}");
+    let shown = r.contents;
+    let here = (r.book.contents().iter().rev())
+        .find(|(i, _)| *i <= r.part)
+        .map(|(i, _)| *i);
+    let contents: Vec<(usize, String)> = r.book.contents();
+    let next_label = r.next_label();
+    let error = r.error.clone();
+    let novel = |a: NovelAction| Some(Action::Reader(ReaderAction::Novel(a)));
+    let contents: Vec<Value> = contents
+        .into_iter()
+        .map(|(i, name)| {
+            json!({"name": name, "here": Some(i) == here,
+                "id": ui.act(Action::Reader(ReaderAction::Novel(NovelAction::Part(i))))})
+        })
+        .collect();
+    json!({
+        "title": title,
+        "part": part,
+        "at": at,
+        "of": of,
+        "token": token,
+        "blocks": blocks,
+        "error": error,
+        "size": size,
+        "spot": spot,
+        "place": place,
+        "report": ui.input(|app, v| {
+            if let Ok(y) = v.parse::<f32>() {
+                app.perform(Action::Reader(ReaderAction::Novel(NovelAction::Spot(y))));
+            }
+        }),
+        "contents_open": shown,
+        "contents": contents,
+        "toggle_contents": ui.button(if shown { "Back to the text" } else { "Contents" }, novel(NovelAction::Contents)),
+        "smaller": ui.button("A−", novel(NovelAction::Font(-1))),
+        "bigger": ui.button("A+", novel(NovelAction::Font(1))),
+        "prev": ui.button("‹ Previous", (at > 1).then_some(Action::Reader(ReaderAction::Novel(NovelAction::Prev)))),
+        "next": ui.button(next_label, novel(NovelAction::Next)),
+        "close": ui.act(Action::Reader(ReaderAction::Close)),
+    })
+}

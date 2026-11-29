@@ -43,10 +43,12 @@ pub(super) struct ReaderState {
     /// A manga's chapters on the other sites (Weeb Central, MangaPill).
     pub(super) online: HashMap<u64, (Loaded<Vec<Chapter>>, Instant)>,
     pub(super) reading: Option<Reading>,
+    /// A novel's volume being read.
+    pub(super) novel: Option<super::novel_reader_ui::NovelReading>,
     /// A chapter being got from a torrent, to open once it's here.
     pub(super) awaiting: Option<(u64, String)>,
     /// Read marks changed and not saved yet: since when.
-    dirty: Option<Instant>,
+    pub(super) dirty: Option<Instant>,
     seq: u64,
 }
 
@@ -85,6 +87,7 @@ impl ReaderState {
             chapters: HashMap::new(),
             online: HashMap::new(),
             reading: None,
+            novel: None,
             awaiting: None,
             dirty: None,
             seq: 0,
@@ -175,6 +178,8 @@ pub(super) enum ReaderAction {
     Retry,
     /// A manga's chapters asked for again.
     Refresh(u64),
+    /// In a novel's volume.
+    Novel(super::novel_reader_ui::NovelAction),
 }
 
 impl App {
@@ -251,8 +256,10 @@ impl App {
             }
             ReaderAction::Close => {
                 self.reader.reading = None;
+                self.reader.novel = None;
                 self.save_read_marks();
             }
+            ReaderAction::Novel(a) => self.novel_action(a),
             ReaderAction::Retry => {
                 if let Some(r) = &self.reader.reading {
                     let (id, key) = (r.id, r.chapter.key());
@@ -316,16 +323,21 @@ impl App {
     fn open_chapter_itself(&mut self, id: u64, chapter: Chapter) {
         let key = chapter.key();
         let key = key.as_str();
-        // A novel's e-book: not read here yet.
+        // A novel's e-book: read here (an EPUB), else in an e-book app.
         if let Some(b) = self.manga.local_book(id, key)
             && crate::manga::volumes::is_book_file(&b.name)
         {
-            let folder = b.path.parent().map(|p| p.display().to_string());
-            self.set_info(format!(
-                "Reading novels in Ichioshi is coming soon: for now, open {} in an e-book app                  (it's in {})",
-                b.name,
-                folder.unwrap_or_default()
-            ));
+            if b.name.to_ascii_lowercase().ends_with(".epub") {
+                let path = b.path.clone();
+                self.open_novel(id, key, &path);
+            } else {
+                let folder = b.path.parent().map(|p| p.display().to_string());
+                self.set_info(format!(
+                    "Ichioshi reads EPUBs: open {} in another app (it's in {})",
+                    b.name,
+                    folder.unwrap_or_default()
+                ));
+            }
             return;
         }
         // Saved here: read from its file (no network wanted).
@@ -468,6 +480,7 @@ impl App {
             pages: n as u32,
             done: mark.done || done_now,
             at: chrono::Utc::now().timestamp(),
+            spot: 0.0,
         };
         self.reader.dirty = Some(Instant::now());
         if newly && let Some(chapter) = whole {
@@ -484,7 +497,7 @@ impl App {
         }
     }
 
-    fn save_read_marks(&mut self) {
+    pub(super) fn save_read_marks(&mut self) {
         if self.reader.dirty.take().is_some() {
             self.manga.library.save_or_warn();
         }
