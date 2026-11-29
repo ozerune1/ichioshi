@@ -109,6 +109,13 @@ class GameActivity : Activity() {
         frame.addView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         setContentView(frame)
         record()
+        // (GameNative's app sets up its controller manager as it starts;
+        // the window handler asks it.)
+        try {
+            com.winlator.inputcontrols.ControllerManager.getInstance().init(this)
+        } catch (e: Throwable) {
+            Log.w(TAG, "controllers", e)
+        }
         thread(name = "ichioshi-game") { prepareAndRun() }
     }
 
@@ -254,6 +261,9 @@ class GameActivity : Activity() {
             // or SurfaceFlinger), its renderer the X server's.
             view = XServerViewGL(this, xServer)
             xServer.renderer = view.renderer
+            // Its window handler (window focus, processes; Wine's side talks
+            // to it), as GameNative's screen makes it.
+            xServer.winHandler = com.winlator.winhandler.WinHandler(xServer, view)
             display = view
         } catch (e: Throwable) {
             return fail("Couldn't start the runtime's display.", e)
@@ -321,6 +331,7 @@ class GameActivity : Activity() {
                     Log.w(TAG, "no log", e)
                 }
                 com.winlator.core.ProcessHelper.addDebugCallback(listen)
+                xServer.winHandler.start()
                 env.startEnvironmentComponents()
             } catch (e: Throwable) {
                 fail("Couldn't start the game.", e)
@@ -375,6 +386,11 @@ class GameActivity : Activity() {
     override fun onDestroy() {
         closing = true
         logcat?.destroy()
+        try {
+            display?.getxServer()?.winHandler?.stop()
+        } catch (e: Throwable) {
+            Log.w(TAG, "stopping the window handler", e)
+        }
         com.winlator.core.ProcessHelper.removeDebugCallback(listen)
         synchronized(lastLines) { log?.close(); log = null }
         try {
