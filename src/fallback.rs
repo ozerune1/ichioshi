@@ -132,7 +132,7 @@ impl NyaaRelease {
     }
 
     pub fn seeders_label(&self) -> String {
-        if self.stream_site() == Some(StreamSite::ReAnime) {
+        if self.stream_site().is_some_and(|s| s.direct_rank() > 0) {
             "Direct".to_owned()
         } else if self.stream_site().is_some() {
             "Streamed".to_owned()
@@ -186,6 +186,11 @@ pub struct SearchPlan {
     pub anilist: u64,
     /// Torrents wanted: off, direct downloads only.
     pub torrents: bool,
+    /// What else tells it from others of its name (streaming sites that
+    /// find shows by name): its year, AniList format, episodes.
+    pub year: Option<i32>,
+    pub format: Option<String>,
+    pub episodes: Option<u32>,
 }
 
 impl SearchPlan {
@@ -220,6 +225,9 @@ impl SearchPlan {
             titles,
             anilist: anime.anilist_id,
             torrents: true,
+            year: anime.year,
+            format: anime.format.clone(),
+            episodes: anime.episodes,
         }
     }
 
@@ -233,6 +241,9 @@ impl SearchPlan {
             titles: vec![query.trim().to_owned()],
             anilist: 0,
             torrents: true,
+            year: None,
+            format: None,
+            episodes: None,
         }
     }
 
@@ -640,6 +651,8 @@ fn rank_with(
             r.usable(),
             r.stream_site().is_none(),
             !r.incomplete,
+            // Among direct downloads: the better sites' first.
+            r.stream_site().map_or(0, StreamSite::direct_rank),
             r.rank.score,
             prefer_dual_audio && r.dual_audio,
             resolution_preference(r.resolution),
@@ -661,6 +674,67 @@ async fn direct_releases(
     if plan.anilist == 0 || plan.adult {
         return (Vec::new(), None);
     }
+    let (mut files, sites) =
+        tokio::join!(reanime_releases(client, plan), site_releases(client, plan));
+    files.0.extend(sites);
+    files
+}
+
+/// The streaming sites' (ani.pm's by AniList ID, AniZone's by name): the
+/// show's episodes there, one release a site.
+async fn site_releases(client: &reqwest::Client, plan: &SearchPlan) -> Vec<NyaaRelease> {
+    let title = plan.titles.first().cloned().unwrap_or_default();
+    let want = crate::ddl::anizone::Wanted {
+        names: plan.titles.clone(),
+        year: plan.year,
+        format: plan.format.clone(),
+        episodes: plan.episodes,
+        title: title.clone(),
+    };
+    let (anipm, anizone) = tokio::join!(
+        crate::ddl::anipm::find(client, plan.anilist, &title),
+        crate::ddl::anizone::find(client, &want),
+    );
+    let mut out = Vec::new();
+    for (site, found) in [(StreamSite::AniPm, anipm), (StreamSite::AniZone, anizone)] {
+        let found = match found {
+            Ok(Some(f)) => f,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::info!("{}: {e:#}", site.name());
+                continue;
+            }
+        };
+        out.push(NyaaRelease {
+            group: site.name().to_owned(),
+            rank: Rank {
+                score: 0,
+                label: "Direct · streaming site".to_owned(),
+            },
+            resolution: found.resolution,
+            source: Source::Web,
+            dual_audio: false,
+            size: 0,
+            min_seeders: 0,
+            max_seeders: 0,
+            remake: false,
+            trusted: false,
+            incomplete: false,
+            kind: ReleaseKind::Stream {
+                site,
+                episodes: found.episodes,
+            },
+        });
+    }
+    out
+}
+
+/// ReAnime's original release files: one release a group and resolution
+/// (none, when its file server is down: and why).
+async fn reanime_releases(
+    client: &reqwest::Client,
+    plan: &SearchPlan,
+) -> (Vec<NyaaRelease>, Option<String>) {
     let files = match crate::reanime::files_for(client, plan.anilist).await {
         Ok(f) => f,
         Err(e) => {

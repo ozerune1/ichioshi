@@ -789,3 +789,94 @@ fn survives_damaged_segments() {
         }
     }
 }
+
+/// MPEG-TS video with its audio apart (an audio rendition's own playlist,
+/// the original language marked default beside a dub): downloaded through
+/// the master playlist into one MP4, the default audio picked, both
+/// starting together.
+#[test]
+fn joins_ts_video_with_its_audio_apart() {
+    need!("ffmpeg", "ffprobe");
+    let _net = crate::mock_http::mocked();
+    let dir = tempdir();
+    for sub in ["v", "a"] {
+        std::fs::create_dir_all(dir.path().join(sub)).unwrap();
+    }
+    let video = encode(
+        &dir.path().join("v"),
+        Encode {
+            audio: false,
+            ..Encode::default()
+        },
+    )
+    .unwrap();
+    let audio = encode(
+        &dir.path().join("a"),
+        Encode {
+            video: false,
+            ..Encode::default()
+        },
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("master.m3u8"),
+        "#EXTM3U\n\
+         #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"English\",LANGUAGE=\"en\",DEFAULT=NO,URI=\"missing/index.m3u8\"\n\
+         #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"Japanese\",LANGUAGE=\"ja\",DEFAULT=YES,URI=\"a/index.m3u8\"\n\
+         #EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=320x240,AUDIO=\"aud\"\n\
+         v/index.m3u8\n",
+    )
+    .unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let root = dir.path().to_owned();
+    let server = rt.block_on(crate::mock_http::mock(move |req| {
+        let path = req
+            .target
+            .split('?')
+            .next()
+            .unwrap()
+            .trim_start_matches('/');
+        match std::fs::read(root.join(path)) {
+            Ok(b) => crate::mock_http::Resp::binary(200, b),
+            Err(_) => crate::mock_http::Resp::html(404, "no"),
+        }
+    }));
+    let s = crate::sites::web::Session::new(&reqwest::Client::new(), "test");
+    let url = Url::parse(&format!("{server}/master.m3u8")).unwrap();
+    let stem = dir.path().join("out");
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let out = rt
+        .block_on(super::download_with(
+            &s,
+            &url,
+            None,
+            super::AudioPick::Original,
+            &stem,
+            &cancel,
+            |_, _| {},
+        ))
+        .unwrap();
+    assert_eq!(out, dir.path().join("out.mp4"));
+    // Its pictures and its sound, each as its own playlist's.
+    assert!(
+        decoded(&out, "v") == decoded(&video, "v"),
+        "the pictures differ"
+    );
+    assert!(
+        decoded(&out, "a") == decoded(&audio, "a"),
+        "the sound differs"
+    );
+    let v = probe(&out, Some("v:0"), "stream=start_time", false).unwrap();
+    let a = probe(&out, Some("a:0"), "stream=start_time", false).unwrap();
+    let (v_start, a_start) = (number(&v, "start_time"), number(&a, "start_time"));
+    // Where each starts against the other: as in the playlists.
+    let sv = probe(&video, Some("v:0"), "stream=start_time", false).unwrap();
+    let sa = probe(&audio, Some("a:0"), "stream=start_time", false).unwrap();
+    let was = number(&sv, "start_time") - number(&sa, "start_time");
+    assert!(
+        ((v_start - a_start) - was).abs() <= 1.0 / FPS + 1e-6,
+        "video starts at {v_start}, audio at {a_start}: {was} apart in the playlists"
+    );
+    let f = probe(&out, None, "format=duration", false).unwrap();
+    assert!((number(&f, "duration") - SECONDS).abs() < 0.1);
+}

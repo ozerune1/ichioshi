@@ -20,6 +20,7 @@ pub use app::bridge::{Bridge, Command};
 mod browse;
 /// MPEG-DASH manifests (hstream.moe's).
 mod dash;
+mod ddl;
 mod debrid;
 mod discuss;
 mod engine;

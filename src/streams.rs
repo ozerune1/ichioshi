@@ -29,6 +29,9 @@ pub enum StreamSite {
     /// ReAnime's downloads: original release files (any anime, not 18+;
     /// not among [`StreamSite::ALL`], those searched for 18+ anime).
     ReAnime,
+    /// Anime streaming sites with episodes to download (see `ddl`).
+    AniPm,
+    AniZone,
 }
 
 impl StreamSite {
@@ -52,6 +55,8 @@ impl StreamSite {
             StreamSite::Hentaimama => "hentaimama.io",
             StreamSite::HanimeRed => "hanime.red",
             StreamSite::ReAnime => "ReAnime",
+            StreamSite::AniPm => "ani.pm",
+            StreamSite::AniZone => "AniZone",
         }
     }
 
@@ -60,7 +65,20 @@ impl StreamSite {
     pub fn page(self, episode: &StreamEpisode) -> String {
         match self {
             StreamSite::ReAnime => "https://reanime.cz/download".to_owned(),
+            StreamSite::AniPm => "https://ani.pm/".to_owned(),
             _ => episode.url.clone(),
+        }
+    }
+
+    /// Among direct downloads, the better first (higher): original release
+    /// files; then AniZone (the release's own subtitles, often a fansub's,
+    /// its source said); then ani.pm (re-encoded; said to mark its video).
+    pub fn direct_rank(self) -> u8 {
+        match self {
+            StreamSite::ReAnime => 3,
+            StreamSite::AniZone => 2,
+            StreamSite::AniPm => 1,
+            _ => 0,
         }
     }
 
@@ -98,8 +116,8 @@ pub async fn find(
     names: &[String],
 ) -> Result<Option<Found>> {
     let (episodes, mut resolution) = match site {
-        // Found by its AniList ID, not names (see `fallback`).
-        StreamSite::ReAnime => return Ok(None),
+        // Found by their AniList IDs, not names (see `fallback`).
+        StreamSite::ReAnime | StreamSite::AniPm | StreamSite::AniZone => return Ok(None),
         StreamSite::HanimeTv
         | StreamSite::OppaiStream
         | StreamSite::HentaiHaven
@@ -611,6 +629,20 @@ impl Manager {
             (self.notify)();
         };
         match job.episode.site {
+            StreamSite::AniPm | StreamSite::AniZone => {
+                let started = std::time::Instant::now();
+                crate::ddl::download(
+                    &self.http,
+                    &job.episode,
+                    &job.folder.join(&stem),
+                    cancel,
+                    |done, total| {
+                        let secs = started.elapsed().as_secs_f64().max(0.5);
+                        progress(done, total, done as f64 / secs)
+                    },
+                )
+                .await
+            }
             StreamSite::ReAnime => {
                 // The release's own file (its subtitles in it), under the
                 // episode's name.

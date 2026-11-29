@@ -17,7 +17,7 @@ pub(crate) mod mp4frag;
 pub(crate) mod mpegts;
 #[cfg(test)]
 mod tests;
-mod vtt;
+pub(crate) mod vtt;
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
@@ -199,7 +199,15 @@ fn fetcher(s: &Session, referer: Option<&str>) -> Fetcher {
     }
 }
 
-async fn plan(f: &Fetcher, url: &Url) -> Result<Plan> {
+/// Which audio a master playlist's renditions give: English (an 18+
+/// site's dub, say), or the one it plays first (an anime's own Japanese).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioPick {
+    English,
+    Original,
+}
+
+async fn plan(f: &Fetcher, url: &Url, audio_pick: AudioPick) -> Result<Plan> {
     let (video, audio, subtitles, resolution) = match f.playlist(url).await? {
         Playlist::Media(m) => (m, None, None, None),
         Playlist::Master(master) => {
@@ -214,12 +222,17 @@ async fn plan(f: &Fetcher, url: &Url) -> Result<Plan> {
                     .iter()
                     .filter(|r| r.kind == kind && &r.group_id == group && r.url.is_some())
                     .collect();
-                found.sort_by_key(|r| {
-                    let english = r
-                        .language
+                let lang = |r: &m3u8::Rendition, code: &str| {
+                    r.language
                         .as_deref()
-                        .is_some_and(|l| l.to_ascii_lowercase().starts_with("en"));
-                    (!english, !r.default)
+                        .is_some_and(|l| l.to_ascii_lowercase().starts_with(code))
+                };
+                found.sort_by_key(|r| {
+                    if kind == RenditionKind::Audio && audio_pick == AudioPick::Original {
+                        (!r.default, !lang(r, "ja"))
+                    } else {
+                        (!lang(r, "en"), !r.default)
+                    }
                 });
                 found.first().map(|r| (*r).clone())
             };
@@ -283,10 +296,7 @@ async fn plan(f: &Fetcher, url: &Url) -> Result<Plan> {
 /// most with AES-128, its segments MPEG-TS or fragmented MP4.
 pub async fn check(s: &Session, url: &Url, referer: Option<&str>) -> Result<()> {
     let f = fetcher(s, referer);
-    let p = plan(&f, url).await?;
-    if p.audio.is_some() && p.video.segments[0].map.is_none() {
-        bail!("the stream's audio comes apart from its MPEG-TS video, which isn't supported");
-    }
+    let _ = plan(&f, url, AudioPick::English).await?;
     Ok(())
 }
 
@@ -404,11 +414,24 @@ pub async fn download(
     cancel: &AtomicBool,
     progress: impl FnMut(u64, Option<u64>) + Send,
 ) -> Result<PathBuf> {
+    download_with(s, url, referer, AudioPick::English, stem, cancel, progress).await
+}
+
+/// [`download`], the audio as `audio` picks.
+pub async fn download_with(
+    s: &Session,
+    url: &Url,
+    referer: Option<&str>,
+    audio: AudioPick,
+    stem: &Path,
+    cancel: &AtomicBool,
+    progress: impl FnMut(u64, Option<u64>) + Send,
+) -> Result<PathBuf> {
     if cancel.load(Ordering::Relaxed) {
         return Err(Cancelled.into());
     }
     let f = fetcher(s, referer);
-    let plan = plan(&f, url).await?;
+    let plan = plan(&f, url, audio).await?;
     if let Some(dir) = stem.parent().filter(|d| !d.as_os_str().is_empty()) {
         tokio::fs::create_dir_all(dir)
             .await
@@ -436,11 +459,9 @@ pub async fn download(
             fmp4_stream(&f, &plan, stem, cancel, &mut progress).await?,
             0.0,
         )
+    } else if plan.audio.is_some() {
+        ts_with_audio(&f, &plan, stem, cancel, &mut progress).await?
     } else {
-        ensure!(
-            plan.audio.is_none(),
-            "the stream's audio comes apart from its MPEG-TS video, which isn't supported"
-        );
         match ts_stream(&f, &plan.video, stem, cancel, &mut progress).await {
             Err(e) if e.is::<RemuxFailed>() => {
                 tracing::warn!("{}: {e:#}; keeping the MPEG-TS as it is", s.site);
@@ -587,6 +608,148 @@ async fn ts_stream(
         .with_context(|| format!("renaming {} to {}", part.display(), file.display()))?;
     partial.keep = true;
     Ok((file, zero))
+}
+
+/// MPEG-TS video with its audio apart (an audio rendition's own
+/// playlist): each remuxed by itself, both counted from one zero, their
+/// fragments joined in the order they play into one MP4.
+async fn ts_with_audio(
+    f: &Fetcher,
+    plan: &Plan,
+    stem: &Path,
+    cancel: &AtomicBool,
+    progress: &mut Progress<impl FnMut(u64, Option<u64>)>,
+) -> Result<(PathBuf, f64)> {
+    let audio = plan.audio.as_ref().context("no audio apart")?;
+    let lists: [&m3u8::Media; 2] = [&plan.video, audio];
+    let mut order: Vec<(f64, usize, usize)> = Vec::new();
+    for (t, list) in lists.iter().enumerate() {
+        let mut at = 0.0;
+        for (i, seg) in list.segments.iter().enumerate() {
+            order.push((at, t, i));
+            at += seg.duration;
+        }
+    }
+    order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut order = order.into_iter();
+    let mut segs: Vec<Segments> = lists
+        .iter()
+        .map(|l| Segments::new(f, &l.segments))
+        .collect();
+    let mut remux = [mp4frag::Remuxer::new(), mp4frag::Remuxer::new()];
+    // Read until both say what's in them.
+    let mut read: Vec<(usize, usize, usize)> = Vec::new();
+    let infos = loop {
+        let known: Vec<Option<Vec<mp4frag::TrackInfo>>> = remux
+            .iter()
+            .map(|r| match r.tracks() {
+                Some(Ok(t)) => Some(t),
+                _ => None,
+            })
+            .collect();
+        if known.iter().all(Option::is_some) {
+            break known.into_iter().flatten().collect::<Vec<_>>();
+        }
+        for r in &remux {
+            if let Some(Err(u)) = r.tracks() {
+                bail!("the stream can't be joined with its audio: {u}");
+            }
+        }
+        ensure!(
+            read.len() < 16,
+            "the stream's first segments don't say what's in it"
+        );
+        let Some((_, t, i)) = order.next() else {
+            bail!("the stream ended before saying what's in it");
+        };
+        let bytes = segs[t]
+            .next(cancel)
+            .await?
+            .context("a segment went missing")?;
+        remux[t].push(&bytes).map_err(remux_failed)?;
+        read.push((t, i, bytes.len()));
+    };
+    // One zero for both.
+    let zero = remux[0].zero().min(remux[1].zero());
+    for r in &mut remux {
+        r.set_zero(zero);
+    }
+    let offsets = [0, infos[0].len()];
+    let mut tracks = Vec::new();
+    for (t, list_infos) in infos.iter().enumerate() {
+        for i in list_infos {
+            tracks.push(Track {
+                init: Init::parse(i.init.clone())?,
+                duration: (lists[t].duration() * f64::from(i.timescale)).ceil() as u64,
+            });
+        }
+    }
+    let (mut muxer, header) = Muxer::new(&tracks)?;
+    let (file, part) = (with_suffix(stem, ".mp4"), with_suffix(stem, ".mp4.part"));
+    let mut partial = Partial {
+        path: part.clone(),
+        keep: false,
+    };
+    let mut out = tokio::fs::File::create(&part)
+        .await
+        .with_context(|| format!("creating {}", part.display()))?;
+    out.write_all(&header).await.context("writing the video")?;
+    let mut write =
+        async |t: usize, frags: Vec<(usize, Vec<u8>)>, out: &mut tokio::fs::File| -> Result<()> {
+            for (k, frag) in frags {
+                let joined = muxer
+                    .fragments(offsets[t] + k, &frag)
+                    .map_err(remux_failed)?;
+                out.write_all(&joined).await.context("writing the video")?;
+            }
+            Ok(())
+        };
+    for (t, r) in remux.iter_mut().enumerate() {
+        let frags = r.take_fragments().map_err(remux_failed)?;
+        write(t, frags, &mut out).await?;
+    }
+    for (t, i, len) in read {
+        progress.add(
+            len,
+            if t == 0 {
+                lists[0].segments[i].duration
+            } else {
+                0.0
+            },
+        );
+    }
+    for (_, t, i) in order {
+        let bytes = segs[t]
+            .next(cancel)
+            .await?
+            .context("a segment went missing")?;
+        remux[t].push(&bytes).map_err(remux_failed)?;
+        let frags = remux[t].take_fragments().map_err(remux_failed)?;
+        write(t, frags, &mut out).await?;
+        progress.add(
+            bytes.len(),
+            if t == 0 {
+                lists[0].segments[i].duration
+            } else {
+                0.0
+            },
+        );
+    }
+    let [video, sound] = remux;
+    let seconds = video.zero_seconds();
+    write(0, video.finish().map_err(remux_failed)?, &mut out).await?;
+    write(1, sound.finish().map_err(remux_failed)?, &mut out).await?;
+    out.write_all(&muxer.finish())
+        .await
+        .context("writing the video")?;
+    out.flush().await.context("writing the video")?;
+    out.sync_all().await.context("writing the video")?;
+    drop(out);
+    tokio::fs::rename(&part, &file)
+        .await
+        .with_context(|| format!("renaming {} to {}", part.display(), file.display()))?;
+    partial.keep = true;
+    Ok((file, seconds))
 }
 
 /// The MPEG-TS segments as they are, one after another (that's a whole

@@ -493,6 +493,30 @@ impl Remuxer {
 
     /// Where both tracks' times count from, in seconds on the stream's own
     /// (90 kHz) clock: what's 0 in the MP4 (once the tracks are known).
+    /// Where its times count from (90 kHz), once its tracks are known.
+    pub fn zero(&self) -> i64 {
+        self.zero
+    }
+
+    /// Count from `zero` (90 kHz) instead: two streams of one presentation
+    /// (its video and its audio, apart) share theirs. Before any fragment
+    /// is taken.
+    pub fn set_zero(&mut self, zero: i64) {
+        let delta = self.zero - zero;
+        if let Tracks::Ready(tracks) = &mut self.tracks {
+            for t in tracks {
+                let ticks = rescale(delta.unsigned_abs(), t.info.timescale) as i64;
+                let moved = if delta >= 0 {
+                    t.next as i64 + ticks
+                } else {
+                    t.next as i64 - ticks
+                };
+                t.next = moved.max(0) as u64;
+            }
+        }
+        self.zero = zero;
+    }
+
     pub fn zero_seconds(&self) -> f64 {
         self.zero as f64 / 90_000.0
     }
