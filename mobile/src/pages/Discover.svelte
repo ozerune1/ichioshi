@@ -47,13 +47,13 @@
   {/if}
 
   {#if page.nh}
-    <!-- nhentai's galleries: sort, language, your words. -->
+    <!-- nhentai's galleries (or VNDB's visual novels): sort, language, your words. -->
     <div class="filters">
       <Select options={page.sorts} label="Sort" />
       <Select options={page.languages} label="Language" />
     </div>
     <form class="bar" onsubmit={(e) => { e.preventDefault(); press(page.nh_go.id); }}>
-      <div class="grow"><Field f={page.nh_query} hint="Search: words, tags, artist:name, -word" /></div>
+      <div class="grow"><Field f={page.nh_query} hint={page.hint ?? "Search: words, tags, artist:name, -word"} /></div>
       <Button b={page.nh_go} kind="secondary" />
     </form>
   {/if}
