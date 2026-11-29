@@ -363,6 +363,7 @@ class GameActivity : Activity() {
                         }
                     }
                 }
+                Log.i(TAG, "locale: " + listOf("LC_ALL", "LC_CTYPE", "LC_MESSAGES").filter { vars.has(it) }.joinToString(", ") { "$it=${vars.get(it)}" })
                 // (Each part the game loads, and its crashes: how far it got.)
                 vars.put("WINEDEBUG", "fixme-all,warn+seh,+loaddll")
                 vars.put("ANDROID_ALSA_SERVER", rootPath + UnixSocketConfig.ALSA_SERVER_PATH)
