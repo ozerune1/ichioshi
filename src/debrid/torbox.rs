@@ -51,6 +51,14 @@ pub(super) async fn account(c: &Client) -> Result<Account> {
 }
 
 pub(super) async fn add(c: &Client, torrent: &[u8], name: &str) -> Result<String> {
+    // Already in the account (asked for before, or a download started
+    // again while it was being made): that one, not made twice (TorBox
+    // refuses that, "UNKNOWN_ERROR").
+    if let Some(hash) = crate::engine::info_hash_of(torrent)
+        && let Ok(Some(existing)) = find(c, &hash).await
+    {
+        return Ok(existing);
+    }
     let form = reqwest::multipart::Form::new()
         .part("file", torrent_part(torrent, name))
         // 3: don't seed.
@@ -62,6 +70,24 @@ pub(super) async fn add(c: &Client, torrent: &[u8], name: &str) -> Result<String
         .await?;
     let d = data(c, status, v)?;
     id(&d["torrent_id"]).ok_or_else(|| c.error("no torrent ID in the reply (queued?)"))
+}
+
+/// A torrent in the account, by its info hash.
+async fn find(c: &Client, info_hash: &str) -> Result<Option<String>> {
+    let req = c.get("/torrents/mylist").query(&[("bypass_cache", "true")]);
+    let (status, v) = c.send(req).await?;
+    let list = match data(c, status, v)? {
+        Value::Array(list) => list,
+        _ => return Ok(None),
+    };
+    Ok(list
+        .iter()
+        .find(|t| {
+            t["hash"]
+                .as_str()
+                .is_some_and(|h| h.eq_ignore_ascii_case(info_hash))
+        })
+        .and_then(|t| id(&t["id"])))
 }
 
 pub(super) async fn status(c: &Client, torrent: &str) -> Result<Remote> {
@@ -331,5 +357,28 @@ mod tests {
             "TorBox: There was an error processing your request. Please try again later. \
              (DATABASE_ERROR)"
         );
+    }
+
+    /// A torrent already in the account (asked for before, or started
+    /// again while being made): that one, not made a second time.
+    #[tokio::test]
+    async fn reuses_a_torrent_already_there() {
+        let torrent = crate::debrid::jobs::tests::make_torrent("Show", &[("Show - 01.mkv", 100)]);
+        let hash = crate::engine::info_hash_of(&torrent).unwrap();
+        let listed = hash.to_ascii_uppercase();
+        let base =
+            mock(
+                move |req| match (req.method.as_str(), req.target.split('?').next().unwrap()) {
+                    ("GET", "/torrents/mylist") => ok(json!([
+                        {"id": 12, "hash": "0000000000000000000000000000000000000000"},
+                        {"id": 77, "hash": listed},
+                    ])),
+                    ("POST", "/torrents/createtorrent") => panic!("made twice"),
+                    other => panic!("unexpected {other:?}"),
+                },
+            )
+            .await;
+        let c = Client::with_base(reqwest::Client::new(), Provider::TorBox, "k", &base);
+        assert_eq!(c.add(&torrent, "Show").await.unwrap(), "77");
     }
 }

@@ -57,7 +57,9 @@ pub(super) struct MangaState {
 pub(super) struct AutoTorrent {
     anilist: u64,
     item: crate::nyaa::NyaaItem,
-    want: crate::manga::volumes::Want,
+    /// What of it: its volumes, its chapters, or both (one download of
+    /// it, however many picked it).
+    wants: Vec<crate::manga::volumes::Want>,
     folder: PathBuf,
     /// MangaDex's chapters it stands for: saved from there if it can't be
     /// had.
@@ -543,7 +545,13 @@ impl App {
                     crate::manga::volumes::Want::Chapters(c) => format!("{} chapters", c.len()),
                 })
                 .collect();
-            let n = plan.torrents.len();
+            // (One torrent picked for its volumes and its chapters is one.)
+            let mut hashes: Vec<String> = (plan.torrents.iter())
+                .map(|(p, _)| p.item.info_hash.to_ascii_lowercase())
+                .collect();
+            hashes.sort();
+            hashes.dedup();
+            let n = hashes.len();
             said.push(format!(
                 "{} from {n} torrent{}",
                 what.join(", "),
@@ -551,18 +559,27 @@ impl App {
             ));
         }
         for (pick, fallback) in plan.torrents {
-            self.manga.coming.push((
-                id,
-                pick.item.info_hash.to_ascii_lowercase(),
-                pick.want.clone(),
-            ));
-            self.manga.torrents.push_back(AutoTorrent {
-                anilist: id,
-                item: pick.item,
-                want: pick.want,
-                folder: folder.clone(),
-                fallback,
-            });
+            let hash = pick.item.info_hash.to_ascii_lowercase();
+            self.manga
+                .coming
+                .push((id, hash.clone(), pick.want.clone()));
+            // A torrent picked twice (its volumes, and its chapters after
+            // them; or saved again while it waits): one download of both.
+            match (self.manga.torrents.iter_mut())
+                .find(|t| t.item.info_hash.eq_ignore_ascii_case(&hash))
+            {
+                Some(t) => {
+                    t.wants.push(pick.want);
+                    t.fallback.extend(fallback);
+                }
+                None => self.manga.torrents.push_back(AutoTorrent {
+                    anilist: id,
+                    item: pick.item,
+                    wants: vec![pick.want],
+                    folder: folder.clone(),
+                    fallback,
+                }),
+            }
         }
         // By where each comes from.
         let mut sources: Vec<(&str, usize)> = Vec::new();
@@ -647,8 +664,18 @@ impl App {
                 .flatten()
                 .max()
                 .unwrap_or(0);
+                // (Not those torrents are getting already.)
+                let coming_v = |v: u32| {
+                    coming.iter().any(|w| {
+                        matches!(w, crate::manga::volumes::Want::Volumes(set) if set.contains(&v))
+                    })
+                };
                 (1..=total)
-                    .filter(|v| !saved(&format!("v{v}")) && !self.volume_read(id, *v, &chapters))
+                    .filter(|v| {
+                        !saved(&format!("v{v}"))
+                            && !self.volume_read(id, *v, &chapters)
+                            && !coming_v(*v)
+                    })
                     .collect()
             }
         };
@@ -663,7 +690,7 @@ impl App {
                 || items
                     .iter()
                     .map(|i| crate::manga::volumes::coverage(&i.title))
-                    .any(|c| c.chapters.is_some() && c.volumes.contains(&v))
+                    .any(|c| c.held && c.chapters.is_some() && c.volumes.contains(&v))
         };
         let untold = picks.iter().any(|p| match &p.want {
             crate::manga::volumes::Want::Volumes(v) => v.iter().any(|v| !told(*v)),
@@ -695,8 +722,12 @@ impl App {
             Some(c) if c.volume_number().is_some_and(|v| have_v.contains(&v)) => Vec::new(),
             Some(c) => number(c).into_iter().collect(),
             None => {
+                // Chapters the volumes coming hold, when their torrents say
+                // ("001-130 as v01-13"; not "v01-07,066-120": those come
+                // after them).
                 let mut last = picks
                     .iter()
+                    .filter(|p| p.coverage.held)
                     .filter_map(|p| p.coverage.chapters.map(|(_, b)| b))
                     .fold(0.0_f64, f64::max);
                 for c in &chapters {
@@ -715,6 +746,7 @@ impl App {
                     .map(|i| crate::manga::volumes::coverage(&i.title))
                 {
                     if let Some((_, b)) = c.chapters
+                        && c.held
                         && !c.novel
                         && !c.volumes.is_empty()
                         && c.volumes.iter().all(|v| have_v.contains(v))
@@ -879,18 +911,29 @@ impl App {
             let hash = t.item.info_hash.to_ascii_lowercase();
             m.coming.retain(|(_, h, _)| *h != hash);
         };
-        if !matches!(result, Ok(l) if l.files.iter().any(|f| crate::manga::volumes::wanted(&f.path, &t.want)))
-        {
+        let wanted = |path: &str| {
+            t.wants
+                .iter()
+                .any(|w| crate::manga::volumes::wanted(path, w))
+        };
+        if !matches!(result, Ok(l) if l.files.iter().any(|f| wanted(&f.path))) {
             gone(&mut self.manga);
         }
         match result {
             Ok(listing) => {
-                let files: Vec<usize> = listing
+                let mut files: Vec<usize> = listing
                     .files
                     .iter()
-                    .filter(|f| crate::manga::volumes::wanted(&f.path, &t.want))
+                    .filter(|f| wanted(&f.path))
                     .map(|f| f.index)
                     .collect();
+                // Already downloading some of it: those too (a torrent's
+                // files chosen anew replace those it had).
+                if !files.is_empty() {
+                    files.extend(self.chosen_already(listing));
+                    files.sort_unstable();
+                    files.dedup();
+                }
                 if files.is_empty() {
                     self.set_info(format!(
                         "{} hasn't the files its name says: saving from MangaDex",
@@ -912,6 +955,27 @@ impl App {
             }
         }
         true
+    }
+
+    /// The files of a torrent already being downloaded (here, through the
+    /// debrid service or from Usenet); all of them, when it's all of it.
+    fn chosen_already(&self, listing: &crate::engine::Listing) -> Vec<usize> {
+        if let Some(e) = &listing.existing {
+            return match &e.only_files {
+                Some(f) => f.clone(),
+                None => listing.files.iter().map(|f| f.index).collect(),
+            };
+        }
+        let hash = crate::engine::info_hash_of(&listing.torrent_bytes).unwrap_or_default();
+        let debrid = (self.debrid.manager.views().into_iter())
+            .find(|v| v.job.info_hash.eq_ignore_ascii_case(&hash))
+            .map(|v| (v.job.files.iter().filter(|f| f.wanted).map(|f| f.index)).collect());
+        let usenet = || {
+            (self.usenet.manager.views().into_iter())
+                .find(|v| v.job.info_hash.eq_ignore_ascii_case(&hash))
+                .map(|v| (v.job.files.iter().filter(|f| f.wanted).map(|f| f.index)).collect())
+        };
+        debrid.or_else(usenet).unwrap_or_default()
     }
 
     /// Chapters into the save queue (the manga into the library first).

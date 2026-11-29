@@ -24,6 +24,9 @@ pub struct Coverage {
     pub complete: bool,
     /// Digital chapters compiled into volumes (not the publisher's own).
     pub compilation: bool,
+    /// Its chapters are those its volumes hold ("001-130 as v01-13"), not
+    /// others after them ("v01-07,066-120").
+    pub held: bool,
     /// A light novel (or an audiobook, or an e-book): not the manga.
     pub novel: bool,
 }
@@ -125,6 +128,11 @@ pub fn coverage(title: &str) -> Coverage {
         digital: DIGITAL.is_match(title),
         complete: COMPLETE.is_match(title),
         compilation: title.to_ascii_lowercase().contains("compilation"),
+        held: {
+            static AS: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new(r"(?i)\d\s+as\s+v(?:ol(?:ume)?s?)?\.?\s*\d").unwrap());
+            AS.is_match(title)
+        },
         novel: NOVEL.is_match(title),
     }
 }
@@ -363,8 +371,15 @@ mod tests {
         // Volumes and the chapters after them, after a comma.
         let c = coverage("Ink Road v01-07,066-120 (2024-2026) (Digital) (Ripper)");
         assert_eq!((c.volumes.len(), c.chapters), (7, Some((66.0, 120.0))));
+        assert!(!c.held, "chapters after its volumes, not in them");
+        let c = coverage("Ink Road v01,002-003 (Digital)");
+        assert_eq!(
+            (c.volumes.iter().copied().collect::<Vec<_>>(), c.chapters),
+            (vec![1], Some((2.0, 3.0)))
+        );
         let c = coverage("【INK ROAD】 001-130 as v01-13 (Digital-Compilation) (Ripper)");
         assert_eq!((c.chapters, c.volumes.len()), (Some((1.0, 130.0)), 13));
+        assert!(c.held);
         assert!(coverage("Ink Road (Light Novel) v01-03 (Digital)").novel);
         assert!(coverage("Ink Road v01-03 (epub)").novel);
         assert!(

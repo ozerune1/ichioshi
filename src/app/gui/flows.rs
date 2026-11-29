@@ -5449,6 +5449,131 @@ fn browses_nhentai_instead_of_anilist() {
     );
 }
 
+/// A torrent holding a manga's volume and the chapters after it, picked
+/// for both: one download of it, with every file wanted (not two, the
+/// second's files replacing the first's).
+#[test]
+fn one_download_of_a_torrent_picked_twice() {
+    let _net = crate::mock_http::mocked();
+    use crate::debrid::jobs::tests::make_torrent;
+    use crate::mock_http::{Resp, mock, reply};
+    use serde_json::{Value, json};
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+            *crate::mangadex::BASE.lock().unwrap() = None;
+            *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = None;
+        }
+    }
+    let both = make_torrent(
+        "Ink Road (Digital)",
+        &[
+            ("Ink Road v01 (Digital).cbz", 30_000),
+            ("Ink Road c002 (Digital).cbz", 10_000),
+            ("Ink Road c003 (Digital).cbz", 10_000),
+        ],
+    );
+    let hash = crate::engine::info_hash_of(&both).unwrap();
+    let listed = hash.clone();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(mock(move |req| {
+        let path = req.target.split('?').next().unwrap().to_owned();
+        if path.starts_with("/nyaa") {
+            return Resp::html(
+                200,
+                &format!(
+                    r#"<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel>
+                    <item><title>Ink Road v01,002-003 (Digital)</title><guid>https://nyaa.si/view/901</guid>
+                    <nyaa:seeders>9</nyaa:seeders><nyaa:infoHash>{listed}</nyaa:infoHash>
+                    <nyaa:size>50 KiB</nyaa:size><nyaa:trusted>Yes</nyaa:trusted>
+                    <nyaa:remake>No</nyaa:remake></item></channel></rss>"#
+                ),
+            );
+        }
+        match path.as_str() {
+            "/download/901.torrent" => return Resp::binary(200, both.clone()),
+            "/md/manga" => {
+                return reply(200, json!({"result": "ok", "data": [{"id": "md-1",
+                    "attributes": {"title": {"en": "Ink Road"}, "links": {"al": "30001"}}}]}));
+            }
+            "/md/manga/md-1/feed" => {
+                let chapter = |id: &str, n: &str, v: Option<&str>| json!({"id": id, "attributes": {
+                    "chapter": n, "volume": v, "translatedLanguage": "en", "pages": 2},
+                    "relationships": []});
+                return reply(200, json!({"result": "ok", "total": 3, "data": [
+                    chapter("c1", "1", Some("1")), chapter("c2", "2", None), chapter("c3", "3", None)]}));
+            }
+            "/md/manga/md-1/aggregate" => return reply(200, json!({"result": "ok", "volumes": {}})),
+            _ => {}
+        }
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let q = body["query"].as_str().unwrap_or_default();
+        let manga = json!({"id": 30001, "type": "MANGA", "title": {"english": "Ink Road"},
+            "format": "MANGA", "countryOfOrigin": "JP", "volumes": 1, "chapters": 3});
+        if q.contains("Media(id: $id)") {
+            return reply(200, json!({"data": {"Media": manga}}));
+        }
+        reply(200, json!({"data": {}}))
+    }));
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server.clone());
+    *crate::mangadex::BASE.lock().unwrap() = Some(format!("{server}/md"));
+    *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = Some(server.clone());
+    let _reset = Reset;
+    let _nyaa = NyaaAt::new(&server);
+
+    let (base, _out) = dir("manga-one-download");
+    let mut h = app_harness(base.path());
+    h.app.settings.manga_dir = base.path().join("Manga");
+    wait_until(&mut h, "the torrent engine", |g| {
+        matches!(g.app.engine, crate::app::EngineState::Ready(_))
+    });
+    let media = crate::browse::Media {
+        id: 30001,
+        english: Some("Ink Road".into()),
+        volumes: Some(1),
+        chapters: Some(3),
+        kind: crate::media::MediaKind::Manga,
+        ..Default::default()
+    };
+    let root = h.app.settings.manga_dir.clone();
+    h.app.manga.library.add(&media, &root);
+    send(
+        &mut h,
+        [act(Action::Manga(
+            crate::app::manga_ui::MangaAction::OpenSaved(30001),
+        ))],
+    );
+    wait_until(&mut h, "its chapters and torrents", |g| {
+        g.app.reader.list(30001).is_some() && g.app.manga.found(30001).is_some()
+    });
+    send(
+        &mut h,
+        [act(Action::Manga(
+            crate::app::manga_ui::MangaAction::SaveUnread(30001),
+        ))],
+    );
+    assert_eq!(
+        h.app.status.as_ref().map(|s| s.text.as_str()),
+        Some("Saving volume 1, 2 chapters from 1 torrent")
+    );
+    wait_until(&mut h, "its download", |g| {
+        g.app.engine().is_some_and(|e| !e.torrents().is_empty())
+    });
+    // Give a second download a moment to show up, if there were one.
+    for _ in 0..20 {
+        let _ = h.update(Message::Tick);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let engine = h.app.engine().unwrap();
+    let torrents = engine.torrents();
+    assert_eq!(torrents.len(), 1);
+    let only: Vec<usize> = torrents[0].1.only_files().unwrap().into_iter().collect();
+    assert_eq!(only, [0, 1, 2], "its volume and both chapters");
+    assert!(h.app.manga.jobs.views().is_empty(), "none from MangaDex");
+}
+
 /// Endless scrolling: a long shelf asks for its next page only once it's
 /// scrolled near its end, and then by itself (nothing to click); and the
 /// next again as that one is scrolled through.

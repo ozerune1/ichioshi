@@ -333,6 +333,7 @@ fn offline(ui: &mut Ui, j: &crate::app::offline_ui::OfflineJob) -> Value {
 #[allow(clippy::too_many_arguments)]
 fn tools(
     ui: &mut Ui,
+    anime: bool,
     pause: Option<Action>,
     resume: Option<(&'static str, Action)>,
     files: Action,
@@ -347,8 +348,11 @@ fn tools(
     if let Some((label, a)) = resume {
         b.push(ui.button(label, Some(a)));
     }
-    b.push(ui.button("Episodes…", Some(files)));
-    b.push(ui.button("Remux…", Some(remux)));
+    // A manga's download: no episodes, nothing to remux.
+    if anime {
+        b.push(ui.button("Episodes…", Some(files)));
+        b.push(ui.button("Remux…", Some(remux)));
+    }
     b.push(ui.button("Remove", Some(remove)));
     b.push(json!({"danger": true, "label": "Delete…", "id": ui.act(delete)}));
     b
@@ -442,8 +446,12 @@ fn torrent_card(
             files.push((fraction, file.relative_filename.display().to_string()));
         }
     });
+    let anime = !handle
+        .output_folder()
+        .starts_with(&ui.app.settings.manga_dir);
     let buttons = tools(
         ui,
+        anime,
         pause,
         resume,
         Action::EditFiles(handle.clone()),
@@ -649,8 +657,10 @@ fn debrid_card(ui: &mut Ui, v: &crate::debrid::jobs::View, key: String) -> Value
             (fraction, f.path.clone())
         })
         .collect();
+    let anime = !&job.output_folder.starts_with(&ui.app.settings.manga_dir);
     let buttons = tools(
         ui,
+        anime,
         pause,
         resume,
         Action::DebridEditFiles(job.id),
@@ -744,8 +754,10 @@ fn usenet_card(ui: &mut Ui, v: &crate::usenet::jobs::View, key: String) -> Value
             (fraction, f.path.clone())
         })
         .collect();
+    let anime = !&job.output_folder.starts_with(&ui.app.settings.manga_dir);
     let buttons = tools(
         ui,
+        anime,
         pause,
         resume,
         Action::UsenetEditFiles(job.id),
