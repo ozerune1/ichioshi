@@ -46,9 +46,11 @@ object GameSetup {
         contents: ContentsManager,
         env: EnvVars,
         turnip: String?,
+        gameDir: String?,
         say: RuntimeParts.Say,
     ) {
         val root = imageFs.rootDir
+        drives(container, root, gameDir)
         // GameNative's Vulkan wrapper and its libraries, once.
         val stamp = File(RuntimeParts.root(context), ".graphics-wrapper")
         if (!stamp.exists()) {
@@ -118,6 +120,26 @@ object GameSetup {
             }
         }
         container.saveData()
+    }
+
+    /**
+     * Its drives, made again each launch (as GameNative does): C: its Windows
+     * folder, Z: the runtime's system, D: the game's own folder.
+     */
+    private fun drives(container: Container, root: File, gameDir: String?) {
+        val dos = File(container.rootDir, ".wine/dosdevices")
+        dos.mkdirs()
+        dos.listFiles()?.filter { it.name.matches(Regex("[a-z]:")) }?.forEach { it.delete() }
+        fun link(target: String, name: String) {
+            try {
+                android.system.Os.symlink(target, File(dos, name).path)
+            } catch (e: Exception) {
+                Log.w(TAG, "drive $name", e)
+            }
+        }
+        link("../drive_c", "c:")
+        link(root.canonicalPath, "z:")
+        if (!gameDir.isNullOrEmpty()) link(gameDir, "d:")
     }
 
     /** The Turnip driver (an Adrenotools package), installed: its id. */

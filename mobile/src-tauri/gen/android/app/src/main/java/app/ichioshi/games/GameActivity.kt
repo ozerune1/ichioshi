@@ -162,7 +162,7 @@ class GameActivity : Activity() {
             if (wineInfo.path != null) imageFs.setWinePath(wineInfo.path)
             ContainerManager(this).activateContainer(container)
             val vars = EnvVars()
-            GameSetup.prepare(this, container, imageFs, contents, vars, ready.turnip) { what, p -> say(what, p) }
+            GameSetup.prepare(this, container, imageFs, contents, vars, ready.turnip, intent.getStringExtra(EXTRA_DIR)) { what, p -> say(what, p) }
             if (closing) return
             runOnUiThread { start(container, Launching(imageFs, contents, wineInfo, vars)) }
         } catch (e: Throwable) {
@@ -253,17 +253,25 @@ class GameActivity : Activity() {
                 val windowsExe = "D:\\" + exe.replace('/', '\\')
                 launcher.setGuestExecutable("wine explorer /desktop=shell,$screen \"$windowsExe\"" + if (args.isNotEmpty()) " $args" else "")
                 launcher.setBindingPaths(arrayOf(intent.getStringExtra(EXTRA_DIR) ?: ""))
+                // Started in its own folder (visual novels read their data from there).
+                intent.getStringExtra(EXTRA_DIR)?.let { dir ->
+                    val wd = intent.getStringExtra(EXTRA_WORKING_DIR).orEmpty()
+                    val exeDir = File(dir, exe).parentFile
+                    launcher.setWorkingDir(if (wd.isNotEmpty()) File(dir, wd) else exeDir ?: File(dir))
+                }
                 vars.putAll(container.envVars)
                 launcher.setEnvVars(vars)
                 val started = System.currentTimeMillis()
                 launcher.setTerminationCallback { code ->
                     Log.i(TAG, "the game ended ($code)")
+                    val ran = System.currentTimeMillis() - started
                     when {
                         closing -> {}
-                        // (Wine itself not starting: said, not just closed.)
-                        code != 0 && System.currentTimeMillis() - started < 15_000 ->
-                            fail("Wine stopped as it started (code $code).", null)
-                        else -> runOnUiThread { finish() }
+                        // Played, and closed: back to Ichioshi.
+                        code == 0 && ran > 60_000 -> runOnUiThread { finish() }
+                        // Otherwise said, with what Wine said (not just closed).
+                        code == 0 -> fail("The game closed after ${ran / 1000} seconds.", null)
+                        else -> fail("Wine stopped (code $code) after ${ran / 1000} seconds.", null)
                     }
                 }
                 env.addComponent(launcher)
