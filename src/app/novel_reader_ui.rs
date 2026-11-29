@@ -234,16 +234,44 @@ impl App {
         };
         let (id, key, part, parts, spot) =
             (r.id, r.key.clone(), r.part, r.book.parts.len(), r.spot);
-        let chapter = (r.chapter.is_some())
+        let number = (r.chapter.is_some())
             .then(|| key.parse::<f64>().ok())
             .flatten()
             .filter(|n| *n >= 1.0)
             .map(|n| n.floor() as u32);
+        // A chapter of a volume (its title says): your lists' volumes once
+        // the volume's last is read, not chapters by the site's count.
+        let (chapter, through_volume) = match &r.chapter {
+            Some((_, next)) => {
+                let mut all = self.chapters_of(id);
+                all.extend(
+                    self.reader
+                        .online_list(id)
+                        .unwrap_or_default()
+                        .iter()
+                        .cloned(),
+                );
+                let volume_of = |k: &str| {
+                    (all.iter())
+                        .filter(|c| c.key() == k)
+                        .find_map(crate::mangadex::Chapter::volume_number)
+                };
+                match volume_of(&key) {
+                    Some(v) => (
+                        None,
+                        (next.as_deref().and_then(volume_of) != Some(v)).then_some(v),
+                    ),
+                    None => (number, None),
+                }
+            }
+            None => (None, None),
+        };
         let volume = self
             .manga
             .local_book(id, &key)
             .and_then(|b| b.volume.as_deref()?.parse::<f64>().ok())
-            .map(|v| v.floor() as u32);
+            .map(|v| v.floor() as u32)
+            .or(through_volume);
         let Some(s) = self.manga.library.find_mut(id) else {
             return;
         };

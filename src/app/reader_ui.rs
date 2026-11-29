@@ -730,6 +730,7 @@ impl App {
             Err(e) => Loaded::Failed(e),
         };
         self.reader.online.insert(id, (loaded, Instant::now()));
+        self.supersede_web_chapters(id);
     }
 
     fn request_chapters(&mut self) {
@@ -906,6 +907,27 @@ impl App {
         // novel's: one saved here shown as the site's, its file still read);
         // none to count missing (its torrents are whole books).
         if self.book_kind(id) == MediaKind::Novel {
+            let saved = |v: u32| self.manga.local_book(id, &format!("v{v}")).is_some();
+            // Its volumes from its torrent (preferred to a site's chapters):
+            // those not here, to be got from it. (Which it holds not known:
+            // none listed, nor the site's hidden.)
+            let torrent = self.novel_torrent_volumes(id);
+            let in_torrent = |v: u32| torrent.as_ref().is_some_and(|(_, vs)| vs.contains(&v));
+            if let Some((item, volumes)) = &torrent {
+                let what = crate::manga::volumes::coverage(&item.title).describe();
+                for &v in volumes.iter().filter(|v| !saved(**v)) {
+                    all.push(Chapter {
+                        id: format!("{}v{v}", crate::mangadex::TORRENT),
+                        volume: Some(v.to_string()),
+                        group: Some(if what.is_empty() {
+                            "In a torrent".to_owned()
+                        } else {
+                            format!("In a torrent · {what}")
+                        }),
+                        ..Default::default()
+                    });
+                }
+            }
             if let Some(online) = self.reader.online_list(id).filter(|l| !l.is_empty()) {
                 for c in online {
                     match all.iter().position(|x| x.key() == c.key()) {
@@ -913,6 +935,15 @@ impl App {
                         None => all.push(c.clone()),
                     }
                 }
+                // A site's chapters of a volume here, or in its torrent:
+                // the volume's (not listed apart).
+                all.retain(|c| {
+                    c.number.is_none()
+                        || !crate::manga::webnovel::is_chapter(&c.id)
+                        || !c.volume_number().is_some_and(|v| saved(v) || in_torrent(v))
+                });
+            }
+            if torrent.is_some() || self.reader.online_list(id).is_some_and(|l| !l.is_empty()) {
                 // Its volumes first, then its chapters in order.
                 let order = |c: &Chapter| -> (bool, f64) {
                     let n = |s: Option<&str>| s.and_then(|n| n.parse::<f64>().ok());

@@ -7284,6 +7284,154 @@ fn reads_and_saves_a_web_novels_chapters() {
     assert!(r.blocks.iter().any(|b| b.text() == "The plum fell."));
 }
 
+/// A light novel (AniList counts its volumes) whose chapters were saved
+/// from Novel Phoenix: Save all doesn't fall back on the site; a volume
+/// put here replaces its chapters (their files gone, the volume read as
+/// they were); a torrent of its volumes comes before the site's chapters
+/// of them, its volume to read first.
+#[test]
+fn a_novels_volumes_come_before_a_sites_chapters() {
+    use crate::app::manga_ui::MangaAction;
+    use crate::mock_http::{Resp, mock};
+    let _net = crate::mock_http::mocked();
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::manga::webnovel::BASE.lock().unwrap() = None;
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+        }
+    }
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(mock(|req| {
+        let path = req.target.split('?').next().unwrap();
+        let chapter = |title: &str| {
+            Resp::html(
+                200,
+                &format!(r#"<div id="content"><h4>{title}</h4><p>Text of it.</p></div>"#),
+            )
+        };
+        match path {
+            "/" | "/graphql" => crate::mock_http::reply(200, serde_json::json!({"data": {}})),
+            "/ajax/searchLive" => Resp::html(
+                200,
+                r#"{"data":[{"title":"Night Tide","slug":"night-tide"}]}"#,
+            ),
+            "/novel/night-tide/chapters" => Resp::html(
+                200,
+                r#"<ul class="chapter-list"><li><a href="/novel/night-tide/chapter-1"><span class="chapter-no">Ch. 1</span><strong class="chapter-title">Volume 1, Prologue</strong></a></li><li><a href="/novel/night-tide/chapter-2"><span class="chapter-no">Ch. 2</span><strong class="chapter-title">Volume 1, 1: The Shore</strong></a></li><li><a href="/novel/night-tide/chapter-3"><span class="chapter-no">Ch. 3</span><strong class="chapter-title">Volume 2, 1: The Boat</strong></a></li></ul>"#,
+            ),
+            "/novel/night-tide/chapter-1" => chapter("Prologue"),
+            "/novel/night-tide/chapter-2" => chapter("The Shore"),
+            "/novel/night-tide/chapter-3" => chapter("The Boat"),
+            other => panic!("unexpected {other}"),
+        }
+    }));
+    *crate::manga::webnovel::BASE.lock().unwrap() = Some(server.clone());
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server);
+    let _reset = Reset;
+    let _nyaa = NyaaAt::new("http://127.0.0.1:9");
+    let (base, _out) = dir("novel-volumes-first");
+    let mut h = app_harness(base.path());
+    h.app.settings.manga_dir = base.path().join("Manga");
+    h.app.settings.torrents = false;
+    let media = crate::browse::Media {
+        id: 40004,
+        english: Some("Night Tide".into()),
+        format: Some("NOVEL".into()),
+        kind: crate::media::MediaKind::Novel,
+        volumes: Some(2),
+        ..Default::default()
+    };
+    let root = h.app.book_root(crate::media::MediaKind::Novel);
+    let folder = h.app.manga.library.add(&media, &root).folder.clone();
+    send(&mut h, [act(Action::Manga(MangaAction::OpenSaved(40004)))]);
+    wait_until(&mut h, "its chapters there", |g| {
+        shows_containing(g, "3 chapters on Novel Phoenix")
+    });
+    let keys = |h: &Harness| -> Vec<String> {
+        h.app
+            .shown_chapters(40004)
+            .iter()
+            .map(|c| c.key())
+            .collect()
+    };
+    assert_eq!(keys(&h), ["1", "2", "3"]);
+    assert_eq!(
+        h.app.chapters_of(40004)[0].volume.as_deref(),
+        Some("1"),
+        "its title says"
+    );
+
+    // Save all: not the site's chapters, it has volumes of its own.
+    send(&mut h, [act(Action::Manga(MangaAction::SaveAll(40004)))]);
+    assert!(
+        h.app.status.as_ref().is_some_and(|s| s
+            .text
+            .ends_with("Its chapters on Novel Phoenix can be saved one at a time.")),
+        "{:?}",
+        h.app.status.as_ref().map(|s| &s.text)
+    );
+    assert!(h.app.manga.jobs.views().is_empty());
+    // Volume 1's two saved one at a time, and read.
+    for key in ["1", "2"] {
+        send(
+            &mut h,
+            [act(Action::Manga(MangaAction::Save {
+                id: 40004,
+                key: key.into(),
+            }))],
+        );
+    }
+    let saved = |n: u32| folder.join(format!("Night Tide - Ch. {n:03} [Novel Phoenix].epub"));
+    wait_until(&mut h, "volume 1's chapters saved", |_| {
+        saved(1).exists() && saved(2).exists()
+    });
+    for key in ["1", "2"] {
+        send(
+            &mut h,
+            [act(Action::Manga(MangaAction::MarkRead {
+                id: 40004,
+                key: key.into(),
+                read: true,
+            }))],
+        );
+    }
+
+    // Volume 1 put here: its chapters go, and it's read as they were.
+    crate::manga::epub::tests::make_book(&folder.join("Night Tide Vol. 1.epub"));
+    h.app.manga.rescan(40004, true);
+    let _ = h.update(Message::Tick);
+    assert!(!saved(1).exists() && !saved(2).exists(), "replaced");
+    assert_eq!(keys(&h), ["v1", "3"]);
+    let all = h.app.chapters_of(40004);
+    assert!(h.app.chapter_read(40004, &all[0], &all), "volume 1 read");
+
+    // A torrent of its volumes: volume 2 from it, before the site's
+    // chapter of it; it's what's read next.
+    h.app.settings.torrents = true;
+    h.app.found_torrents(
+        40004,
+        Ok(vec![crate::nyaa::NyaaItem {
+            site: crate::nyaa::Site::Nyaa,
+            id: 901,
+            title: "Night Tide v01-02 [Publisher] (EPUB)".into(),
+            seeders: 12,
+            size: 9 << 20,
+            info_hash: "a".repeat(40),
+            trusted: false,
+            remake: false,
+        }]),
+    );
+    assert_eq!(keys(&h), ["v1", "v2"]);
+    let all = h.app.chapters_of(40004);
+    assert!(all[1].id.starts_with(crate::mangadex::TORRENT));
+    assert_eq!(all[1].label(), "Volume 2");
+    assert_eq!(
+        h.app.next_to_read(40004).map(|c| c.key()).as_deref(),
+        Some("v2")
+    );
+}
+
 /// A novel's EPUB, read here: from its first part, a part at a time (its
 /// text and pictures), its contents to go to a part; where it was left is
 /// where it opens again; through its last part, the volume's read.

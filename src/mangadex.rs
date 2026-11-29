@@ -67,9 +67,12 @@ impl Chapter {
     /// What it's known by in the library: its number, else its ID (one on
     /// disk: what it's known by there, "v2").
     pub fn key(&self) -> String {
-        self.number
-            .clone()
-            .unwrap_or_else(|| self.id.strip_prefix(LOCAL).unwrap_or(&self.id).to_owned())
+        self.number.clone().unwrap_or_else(|| {
+            (self.id.strip_prefix(LOCAL))
+                .or_else(|| self.id.strip_prefix(TORRENT))
+                .unwrap_or(&self.id)
+                .to_owned()
+        })
     }
 
     /// Its number, to sort by (a oneshot first).
@@ -94,7 +97,9 @@ impl Chapter {
             }
             (Some(n), _) if let Some(to) = &self.to => format!("Chapters {n}–{to}"),
             (Some(n), _) => format!("Chapter {n}"),
-            (None, Some(v)) if self.id.starts_with(LOCAL) => format!("Volume {v}"),
+            (None, Some(v)) if self.id.starts_with(LOCAL) || self.id.starts_with(TORRENT) => {
+                format!("Volume {v}")
+            }
             (None, _) => "Oneshot".into(),
         }
     }

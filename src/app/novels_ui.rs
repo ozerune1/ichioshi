@@ -170,6 +170,118 @@ impl App {
             .cloned()
     }
 
+    /// How many volumes a novel has, as AniList counts them.
+    pub(super) fn novel_volume_count(&self, id: u64) -> Option<u32> {
+        let shown = match &self.page {
+            Page::Manga(mp) if mp.media.id == id => mp.media.volumes,
+            _ => None,
+        };
+        (self.manga.library.find(id).and_then(|s| s.volumes))
+            .or_else(|| self.details(id).and_then(|d| d.volumes))
+            .or(shown)
+            .filter(|n| *n > 0)
+    }
+
+    /// Whether a novel comes in volumes of its own (AniList counts them,
+    /// or a torrent of them was found): those, not a site's chapters, are
+    /// what's saved of it.
+    pub(super) fn official_volumes(&self, id: u64) -> bool {
+        self.novel_volume_count(id).is_some()
+            || self.manga.found(id).is_some_and(|f| {
+                f.iter()
+                    .any(|i| self.torrent_told(i) == Told::Holds(Holds::Novel))
+            })
+    }
+
+    /// The torrent a novel's volumes come from (torrents on, and it
+    /// seeded), and which volumes it holds: as its name says, else all
+    /// AniList counts (neither: not known).
+    pub(super) fn novel_torrent_volumes(
+        &self,
+        id: u64,
+    ) -> Option<(NyaaItem, std::collections::BTreeSet<u32>)> {
+        let item = self
+            .best_novel_torrent(id)
+            .filter(|_| self.settings.torrents)?;
+        let mut volumes = crate::manga::volumes::coverage(&item.title).volumes;
+        if volumes.is_empty()
+            && let Some(n) = self.novel_volume_count(id)
+        {
+            volumes = (1..=n).collect();
+        }
+        Some((item, volumes))
+    }
+
+    /// A novel's volumes here make its chapters from Novel Phoenix of them
+    /// needless: those saved are deleted, and a volume all of whose
+    /// chapters were read is read.
+    pub(super) fn supersede_web_chapters(&mut self, id: u64) {
+        use crate::manga::webnovel;
+        if self.book_kind(id) != MediaKind::Novel {
+            return;
+        }
+        let Some(online) = self.reader.online_list(id) else {
+            return;
+        };
+        let here = |v: u32| self.manga.local_book(id, &format!("v{v}")).is_some();
+        // Each volume here: its chapters there, and whether they're read.
+        let mut volumes: std::collections::BTreeMap<u32, (usize, bool)> = Default::default();
+        for c in online.iter().filter(|c| webnovel::is_chapter(&c.id)) {
+            let Some(v) = c.volume_number().filter(|v| here(*v)) else {
+                continue;
+            };
+            let read = self.chapter_read(id, c, &[]);
+            let e = volumes.entry(v).or_insert((0, true));
+            e.0 += 1;
+            e.1 &= read;
+        }
+        if volumes.is_empty() {
+            return;
+        }
+        let suffix = format!(" [{}].epub", webnovel::NAME);
+        let gone: Vec<std::path::PathBuf> = (self.manga.local(id).iter())
+            .filter(|b| b.name.ends_with(&suffix))
+            .filter(|b| {
+                online.iter().any(|c| {
+                    c.key() == b.key && c.volume_number().is_some_and(|v| volumes.contains_key(&v))
+                })
+            })
+            .map(|b| b.path.clone())
+            .collect();
+        let read: Vec<u32> = (volumes.iter())
+            .filter(|(_, (_, all_read))| *all_read)
+            .map(|(v, _)| *v)
+            .collect();
+        let mut changed = false;
+        if let Some(s) = self.manga.library.find_mut(id) {
+            for v in read {
+                let key = format!("v{v}");
+                if !s.read.contains_key(&key) && !s.marks.contains_key(&key) {
+                    s.marks.insert(key, true);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.manga.library.save_or_warn();
+        }
+        if gone.is_empty() {
+            return;
+        }
+        let removed = gone
+            .iter()
+            .filter(|p| std::fs::remove_file(p).is_ok())
+            .count();
+        self.manga.rescan(id, true);
+        if removed > 0 {
+            self.set_info(format!(
+                "The volumes here replace {removed} chapter{} saved from {}: removed",
+                if removed == 1 { "" } else { "s" },
+                webnovel::NAME
+            ));
+        }
+    }
+
     /// How good a novel's torrent is: seeded, the work itself (its name
     /// alone, not a side story's), the publisher's (not the web novel's),
     /// the most of it (the biggest), then the most seeded.

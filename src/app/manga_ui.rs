@@ -706,10 +706,23 @@ impl App {
             return;
         }
         if said.is_empty() && self.book_kind(id) == MediaKind::Novel {
-            self.set_info(if self.settings.torrents {
-                "No torrent of the novel's volumes to save (Nyaa's are the manga's, or nobody's seeding)"
+            let site = if (self.chapters_of(id).iter())
+                .any(|c| crate::manga::webnovel::is_chapter(&c.id))
+            {
+                format!(
+                    ". Its chapters on {} can be saved one at a time.",
+                    crate::manga::webnovel::NAME
+                )
             } else {
-                "Novels' volumes come from torrents, and torrents are off (Settings)"
+                String::new()
+            };
+            self.set_info(if self.settings.torrents {
+                format!(
+                    "No torrent of the novel's volumes to save (Nyaa's are the manga's, or \
+                     nobody's seeding){site}"
+                )
+            } else {
+                format!("Novels' volumes come from torrents, and torrents are off (Settings){site}")
             });
         } else if said.is_empty() {
             self.set_info("Nothing to save: it's all here (or read)");
@@ -731,7 +744,7 @@ impl App {
         use crate::mangadex::Chapter;
         use std::collections::BTreeSet;
         // A novel: its best torrent's books, all of them (they're small);
-        // with no torrent of them, its chapters online (a web novel's).
+        // a web novel (no volumes of its own), its chapters online.
         if self.book_kind(id) == MediaKind::Novel {
             let web = |c: &&Chapter| crate::manga::webnovel::is_chapter(&c.id);
             let unsaved = |c: &&Chapter| self.manga.local_book(id, &c.key()).is_none();
@@ -745,7 +758,7 @@ impl App {
             let best = self
                 .best_novel_torrent(id)
                 .filter(|_| self.settings.torrents);
-            if best.is_none() {
+            if best.is_none() && !self.official_volumes(id) {
                 let chapters: Vec<Chapter> = (self.chapters_of(id).iter())
                     .filter(web)
                     .filter(unsaved)
@@ -1478,6 +1491,7 @@ impl App {
         // Files put in its folder (chapters saved are rescanned as they're
         // done).
         self.manga.rescan(id, false);
+        self.supersede_web_chapters(id);
     }
 
     /// Volume torrents finished in a manga's folder: off the list (their

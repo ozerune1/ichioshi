@@ -246,9 +246,17 @@ fn list_page(html: &str) -> (Vec<Chapter>, u32) {
                 .captures(inside)
                 .map(|t| text_of(&t[1]))
                 .filter(|t| !t.is_empty());
+            // Its volume, when its title says ("Volume 1, Prologue").
+            static VOLUME: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new(r"(?i)^\s*vol(?:ume|\.)?\s*(\d+)\b").unwrap());
+            let volume = (title.as_deref())
+                .and_then(|t| VOLUME.captures(t))
+                .map(|v| v[1].trim_start_matches('0').to_owned())
+                .filter(|v| !v.is_empty());
             Some(Chapter {
                 id: format!("{PREFIX}{path}"),
                 number: Some(number),
+                volume,
                 title,
                 lang: "en".into(),
                 group: Some(NAME.into()),
@@ -529,10 +537,12 @@ mod tests {
             .expect("found");
         let list = rt.block_on(chapters(&http, &slug)).unwrap();
         println!(
-            "{slug}: {} chapters, {:?} to {:?}",
+            "{slug}: {} chapters, {:?} to {:?}; volumes said: {}, the last's {:?}",
             list.len(),
             list.first().and_then(|c| c.number.clone()),
-            list.last().and_then(|c| c.number.clone())
+            list.last().and_then(|c| c.number.clone()),
+            list.iter().filter(|c| c.volume.is_some()).count(),
+            list.iter().rev().find_map(|c| c.volume.clone())
         );
         let t = rt.block_on(chapter_text(&http, &list[0].id)).unwrap();
         println!(
