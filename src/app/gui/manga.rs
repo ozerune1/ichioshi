@@ -271,7 +271,9 @@ impl Gui {
         // How MangaDex answered, when it's worth saying.
         let mut notes: Vec<Element<'_, Message>> = Vec::new();
         let mut note = String::new();
-        let gallery = crate::manga::online::nhentai_gallery_of(id).is_some();
+        // (MangaDex has neither nhentai's galleries nor novels.)
+        let gallery = crate::manga::online::nhentai_gallery_of(id).is_some()
+            || a.book_kind(id) == MediaKind::Novel;
         match a.reader.chapters.get(&id).map(|(l, _)| l) {
             _ if gallery => {}
             None | Some(Loaded::Loading) => notes.push(weak("Looking on MangaDex…").into()),
@@ -603,22 +605,29 @@ impl Gui {
 
     pub(super) fn manga_library_page(&self) -> Element<'_, Message> {
         let a = &self.app;
-        let kind = MediaKind::Manga;
-        let mut order: Vec<&MangaSeries> = a.manga.library.series.iter().collect();
+        // Manga, or novels: each its own of the library.
+        let kind = a.kind();
+        let noun = kind.name().to_lowercase();
+        let mut order: Vec<&MangaSeries> = (a.manga.library.series.iter())
+            .filter(|s| s.kind() == kind)
+            .collect();
         order.sort_by(|x, y| y.added.cmp(&x.added).then(x.title().cmp(y.title())));
-        let title = page_title("Library", format!("{} manga", order.len()));
+        let title = page_title("Library", format!("{} {noun}", order.len()));
         if order.is_empty() {
             let empty = column![
-                text("Your manga library is empty")
+                text(format!("Your {noun} library is empty"))
                     .size(22)
                     .font(BOLD)
                     .color(TEXT),
-                weak(
+                weak(if kind == MediaKind::Novel {
+                    "Find light novels and web novels in Discover or Search, then add them \
+                     to keep them here."
+                } else {
                     "Find manga, manhwa and manhua in Discover or Search, then add them to \
                      keep them here."
-                ),
+                }),
                 gap(8.0),
-                primary("✦  Discover manga", Some(act(Action::GoDiscover))),
+                primary(format!("✦  Discover {noun}"), Some(act(Action::GoDiscover))),
             ]
             .spacing(8)
             .align_x(Alignment::Center);
@@ -627,8 +636,15 @@ impl Gui {
                 container(empty).center_x(Fill).padding([120, 0])
             ]);
         }
-        let search = field("Search your manga", &self.lib_search)
-            .on_input(|s| edit(move |g| g.lib_search = s.clone()));
+        let search = field(
+            if kind == MediaKind::Novel {
+                "Search your novels"
+            } else {
+                "Search your manga"
+            },
+            &self.lib_search,
+        )
+        .on_input(|s| edit(move |g| g.lib_search = s.clone()));
         let header: Element<'_, Message> = if compact() {
             column![title, search].spacing(10).into()
         } else {

@@ -5632,6 +5632,105 @@ fn downloads_show_their_series_covers() {
     );
 }
 
+/// Novels, a kind of their own: Discover asks AniList for its manga of the
+/// novel format; one opens as a book's page (a light novel), kept in its
+/// own folder and in the Novels library (not Manga's); not asked of the
+/// manga sites.
+#[test]
+fn novels_are_a_kind_of_their_own() {
+    let _net = crate::mock_http::mocked();
+    use crate::mock_http::{mock, reply};
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+            *crate::seadex::SEADEX_BASE.lock().unwrap() = None;
+            *crate::seadex::KITSU_BASE.lock().unwrap() = None;
+            *crate::mangadex::BASE.lock().unwrap() = None;
+        }
+    }
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = asked.clone();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(mock(move |req| {
+        let path = req.target.split('?').next().unwrap().to_owned();
+        seen.lock()
+            .unwrap()
+            .push(format!("{path} {}", String::from_utf8_lossy(&req.body)));
+        if path.starts_with("/nyaa") {
+            return crate::mock_http::Resp::html(
+                200,
+                r#"<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel></channel></rss>"#,
+            );
+        }
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let q = body["query"].as_str().unwrap_or_default();
+        let novel = json!({"id": 40001, "type": "MANGA", "format": "NOVEL",
+            "title": {"english": "Lamp Street Tales"}, "countryOfOrigin": "JP", "volumes": 3});
+        if q.contains("Media(id: $id)") {
+            return reply(200, json!({"data": {"Media": novel}}));
+        }
+        if q.contains("type: $type") {
+            let novels = body["variables"]["formatIn"] == json!(["NOVEL"]);
+            return reply(200, json!({"data": {"Page": {"pageInfo": {"hasNextPage": false, "lastPage": 1},
+                "media": if novels { vec![novel] } else { vec![] }}}}));
+        }
+        reply(200, json!({"data": {}}))
+    }));
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server.clone());
+    *crate::seadex::SEADEX_BASE.lock().unwrap() = Some(format!("{server}/seadex"));
+    *crate::seadex::KITSU_BASE.lock().unwrap() = Some(format!("{server}/kitsu"));
+    *crate::mangadex::BASE.lock().unwrap() = Some(format!("{server}/md"));
+    let _reset = Reset;
+    let _nyaa = NyaaAt::new(&server);
+
+    let (base, out) = dir("novels");
+    let mut h = app_harness(base.path());
+    set_size(1440.0, 1100.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+    click(&mut h, "Novels");
+    assert_eq!(h.app.kind(), crate::media::MediaKind::Novel);
+    click(&mut h, "Discover");
+    wait_for(&mut h, "Lamp Street Tales");
+    assert!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.contains("\"type\":\"MANGA\"") && r.contains("\"formatIn\":[\"NOVEL\"]")),
+        "AniList's manga of the novel format"
+    );
+    save(&h, &out, "1-discover");
+
+    click(&mut h, "Lamp Street Tales");
+    assert!(matches!(&h.app.page, Page::Manga(mp)
+        if mp.media.kind == crate::media::MediaKind::Novel));
+    wait_until(&mut h, "its kind", |g| shows_containing(g, "Light novel"));
+    click(&mut h, "+  Add to library");
+    let kept = h.app.manga.library.find(40001).expect("kept");
+    assert!(
+        kept.folder.starts_with(base.path().join("Novels")),
+        "{}",
+        kept.folder.display()
+    );
+    assert_eq!(kept.kind(), crate::media::MediaKind::Novel);
+    save(&h, &out, "2-page");
+
+    // In the Novels library, not Manga's.
+    click(&mut h, "Library");
+    assert!(shows(&h, "Lamp Street Tales") && shows(&h, "1 novels"));
+    click(&mut h, "Manga");
+    assert!(!shows(&h, "Lamp Street Tales"));
+    // The manga sites weren't asked.
+    assert!(
+        !asked.lock().unwrap().iter().any(|r| r.starts_with("/md/")),
+        "MangaDex asked of a novel"
+    );
+}
+
 /// Endless scrolling: a long shelf asks for its next page only once it's
 /// scrolled near its end, and then by itself (nothing to click); and the
 /// next again as that one is scrolled through.

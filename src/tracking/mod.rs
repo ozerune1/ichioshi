@@ -108,7 +108,7 @@ impl Status {
 
     /// Its name for a kind: manga are read ("Reading", "Plan to read").
     pub fn label(self, kind: crate::media::MediaKind) -> &'static str {
-        match (kind, self) {
+        match (kind.lists(), self) {
             (crate::media::MediaKind::Manga, Status::Watching) => "Reading",
             (crate::media::MediaKind::Manga, Status::Planning) => "Plan to read",
             (crate::media::MediaKind::Manga, Status::Rewatching) => "Rereading",

@@ -309,6 +309,8 @@ pub fn formats(kind: MediaKind) -> &'static [(&'static str, &'static str)] {
     match kind {
         MediaKind::Anime => &FORMATS,
         MediaKind::Manga => &MANGA_FORMATS,
+        // One format only: nothing to pick.
+        MediaKind::Novel => &[],
     }
 }
 
@@ -517,9 +519,12 @@ async fn browse_page(
             .filter(|(_, c)| **c == choice)
             .map(|(f, _)| f.as_str())
             .collect();
-        // Another kind's formats (manga's novels) are never this kind's.
+        // Another kind's formats (manga's novels) are never this kind's;
+        // a kind of only some formats (novels) is only those.
         if choice == Choice::Exclude {
             list.extend(filter.kind.not_formats());
+        } else if list.is_empty() {
+            list.extend(filter.kind.only_formats());
         }
         if !list.is_empty() {
             vars.insert(name.into(), json!(list));
@@ -717,10 +722,17 @@ pub async fn search(
     page: u32,
 ) -> Result<(Vec<Media>, bool)> {
     let adult_filter = if adult { "" } else { "isAdult: false, " };
+    // A kind of only some formats (novels): only those.
+    let only = if kind.only_formats().is_empty() {
+        ""
+    } else {
+        "format_in: $only, "
+    };
     let q = format!(
-        "query ($page: Int, $search: String, $type: MediaType, $not: [MediaFormat]) {{ \
+        "query ($page: Int, $search: String, $type: MediaType, $not: [MediaFormat], \
+         $only: [MediaFormat]) {{ \
          Page(page: $page, perPage: {PER_PAGE}) {{ pageInfo {{ hasNextPage }} \
-         media(search: $search, type: $type, {adult_filter}format_not_in: $not, \
+         media(search: $search, type: $type, {adult_filter}{only}format_not_in: $not, \
          sort: SEARCH_MATCH) {{ {MEDIA} }} }} }}"
     );
     let data = query(
@@ -731,6 +743,7 @@ pub async fn search(
             "search": query_text,
             "type": kind.anilist_type(),
             "not": kind.not_formats(),
+            "only": kind.only_formats(),
         }),
     )
     .await?;
@@ -790,11 +803,7 @@ pub(crate) fn media(m: &Value) -> Media {
     let num = |v: &Value| v.as_u64().map(|n| n as u32);
     Media {
         id: m["id"].as_u64().unwrap_or(0),
-        kind: if m["type"] == "MANGA" {
-            MediaKind::Manga
-        } else {
-            MediaKind::Anime
-        },
+        kind: MediaKind::of_anilist(m["type"].as_str().unwrap_or("ANIME"), m["format"].as_str()),
         id_mal: m["idMal"].as_u64(),
         english: text(&m["title"]["english"]),
         romaji: text(&m["title"]["romaji"]),

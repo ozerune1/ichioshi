@@ -65,7 +65,12 @@ pub(super) fn page(ui: &mut Ui, mp: &MangaPage) -> Value {
 /// The manga library: posters with your lists' statuses, how much is read.
 pub(super) fn library(ui: &mut Ui) -> Value {
     let app = ui.app;
-    let mut order: Vec<&crate::manga::MangaSeries> = app.manga.library.series.iter().collect();
+    // Manga, or novels: each its own of the library.
+    let kind = app.kind();
+    let noun = kind.name().to_lowercase();
+    let mut order: Vec<&crate::manga::MangaSeries> = (app.manga.library.series.iter())
+        .filter(|s| s.kind() == kind)
+        .collect();
     order.sort_by(|x, y| y.added.cmp(&x.added).then(x.title().cmp(y.title())));
     let cards: Vec<Value> = order
         .iter()
@@ -97,11 +102,12 @@ pub(super) fn library(ui: &mut Ui) -> Value {
     let adult_tab = app.adult_on() && !app.settings.adult_lists && order.iter().any(|s| s.adult);
     json!({
         "kind": "manga_library",
-        "summary": format!("{} manga", order.len()),
+        "noun": noun,
+        "summary": format!("{} {noun}", order.len()),
         "series": cards,
         "lists": app.tracking.any(),
         "adult_tab": adult_tab,
-        "discover": ui.button("✦  Discover manga", Some(Action::GoDiscover)),
+        "discover": ui.button(format!("✦  Discover {noun}"), Some(Action::GoDiscover)),
     })
 }
 
@@ -116,7 +122,8 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
     let mut error = false;
     let mut note = String::new();
     match app.reader.chapters.get(&id).map(|(l, _)| l) {
-        _ if crate::manga::online::nhentai_gallery_of(id).is_some() => {}
+        _ if crate::manga::online::nhentai_gallery_of(id).is_some()
+            || app.book_kind(id) == MediaKind::Novel => {}
         None | Some(Loaded::Loading) => text = Some("Looking on MangaDex…".to_owned()),
         Some(Loaded::Failed(e)) => {
             text = Some(format!("Couldn't read MangaDex: {e}"));

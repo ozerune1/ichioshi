@@ -200,6 +200,46 @@ pub(super) enum MangaAction {
 /// What a chapter only on disk is known by (its ID starts so).
 pub(super) use crate::mangadex::LOCAL;
 
+impl App {
+    /// Where a kind's books go: novels beside manga (Documents/Novels).
+    pub(super) fn book_root(&self, kind: MediaKind) -> PathBuf {
+        match kind {
+            MediaKind::Novel => self
+                .settings
+                .manga_dir
+                .parent()
+                .map_or_else(|| PathBuf::from("Novels"), |p| p.join("Novels")),
+            _ => self.settings.manga_dir.clone(),
+        }
+    }
+
+    /// Whether a book's a manga or a novel (its page says, or the
+    /// library).
+    pub(super) fn book_kind(&self, id: u64) -> MediaKind {
+        match &self.page {
+            Page::Manga(mp) if mp.media.id == id => mp.media.kind,
+            _ => self
+                .manga
+                .library
+                .find(id)
+                .map_or(MediaKind::Manga, |s| s.kind()),
+        }
+    }
+
+    /// The manga and novels folders.
+    pub(super) fn book_roots(&self) -> [PathBuf; 2] {
+        [
+            self.book_root(MediaKind::Manga),
+            self.book_root(MediaKind::Novel),
+        ]
+    }
+
+    /// Whether a download's going into the manga or novels folders.
+    pub(super) fn in_book_folders(&self, path: &Path) -> bool {
+        self.book_roots().iter().any(|r| path.starts_with(r))
+    }
+}
+
 /// The manga folder's default: Documents/Manga (a phone says where).
 pub(super) fn default_manga_dir() -> PathBuf {
     if cfg!(test) {
@@ -219,7 +259,7 @@ pub(super) fn media_of(s: &MangaSeries) -> Media {
     let d = s.details.as_ref();
     Media {
         id: s.anilist_id,
-        kind: MediaKind::Manga,
+        kind: MediaKind::of_anilist("MANGA", s.format.as_deref()),
         id_mal: d.and_then(|d| d.id_mal),
         english: s.english.clone(),
         romaji: s.romaji.clone(),
@@ -310,7 +350,7 @@ impl App {
                     media.volumes = media.volumes.or(d.volumes);
                     media.country = media.country.or(d.country.clone());
                 }
-                let root = self.settings.manga_dir.clone();
+                let root = self.book_root(media.kind);
                 let details = self.pages.details.remove(&media.id);
                 let s = self.manga.library.add(&media, &root);
                 if s.details.is_none() {
@@ -1169,7 +1209,6 @@ impl App {
     /// files stay where they are, read from there; never seeded).
     fn tidy_manga_torrents(&mut self) {
         let Some(engine) = self.engine() else { return };
-        let root = self.settings.manga_dir.clone();
         for (id, handle) in engine.torrents() {
             let stats = handle.stats();
             if !stats.finished
@@ -1177,7 +1216,7 @@ impl App {
                     stats.state,
                     librqbit::TorrentStatsState::Initializing { .. }
                 )
-                || !handle.output_folder().starts_with(&root)
+                || !self.in_book_folders(handle.output_folder())
             {
                 continue;
             }
@@ -1262,7 +1301,7 @@ impl App {
                 .manga
                 .last_look
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
-            || (self.kind() != MediaKind::Manga && self.reader.reading.is_none())
+            || (!self.kind().is_book() && self.reader.reading.is_none())
         {
             return;
         }
@@ -1346,6 +1385,6 @@ impl App {
 
     /// Whether manga lists are wanted: manga shown, or some in the library.
     pub(super) fn wants_manga_lists(&self) -> bool {
-        self.kind() == MediaKind::Manga || !self.manga.library.series.is_empty()
+        self.kind().is_book() || !self.manga.library.series.is_empty()
     }
 }

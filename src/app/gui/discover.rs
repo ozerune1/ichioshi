@@ -441,6 +441,9 @@ impl Gui {
                     crate::media::MediaKind::Manga => {
                         "Manga, manhwa and manhua on AniList: open one for its page there."
                     }
+                    crate::media::MediaKind::Novel => {
+                        "Light novels and web novels on AniList: open one for its page."
+                    }
                 }
                 .into()
             ),

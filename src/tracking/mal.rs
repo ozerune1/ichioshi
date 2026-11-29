@@ -167,7 +167,7 @@ fn status_from(s: &str, rewatching: bool) -> Option<Status> {
 }
 
 fn status_name(s: Status, kind: MediaKind) -> &'static str {
-    let manga = kind == MediaKind::Manga;
+    let manga = kind.is_book();
     match s {
         Status::Watching if manga => "reading",
         Status::Planning if manga => "plan_to_read",
@@ -377,9 +377,10 @@ impl Session {
         } else {
             "false"
         };
-        let (again_field, progress_field) = match kind {
-            MediaKind::Manga => ("is_rereading", "num_chapters_read"),
-            _ => ("is_rewatching", "num_watched_episodes"),
+        let (again_field, progress_field) = if kind.is_book() {
+            ("is_rereading", "num_chapters_read")
+        } else {
+            ("is_rewatching", "num_watched_episodes")
         };
         let volumes = e.volumes.to_string();
         let mut form = vec![
@@ -388,7 +389,7 @@ impl Session {
             ("score", score.as_str()),
             (progress_field, progress.as_str()),
         ];
-        if kind == MediaKind::Manga {
+        if kind.is_book() {
             form.push(("num_volumes_read", volumes.as_str()));
         }
         let saved: ListStatus = Self::json(

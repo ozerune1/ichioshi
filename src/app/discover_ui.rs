@@ -437,7 +437,7 @@ impl App {
     /// An anime from Discover or the calendar: its page (the library's, if
     /// it's there), its SeaDex entry looked up.
     pub(super) fn open_media(&mut self, media: Media, origin: Origin) {
-        if media.kind == MediaKind::Manga {
+        if media.kind.is_book() {
             self.open_manga(media, origin);
             return;
         }
@@ -454,7 +454,7 @@ impl App {
     /// An anime the anime page shown recommends: its page, which goes back
     /// to this one (and this one where it would have).
     pub(super) fn open_recommended(&mut self, media: Media) {
-        if media.kind == MediaKind::Manga {
+        if media.kind.is_book() {
             self.manga_action(super::manga_ui::MangaAction::Recommended(Box::new(media)));
             return;
         }

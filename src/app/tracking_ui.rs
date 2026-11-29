@@ -206,16 +206,16 @@ impl TrackingState {
 
     /// A kind's lists.
     pub(super) fn lists_of(&self, kind: MediaKind) -> &HashMap<Service, HashMap<u64, Entry>> {
-        match kind {
+        match kind.lists() {
             MediaKind::Anime => &self.lists,
-            MediaKind::Manga => &self.manga_lists,
+            _ => &self.manga_lists,
         }
     }
 
     fn lists_of_mut(&mut self, kind: MediaKind) -> &mut HashMap<Service, HashMap<u64, Entry>> {
-        match kind {
+        match kind.lists() {
             MediaKind::Anime => &mut self.lists,
-            MediaKind::Manga => &mut self.manga_lists,
+            _ => &mut self.manga_lists,
         }
     }
 
@@ -392,9 +392,10 @@ impl App {
             let saved = self.change_list_entry(id, Change::Watched(episode));
             if !saved.is_empty() {
                 let names: Vec<&str> = saved.iter().map(|s| s.name()).collect();
-                let what = match self.kind_of(id) {
-                    MediaKind::Manga => format!("Chapter {episode} read"),
-                    MediaKind::Anime => format!("Episode {episode} watched"),
+                let what = if self.kind_of(id).is_book() {
+                    format!("Chapter {episode} read")
+                } else {
+                    format!("Episode {episode} watched")
                 };
                 self.set_info(format!("{what}: updated {}", names.join(" and ")));
             }

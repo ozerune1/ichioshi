@@ -193,10 +193,7 @@ pub(super) fn lists(ui: &mut Ui, id: u64) -> Value {
     }
     // Anime are watched, manga read.
     let kind = app.kind_of(id);
-    let done = match kind {
-        crate::media::MediaKind::Manga => "read",
-        crate::media::MediaKind::Anime => "watched",
-    };
+    let done = if kind.is_book() { "read" } else { "watched" };
     let change = |c: Change| Action::Tracking(TrackingAction::Change { id, change: c });
     let ready = !t.pending_of(kind, id);
     let shown = t.shown_of(kind, id);

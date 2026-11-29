@@ -112,6 +112,11 @@ impl MangaSeries {
     pub fn kind_name(&self) -> &'static str {
         kind_name(self.format.as_deref(), self.country.as_deref())
     }
+
+    /// Manga, or a novel (its format says).
+    pub fn kind(&self) -> crate::media::MediaKind {
+        crate::media::MediaKind::of_anilist("MANGA", self.format.as_deref())
+    }
 }
 
 /// What a manga is called by its format and where it's from.
@@ -119,6 +124,8 @@ pub fn kind_name(format: Option<&str>, country: Option<&str>) -> &'static str {
     match (format, country) {
         (Some("ONE_SHOT"), _) => "One-shot",
         (Some("DOUJINSHI"), _) => "Doujinshi",
+        (Some("NOVEL"), Some("KR" | "CN" | "TW")) => "Web novel",
+        (Some("NOVEL"), _) => "Light novel",
         (_, Some("KR")) => "Manhwa",
         (_, Some("CN" | "TW")) => "Manhua",
         _ => "Manga",

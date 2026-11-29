@@ -387,10 +387,7 @@ impl Gui {
         let t = &self.app.tracking;
         // Anime are watched, manga read.
         let kind = self.app.kind_of(id);
-        let done = match kind {
-            crate::media::MediaKind::Manga => "read",
-            crate::media::MediaKind::Anime => "watched",
-        };
+        let done = if kind.is_book() { "read" } else { "watched" };
         let episodes = self.app.episode_count(id);
         let mut top = row![text("Your lists").size(12).font(SEMI).color(FAINT)]
             .spacing(10)

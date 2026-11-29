@@ -528,7 +528,8 @@ impl App {
             Page::Manga(mp) if mp.media.id == id => mp.media.adult,
             _ => self.manga.library.find(id).is_some_and(|s| s.adult),
         };
-        if fresh || (adult && !self.adult_on()) {
+        // The manga sites have no novels.
+        if fresh || (adult && !self.adult_on()) || self.book_kind(id) == MediaKind::Novel {
             return;
         }
         let language =
@@ -603,8 +604,10 @@ impl App {
     fn request_chapters(&mut self) {
         let Page::Manga(mp) = &self.page else { return };
         let id = mp.media.id;
-        // An nhentai gallery's not on MangaDex.
-        if crate::manga::online::nhentai_gallery_of(id).is_some() {
+        // An nhentai gallery's not on MangaDex, nor's a novel.
+        if crate::manga::online::nhentai_gallery_of(id).is_some()
+            || self.book_kind(id) == MediaKind::Novel
+        {
             self.reader.chapters.entry(id).or_insert_with(|| {
                 let none = ChapterList {
                     title: None,

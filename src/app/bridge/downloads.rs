@@ -435,9 +435,7 @@ fn torrent_card(
             files.push((fraction, file.relative_filename.display().to_string()));
         }
     });
-    let anime = !handle
-        .output_folder()
-        .starts_with(&ui.app.settings.manga_dir);
+    let anime = !ui.app.in_book_folders(handle.output_folder());
     let buttons = tools(
         ui,
         anime,
@@ -646,7 +644,7 @@ fn debrid_card(ui: &mut Ui, v: &crate::debrid::jobs::View, key: String) -> Value
             (fraction, f.path.clone())
         })
         .collect();
-    let anime = !&job.output_folder.starts_with(&ui.app.settings.manga_dir);
+    let anime = !ui.app.in_book_folders(&job.output_folder);
     let buttons = tools(
         ui,
         anime,
@@ -743,7 +741,7 @@ fn usenet_card(ui: &mut Ui, v: &crate::usenet::jobs::View, key: String) -> Value
             (fraction, f.path.clone())
         })
         .collect();
-    let anime = !&job.output_folder.starts_with(&ui.app.settings.manga_dir);
+    let anime = !ui.app.in_book_folders(&job.output_folder);
     let buttons = tools(
         ui,
         anime,

@@ -9,7 +9,7 @@
 
   let search = $state("");
   // The status (or "hentai") shown, remembered apart from anime's.
-  const KEY = "manga-library-filter";
+  const KEY = $derived(`${page.noun}-library-filter`);
   function remembered(): string | null {
     try {
       return localStorage.getItem(KEY);
@@ -62,12 +62,12 @@
   <p class="muted small">{page.summary}</p>
   {#if !page.series.length}
     <div class="empty">
-      <h2>Your manga library is empty</h2>
-      <p class="muted">Find manga, manhwa and manhua in Discover or Search, then add them to keep them here.</p>
+      <h2>Your {page.noun} library is empty</h2>
+      <p class="muted">{page.noun === "novels" ? "Find light novels and web novels" : "Find manga, manhwa and manhua"} in Discover or Search, then add them to keep them here.</p>
       <Button b={page.discover} kind="primary" />
     </div>
   {:else}
-    <input class="search" placeholder="Search your manga" bind:value={search} />
+    <input class="search" placeholder={`Search your ${page.noun}`} bind:value={search} />
     {#if tabs || types.length > 1}
       <div class="chips">
         {#if tabs}

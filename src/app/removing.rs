@@ -78,7 +78,7 @@ impl App {
         let Some(engine) = self.engine() else {
             return;
         };
-        let manga_root = self.settings.manga_dir.clone();
+
         for (id, handle) in engine.torrents() {
             let stats = handle.stats();
             let hash = handle.info_hash().as_string().to_ascii_lowercase();
@@ -88,7 +88,7 @@ impl App {
                     librqbit::TorrentStatsState::Initializing { .. }
                 )
                 || self.library.series_for(&hash).is_some()
-                || handle.output_folder().starts_with(&manga_root)
+                || self.in_book_folders(handle.output_folder())
                 || !self.lib.clearing.insert(hash)
             {
                 continue;
@@ -108,7 +108,8 @@ impl App {
         let roots = [
             self.library_dir(),
             self.download_dir(),
-            self.settings.manga_dir.clone(),
+            self.book_root(crate::media::MediaKind::Manga),
+            self.book_root(crate::media::MediaKind::Novel),
         ];
         folder.is_absolute()
             && folder.components().count() > 2

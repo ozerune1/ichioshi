@@ -948,7 +948,7 @@ impl App {
     /// AniList details for what's on screen, a couple at a time.
     pub(super) fn request_details(&mut self) {
         let wanted: Vec<u64> = match &self.page {
-            Page::Home if self.kind() == crate::media::MediaKind::Manga => self
+            Page::Home if self.kind().is_book() => self
                 .manga
                 .library
                 .series

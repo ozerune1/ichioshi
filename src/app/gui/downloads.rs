@@ -425,10 +425,12 @@ impl Gui {
         all.extend(torrents.iter().rev().map(|(id, _)| Picked::Torrent(*id)));
         list = list.push(self.pick_bar(all, false));
         for v in &usenet_jobs {
-            list = list.push(self.download_card(usenet_card(v, &a.settings.manga_dir)));
+            list = list
+                .push(self.download_card(usenet_card(v, a.in_book_folders(&v.job.output_folder))));
         }
         for v in &jobs {
-            list = list.push(self.download_card(debrid_card(v, &a.settings.manga_dir)));
+            list = list
+                .push(self.download_card(debrid_card(v, a.in_book_folders(&v.job.output_folder))));
         }
         for v in &streams {
             list = list.push(self.download_card(stream_card(v)));
@@ -437,7 +439,11 @@ impl Gui {
             list = list.push(self.download_card(chapter_card(v)));
         }
         for (id, handle) in torrents.iter().rev() {
-            list = list.push(self.download_card(torrent_card(*id, handle, &a.settings.manga_dir)));
+            list = list.push(self.download_card(torrent_card(
+                *id,
+                handle,
+                a.in_book_folders(handle.output_folder()),
+            )));
         }
         let c = c.push(list);
         if titled { page(c) } else { c.into() }
@@ -674,7 +680,7 @@ fn time_left(t: &str) -> Option<String> {
 /// Pause or resume, files, remux, folder, remove (keeping or deleting).
 #[allow(clippy::too_many_arguments)]
 fn buttons<'a>(
-    root: &std::path::Path,
+    book: bool,
     pause: Option<Message>,
     resume: Option<(&'static str, Message)>,
     episodes: Message,
@@ -691,7 +697,7 @@ fn buttons<'a>(
         b.push(small(label, Some(m)));
     }
     // A manga's download: no episodes, nothing to remux.
-    if !folder.starts_with(root) {
+    if !book {
         b.push(small("Episodes…", Some(episodes)));
         b.push(small("Remux…", Some(remux)));
     }
@@ -726,11 +732,7 @@ fn outlined_red<'a>(label: &'a str, m: Message) -> Element<'a, Message> {
         .into()
 }
 
-fn torrent_card<'a>(
-    id: crate::engine::TorrentId,
-    handle: &TorrentHandle,
-    root: &std::path::Path,
-) -> Card<'a> {
+fn torrent_card<'a>(id: crate::engine::TorrentId, handle: &TorrentHandle, book: bool) -> Card<'a> {
     let stats = handle.stats();
     let name = handle.name().unwrap_or_else(|| format!("Torrent #{id}"));
     // Finished torrents are stopped by the engine right away (no seeding).
@@ -797,7 +799,7 @@ fn torrent_card<'a>(
         error: stats.error.clone(),
         note: None,
         buttons: buttons(
-            root,
+            book,
             pause,
             resume,
             act(Action::EditFiles(handle.clone())),
@@ -951,7 +953,7 @@ fn chapter_card<'a>(v: &crate::manga::jobs::View) -> Card<'a> {
     }
 }
 
-fn debrid_card<'a>(v: &crate::debrid::jobs::View, root: &std::path::Path) -> Card<'a> {
+fn debrid_card<'a>(v: &crate::debrid::jobs::View, book: bool) -> Card<'a> {
     use crate::debrid::jobs::Phase;
     let job = &v.job;
     let service = job.provider.name();
@@ -1035,7 +1037,7 @@ fn debrid_card<'a>(v: &crate::debrid::jobs::View, root: &std::path::Path) -> Car
         },
         note: v.live.note.clone(),
         buttons: buttons(
-            root,
+            book,
             pause,
             resume,
             act(Action::DebridEditFiles(job.id)),
@@ -1054,7 +1056,7 @@ fn debrid_card<'a>(v: &crate::debrid::jobs::View, root: &std::path::Path) -> Car
     }
 }
 
-fn usenet_card<'a>(v: &crate::usenet::jobs::View, root: &std::path::Path) -> Card<'a> {
+fn usenet_card<'a>(v: &crate::usenet::jobs::View, book: bool) -> Card<'a> {
     use crate::usenet::jobs::Phase;
     let job = &v.job;
     let total = job.wanted_bytes();
@@ -1131,7 +1133,7 @@ fn usenet_card<'a>(v: &crate::usenet::jobs::View, root: &std::path::Path) -> Car
         },
         note,
         buttons: buttons(
-            root,
+            book,
             pause,
             resume,
             act(Action::UsenetEditFiles(job.id)),
