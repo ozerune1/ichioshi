@@ -1,10 +1,13 @@
 //! Visual novels: what they are (VNDB), where you have them (Steam, GOG),
 //! the library of them, and playing them (a GOG game downloaded and run by
-//! Ichioshi itself; a Steam game through Steam).
+//! Ichioshi itself; a Steam game through Steam), and a GOG game's saves
+//! kept in step with GOG's cloud storage.
 
 pub mod gog;
 pub mod library;
+pub mod ludusavi;
 pub mod play;
+pub mod saves;
 pub mod steam;
 pub mod vndb;
 

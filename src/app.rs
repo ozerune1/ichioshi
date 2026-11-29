@@ -56,6 +56,7 @@ mod stream_ui;
 mod tracking_ui;
 pub(crate) mod update_ui;
 mod usenet_ui;
+mod vn_saves;
 mod vn_ui;
 mod vpn_ui;
 mod watching;

@@ -83,15 +83,6 @@ pub fn command(game: &Installed, prefixes: &Path) -> Result<std::process::Comman
     Ok(cmd)
 }
 
-/// Start a game; it runs on its own.
-pub fn start(game: &Installed, prefixes: &Path) -> Result<()> {
-    let mut child = command(game, prefixes)?
-        .spawn()
-        .context("couldn't start it")?;
-    std::thread::spawn(move || child.wait());
-    Ok(())
-}
-
 /// A task's arguments, as GOG writes them ("-w \"a b\"").
 fn split_args(args: &str) -> Vec<String> {
     let mut out = Vec::new();

@@ -43,6 +43,9 @@ pub struct Installed {
     pub working_dir: PathBuf,
     /// How big it is, on disk.
     pub bytes: u64,
+    /// Its saves synced with GOG by Ichioshi, though GOG doesn't sync them
+    /// (see vn::saves).
+    pub sync_anyway: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]

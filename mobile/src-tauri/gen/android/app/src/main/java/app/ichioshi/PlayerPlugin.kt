@@ -246,7 +246,12 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       putExtra(app.ichioshi.games.GameActivity.EXTRA_ID, java.io.File(args.prefix).name)
       putExtra(app.ichioshi.games.GameActivity.EXTRA_LOCALE, args.locale)
     }
-    activity.startActivity(intent)
+    // Answered when the game's screen closes (the game's saves are synced then).
+    startActivityForResult(invoke, intent, "gameClosed")
+  }
+
+  @ActivityCallback
+  fun gameClosed(invoke: Invoke, result: androidx.activity.result.ActivityResult) {
     invoke.resolve()
   }
 

@@ -71,6 +71,8 @@ pub(super) struct SteamAccount {
 pub(super) struct GogAccount {
     pub(super) tokens: gog::Tokens,
     pub(super) name: String,
+    /// Games' saves not synced with GOG (they are unless turned off).
+    pub(super) no_save_sync: bool,
 }
 
 /// Which visual novels the library shows.
@@ -162,6 +164,13 @@ pub(super) struct VnState {
     pub(super) errors: HashMap<u32, String>,
     /// A game for the phone's runtime to start (the phone takes it).
     pub(super) launch: Option<Launch>,
+    /// Games' saves syncing with GOG (by visual novel).
+    pub(super) saves: super::vn_saves::Saves,
+    /// The game the phone's runtime is playing (its saves synced when it
+    /// closes).
+    pub(super) playing: Option<u32>,
+    /// Games played but not synced since, looked for (once, at start).
+    pending_looked: bool,
 }
 
 impl VnState {
@@ -183,7 +192,7 @@ impl VnState {
         }
     }
 
-    fn save_accounts(&self) {
+    pub(super) fn save_accounts(&self) {
         match serde_json::to_vec_pretty(&self.accounts) {
             Ok(json) => {
                 if let Err(e) = crate::fsutil::write_private(&self.path, &json) {
@@ -194,7 +203,7 @@ impl VnState {
         }
     }
 
-    fn save_library(&self) {
+    pub(super) fn save_library(&self) {
         if let Err(e) = self.library.save() {
             tracing::warn!("couldn't save the visual novel library: {e:#}");
         }
@@ -340,6 +349,10 @@ pub(super) enum VnAction {
     /// Steam: install it, or start it.
     SteamInstall(u32),
     SteamPlay(u32),
+    /// A game GOG doesn't sync: its saves synced by Ichioshi (or not).
+    SyncAnyway(u32, bool),
+    /// Games' saves synced with GOG (or not).
+    SyncSaves(bool),
 }
 
 pub(super) enum VnMsg {
@@ -374,10 +387,23 @@ pub(super) enum VnMsg {
         tokens: Option<gog::Tokens>,
         result: Result<Installed, String>,
     },
+    /// A game's saves synced with GOG (or GOG's settings for them asked).
+    Saves {
+        id: u32,
+        job: super::vn_saves::Job,
+        tokens: Option<gog::Tokens>,
+        state: Box<crate::vn::saves::State>,
+        result: Result<Option<crate::vn::saves::Done>, String>,
+    },
+    /// A game (started on a computer) closed.
+    Closed(u32),
 }
 
 /// GOG's tokens, refreshed when they're old.
-async fn fresh(http: &reqwest::Client, t: gog::Tokens) -> anyhow::Result<(gog::Tokens, bool)> {
+pub(super) async fn fresh(
+    http: &reqwest::Client,
+    t: gog::Tokens,
+) -> anyhow::Result<(gog::Tokens, bool)> {
     if !t.stale() {
         return Ok((t, false));
     }
@@ -413,6 +439,11 @@ impl App {
     /// What's due for visual novels: Discover's, a page's details, your
     /// list and what you own.
     pub(super) fn vn_tick(&mut self) {
+        // Games played but not synced since (Ichioshi closed meanwhile).
+        if !self.vn.pending_looked {
+            self.vn.pending_looked = true;
+            self.sync_pending_saves();
+        }
         if !self.vns_shown() && !matches!(self.page, Page::Vn(_)) {
             return;
         }
@@ -728,6 +759,20 @@ impl App {
                 self.vn.owned_vns = vns.into_iter().collect();
                 self.vn.store_error = (!errors.is_empty()).then(|| errors.join(" · "));
             }
+            VnMsg::Saves {
+                id,
+                job,
+                tokens,
+                state,
+                result,
+            } => {
+                if let (Some(t), Some(g)) = (tokens, &mut self.vn.accounts.gog) {
+                    g.tokens = t;
+                    self.vn.save_accounts();
+                }
+                self.saves_done(id, job, *state, result);
+            }
+            VnMsg::Closed(id) => self.game_closed(id),
             VnMsg::Downloaded { id, tokens, result } => {
                 self.vn.downloads.remove(&id);
                 if let (Some(t), Some(g)) = (tokens, &mut self.vn.accounts.gog) {
@@ -758,8 +803,10 @@ impl App {
         match a {
             VnAction::Open(vn, origin) => {
                 self.cancel_listing();
+                let id = vn.id;
                 let vn = self.vn.library.find(vn.id).map_or(*vn, |e| e.vn.clone());
                 self.page = Page::Vn(VnPage { vn, origin });
+                self.check_saves(id);
             }
             VnAction::OpenSaved(id) => {
                 if let Some(vn) = self.vn.vn(id).cloned() {
@@ -768,6 +815,7 @@ impl App {
                         vn,
                         origin: Origin::Library,
                     });
+                    self.check_saves(id);
                 }
             }
             VnAction::Add => {
@@ -903,7 +951,11 @@ impl App {
                         let name = gog::user_name(&http, &tokens.access)
                             .await
                             .unwrap_or_else(|_| "GOG".into());
-                        anyhow::Ok(GogAccount { tokens, name })
+                        anyhow::Ok(GogAccount {
+                            tokens,
+                            name,
+                            no_save_sync: false,
+                        })
                     }
                     .await
                     .map_err(|e| format!("{e:#}"));
@@ -926,7 +978,9 @@ impl App {
                     d.progress.cancel.store(true, Ordering::Relaxed);
                 }
             }
-            VnAction::Play(id) => self.play_game(id),
+            VnAction::Play(id) => self.play_with_saves(id),
+            VnAction::SyncAnyway(id, on) => self.sync_anyway(id, on),
+            VnAction::SyncSaves(on) => self.sync_saves_setting(on),
             VnAction::Uninstall(id) => {
                 let Some(dir) = (self.vn.library.find(id))
                     .and_then(|e| e.installed.as_ref())
@@ -1069,7 +1123,8 @@ impl App {
         });
     }
 
-    fn play_game(&mut self, id: u32) {
+    /// The game started (its saves already synced, if they're to be).
+    pub(super) fn start_game(&mut self, id: u32) {
         let Some(e) = self.vn.library.find(id) else {
             return;
         };
@@ -1087,14 +1142,34 @@ impl App {
                 prefix: prefixes.join(game.gog.to_string()),
                 locale: wine_locale(e.vn.olang.as_deref()).to_owned(),
             });
+            self.vn.playing = Some(id);
             return;
         }
-        match play::start(&game, &prefixes) {
-            Ok(()) => self.set_info(format!("Starting {}", e.vn.title)),
+        let title = e.vn.title.clone();
+        let started = play::command(&game, &prefixes).and_then(|mut c| {
+            use anyhow::Context as _;
+            c.spawn().context("couldn't start it")
+        });
+        match started {
+            Ok(mut child) => {
+                self.set_info(format!("Starting {title}"));
+                // When it closes: its saves synced.
+                self.spawn(async move {
+                    let _ = tokio::task::spawn_blocking(move || child.wait()).await;
+                    Msg::Vn(VnMsg::Closed(id))
+                });
+            }
             Err(err) => {
                 self.vn.errors.insert(id, format!("{err:#}"));
                 self.set_error(format!("Couldn't start it: {err:#}"));
             }
+        }
+    }
+
+    /// The phone's runtime closed (its game): its saves synced.
+    pub(crate) fn vn_game_closed(&mut self) {
+        if let Some(id) = self.vn.playing.take() {
+            self.game_closed(id);
         }
     }
 }
@@ -1139,6 +1214,7 @@ async fn get_game(
             exe,
             args,
             working_dir,
+            sync_anyway: false,
         });
     }
     if cfg!(target_os = "android") {
@@ -1288,6 +1364,7 @@ async fn install_from_installer(
         exe,
         args,
         working_dir,
+        sync_anyway: false,
     })
 }
 

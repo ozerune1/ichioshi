@@ -418,6 +418,14 @@ impl Gui {
                     game.version,
                     fmt_bytes(game.bytes)
                 )));
+            // Its saves, synced with GOG (or how to have them synced).
+            if let Some((said, button)) = self.app.saves_line(id) {
+                let mut line = row![weak(said)].spacing(12).align_y(Alignment::Center);
+                if let Some((label, action)) = button {
+                    line = line.push(secondary(label, Some(vn(action))));
+                }
+                c = c.push(line);
+            }
         } else if s.gog_owned_product(id).is_some() {
             c = c.push(
                 row![
@@ -673,18 +681,27 @@ impl Gui {
         let mut gog_box = column![text("GOG").size(15).font(SEMI).color(TEXT)].spacing(8);
         match &a.gog {
             Some(acc) => {
-                gog_box = gog_box.push(
-                    row![
-                        weak(format!(
-                            "Signed in as {} · {} games",
-                            acc.name,
-                            s.gog_owned.len()
-                        )),
-                        secondary("Sign out", Some(vn(VnAction::GogSignOut))),
-                    ]
-                    .spacing(12)
-                    .align_y(Alignment::Center),
-                );
+                gog_box = gog_box
+                    .push(
+                        row![
+                            weak(format!(
+                                "Signed in as {} · {} games",
+                                acc.name,
+                                s.gog_owned.len()
+                            )),
+                            secondary("Sign out", Some(vn(VnAction::GogSignOut))),
+                        ]
+                        .spacing(12)
+                        .align_y(Alignment::Center),
+                    )
+                    .push(check(
+                        "Sync games' saves with GOG (before a game starts and after it closes)",
+                        !acc.no_save_sync,
+                        |on| vn(VnAction::SyncSaves(on)),
+                    ))
+                    .push(weak(
+                        "A game GOG doesn't sync can be synced by Ichioshi: on its page.",
+                    ));
             }
             None => {
                 let set = |t: String| edit(move |g| g.app.vn.typed_gog = t.clone());

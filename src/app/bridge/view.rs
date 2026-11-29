@@ -52,6 +52,8 @@ pub enum Command {
         #[serde(default)]
         other: Vec<String>,
     },
+    /// The runtime's game screen closed (its game's saves are synced).
+    GameClosed,
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +117,7 @@ pub(super) fn command(app: &mut App, core: &mut Core, command: Command) -> Value
             failed,
             other,
         } => app.files_added(id, added, failed, other),
+        Command::GameClosed => app.vn_game_closed(),
     }
     Value::Null
 }
@@ -424,5 +427,87 @@ mod tests {
             crate::app::vn_ui::wine_locale(Some("zh-Hant")),
             "zh_TW.UTF-8"
         );
+
+        // A GOG game: what its page says of its saves.
+        app.vn.accounts.gog = Some(crate::app::vn_ui::GogAccount {
+            name: "Reader".into(),
+            ..Default::default()
+        });
+        if let Some(e) = app.vn.library.find_mut(17) {
+            e.installed = Some(crate::vn::library::Installed {
+                gog: 1207,
+                os: "windows".into(),
+                dir: dir.path().join("Visual novels/Lamp Street/Game"),
+                exe: "Lamp.exe".into(),
+                ..Default::default()
+            });
+        }
+        let saves_text = |app: &App, handles: &mut Handles| {
+            let v = view(app, handles);
+            let game = v["page"]["game"].as_array().unwrap().clone();
+            let item = game
+                .iter()
+                .find(|g| g["text"].as_str().unwrap_or_default().contains("ave"))
+                .cloned();
+            item.map(|i| {
+                (
+                    i["text"].as_str().unwrap().to_owned(),
+                    i["buttons"].as_array().map_or(0, Vec::len),
+                )
+            })
+        };
+        assert_eq!(
+            saves_text(&app, &mut handles),
+            Some(("Saves: synced with GOG when GOG does".into(), 0))
+        );
+        let mut state = crate::vn::saves::State {
+            asked: 1,
+            gog: Some(vec![("saves".into(), "<?SAVED_GAMES?>/Lamp".into())]),
+            ..Default::default()
+        };
+        app.vn.saves.insert(
+            17,
+            crate::app::vn_saves::SaveSync {
+                state: state.clone(),
+                busy: false,
+            },
+        );
+        assert_eq!(
+            saves_text(&app, &mut handles),
+            Some(("Saves synced with GOG".into(), 0))
+        );
+        // GOG doesn't sync it: Ichioshi can.
+        state.gog = None;
+        app.vn
+            .saves
+            .insert(17, crate::app::vn_saves::SaveSync { state, busy: false });
+        let (text, buttons) = saves_text(&app, &mut handles).unwrap();
+        assert!(text.starts_with("GOG doesn't sync"), "{text}");
+        assert_eq!(buttons, 1);
+        app.vn
+            .library
+            .find_mut(17)
+            .unwrap()
+            .installed
+            .as_mut()
+            .unwrap()
+            .sync_anyway = true;
+        let (text, _) = saves_text(&app, &mut handles).unwrap();
+        assert_eq!(text, "Saves synced with GOG by Ichioshi");
+        // Syncing turned off.
+        app.vn.accounts.gog.as_mut().unwrap().no_save_sync = true;
+        assert!(
+            saves_text(&app, &mut handles)
+                .unwrap()
+                .0
+                .contains("turned off")
+        );
+
+        // The game's screen closed: the game it was isn't playing any more.
+        let closed: Command = serde_json::from_value(json!({"do": "game_closed"})).unwrap();
+        assert!(matches!(closed, Command::GameClosed));
+        app.vn.playing = Some(17);
+        app.vn_game_closed();
+        assert_eq!(app.vn.playing, None);
     }
 }

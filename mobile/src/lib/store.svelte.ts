@@ -73,7 +73,9 @@ export function start() {
   // A Windows game (a visual novel's): the phone's own runtime runs it.
   listen<any>("run_game", async (e) => {
     try {
+      // (It answers once the game's screen closes: its saves are synced.)
       await invoke("run_game", { request: e.payload });
+      await command({ do: "game_closed" });
     } catch (err) {
       say(String(err));
     }

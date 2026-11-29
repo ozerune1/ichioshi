@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::form::{buttons, field, heading, link, said};
+use super::form::{buttons, check, field, heading, link, said};
 use super::ui::Ui;
 use crate::app::discover_ui::Loaded;
 use crate::app::vn_ui::{LANGUAGES, VnAction, VnFilter, VnPage};
@@ -227,6 +227,15 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
             "text": "You own it on GOG.",
         }));
     }
+    // Its saves, synced with GOG (or how to have them synced).
+    if let Some((text, button)) = ui.app.saves_line(id) {
+        let buttons: Vec<Value> = button
+            .map(|(label, a)| ui.button(label, Some(vn(a))))
+            .into_iter()
+            .collect();
+        game.push(json!({"buttons": buttons, "text": text}));
+    }
+    let s = &ui.app.vn;
     let apps = s.steam_apps(id);
     if let Some(app_id) = apps.first().copied() {
         let owned = s.steam_owned.contains(&app_id);
@@ -423,6 +432,17 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
             gog_items.push(said(
                 format!("Signed in as {} · {} games", acc.name, s.gog_owned.len()),
                 "good",
+            ));
+            gog_items.push(check(
+                ui,
+                "Sync games' saves with GOG",
+                !acc.no_save_sync,
+                |app, on| app.vn_action(VnAction::SyncSaves(on)),
+            ));
+            gog_items.push(said(
+                "Before a game starts and after it closes. A game GOG doesn't sync can be synced \
+                 by Ichioshi: on its page.",
+                "muted",
             ));
             let out = ui.button("Sign out", Some(vn(VnAction::GogSignOut)));
             gog_items.push(buttons(vec![out], false));
