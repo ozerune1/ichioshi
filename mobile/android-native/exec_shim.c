@@ -307,6 +307,13 @@ char *realpath(const char *path, char *resolved) {
 static char locale_names[CATEGORIES][64];
 
 typedef char *(*setlocale_t)(int, const char *);
+static setlocale_t real_setlocale;
+
+/* (The C library's own, found when this is loaded, not at the first call,
+ * which can come from anywhere.) */
+__attribute__((constructor)) static void find_setlocale(void) {
+    real_setlocale = (setlocale_t)dlsym(RTLD_NEXT, "setlocale");
+}
 
 /* The locale "" means for a category: LC_ALL, its own variable, LANG. */
 static const char *locale_env(int category) {
@@ -327,8 +334,7 @@ static const char *locale_env(int category) {
 }
 
 char *setlocale(int category, const char *locale) {
-    static setlocale_t real;
-    if (!real) real = (setlocale_t)dlsym(RTLD_NEXT, "setlocale");
+    setlocale_t real = real_setlocale ? real_setlocale : (setlocale_t)dlsym(RTLD_NEXT, "setlocale");
     if (!real) return NULL;
     if (category < 0 || category >= CATEGORIES) return real(category, locale);
     if (!locale) return locale_names[category][0] ? locale_names[category] : real(category, NULL);

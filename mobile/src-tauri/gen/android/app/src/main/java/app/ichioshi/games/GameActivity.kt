@@ -64,7 +64,10 @@ class GameActivity : Activity() {
     /** Wine's output: the last lines (shown if it stops), all of it in a log. */
     private val lastLines = ArrayDeque<String>()
     private var log: java.io.PrintWriter? = null
+    /** When Wine last said something. */
+    @Volatile private var lastOutput = 0L
     private val listen = com.winlator.core.Callback<String> { line ->
+        lastOutput = System.currentTimeMillis()
         synchronized(lastLines) {
             if (line.isNotBlank()) {
                 lastLines.addLast(line.take(300))
@@ -299,6 +302,14 @@ class GameActivity : Activity() {
 
         thread(name = "ichioshi-wine") {
             try {
+                // Wine left running from an earlier launch (its server among
+                // them) would keep this one waiting: gone first, as
+                // GameNative does.
+                try {
+                    com.winlator.core.ProcessHelper.hardKillStaleWineProcesses()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Wine from an earlier launch", e)
+                }
                 val imageFs = l.imageFs
                 val rootPath = imageFs.rootDir.path
                 val contents = l.contents
@@ -370,9 +381,46 @@ class GameActivity : Activity() {
                 }
                 com.winlator.core.ProcessHelper.addDebugCallback(listen)
                 xServer.winHandler.start()
+                lastOutput = System.currentTimeMillis()
                 env.startEnvironmentComponents()
+                watch()
             } catch (e: Throwable) {
                 fail("Couldn't start the game.", e)
+            }
+        }
+    }
+
+    /**
+     * Wine quiet for 20 seconds in its first two minutes (it says something
+     * every few milliseconds while starting): each of its processes, its
+     * state and what it's waiting on, in the log, once.
+     */
+    private fun watch() {
+        val started = System.currentTimeMillis()
+        thread(name = "ichioshi-watch", isDaemon = true) {
+            while (!closing && System.currentTimeMillis() - started < 120_000) {
+                Thread.sleep(5_000)
+                if (System.currentTimeMillis() - lastOutput < 20_000) continue
+                val lines = mutableListOf("ichioshi: Wine said nothing for 20 seconds; its processes:")
+                for (pid in com.winlator.core.ProcessHelper.listRunningWineProcesses().distinct()) {
+                    fun read(dir: File, name: String) = try {
+                        File(dir, name).readText().replace('\u0000', ' ').trim()
+                    } catch (e: Exception) {
+                        "?"
+                    }
+                    val proc = File("/proc/$pid")
+                    val state = read(proc, "stat").substringAfterLast(") ").substringBefore(' ')
+                    lines += "  $pid [$state] ${read(proc, "cmdline").take(160)}"
+                    proc.resolve("task").listFiles()?.sortedBy { it.name.toIntOrNull() ?: 0 }?.take(16)?.forEach { t ->
+                        val tstate = read(t, "stat").substringAfterLast(") ").substringBefore(' ')
+                        lines += "    ${t.name} ${read(t, "comm")} [$tstate] wchan=${read(t, "wchan")} syscall=${read(t, "syscall").substringBefore(' ')}"
+                    }
+                }
+                for (line in lines) {
+                    Log.w(TAG, line)
+                    listen.call(line)
+                }
+                break
             }
         }
     }
