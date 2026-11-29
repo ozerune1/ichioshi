@@ -1350,7 +1350,9 @@ mod tests {
             .expect("found");
         assert_eq!(series.path, "8", "the one AniList's 222 is on");
         let list = rt.block_on(chapters(&http, &series)).unwrap();
-        let got: Vec<(&str, Option<&str>, Option<&str>, Option<&str>)> = list
+        // (ID, number, title, group)
+        type Row<'a> = (&'a str, Option<&'a str>, Option<&'a str>, Option<&'a str>);
+        let got: Vec<Row> = list
             .iter()
             .map(|c| {
                 (
