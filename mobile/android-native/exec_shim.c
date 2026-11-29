@@ -12,12 +12,16 @@
  * closed-source library of its own; this one is Ichioshi's, GPL-3.0.
  *
  * ICHIOSHI_SELF_EXE: the running program's path (set for each one started).
+ *
+ * It also lets setlocale() take any locale (see there): a Japanese game's
+ * Wine runs in Japan's locale.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <locale.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -289,4 +293,60 @@ char *realpath(const char *path, char *resolved) {
         return real(getenv(SELF), resolved);
     }
     return real(path, resolved);
+}
+
+/* Locales. Android's C library has only "C" and "C.UTF-8": setlocale()
+ * fails for other names, ignores LC_ALL, LANG and the rest for "" (the
+ * environment's), and always answers "C" or "C.UTF-8". Wine takes
+ * Windows' locale from that answer (a Japanese game's code page, 932) and
+ * so ran every game in English, a Japanese one's text garbled. Here
+ * setlocale() takes any name, and "" as the environment says: the C
+ * library is set to UTF-8 (or "C"), and the name asked for is what
+ * setlocale() answers from then on. */
+#define CATEGORIES 16
+static char locale_names[CATEGORIES][64];
+
+typedef char *(*setlocale_t)(int, const char *);
+
+/* The locale "" means for a category: LC_ALL, its own variable, LANG. */
+static const char *locale_env(int category) {
+    const char *v = getenv("LC_ALL");
+    if (v && *v) return v;
+    const char *name = NULL;
+    switch (category) {
+    case LC_CTYPE: name = "LC_CTYPE"; break;
+    case LC_NUMERIC: name = "LC_NUMERIC"; break;
+    case LC_TIME: name = "LC_TIME"; break;
+    case LC_COLLATE: name = "LC_COLLATE"; break;
+    case LC_MONETARY: name = "LC_MONETARY"; break;
+    case LC_MESSAGES: name = "LC_MESSAGES"; break;
+    }
+    if (name && (v = getenv(name)) && *v) return v;
+    v = getenv("LANG");
+    return v && *v ? v : "C.UTF-8"; /* (Android's own for "") */
+}
+
+char *setlocale(int category, const char *locale) {
+    static setlocale_t real;
+    if (!real) real = (setlocale_t)dlsym(RTLD_NEXT, "setlocale");
+    if (!real) return NULL;
+    if (category < 0 || category >= CATEGORIES) return real(category, locale);
+    if (!locale) return locale_names[category][0] ? locale_names[category] : real(category, NULL);
+    const char *want = *locale ? locale : locale_env(category);
+    if (!strcmp(want, "C") || !strcmp(want, "POSIX") || !strncmp(want, "C.", 2)) {
+        /* (One the C library has: its own answer from now on.) */
+        char *set = real(category, want);
+        if (set && category == LC_ALL) memset(locale_names, 0, sizeof locale_names);
+        else if (set) locale_names[category][0] = 0;
+        return set;
+    }
+    if (strlen(want) >= sizeof locale_names[0] || strchr(want, '/')) return NULL;
+    int utf8 = strcasestr(want, "utf-8") || strcasestr(want, "utf8");
+    if (!real(category, utf8 ? "C.UTF-8" : "C")) return NULL;
+    if (category == LC_ALL) {
+        for (int i = 0; i < CATEGORIES; i++) strcpy(locale_names[i], want);
+    } else {
+        strcpy(locale_names[category], want);
+    }
+    return locale_names[category];
 }
