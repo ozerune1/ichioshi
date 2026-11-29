@@ -20,7 +20,7 @@ import com.winlator.container.ContainerManager
 import com.winlator.contents.ContentsManager
 import com.winlator.core.envvars.EnvVars
 import com.winlator.core.WineInfo
-import com.winlator.widget.XServerView
+import com.winlator.widget.XServerViewGL
 import com.winlator.xconnector.UnixSocketConfig
 import com.winlator.xenvironment.ImageFs
 import com.winlator.xenvironment.XEnvironment
@@ -59,6 +59,7 @@ class GameActivity : Activity() {
     private lateinit var frame: FrameLayout
     private lateinit var box: LinearLayout
     private var environment: XEnvironment? = null
+    private var display: XServerViewGL? = null
     /** Wine's output: the last lines (shown if it stops), all of it in a log. */
     private val lastLines = ArrayDeque<String>()
     private var log: java.io.PrintWriter? = null
@@ -246,10 +247,14 @@ class GameActivity : Activity() {
         val screen = screenSize()
         PluviaApp.screenSize = screen
         val xServer: XServer
-        val view: XServerView
+        val view: XServerViewGL
         try {
             xServer = XServer(ScreenInfo(screen), false)
-            view = XServerView(this, xServer, "gl")
+            // GameNative's GL display (its other view draws through Vulkan
+            // or SurfaceFlinger), its renderer the X server's.
+            view = XServerViewGL(this, xServer)
+            xServer.renderer = view.renderer
+            display = view
         } catch (e: Throwable) {
             return fail("Couldn't start the runtime's display.", e)
         }
@@ -355,6 +360,16 @@ class GameActivity : Activity() {
             }
         }
         return true
+    }
+
+    override fun onPause() {
+        super.onPause()
+        display?.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        display?.onResume()
     }
 
     override fun onDestroy() {
