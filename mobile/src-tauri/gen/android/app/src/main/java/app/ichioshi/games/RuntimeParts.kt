@@ -127,6 +127,41 @@ object RuntimeParts {
         throw java.io.IOException("$repo has no release with what's needed")
     }
 
+    /**
+     * GameNative's own folder (its package's data, built into some of its
+     * libraries: "/data/data/app.gamenative/…") made this app's, in place
+     * (the same length: the name padded with slashes, which paths ignore).
+     */
+    fun ownPaths(file: File, pkg: String) {
+        val bytes = file.readBytes()
+        var changed = false
+        for (root in listOf("/data/data/", "/data/user/0/")) {
+            val from = "${root}app.gamenative/".toByteArray()
+            if (pkg.length > "app.gamenative".length) return
+            val to = (root + pkg + "/".repeat("app.gamenative".length - pkg.length + 1)).toByteArray()
+            var i = 0
+            while (true) {
+                i = indexOf(bytes, from, i)
+                if (i < 0) break
+                System.arraycopy(to, 0, bytes, i, to.size)
+                changed = true
+                i += from.size
+            }
+        }
+        if (changed) {
+            file.setWritable(true)
+            file.writeBytes(bytes)
+        }
+    }
+
+    private fun indexOf(hay: ByteArray, needle: ByteArray, from: Int): Int {
+        outer@ for (i in from..hay.size - needle.size) {
+            for (j in needle.indices) if (hay[i + j] != needle[j]) continue@outer
+            return i
+        }
+        return -1
+    }
+
     /** A Wine prefix pattern (the runtime's container manager asks for these). */
     fun containerFile(context: Context, id: String, progress: ProgressCallback?): File? {
         val url = CONTAINER_FILES[id] ?: return null
@@ -178,10 +213,19 @@ object RuntimeParts {
     fun ensure(context: Context, say: Say): Ready {
         NativeLibs.setDir(context)
         val libs = File(NativeLibs.dir(context)).apply { mkdirs() }
+        val pathsStamp = File(libs, ".own-paths")
+        if (!pathsStamp.exists()) {
+            libs.listFiles()?.filter { it.name.endsWith(".so") }?.forEach {
+                ownPaths(it, context.packageName)
+                it.setReadOnly()
+            }
+            pathsStamp.writeText("1")
+        }
         for ((i, path) in NATIVE_LIBS.withIndex()) {
             val dest = File(libs, path.substringAfterLast('/'))
             say.say("Getting the runtime's libraries (${i + 1} of ${NATIVE_LIBS.size})…", null)
             download("$GN_RAW/$path", dest) {}
+            ownPaths(dest, context.packageName)
             // (Read-only: Android 14 and later won't load it otherwise.)
             dest.setReadOnly()
         }

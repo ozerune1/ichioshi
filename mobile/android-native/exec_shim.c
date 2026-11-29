@@ -33,7 +33,9 @@
 extern char **environ;
 
 /* Whether `path` is an ELF program in an app's own data (or shared
- * storage), which has to go through the linker. */
+ * storage), which has to go through the linker. Only position-independent
+ * ones (ET_DYN): the linker refuses others (Wine's preloader), which are
+ * left to execve, whose failure Wine copes with (it runs itself instead). */
 static int needs_linker(const char *path) {
     if (!path || path[0] != '/') return 0;
 #ifdef TEST_PREFIX
@@ -47,10 +49,13 @@ static int needs_linker(const char *path) {
 #endif
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
-    unsigned char magic[4] = {0};
-    ssize_t n = read(fd, magic, 4);
+    unsigned char head[18] = {0};
+    ssize_t n = read(fd, head, sizeof head);
     close(fd);
-    return n == 4 && magic[0] == 0x7f && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F';
+    if (n != (ssize_t)sizeof head) return 0;
+    if (head[0] != 0x7f || head[1] != 'E' || head[2] != 'L' || head[3] != 'F') return 0;
+    /* e_type (little-endian): 3 is ET_DYN. */
+    return head[16] == 3 && head[17] == 0;
 }
 
 /* A program's path, as PATH finds it (execvp's way). */

@@ -119,6 +119,10 @@ dependencies {
     implementation("com.jakewharton.timber:timber:5.0.1")
     implementation("androidx.collection:collection:1.5.0")
     implementation("androidx.core:core-ktx:1.16.0")
+    // Steam on the phone (signing in, your licences, downloading a game's
+    // depots): JavaSteam (MIT).
+    implementation("in.dragonbra:javasteam:1.8.0")
+    implementation("in.dragonbra:javasteam-depotdownloader:1.8.0")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
