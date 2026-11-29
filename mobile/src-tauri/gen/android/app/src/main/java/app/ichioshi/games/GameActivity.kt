@@ -107,7 +107,37 @@ class GameActivity : Activity() {
         box.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         frame.addView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         setContentView(frame)
+        record()
         thread(name = "ichioshi-game") { prepareAndRun() }
+    }
+
+    /** This process's own system log (its crashes too, as Android reports
+     * them), beside the game: ichioshi-logcat.log. A Java crash is also
+     * written there before the process goes. */
+    private var logcat: java.lang.Process? = null
+    private var logcatFile: File? = null
+
+    private fun record() {
+        val folder = intent.getStringExtra(EXTRA_DIR)?.let { File(it).parentFile } ?: return
+        try {
+            folder.mkdirs()
+            val f = File(folder, "ichioshi-logcat.log")
+            logcat = ProcessBuilder("logcat", "-v", "threadtime", "-T", "1")
+                .redirectErrorStream(true)
+                .redirectOutput(f)
+                .start()
+            logcatFile = f
+        } catch (e: Exception) {
+            Log.w(TAG, "no logcat", e)
+        }
+        val before = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            Log.e(TAG, "crashed in ${t.name}", e)
+            try {
+                synchronized(lastLines) { log?.println("Ichioshi crashed in ${t.name}: ${Log.getStackTraceString(e)}"); log?.flush() }
+            } catch (_: Exception) {}
+            before?.uncaughtException(t, e)
+        }
     }
 
     private fun say(what: String, progress: Float?) {
@@ -134,6 +164,7 @@ class GameActivity : Activity() {
             status.text = what + (e?.message?.let { "\n\n$it" } ?: "") +
                 (if (tail.isNotEmpty()) "\n\nWine said:\n$tail" else "") +
                 (logFile?.let { "\n\nAll of it: ${it.path}" } ?: "") +
+                (logcatFile?.let { "\nThe phone's log: ${it.path}" } ?: "") +
                 "\n\nIchioshi's runtime for Windows games is new and doesn't run every game (or phone) yet."
             status.textSize = if (tail.isNotEmpty()) 12f else 15f
             status.gravity = if (tail.isNotEmpty()) Gravity.START else Gravity.CENTER
@@ -328,6 +359,7 @@ class GameActivity : Activity() {
 
     override fun onDestroy() {
         closing = true
+        logcat?.destroy()
         com.winlator.core.ProcessHelper.removeDebugCallback(listen)
         synchronized(lastLines) { log?.close(); log = null }
         try {

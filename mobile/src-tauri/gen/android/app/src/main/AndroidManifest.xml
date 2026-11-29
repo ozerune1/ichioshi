@@ -49,6 +49,7 @@
              runtime (from GameNative and Winlator, GPL-3.0). -->
         <activity
             android:name=".games.GameActivity"
+            android:process=":game"
             android:exported="false"
             android:taskAffinity="app.ichioshi.game"
             android:screenOrientation="sensorLandscape"
