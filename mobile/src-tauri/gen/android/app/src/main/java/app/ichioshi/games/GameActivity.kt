@@ -298,11 +298,12 @@ class GameActivity : Activity() {
             xServer.renderer = view.renderer
             // No pointer drawn: it's a touch screen.
             view.renderer.setCursorVisible(false)
-            // Only the game: Wine's desktop (explorer's, with its taskbar)
-            // isn't drawn, and the game's window fills the screen (drawn
-            // stretched, its title bar not; touch is mapped back), as
-            // GameNative shows games.
-            view.renderer.setUnviewableWMClasses("explorer.exe")
+            // Only the game: Wine's desktop (explorer's) isn't drawn, nor
+            // Proton's touch-keyboard helper's window (tabtip's, 119x34 at the
+            // desktop's corner when shown), and the game's window fills the
+            // screen (drawn stretched, its title bar not; touch is mapped
+            // back), as GameNative shows games.
+            view.renderer.setUnviewableWMClasses("explorer.exe", "tabtip.exe")
             view.renderer.forceFullscreenWMClass = exeName()
             // Its window handler (window focus, processes; Wine's side talks
             // to it), as GameNative's screen makes it.
@@ -377,8 +378,12 @@ class GameActivity : Activity() {
                 val windowsExe = "D:\\" + exe.replace('/', '\\')
                 // Through GameNative's winhandler.exe (in its prefix), as it starts
                 // its games: it keeps the desktop up while the game runs and
-                // talks to the window handler.
-                val command = "wine explorer /desktop=shell,$screen winhandler.exe \"$windowsExe\"" + if (args.isNotEmpty()) " $args" else ""
+                // talks to the window handler. The desktop isn't named "shell"
+                // (Winlator's), the one name Wine gives a taskbar: a taskbar is
+                // above every window, a full-screen game's too, and Wine
+                // didn't draw the game's bottom 20 rows under it (they
+                // flickered, the taskbar itself not drawn here).
+                val command = "wine explorer /desktop=ichioshi,$screen winhandler.exe \"$windowsExe\"" + if (args.isNotEmpty()) " $args" else ""
                 Log.i(TAG, "starting: $command")
                 launcher.setGuestExecutable(command)
                 vars.put("WINEPATH", "D:\\")

@@ -51,6 +51,7 @@ object GameSetup {
         val root = imageFs.rootDir
         drives(container, root, gameDir)
         cjkFonts(container)
+        bareDesktop(container)
         androidLibrariesFirst(imageFs)
         // GameNative's Vulkan wrapper and its libraries, once.
         val stamp = File(RuntimeParts.root(context), ".graphics-" + graphics.wrapper)
@@ -173,6 +174,27 @@ object GameSetup {
         link("../drive_c", "c:")
         link(root.canonicalPath, "z:")
         if (!gameDir.isNullOrEmpty()) link(gameDir, "d:")
+    }
+
+    /**
+     * Wine's desktop ("ichioshi", GameActivity's) without a shell or a system
+     * tray, as GameNative's game sessions have it (WineThemeManager): a
+     * taskbar or tray is above every window, a full-screen game's too, and
+     * Wine doesn't draw the game under it. (A desktop not named "shell" has no
+     * shell already; the tray would show once a program puts an icon in it.)
+     */
+    private fun bareDesktop(container: Container) {
+        try {
+            File(container.rootDir, ".wine/user.reg").takeIf { it.isFile }?.let { reg ->
+                WineRegistryEditor(reg).use { r ->
+                    r.setCreateKeyIfNotExist(true)
+                    r.setDwordValue("Software\\Wine\\Explorer\\Desktops\\ichioshi", "EnableShell", 0)
+                    r.setDwordValue("Software\\Wine\\Explorer\\Desktops\\ichioshi", "ShowSystray", 0)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "the desktop's settings", e)
+        }
     }
 
     /**
