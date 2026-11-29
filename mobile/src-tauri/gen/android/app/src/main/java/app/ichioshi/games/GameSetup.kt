@@ -1,0 +1,131 @@
+package app.ichioshi.games
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import com.winlator.container.Container
+import com.winlator.contents.AdrenotoolsManager
+import com.winlator.contents.ContentProfile
+import com.winlator.contents.ContentsManager
+import com.winlator.core.DXVKHelper
+import com.winlator.core.KeyValueSet
+import com.winlator.core.TarCompressorUtils
+import com.winlator.core.WineRegistryEditor
+import com.winlator.core.envvars.EnvVars
+import com.winlator.xenvironment.ImageFs
+import java.io.File
+
+/**
+ * A game's Wine made ready to run it, each launch (as GameNative does it,
+ * for its Android-libc containers): graphics through GameNative's Vulkan
+ * wrapper over the Turnip driver (OpenGL through zink), Direct3D through
+ * DXVK, sound through the runtime's ALSA server.
+ */
+object GameSetup {
+    private const val TAG = "IchioshiGame"
+    private const val GN_DRIVERS = "https://downloads.gamenative.app/graphics_driver"
+    private val DRIVER_PARTS = mapOf(
+        "wrapper" to "$GN_DRIVERS/wrapper-20261127.tzst",
+        "extra_libs" to "$GN_DRIVERS/extra_libs-20261120.tzst",
+        "zink_dlls" to "$GN_DRIVERS/zink_dlls.tzst",
+    )
+
+    private fun part(context: Context, id: String, into: File, say: RuntimeParts.Say) {
+        val file = File(RuntimeParts.root(context), "downloads/graphics-$id.tzst")
+        RuntimeParts.download(DRIVER_PARTS.getValue(id), file) { say.say("Downloading the graphics driver ($id)…", it) }
+        say.say("Unpacking the graphics driver ($id)…", null)
+        if (!TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, file, into)) {
+            throw java.io.IOException("the graphics driver ($id) didn't unpack")
+        }
+    }
+
+    fun prepare(
+        context: Context,
+        container: Container,
+        imageFs: ImageFs,
+        contents: ContentsManager,
+        env: EnvVars,
+        turnip: String?,
+        say: RuntimeParts.Say,
+    ) {
+        val root = imageFs.rootDir
+        // GameNative's Vulkan wrapper and its libraries, once.
+        val stamp = File(RuntimeParts.root(context), ".graphics-wrapper")
+        if (!stamp.exists()) {
+            part(context, "wrapper", root, say)
+            part(context, "extra_libs", root, say)
+            stamp.writeText("1")
+        }
+        if (container.getExtra("ichioshiZinkDlls").isEmpty()) {
+            part(context, "zink_dlls", File(root, ImageFs.WINEPREFIX + "/drive_c/windows"), say)
+            container.putExtra("ichioshiZinkDlls", "1")
+        }
+
+        // Direct3D through DXVK (its DLLs into the prefix).
+        say.say("Setting up its graphics…", null)
+        contents.getProfiles(ContentProfile.ContentType.CONTENT_TYPE_DXVK).firstOrNull()?.let {
+            try {
+                contents.applyContent(it)
+            } catch (e: Exception) {
+                Log.w(TAG, "DXVK", e)
+            }
+        }
+        val dxwrapperConfig = KeyValueSet(Container.DEFAULT_DXWRAPPERCONFIG)
+        try {
+            DXVKHelper.setEnvVars(context, dxwrapperConfig, env)
+        } catch (e: Exception) {
+            Log.w(TAG, "DXVK's settings", e)
+        }
+        env.put("WINEDLLOVERRIDES", "d3d8,d3d9,d3d10core,d3d11,dxgi=n,b")
+
+        // Vulkan: the wrapper's ICD over the Turnip driver; OpenGL: zink.
+        env.put("MESA_VK_WSI_DEBUG", "sw")
+        env.put("VK_ICD_FILENAMES", imageFs.shareDir.path + "/vulkan/icd.d/wrapper_icd.aarch64.json")
+        env.put("GALLIUM_DRIVER", "zink")
+        env.put("LIBGL_KOPPER_DISABLE", "true")
+        env.put("vblank_mode", "0")
+        if (turnip != null) {
+            try {
+                AdrenotoolsManager(context).setDriverById(env, imageFs, turnip)
+            } catch (e: Exception) {
+                Log.w(TAG, "the Turnip driver", e)
+            }
+        }
+        // Vulkan's patch version, as Android says it (not asked of the
+        // driver natively: where there's no Vulkan device that crashes).
+        val patch = context.packageManager.systemAvailableFeatures
+            .firstOrNull { it.name == android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_VERSION }
+            ?.version?.and(0xfff) ?: 0
+        env.put("WRAPPER_VK_VERSION", "1.3.$patch")
+        env.put("WRAPPER_MAX_IMAGE_COUNT", "0")
+        env.put("MESA_VK_WSI_PRESENT_MODE", "mailbox")
+        env.put("WRAPPER_RESOURCE_TYPE", "auto")
+        env.put("WRAPPER_DISABLE_PRESENT_WAIT", "0")
+        env.put("WRAPPER_EMULATE_BCN", "3")
+        env.put("WRAPPER_USE_BCN_CACHE", "1")
+        env.put("WRAPPER_BCN_GPU", "0")
+        env.put("WRAPPER_ASTC_BLOCK", "8x8")
+
+        // Sound: the runtime's ALSA server.
+        if (container.getExtra("audioDriver") != "alsa") {
+            try {
+                WineRegistryEditor(File(root, ImageFs.WINEPREFIX + "/user.reg")).use {
+                    it.setStringValue("Software\\Wine\\Drivers", "Audio", "alsa")
+                }
+                container.putExtra("audioDriver", "alsa")
+            } catch (e: Exception) {
+                Log.w(TAG, "the sound driver", e)
+            }
+        }
+        container.saveData()
+    }
+
+    /** The Turnip driver (an Adrenotools package), installed: its id. */
+    fun installTurnip(context: Context, zip: File): String? {
+        val manager = AdrenotoolsManager(context)
+        val installed = manager.enumarateInstalledDrivers()
+        if (installed.isNotEmpty()) return installed.first()
+        val name = manager.installDriver(Uri.fromFile(zip))
+        return name.ifEmpty { null }
+    }
+}

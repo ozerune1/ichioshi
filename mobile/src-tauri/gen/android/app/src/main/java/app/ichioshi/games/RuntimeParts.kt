@@ -14,7 +14,6 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.CountDownLatch
-import java.util.zip.ZipInputStream
 
 /**
  * The game runtime's parts, downloaded the first time a game's played (none
@@ -173,7 +172,7 @@ object RuntimeParts {
 
     /** What's ready: the Wine (Proton) to run games with, by its entry name;
      * FEX's and WOWBox64's versions (as installed). */
-    class Ready(val wine: String, val fex: String?, val wowbox: String?)
+    class Ready(val wine: String, val fex: String?, val wowbox: String?, val turnip: String?)
 
     /** Everything the runtime needs, here (downloaded and unpacked as needed). */
     fun ensure(context: Context, say: Say): Ready {
@@ -229,23 +228,13 @@ object RuntimeParts {
         // (32-bit games' x86 emulator, alongside FEX.)
         component("Arihany/WinlatorWCPHub", "WOWBox64") { it == "wowbox64-0.4.2.wcp" }
 
-        // The graphics driver (Turnip, for Adreno GPUs).
-        val drivers = File(root(context), "drivers/turnip")
-        if (!File(drivers, "meta.json").exists()) {
-            val (url, name) = githubAsset("K11MCH1/AdrenoToolsDrivers") { it.startsWith("Turnip_") && it.endsWith(".zip") && !it.contains("Gmem") && !it.contains("Sysmem") }
-            val zip = File(downloads(context), name)
-            download(url, zip) { say.say("Downloading the graphics driver…", it) }
-            drivers.mkdirs()
-            ZipInputStream(zip.inputStream()).use { z ->
-                while (true) {
-                    val e = z.nextEntry ?: break
-                    val out = File(drivers, e.name.substringAfterLast('/'))
-                    if (e.isDirectory || out.name.isEmpty()) continue
-                    out.outputStream().use { z.copyTo(it) }
-                }
-            }
-            zip.delete()
+        // The graphics driver (Turnip, for Adreno GPUs), as an Adrenotools package.
+        val (turnipUrl, turnipName) = githubAsset("K11MCH1/AdrenoToolsDrivers") {
+            it.startsWith("Turnip_") && it.endsWith(".zip") && !it.contains("Gmem") && !it.contains("Sysmem")
         }
+        val turnipZip = File(downloads(context), turnipName)
+        download(turnipUrl, turnipZip) { say.say("Downloading the graphics driver…", it) }
+        val turnip = GameSetup.installTurnip(context, turnipZip)
 
         manager.syncContents()
         val fex = manager.getProfiles(ContentProfile.ContentType.CONTENT_TYPE_FEXCORE).firstOrNull()?.verName
@@ -255,6 +244,6 @@ object RuntimeParts {
             ?.let { ContentsManager.getEntryName(it) }
             ?: manager.getProfiles(ContentProfile.ContentType.CONTENT_TYPE_WINE).firstOrNull()?.let { ContentsManager.getEntryName(it) }
             ?: throw java.io.IOException("Proton didn't install")
-        return Ready(wine, fex, wowbox)
+        return Ready(wine, fex, wowbox, turnip)
     }
 }

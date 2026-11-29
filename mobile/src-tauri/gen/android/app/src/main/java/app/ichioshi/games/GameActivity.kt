@@ -57,6 +57,7 @@ class GameActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var bar: ProgressBar
     private lateinit var frame: FrameLayout
+    private lateinit var box: LinearLayout
     private var environment: XEnvironment? = null
     @Volatile private var closing = false
 
@@ -68,7 +69,7 @@ class GameActivity : Activity() {
         window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN
             or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
         frame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        val box = LinearLayout(this).apply {
+        box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(48, 48, 48, 48)
@@ -110,6 +111,11 @@ class GameActivity : Activity() {
     private fun fail(what: String, e: Throwable?) {
         Log.e(TAG, what, e)
         runOnUiThread {
+            // (Over the display, if it's up.)
+            if (box.parent == null) {
+                frame.removeAllViews()
+                frame.addView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            }
             status.text = what + (e?.message?.let { "\n\n$it" } ?: "") +
                 "\n\nIchioshi's runtime for Windows games is new and doesn't run every game (or phone) yet."
             bar.visibility = View.GONE
@@ -128,7 +134,18 @@ class GameActivity : Activity() {
             say("Setting up its Windows…", null)
             val container = container(ready) ?: return fail("Couldn't set up its Windows (Wine prefix).", null)
             if (closing) return
-            runOnUiThread { start(container) }
+            // Its Wine (Proton), its prefix as the user's home, and what this
+            // launch needs (graphics, Direct3D, sound): before the display.
+            val imageFs = ImageFs.find(this)
+            val contents = ContentsManager(this)
+            contents.syncContents()
+            val wineInfo = WineInfo.fromIdentifier(this, contents, container.wineVersion)
+            if (wineInfo.path != null) imageFs.setWinePath(wineInfo.path)
+            ContainerManager(this).activateContainer(container)
+            val vars = EnvVars()
+            GameSetup.prepare(this, container, imageFs, contents, vars, ready.turnip) { what, p -> say(what, p) }
+            if (closing) return
+            runOnUiThread { start(container, Launching(imageFs, contents, wineInfo, vars)) }
         } catch (e: Throwable) {
             fail("Couldn't get the runtime ready.", e)
         }
@@ -172,7 +189,10 @@ class GameActivity : Activity() {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun start(container: Container) {
+    /** What's been made ready for the game's launch. */
+    private class Launching(val imageFs: ImageFs, val contents: ContentsManager, val wineInfo: WineInfo, val vars: EnvVars)
+
+    private fun start(container: Container, l: Launching) {
         val screen = screenSize()
         PluviaApp.screenSize = screen
         val xServer: XServer
@@ -189,19 +209,15 @@ class GameActivity : Activity() {
 
         thread(name = "ichioshi-wine") {
             try {
-                val imageFs = ImageFs.find(this)
+                val imageFs = l.imageFs
                 val rootPath = imageFs.rootDir.path
-                val contents = ContentsManager(this)
-                contents.syncContents()
+                val contents = l.contents
                 val wineProfile = contents.getProfileByEntryName(container.wineVersion)
-                val wineInfo = WineInfo.fromIdentifier(this, contents, container.wineVersion)
-                // Its Wine (Proton), and its prefix as the user's home.
-                if (wineInfo.path != null) imageFs.setWinePath(wineInfo.path)
-                ContainerManager(this).activateContainer(container)
+                val wineInfo = l.wineInfo
                 val env = XEnvironment(this, imageFs)
                 env.addComponent(SysVSharedMemoryComponent(xServer, UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.SYSVSHM_SERVER_PATH)))
                 env.addComponent(XServerComponent(xServer, UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.XSERVER_PATH)))
-                val vars = EnvVars()
+                val vars = l.vars
                 vars.put("WINEPREFIX", imageFs.wineprefix)
                 vars.put("MESA_DEBUG", "silent")
                 vars.put("MESA_NO_ERROR", "1")
