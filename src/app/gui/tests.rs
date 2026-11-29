@@ -991,6 +991,171 @@ fn player_screens() {
     snapshot(&h, &out.join("4-playing"));
 }
 
+/// The real thing on this Linux computer, as you'd do it: Settings (on
+/// Anime) lists this computer's Wine and Proton builds; the newest Wine is
+/// found on GitHub, downloaded and picked; a game gets its own Proton
+/// (ICHIOSHI_REAL_RUNNER, part of its name) and Play starts it, then
+/// Settings' choice (the Wine downloaded) does. The game: ICHIOSHI_REAL_GAME
+/// (its folder) and ICHIOSHI_REAL_EXE; everything else goes in
+/// ICHIOSHI_REAL_DIR.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "uses this computer's Wine and Proton, GitHub, and starts a program"]
+fn windows_games_for_real() {
+    use crate::app::discover_ui::Loaded;
+    use crate::app::vn_ui::VnAction;
+    let var = |k: &str| std::env::var(k).ok();
+    let (Some(dir), Some(game), Some(exe), Some(own_proton)) = (
+        var("ICHIOSHI_REAL_DIR"),
+        var("ICHIOSHI_REAL_GAME"),
+        var("ICHIOSHI_REAL_EXE"),
+        var("ICHIOSHI_REAL_RUNNER"),
+    ) else {
+        return;
+    };
+    let _net = crate::mock_http::real();
+    let base = std::path::PathBuf::from(dir);
+    let state = base.join("state");
+    let mut h = harness(&base, &state);
+    let vn = |a: VnAction| act(Action::Vn(a));
+    let tick = |h: &mut Harness| {
+        let _ = h.update(Message::Tick);
+    };
+
+    // Settings, the media picked being anime: this computer's builds.
+    // (The desktop's settings are one page: tall enough for its end.)
+    set_size(1280.0, 7000.0);
+    h.app.page = Page::Settings;
+    tick(&mut h);
+    let found: Vec<String> = h.app.vn.runners.iter().map(|r| r.to_string()).collect();
+    eprintln!("found: {found:#?}");
+    assert!(!found.is_empty(), "no Wine or Proton listed");
+    // (A dropdown's text isn't a widget the simulator finds: its label.)
+    assert!(shows(&h, "Run them with"), "the dropdown");
+
+    // The newest Wine, found on GitHub, downloaded and picked.
+    click(&mut h, "Find versions");
+    wait(&mut h, "GitHub's releases", |g| {
+        matches!(
+            g.app.vn.runner_releases,
+            Some(Loaded::Ready(_) | Loaded::Failed(_))
+        )
+    });
+    let Some(Loaded::Ready(list)) = &h.app.vn.runner_releases else {
+        panic!(
+            "{:?}",
+            h.app
+                .vn
+                .runner_releases
+                .as_ref()
+                .map(|l| matches!(l, Loaded::Failed(_)))
+        );
+    };
+    eprintln!(
+        "to download: {:#?}",
+        list.iter().map(|r| r.to_string()).collect::<Vec<_>>()
+    );
+    let wine = list
+        .iter()
+        .find(|r| r.family == crate::vn::runners::Family::Wine)
+        .unwrap()
+        .clone();
+    send(&mut h, [vn(VnAction::PickRunner(wine.clone()))]);
+    click(&mut h, "Download");
+    let until = Instant::now() + Duration::from_secs(900);
+    while h.app.vn.runner_download.is_some() {
+        assert!(Instant::now() < until, "the download took too long");
+        std::thread::sleep(Duration::from_millis(200));
+        tick(&mut h);
+    }
+    assert_eq!(h.app.vn.runner_error, None);
+    let picked = h.app.vn.runner().unwrap().clone();
+    eprintln!(
+        "downloaded and picked: {picked} at {}",
+        picked.path.display()
+    );
+    assert!(picked.path.starts_with(state.join("runners")));
+
+    // A game: its own Proton, then Settings' choice.
+    let v = crate::vn::vndb::Vn {
+        id: 17,
+        title: "Lamp Street".into(),
+        ..Default::default()
+    };
+    let e = h.app.vn.library.add(&v, vec![], &base.join("vns"));
+    e.installed = Some(crate::vn::library::Installed {
+        gog: 1207,
+        os: "windows".into(),
+        dir: game.into(),
+        exe: exe.clone().into(),
+        ..Default::default()
+    });
+    h.app.page = Page::Vn(crate::app::vn_ui::VnPage {
+        vn: v,
+        origin: crate::app::Origin::Library,
+    });
+    set_size(1280.0, 1400.0);
+    tick(&mut h);
+    assert!(shows(&h, "Runs with"));
+    let proton = (h.app.vn.runners.iter())
+        .find(|r| r.to_string().contains(&own_proton))
+        .unwrap_or_else(|| panic!("no {own_proton} here"))
+        .clone();
+    let name = std::path::Path::new(&exe)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_lowercase();
+    let running = || -> bool {
+        (std::fs::read_dir("/proc").unwrap().flatten())
+            .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
+            .map(|b| String::from_utf8_lossy(&b).to_lowercase())
+            .any(|c| c.contains(&name) && !c.contains("cargo") && !c.contains("ichioshi-"))
+    };
+    let prefix = state.join("wine-prefixes/1207");
+    for (label, pick) in [("its own", Some(proton.path.clone())), ("Settings'", None)] {
+        send(&mut h, [vn(VnAction::SetGameRunner(17, pick))]);
+        let runner = h.app.vn.runner_for(17).unwrap().clone();
+        eprintln!("{label}: {runner}");
+        click(&mut h, "▶  Play");
+        let until = Instant::now() + Duration::from_secs(120);
+        while !running() {
+            assert!(
+                Instant::now() < until,
+                "{runner} didn't start it: {:?}",
+                h.app.vn.errors
+            );
+            std::thread::sleep(Duration::from_millis(500));
+            tick(&mut h);
+        }
+        eprintln!("  started with {runner}");
+        std::thread::sleep(Duration::from_secs(8));
+        if let Some(shot) = var("ICHIOSHI_REAL_SHOT") {
+            let _ = std::process::Command::new("grim")
+                .arg(format!("{shot}-{}.png", runner.name))
+                .status();
+        }
+        let server = match runner.kind {
+            crate::vn::runners::Kind::Wine => runner.path.with_file_name("wineserver"),
+            crate::vn::runners::Kind::Proton => runner.path.join("files/bin/wineserver"),
+        };
+        let _ = std::process::Command::new(server)
+            .arg("-k")
+            .env("WINEPREFIX", &prefix)
+            .status();
+        let until = Instant::now() + Duration::from_secs(30);
+        while running() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        // (Its closing seen: the next Play isn't refused.)
+        for _ in 0..20 {
+            tick(&mut h);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    assert!(prefix.join("drive_c/users/steamuser").exists());
+}
+
 /// Settings › Player on Linux: what runs Windows games (Wine or Proton),
 /// versions to download, one downloading (screenshots in
 /// `$LIVE_TEST_DIR/runner-settings`).

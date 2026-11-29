@@ -351,6 +351,38 @@ pub fn prefix_user(prefix: &Path) -> String {
 
 /// A prefix made ready for Proton: its "pfx" a link to itself, and, when
 /// its user isn't Proton's, "steamuser" a link to that user's folder.
+/// A prefix made ready for Wine: Proton makes Windows' own files (in
+/// drive_c\\windows and Program Files) links to its build's; once that build's gone, they
+/// point nowhere, and Wine can neither load them nor write its own over
+/// them. Those are removed, and Wine told to set the prefix up again (it
+/// puts its own back). Links to a build still here work, and are kept.
+fn ready_for_wine(prefix: &Path) {
+    fn broken_links(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() {
+                broken_links(&e.path(), out);
+            } else if t.is_symlink() && std::fs::metadata(e.path()).is_err() {
+                out.push(e.path());
+            }
+        }
+    }
+    let mut broken = Vec::new();
+    broken_links(&prefix.join("drive_c"), &mut broken);
+    if broken.is_empty() {
+        return;
+    }
+    tracing::info!(
+        "{}: {} links to a build no longer here removed",
+        prefix.display(),
+        broken.len()
+    );
+    for l in &broken {
+        let _ = std::fs::remove_file(l);
+    }
+    let _ = std::fs::remove_file(prefix.join(".update-timestamp"));
+}
+
 fn ready_for_proton(prefix: &Path) -> Result<()> {
     std::fs::create_dir_all(prefix)?;
     let pfx = prefix.join("pfx");
@@ -388,6 +420,7 @@ pub fn command(
             if !runner.path.is_file() {
                 bail!("{} isn't there any more", runner.name);
             }
+            ready_for_wine(prefix);
             let mut c = std::process::Command::new(&runner.path);
             c.env("WINEPREFIX", prefix)
                 // (Its Windows user: the prefix's, Proton's for a new one.)
@@ -802,6 +835,54 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(automatic(&protons).unwrap().name, "GE-Proton11-15");
+    }
+
+    /// A prefix a Proton build no longer here made: its links to that
+    /// build, pointing nowhere, removed before Wine runs it (and Wine told to
+    /// set it up again); links to a build still here, and files, kept.
+    #[cfg(unix)]
+    #[test]
+    fn a_prefix_from_a_proton_gone_ready_for_wine() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = dir.path();
+        let p = places(h);
+        touch(&h.join("bin/wine"));
+        let wine = Runner {
+            kind: Kind::Wine,
+            name: "Wine".into(),
+            path: h.join("bin/wine"),
+            source: Source::System,
+        };
+        let prefix = h.join("prefixes/1207");
+        let sys = prefix.join("drive_c/windows/system32");
+        std::fs::create_dir_all(sys.join("drivers")).unwrap();
+        touch(&h.join("proton-here/ws2_32.dll"));
+        std::os::unix::fs::symlink(h.join("proton-gone/actxprxy.dll"), sys.join("actxprxy.dll"))
+            .unwrap();
+        std::os::unix::fs::symlink(
+            h.join("proton-gone/mountmgr.sys"),
+            sys.join("drivers/mountmgr.sys"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(h.join("proton-here/ws2_32.dll"), sys.join("ws2_32.dll"))
+            .unwrap();
+        touch(&sys.join("game-own.dll"));
+        let ie = prefix.join("drive_c/Program Files/Internet Explorer");
+        std::fs::create_dir_all(&ie).unwrap();
+        std::os::unix::fs::symlink(h.join("proton-gone/iexplore.exe"), ie.join("iexplore.exe"))
+            .unwrap();
+        touch(&prefix.join(".update-timestamp"));
+        command(&wine, &p, Path::new("A.exe"), &prefix).unwrap();
+        assert!(std::fs::symlink_metadata(sys.join("actxprxy.dll")).is_err());
+        assert!(std::fs::symlink_metadata(sys.join("drivers/mountmgr.sys")).is_err());
+        assert!(std::fs::symlink_metadata(ie.join("iexplore.exe")).is_err());
+        assert!(sys.join("ws2_32.dll").is_file());
+        assert!(sys.join("game-own.dll").is_file());
+        assert!(!prefix.join(".update-timestamp").exists());
+        // (Nothing broken: left as it is.)
+        touch(&prefix.join(".update-timestamp"));
+        command(&wine, &p, Path::new("A.exe"), &prefix).unwrap();
+        assert!(prefix.join(".update-timestamp").exists());
     }
 
     #[test]

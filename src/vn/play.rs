@@ -160,6 +160,131 @@ mod tests {
         assert!(builds_wanted().contains(&"windows"));
     }
 
+    /// A real Windows game started as Play starts it, with a real runner
+    /// here: ICHIOSHI_REAL_GAME (its folder), ICHIOSHI_REAL_EXE (its
+    /// program, in it), ICHIOSHI_REAL_RUNNER (part of a runner's name, as
+    /// Settings lists it), ICHIOSHI_REAL_PREFIXES (where its prefix goes).
+    /// It's left running for ICHIOSHI_REAL_SECONDS (30), then stopped; what
+    /// it said is in the prefixes' folder (said.log).
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "starts a real game with a real Wine or Proton"]
+    fn a_real_game_with_a_real_runner() {
+        let var = |k: &str| std::env::var(k).ok();
+        let (Some(dir), Some(exe), Some(which), Some(prefixes)) = (
+            var("ICHIOSHI_REAL_GAME"),
+            var("ICHIOSHI_REAL_EXE"),
+            var("ICHIOSHI_REAL_RUNNER"),
+            var("ICHIOSHI_REAL_PREFIXES"),
+        ) else {
+            return;
+        };
+        let prefixes = std::path::PathBuf::from(prefixes);
+        std::fs::create_dir_all(&prefixes).unwrap();
+        let places = Places::here(&prefixes.join("own"));
+        let found = runners::find(&places);
+        for r in &found {
+            eprintln!("found: {r} ({:?}) {}", r.kind, r.path.display());
+        }
+        let runner = found
+            .iter()
+            .find(|r| r.to_string().contains(&which))
+            .unwrap_or_else(|| panic!("no runner like {which}"));
+        eprintln!("running with {runner}");
+        let g = Installed {
+            gog: 1,
+            os: "windows".into(),
+            dir: dir.into(),
+            exe: exe.clone().into(),
+            ..Default::default()
+        };
+        let mut c = command(&g, &prefixes, Some(runner), &places).unwrap();
+        eprintln!(
+            "program: {:?} {:?}",
+            c.get_program(),
+            c.get_args().collect::<Vec<_>>()
+        );
+        for (k, v) in c.get_envs() {
+            eprintln!("  {k:?}={v:?}");
+        }
+        let log = std::fs::File::create(prefixes.join("said.log")).unwrap();
+        c.stdout(log.try_clone().unwrap()).stderr(log);
+        let started = std::time::Instant::now();
+        let mut child = c.spawn().unwrap();
+        let seconds: u64 = var("ICHIOSHI_REAL_SECONDS")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(30);
+        let mut ended = None;
+        while started.elapsed().as_secs() < seconds {
+            if let Some(status) = child.try_wait().unwrap() {
+                ended = Some(status);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        // The game's own process, by its program's name.
+        let name = std::path::Path::new(&exe)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_lowercase();
+        let running: Vec<String> = std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
+            .map(|b| String::from_utf8_lossy(&b).replace('\0', " "))
+            .filter(|c| {
+                c.to_lowercase().contains(&name) && !c.contains("cargo") && !c.contains("ichioshi-")
+            })
+            .collect();
+        eprintln!(
+            "after {:?}: launcher ended {ended:?}; the game's processes: {running:#?}",
+            started.elapsed()
+        );
+        if let Ok(out) = std::process::Command::new("hyprctl")
+            .args(["clients"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for block in text.split("\n\n").filter(|b| {
+                b.to_lowercase()
+                    .contains(&name.trim_end_matches(".exe").to_lowercase())
+            }) {
+                eprintln!(
+                    "window: {}",
+                    block
+                        .lines()
+                        .filter(|l| l.contains("title:")
+                            || l.contains("class:")
+                            || l.contains("size:")
+                            || l.contains("Window "))
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                );
+            }
+        }
+        if let Some(shot) = var("ICHIOSHI_REAL_SHOT") {
+            let _ = std::process::Command::new("grim").arg(shot).status();
+        }
+        // Stopped: Wine's server for the prefix, and the launcher.
+        let prefix = prefixes.join("1");
+        let server = match runner.kind {
+            runners::Kind::Wine => runner.path.with_file_name("wineserver"),
+            runners::Kind::Proton => runner.path.join("files/bin/wineserver"),
+        };
+        let _ = std::process::Command::new(&server)
+            .arg("-k")
+            .env("WINEPREFIX", &prefix)
+            .status();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            !running.is_empty(),
+            "the game didn't start: see {}",
+            prefixes.join("said.log").display()
+        );
+    }
+
     /// A Windows game on Linux: with nothing to run it, said; with Wine (a
     /// stand-in that says how it was started), in the game's prefix as
     /// Proton's user.

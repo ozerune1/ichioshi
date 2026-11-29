@@ -528,6 +528,13 @@ impl App {
             self.vn.pending_looked = true;
             self.sync_pending_saves();
         }
+        // The Wine and Proton builds here, while Settings or a game's page
+        // shows them (whichever kind of media is picked).
+        if matches!(self.page, Page::Settings | Page::Vn(_))
+            && !cfg!(any(target_os = "android", target_os = "windows"))
+        {
+            self.look_for_runners(false);
+        }
         if !self.vns_shown() && !matches!(self.page, Page::Vn(_)) {
             return;
         }
@@ -541,11 +548,6 @@ impl App {
         self.request_vn_list();
         self.request_owned();
         self.request_known();
-        if matches!(self.page, Page::Settings | Page::Vn(_))
-            && !cfg!(any(target_os = "android", target_os = "windows"))
-        {
-            self.look_for_runners(false);
-        }
         if !cfg!(target_os = "android")
             && self
                 .vn
