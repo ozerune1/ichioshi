@@ -117,11 +117,16 @@ class GameActivity : Activity() {
     }
 
     private fun prepareAndRun() {
+        // The runtime's libraries are ARM's (64-bit): this app has to be
+        // running as one.
+        if (!System.getProperty("os.arch").orEmpty().contains("aarch64")) {
+            return fail("Windows games need a 64-bit ARM phone (most phones are).", null)
+        }
         try {
             val ready = RuntimeParts.ensure(this) { what, p -> say(what, p) }
             if (closing) return
             say("Setting up its Windows…", null)
-            val container = container(ready.wine) ?: return fail("Couldn't set up its Windows (Wine prefix).", null)
+            val container = container(ready) ?: return fail("Couldn't set up its Windows (Wine prefix).", null)
             if (closing) return
             runOnUiThread { start(container) }
         } catch (e: Throwable) {
@@ -130,26 +135,33 @@ class GameActivity : Activity() {
     }
 
     /** The game's own Wine prefix (made the first time), its folder as drive D:. */
-    private fun container(wine: String): Container? {
+    private fun container(ready: RuntimeParts.Ready): Container? {
+        val wine = ready.wine
         val id = "ichioshi-" + (intent.getStringExtra(EXTRA_ID) ?: "game")
         val manager = ContainerManager(this)
         val dir = intent.getStringExtra(EXTRA_DIR) ?: return null
         val existing = manager.getContainerById(id)
-        if (existing != null) {
-            existing.drives = "D:$dir"
-            existing.saveData()
-            return existing
-        }
-        val data = JSONObject()
-            .put("name", intent.getStringExtra(EXTRA_TITLE) ?: "Game")
-            .put("wineVersion", wine)
-            .put("drives", "D:$dir")
-            .put("screenSize", screenSize())
-            .put("containerVariant", Container.BIONIC)
-            .put("emulator", "FEXCore")
-            .put("audioDriver", "alsa")
-        return manager.createContainer(id, data)
+        val made = existing ?: run {
+            // (One left half-made by an earlier try: made again.)
+            val half = File(ImageFs.find(this).rootDir, "home/${ImageFs.USER}-$id")
+            if (half.exists()) half.deleteRecursively()
+            val data = JSONObject()
+                .put("name", intent.getStringExtra(EXTRA_TITLE) ?: "Game")
+                .put("wineVersion", wine)
+                .put("drives", "D:$dir")
+                .put("screenSize", screenSize())
+                .put("containerVariant", Container.BIONIC)
+                .put("emulator", "FEXCore")
+                .put("audioDriver", "alsa")
+            manager.createContainer(id, data)
+        } ?: return null
+        made.drives = "D:$dir"
+        ready.fex?.let { made.setFEXCoreVersion(it) }
+        ready.wowbox?.let { made.setBox64Version(it) }
+        made.saveData()
+        return made
     }
+
 
     private fun screenSize(): String {
         val m = resources.displayMetrics
@@ -163,8 +175,14 @@ class GameActivity : Activity() {
     private fun start(container: Container) {
         val screen = screenSize()
         PluviaApp.screenSize = screen
-        val xServer = XServer(ScreenInfo(screen), false)
-        val view = XServerView(this, xServer, "gl")
+        val xServer: XServer
+        val view: XServerView
+        try {
+            xServer = XServer(ScreenInfo(screen), false)
+            view = XServerView(this, xServer, "gl")
+        } catch (e: Throwable) {
+            return fail("Couldn't start the runtime's display.", e)
+        }
         frame.removeAllViews()
         frame.addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         view.setOnTouchListener { v, e -> touch(xServer, v, e) }
@@ -176,6 +194,10 @@ class GameActivity : Activity() {
                 val contents = ContentsManager(this)
                 contents.syncContents()
                 val wineProfile = contents.getProfileByEntryName(container.wineVersion)
+                val wineInfo = WineInfo.fromIdentifier(this, contents, container.wineVersion)
+                // Its Wine (Proton), and its prefix as the user's home.
+                if (wineInfo.path != null) imageFs.setWinePath(wineInfo.path)
+                ContainerManager(this).activateContainer(container)
                 val env = XEnvironment(this, imageFs)
                 env.addComponent(SysVSharedMemoryComponent(xServer, UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.SYSVSHM_SERVER_PATH)))
                 env.addComponent(XServerComponent(xServer, UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.XSERVER_PATH)))
@@ -189,7 +211,7 @@ class GameActivity : Activity() {
                 env.addComponent(ALSAServerComponent(UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.ALSA_SERVER_PATH), ALSAClient.Options.fromKeyValueSet(null)))
                 val launcher = BionicProgramLauncherComponent(contents, wineProfile)
                 launcher.setContainer(container)
-                launcher.setWineInfo(WineInfo.fromIdentifier(this, contents, container.wineVersion))
+                launcher.setWineInfo(wineInfo)
                 val exe = intent.getStringExtra(EXTRA_EXE) ?: ""
                 val args = intent.getStringExtra(EXTRA_ARGS) ?: ""
                 val windowsExe = "D:\\" + exe.replace('/', '\\')
@@ -197,9 +219,16 @@ class GameActivity : Activity() {
                 launcher.setBindingPaths(arrayOf(intent.getStringExtra(EXTRA_DIR) ?: ""))
                 vars.putAll(container.envVars)
                 launcher.setEnvVars(vars)
+                val started = System.currentTimeMillis()
                 launcher.setTerminationCallback { code ->
                     Log.i(TAG, "the game ended ($code)")
-                    if (!closing) runOnUiThread { finish() }
+                    when {
+                        closing -> {}
+                        // (Wine itself not starting: said, not just closed.)
+                        code != 0 && System.currentTimeMillis() - started < 15_000 ->
+                            fail("Wine stopped as it started (code $code).", null)
+                        else -> runOnUiThread { finish() }
+                    }
                 }
                 env.addComponent(launcher)
                 environment = env

@@ -179,7 +179,16 @@ public class WineInfo implements Parcelable {
 
             return new WineInfo(matcher.group(1), matcher.group(2), matcher.group(4), path);
         }
-        else return new WineInfo(MAIN_WINE_VERSION.type, MAIN_WINE_VERSION.version, MAIN_WINE_VERSION.arch, null);
+        // Ichioshi: an installed Wine or Proton whose name the pattern doesn't
+        // read ("proton-11.0-3-arm64ec"): what it is from its profile.
+        if (wineProfile != null && (wineProfile.type == ContentProfile.ContentType.CONTENT_TYPE_WINE || wineProfile.type == ContentProfile.ContentType.CONTENT_TYPE_PROTON)) {
+            String name = wineProfile.verName == null ? "" : wineProfile.verName.toLowerCase();
+            Matcher version = Pattern.compile("([0-9]+(?:\\.[0-9]+)*)").matcher(name);
+            String arch = name.contains("arm64ec") ? "arm64ec" : name.contains("x86_64") ? "x86_64" : "x86";
+            String type = wineProfile.type == ContentProfile.ContentType.CONTENT_TYPE_PROTON ? "proton" : "wine";
+            return new WineInfo(type, version.find() ? version.group(1) : "0", arch, contentsManager.getInstallDir(context, wineProfile).getPath());
+        }
+        return new WineInfo(MAIN_WINE_VERSION.type, MAIN_WINE_VERSION.version, MAIN_WINE_VERSION.arch, null);
     }
 
     public static boolean isMainWineVersion(String wineVersion) {
