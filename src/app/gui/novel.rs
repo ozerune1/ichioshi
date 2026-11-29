@@ -121,9 +121,12 @@ impl Gui {
                 .font(SEMI)
                 .color(TEXT),
             space::horizontal(),
-            text(format!("{} / {}", r.part + 1, r.book.parts.len()))
-                .size(13)
-                .color(MUTED),
+            text({
+                let (at, of) = r.place();
+                format!("{at} / {of}")
+            })
+            .size(13)
+            .color(MUTED),
             small("A−", Some(novel(NovelAction::Font(-1)))),
             small("A+", Some(novel(NovelAction::Font(1)))),
             small(
@@ -255,7 +258,60 @@ impl Gui {
                 .collect();
             set
         };
+        // A paragraph with a symbol in it (a picture: "♪"): its words and the
+        // symbol, wrapped as text is (a line of text holds no pictures).
+        let flowing = |list: &'a [Span], scale: f32, bold_all: bool, color: iced::Color| {
+            let font = |s: &Span| Font {
+                weight: if s.bold || bold_all {
+                    font::Weight::Bold
+                } else {
+                    font::Weight::Normal
+                },
+                style: if s.italic {
+                    font::Style::Italic
+                } else {
+                    font::Style::Normal
+                },
+                ..serif
+            };
+            let mut row = iced::widget::Row::new().align_y(Alignment::Center);
+            for s in list {
+                match &s.image {
+                    Some(e) => {
+                        if let Some((handle, (w, h))) = self.novel_images.images.get(e) {
+                            let tall = size * scale;
+                            row = row.push(
+                                image(handle.clone())
+                                    .height(tall)
+                                    .width(tall * *w as f32 / (*h).max(1) as f32),
+                            );
+                        }
+                    }
+                    None => {
+                        for word in s.text.split_inclusive([' ', '\n']) {
+                            row = row.push(
+                                text(word.replace('\n', " "))
+                                    .font(font(s))
+                                    .size(size * scale)
+                                    .line_height(1.6)
+                                    .color(color),
+                            );
+                        }
+                    }
+                }
+            }
+            Element::from(row.wrap())
+        };
+        let has_symbol = |s: &[Span]| s.iter().any(|x| x.image.is_some());
         match b {
+            Block::Para(s) if has_symbol(s) => flowing(s, 1.0, false, TEXT),
+            Block::Quote(s) if has_symbol(s) => container(flowing(s, 1.0, false, MUTED))
+                .padding(iced::Padding {
+                    left: size,
+                    ..Default::default()
+                })
+                .into(),
+            Block::Heading(_, s) if has_symbol(s) => flowing(s, 1.25, true, TEXT),
             Block::Para(s) => rich_text(spans(s, false, false))
                 .size(size)
                 .line_height(1.6)

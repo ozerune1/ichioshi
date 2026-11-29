@@ -28,6 +28,8 @@ pub enum PageSrc {
     /// An image in a zip (a .cbz).
     #[allow(dead_code)]
     Zip { path: PathBuf, entry: String },
+    /// A picture made here (a book's symbol, redrawn in the text's colour).
+    Bytes(Arc<Vec<u8>>),
 }
 
 type Bytes = Arc<Vec<u8>>;
@@ -170,6 +172,7 @@ impl PageStore {
                 let (path, entry) = (path.clone(), entry.clone());
                 tokio::task::spawn_blocking(move || read_zip_entry(&path, &entry)).await?
             }
+            PageSrc::Bytes(b) => Ok(b.as_ref().clone()),
             PageSrc::Web { url, referer } => super::online::picture(&self.http, url, referer).await,
             PageSrc::MangaDex { chapter, index } => {
                 // The page server may have moved: asked again once.

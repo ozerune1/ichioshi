@@ -23,8 +23,10 @@ pub(super) struct NovelReading {
     /// "Ink Road · Volume 3".
     pub(super) title: String,
     pub(super) book: Arc<Book>,
-    /// The part shown.
+    /// The part shown (its section's first).
     pub(super) part: usize,
+    /// Its section: the parts read at once (a chapter, its illustrations).
+    pub(super) section: std::ops::Range<usize>,
     pub(super) blocks: Vec<Block>,
     /// How far down it you are, 0–1.
     pub(super) spot: f32,
@@ -48,7 +50,7 @@ impl NovelReading {
     /// Whether there's anything to go back to (a part before, or the
     /// chapter before).
     pub(super) fn has_prev(&self) -> bool {
-        self.part > 0 || matches!(&self.chapter, Some((Some(_), _)))
+        self.section.start > 0 || matches!(&self.chapter, Some((Some(_), _)))
     }
 
     /// What the part shown is called.
@@ -62,7 +64,14 @@ impl NovelReading {
     }
 
     pub(super) fn last(&self) -> bool {
-        self.part + 1 >= self.book.parts.len()
+        self.section.end >= self.book.parts.len()
+    }
+
+    /// Which section it is, of how many (from 1).
+    pub(super) fn place(&self) -> (usize, usize) {
+        let sections = self.book.sections();
+        let at = sections.iter().position(|s| s.start == self.section.start);
+        (at.map_or(1, |i| i + 1), sections.len())
     }
 
     /// At its last part with nothing after it (a chapter has the next).
@@ -81,7 +90,7 @@ impl NovelReading {
                 None => "Finish the volume".to_owned(),
             };
         }
-        match &self.book.parts[self.part + 1].title {
+        match &self.book.parts[self.section.end].title {
             Some(t) => format!("Next: {t}"),
             None => "Next".to_owned(),
         }
@@ -106,6 +115,9 @@ pub(super) enum NovelAction {
 /// Text sizes there are.
 const SMALLEST: f32 = 12.0;
 const BIGGEST: f32 = 32.0;
+
+/// The colour a book's symbols are redrawn in: the reader's text's.
+const SYMBOL_INK: [u8; 3] = [0xe9, 0xec, 0xf3];
 
 /// Through a part once this far down it.
 const THROUGH: f32 = 0.97;
@@ -163,6 +175,7 @@ impl App {
             part,
             blocks: Vec::new(),
             spot,
+            section: 0..0,
             snap: None,
             contents: false,
             token: String::new(),
@@ -181,43 +194,65 @@ impl App {
         let Some(r) = &mut self.reader.novel else {
             return;
         };
-        let Some(p) = r.book.parts.get(part) else {
+        if part >= r.book.parts.len() {
             return;
-        };
+        }
+        // Its section's parts, one after another.
+        let section = r.book.section_of(part);
         let path = r.book.path.clone();
-        match epub::blocks(&path, &p.entry) {
-            Ok(b) => {
-                r.blocks = b;
-                r.error = None;
-            }
-            Err(e) => {
-                r.blocks = Vec::new();
-                r.error = Some(format!("{e:#}"));
+        r.blocks = Vec::new();
+        r.error = None;
+        for p in &r.book.parts[section.clone()] {
+            match epub::blocks(&path, &p.entry) {
+                Ok(b) => r.blocks.extend(b),
+                Err(e) => r.error = Some(format!("{e:#}")),
             }
         }
+        let part = section.start;
+        r.section = section;
+        // Its pictures: illustrations, and symbols in its lines (redrawn in
+        // the text's colour).
         let mut pictures: Vec<String> = Vec::new();
         for b in &r.blocks {
-            if let Block::Image(e) = b
-                && !pictures.contains(e)
-            {
-                pictures.push(e.clone());
+            let found: Vec<&String> = match b {
+                Block::Image(e) => vec![e],
+                Block::Para(s) | Block::Heading(_, s) | Block::Quote(s) => {
+                    s.iter().filter_map(|x| x.image.as_ref()).collect()
+                }
+                Block::Rule => Vec::new(),
+            };
+            for e in found {
+                if !pictures.contains(e) {
+                    pictures.push(e.clone());
+                }
             }
         }
+        r.bytes = pictures
+            .iter()
+            .filter_map(|e| {
+                let raw = epub::entry_bytes(&path, e).ok()?;
+                let bytes = if epub::is_symbol(&r.blocks, e) {
+                    epub::glyph(&raw, SYMBOL_INK).unwrap_or(raw)
+                } else {
+                    raw
+                };
+                Some((e.clone(), Arc::new(bytes)))
+            })
+            .collect();
         r.token = format!("novel-{}-{}-{part}", r.id, r.key);
         store.register(
             &r.token,
             pictures
                 .iter()
-                .map(|entry| PageSrc::Zip {
-                    path: path.clone(),
-                    entry: entry.clone(),
+                .map(|entry| match r.bytes.get(entry) {
+                    Some(b) if epub::is_symbol(&r.blocks, entry) => PageSrc::Bytes(b.clone()),
+                    _ => PageSrc::Zip {
+                        path: path.clone(),
+                        entry: entry.clone(),
+                    },
                 })
                 .collect(),
         );
-        r.bytes = pictures
-            .iter()
-            .filter_map(|e| Some((e.clone(), Arc::new(epub::entry_bytes(&path, e).ok()?))))
-            .collect();
         r.pictures = pictures;
         r.part = part;
         r.spot = spot;
@@ -335,12 +370,12 @@ impl App {
                 }
             }
             NovelAction::Next => {
-                let next = r.part + 1;
+                let next = r.section.end;
                 self.show_part(next, 0.0);
             }
             NovelAction::Prev => {
-                if r.part > 0 {
-                    let prev = r.part - 1;
+                if r.section.start > 0 {
+                    let prev = r.book.section_of(r.section.start - 1).start;
                     self.show_part(prev, 0.0);
                 } else if let Some((Some(before), _)) = r.chapter.clone() {
                     let id = r.id;

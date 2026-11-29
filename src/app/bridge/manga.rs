@@ -448,9 +448,13 @@ pub(super) fn novel(ui: &mut Ui) -> Value {
     let Some(r) = &app.reader.novel else {
         return Value::Null;
     };
+    // (A symbol in the line: its picture's number.)
     let spans = |s: &[Span]| -> Vec<Value> {
         s.iter()
-            .map(|x| json!({"t": x.text, "b": x.bold, "i": x.italic}))
+            .map(|x| match &x.image {
+                Some(e) => json!({"t": "", "img": r.picture(e)}),
+                None => json!({"t": x.text, "b": x.bold, "i": x.italic}),
+            })
             .collect()
     };
     let blocks: Vec<Value> = r
@@ -468,8 +472,8 @@ pub(super) fn novel(ui: &mut Ui) -> Value {
     let (title, part, at, of, token, spot) = (
         r.title.clone(),
         r.part_title(),
-        r.part + 1,
-        r.book.parts.len(),
+        r.place().0,
+        r.place().1,
         r.token.clone(),
         r.spot,
     );

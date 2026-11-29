@@ -40,12 +40,58 @@ pub enum Block {
     Rule,
 }
 
-/// Text, as it's set.
+/// Text, as it's set; or a picture in the line (a symbol the book draws
+/// as one: "♪", say), by its entry.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Span {
     pub text: String,
     pub bold: bool,
     pub italic: bool,
+    pub image: Option<String>,
+}
+
+/// A picture no bigger than this (either way) set in a line of text is one
+/// of the book's symbols, not an illustration.
+const SYMBOL_MOST: u32 = 200;
+
+/// A book's symbol (black on white, or on nothing; or light on dark) as a
+/// glyph in `rgb`: its ink opaque, the rest clear. None if it isn't a
+/// picture.
+pub fn glyph(bytes: &[u8], rgb: [u8; 3]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let ink = |p: &image::Rgba<u8>| {
+        let l = (u32::from(p[0]) * 299 + u32::from(p[1]) * 587 + u32::from(p[2]) * 114) / 1000;
+        255 - l.min(255)
+    };
+    // Mostly dark where it's opaque: light ink on a dark ground.
+    let (mut dark, mut seen) = (0u64, 0u64);
+    for p in img.pixels().filter(|p| p[3] > 128) {
+        seen += 1;
+        dark += u64::from(ink(p) > 128);
+    }
+    let light_on_dark = seen > 0 && dark * 2 > seen;
+    let mut out = image::RgbaImage::new(img.width(), img.height());
+    for (x, y, p) in img.enumerate_pixels() {
+        let strength = if light_on_dark { 255 - ink(p) } else { ink(p) };
+        let a = (strength * u32::from(p[3]) / 255) as u8;
+        out.put_pixel(x, y, image::Rgba([rgb[0], rgb[1], rgb[2], a]));
+    }
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(out)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    Some(png)
+}
+
+/// Whether a part's picture is one of the book's symbols (in a line of
+/// text), not an illustration.
+pub fn is_symbol(blocks: &[Block], entry: &str) -> bool {
+    blocks.iter().any(|b| match b {
+        Block::Para(s) | Block::Heading(_, s) | Block::Quote(s) => {
+            s.iter().any(|x| x.image.as_deref() == Some(entry))
+        }
+        _ => false,
+    })
 }
 
 #[cfg(test)]
@@ -70,6 +116,33 @@ impl Book {
             .rev()
             .find_map(|p| p.title.clone())
             .unwrap_or_else(|| "Beginning".to_owned())
+    }
+
+    /// What's read at once (to its end, then on to the next): from each
+    /// part its contents name to the next one (a chapter in several files,
+    /// an illustration between them, read through); what comes before the
+    /// first, its own. With no contents, each part.
+    pub fn sections(&self) -> Vec<std::ops::Range<usize>> {
+        let n = self.parts.len();
+        if self.parts.iter().all(|p| p.title.is_none()) {
+            return (0..n).map(|i| i..i + 1).collect();
+        }
+        let mut starts: Vec<usize> = (self.parts.iter().enumerate())
+            .filter(|(i, p)| *i == 0 || p.title.is_some())
+            .map(|(i, _)| i)
+            .collect();
+        starts.push(n);
+        starts.windows(2).map(|w| w[0]..w[1]).collect()
+    }
+
+    /// The section part `part` is in.
+    pub fn section_of(&self, part: usize) -> std::ops::Range<usize> {
+        let sections = self.sections();
+        (sections.iter())
+            .find(|s| s.contains(&part))
+            .or(sections.last())
+            .cloned()
+            .unwrap_or(0..0)
     }
 
     /// Its contents: the parts with names, by where they are.
@@ -391,11 +464,26 @@ pub fn blocks(book: &Path, entry: &str) -> Result<Vec<Block>> {
     let Some(body) = doc.descendants().find(|n| n.tag_name().name() == "body") else {
         return Ok(Vec::new());
     };
+    // A picture's size (to tell a symbol from an illustration).
+    let zip = std::cell::RefCell::new(zip);
+    let sizes = |name: &str| -> Option<(u32, u32)> {
+        let mut z = zip.borrow_mut();
+        let mut f = z.by_name(name).ok()?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut f, &mut bytes).ok()?;
+        image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+            .ok()
+    };
     let mut w = Walker {
         entry,
         out: Vec::new(),
         line: Vec::new(),
         kind: Kind::Para,
+        sizes: &sizes,
+        small: Default::default(),
     };
     w.walk(body, false, false);
     w.flush();
@@ -415,6 +503,10 @@ struct Walker<'a> {
     /// The paragraph being set.
     line: Vec<Span>,
     kind: Kind,
+    /// A picture's size, in pixels.
+    sizes: &'a dyn Fn(&str) -> Option<(u32, u32)>,
+    /// The pictures small enough to be symbols in a line.
+    small: std::collections::HashSet<String>,
 }
 
 impl Walker<'_> {
@@ -444,11 +536,14 @@ impl Walker<'_> {
             return;
         }
         match self.line.last_mut() {
-            Some(last) if last.bold == bold && last.italic == italic => last.text.push_str(&t),
+            Some(last) if last.bold == bold && last.italic == italic && last.image.is_none() => {
+                last.text.push_str(&t)
+            }
             _ => self.line.push(Span {
                 text: t,
                 bold,
                 italic,
+                image: None,
             }),
         }
     }
@@ -460,25 +555,48 @@ impl Walker<'_> {
             last.text.truncate(kept);
         }
         match self.line.last_mut() {
-            Some(last) if last.bold == bold && last.italic == italic => last.text.push('\n'),
+            Some(last) if last.bold == bold && last.italic == italic && last.image.is_none() => {
+                last.text.push('\n')
+            }
             _ => self.line.push(Span {
                 text: "\n".into(),
                 bold,
                 italic,
+                image: None,
             }),
         }
     }
 
+    /// The paragraph set: its pictures in its line when they're symbols
+    /// among its text; else (illustrations, or a picture alone) blocks of
+    /// their own, the text either side its own paragraphs.
     fn flush(&mut self) {
-        let mut line = std::mem::take(&mut self.line);
-        // Trimmed at its ends.
-        if let Some(first) = line.first_mut() {
+        let line = std::mem::take(&mut self.line);
+        let has_text = line
+            .iter()
+            .any(|s| s.image.is_none() && !s.text.trim().is_empty());
+        let mut run: Vec<Span> = Vec::new();
+        for s in line {
+            match &s.image {
+                Some(e) if !has_text || !self.small.contains(e) => {
+                    self.set(std::mem::take(&mut run));
+                    self.out.push(Block::Image(e.clone()));
+                }
+                _ => run.push(s),
+            }
+        }
+        self.set(run);
+    }
+
+    /// A run of a paragraph as its block, trimmed at its ends.
+    fn set(&mut self, mut line: Vec<Span>) {
+        if let Some(first) = line.first_mut().filter(|s| s.image.is_none()) {
             first.text = first.text.trim_start().to_owned();
         }
-        if let Some(last) = line.last_mut() {
+        if let Some(last) = line.last_mut().filter(|s| s.image.is_none()) {
             last.text = last.text.trim_end().to_owned();
         }
-        line.retain(|s| !s.text.is_empty());
+        line.retain(|s| s.image.is_some() || !s.text.is_empty());
         if line.is_empty() {
             return;
         }
@@ -513,8 +631,20 @@ impl Walker<'_> {
                             .map(|a| a.value())
                     });
                     if let Some(src) = src {
-                        self.flush();
-                        self.out.push(Block::Image(resolve(self.entry, src)));
+                        // Into the line: a symbol stays there, an
+                        // illustration is its own block (see `flush`).
+                        let entry = resolve(self.entry, src);
+                        let class = n.attribute("class").unwrap_or("").to_ascii_lowercase();
+                        let small = class.contains("gaiji")
+                            || (self.sizes)(&entry)
+                                .is_some_and(|(w, h)| w <= SYMBOL_MOST && h <= SYMBOL_MOST);
+                        if small {
+                            self.small.insert(entry.clone());
+                        }
+                        self.line.push(Span {
+                            image: Some(entry),
+                            ..Default::default()
+                        });
                     }
                 }
                 "b" | "strong" => self.walk(n, true, italic),
@@ -631,6 +761,154 @@ pub(crate) mod tests {
         );
         put("OEBPS/Images/lamp.png", b"png bytes");
         z.finish().unwrap();
+    }
+
+    /// A PNG `w`×`h`: black ink (where `ink` says) on white.
+    pub(crate) fn png(w: u32, h: u32, ink: impl Fn(u32, u32) -> bool) -> Vec<u8> {
+        let img = image::RgbaImage::from_fn(w, h, |x, y| {
+            if ink(x, y) {
+                image::Rgba([0, 0, 0, 255])
+            } else {
+                image::Rgba([255, 255, 255, 255])
+            }
+        });
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    /// A book whose symbols are pictures ("♪" in a line), with an
+    /// illustration, and an illustration amid text.
+    pub(crate) fn make_symbol_book(path: &Path) {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        let mut put = |name: &str, body: &[u8]| {
+            z.start_file(name, o).unwrap();
+            z.write_all(body).unwrap();
+        };
+        put("mimetype", b"application/epub+zip");
+        put(
+            "META-INF/container.xml",
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        );
+        put(
+            "OEBPS/content.opf",
+            br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Night Tide, Volume 1</dc:title></metadata><manifest>
+            <item id="c" href="Text/c.xhtml" media-type="application/xhtml+xml"/>
+            </manifest><spine><itemref idref="c"/></spine></package>"#,
+        );
+        put(
+            "OEBPS/Text/c.xhtml",
+            br#"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+            <p>&#8220;What rotten luck.<img src="../Images/note.png" alt=""/>&#8221;</p>
+            <p><img src="../Images/plate.png" alt=""/></p>
+            <p>A map: <img src="../Images/plate.png"/> of the town.</p>
+            <p><img class="gaiji" src="../Images/gone.png"/> A symbol that isn't there.</p>
+            </body></html>"#,
+        );
+        // A note: a stem and a head.
+        put(
+            "OEBPS/Images/note.png",
+            &png(24, 24, |x, y| {
+                ((14..=16).contains(&x) && y <= 18)
+                    || ((8..=16).contains(&x) && (16..=21).contains(&y))
+            }),
+        );
+        put("OEBPS/Images/plate.png", &png(600, 900, |_, _| false));
+        z.finish().unwrap();
+    }
+
+    /// A book of your own (`EPUB_CHECK`): its sections, and in each its
+    /// symbols and illustrations (counts only).
+    #[test]
+    #[ignore = "a book of your own"]
+    fn reads_your_book() {
+        let Ok(path) = std::env::var("EPUB_CHECK") else {
+            return;
+        };
+        let path = Path::new(&path);
+        let book = open(path).unwrap();
+        for s in book.sections() {
+            let mut blocks = Vec::new();
+            for p in &book.parts[s.clone()] {
+                blocks.extend(super::blocks(path, &p.entry).unwrap());
+            }
+            let symbols: usize = blocks
+                .iter()
+                .map(|b| match b {
+                    Block::Para(x) | Block::Heading(_, x) | Block::Quote(x) => {
+                        x.iter().filter(|s| s.image.is_some()).count()
+                    }
+                    _ => 0,
+                })
+                .sum();
+            let pictures = blocks
+                .iter()
+                .filter(|b| matches!(b, Block::Image(_)))
+                .count();
+            println!(
+                "{:?} {:?}: {} blocks, {symbols} symbols, {pictures} illustrations",
+                s,
+                book.part_title(s.start),
+                blocks.len()
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_a_books_symbols_in_their_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.epub");
+        make_symbol_book(&path);
+        let b = blocks(&path, "OEBPS/Text/c.xhtml").unwrap();
+        let text = |t: &str| Span {
+            text: t.into(),
+            ..Default::default()
+        };
+        let symbol = |e: &str| Span {
+            image: Some(e.into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            b,
+            [
+                Block::Para(vec![
+                    text("“What rotten luck."),
+                    symbol("OEBPS/Images/note.png"),
+                    text("”"),
+                ]),
+                Block::Image("OEBPS/Images/plate.png".into()),
+                Block::Para(vec![text("A map:")]),
+                Block::Image("OEBPS/Images/plate.png".into()),
+                Block::Para(vec![text("of the town.")]),
+                Block::Para(vec![
+                    symbol("OEBPS/Images/gone.png"),
+                    text(" A symbol that isn't there."),
+                ]),
+            ]
+        );
+        assert!(is_symbol(&b, "OEBPS/Images/note.png"));
+        assert!(!is_symbol(&b, "OEBPS/Images/plate.png"));
+    }
+
+    /// A symbol redrawn in the text's colour: its ink opaque, the rest
+    /// clear; light ink on dark the same.
+    #[test]
+    fn redraws_a_symbol_as_a_glyph() {
+        let alpha = |png_bytes: &[u8]| -> Vec<u8> {
+            let img = image::load_from_memory(png_bytes).unwrap().to_rgba8();
+            img.pixels().map(|p| p[3]).collect()
+        };
+        let ink = [1, 2, 3];
+        let dark_on_light = glyph(&png(3, 1, |x, _| x == 0), ink).unwrap();
+        assert_eq!(alpha(&dark_on_light), [255, 0, 0]);
+        let px = image::load_from_memory(&dark_on_light).unwrap().to_rgba8();
+        assert_eq!(&px.get_pixel(0, 0).0[..3], &ink);
+        let light_on_dark = glyph(&png(3, 1, |x, _| x != 0), ink).unwrap();
+        assert_eq!(alpha(&light_on_dark), [255, 0, 0]);
+        assert!(glyph(b"not a picture", ink).is_none());
     }
 
     #[test]

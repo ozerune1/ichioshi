@@ -70,11 +70,11 @@
         {#if n.error}<p class="error">Couldn't read this part: {n.error}</p>{/if}
         {#each n.blocks as b}
           {#if b.k === "p"}
-            <p>{#each b.s as s}{#if s.b && s.i}<b><i>{s.t}</i></b>{:else if s.b}<b>{s.t}</b>{:else if s.i}<i>{s.t}</i>{:else}{s.t}{/if}{/each}</p>
+            <p>{#each b.s as s}{#if s.img != null}<img class="glyph" src={src(s.img)} alt="" />{:else if s.b && s.i}<b><i>{s.t}</i></b>{:else if s.b}<b>{s.t}</b>{:else if s.i}<i>{s.t}</i>{:else}{s.t}{/if}{/each}</p>
           {:else if b.k === "h"}
-            <h3 class="h{b.l}">{#each b.s as s}{#if s.i}<i>{s.t}</i>{:else}{s.t}{/if}{/each}</h3>
+            <h3 class="h{b.l}">{#each b.s as s}{#if s.img != null}<img class="glyph" src={src(s.img)} alt="" />{:else if s.i}<i>{s.t}</i>{:else}{s.t}{/if}{/each}</h3>
           {:else if b.k === "q"}
-            <blockquote>{#each b.s as s}{#if s.b}<b>{s.t}</b>{:else if s.i}<i>{s.t}</i>{:else}{s.t}{/if}{/each}</blockquote>
+            <blockquote>{#each b.s as s}{#if s.img != null}<img class="glyph" src={src(s.img)} alt="" />{:else if s.b}<b>{s.t}</b>{:else if s.i}<i>{s.t}</i>{:else}{s.t}{/if}{/each}</blockquote>
           {:else if b.k === "hr"}
             <div class="rule">⁂</div>
           {:else if b.k === "img" && b.n != null}
@@ -115,6 +115,8 @@
   blockquote { margin: 0 0 0.9em; padding-left: 1em; color: var(--muted); border-left: 2px solid var(--line); white-space: pre-line; }
   .rule { text-align: center; color: var(--faint); margin: 1em 0; }
   img { display: block; max-width: 100%; max-height: 85vh; margin: 1em auto; }
+  /* A book's symbol in a line ("♪"), as tall as its text. */
+  img.glyph { display: inline; height: 1em; width: auto; max-width: none; margin: 0 0.05em; vertical-align: -0.15em; }
   .error { color: var(--red, #f87171); }
   /* (The app's type, not the book's.) */
   .on { display: flex; justify-content: center; margin-top: 2em; font-family: var(--font-ui, Inter, system-ui, sans-serif); line-height: normal; }

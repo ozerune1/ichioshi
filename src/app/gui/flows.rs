@@ -7432,6 +7432,47 @@ fn a_novels_volumes_come_before_a_sites_chapters() {
     );
 }
 
+/// A book's symbols drawn as pictures ("♪" in a line): in their lines, in
+/// the text's colour; its illustrations on their own.
+#[test]
+fn reads_a_books_symbols_in_their_lines() {
+    use crate::app::reader_ui::ReaderAction;
+    let (base, out) = dir("novel-symbols");
+    let mut h = app_harness(base.path());
+    set_size(1000.0, 800.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+    let media = crate::browse::Media {
+        id: 40005,
+        english: Some("Night Tide".into()),
+        format: Some("NOVEL".into()),
+        kind: crate::media::MediaKind::Novel,
+        ..Default::default()
+    };
+    let root = h.app.book_root(crate::media::MediaKind::Novel);
+    let folder = h.app.manga.library.add(&media, &root).folder.clone();
+    std::fs::create_dir_all(&folder).unwrap();
+    crate::manga::epub::tests::make_symbol_book(&folder.join("Night Tide Vol. 1.epub"));
+    h.app.manga.rescan(40005, true);
+    send(
+        &mut h,
+        [act(Action::Reader(ReaderAction::Open {
+            id: 40005,
+            key: "v1".into(),
+        }))],
+    );
+    let r = h.app.reader.novel.as_ref().expect("reading it");
+    // The note, redrawn: its ink in the text's colour, the rest clear.
+    let note = r.bytes.get("OEBPS/Images/note.png").expect("served");
+    let px = image::load_from_memory(note).unwrap().to_rgba8();
+    assert_eq!(px.get_pixel(0, 0).0[3], 0, "its white ground clear");
+    assert_eq!(px.get_pixel(15, 5).0, [0xe9, 0xec, 0xf3, 255], "its ink");
+    // (The phone's page addresses serve the same.)
+    assert!(r.picture("OEBPS/Images/note.png").is_some());
+    let _ = h.update(Message::Tick);
+    assert!(shows(&h, "rotten "), "its words, around the note");
+    save(&h, &out, "1-symbol");
+}
+
 /// A novel's EPUB, read here: from its first part, a part at a time (its
 /// text and pictures), its contents to go to a part; where it was left is
 /// where it opens again; through its last part, the volume's read.
@@ -7469,11 +7510,19 @@ fn reads_a_novels_volume() {
     );
     assert!(shows(&h, "Beginning"), "the cover, before any chapter");
     send(&mut h, [novel(NovelAction::Next)]);
-    assert!(shows(&h, "Chapter 1: The Lamp") && shows(&h, "2 / 4"));
+    // (Its chapters, not its files: chapter 1's illustration is in it.)
+    assert!(shows(&h, "Chapter 1: The Lamp") && shows(&h, "2 / 3"));
     // (Its text is rich text, which the simulator doesn't find: what's
     // drawn is the part's blocks.)
     let r = h.app.reader.novel.as_ref().unwrap();
     assert!(r.blocks.iter().any(|b| b.text() == "A quote."));
+    assert_eq!(
+        r.blocks.last(),
+        Some(&crate::manga::epub::Block::Image(
+            "OEBPS/Images/lamp.png".into()
+        )),
+        "the illustration after it, read through"
+    );
     save(&h, &out, "1-chapter");
 
     // Its contents: to the second chapter.
