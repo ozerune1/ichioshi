@@ -116,7 +116,8 @@
   .rule { text-align: center; color: var(--faint); margin: 1em 0; }
   img { display: block; max-width: 100%; max-height: 85vh; margin: 1em auto; }
   .error { color: var(--red, #f87171); }
-  .on { display: flex; justify-content: center; margin-top: 2em; }
+  /* (The app's type, not the book's.) */
+  .on { display: flex; justify-content: center; margin-top: 2em; font-family: var(--font-ui, Inter, system-ui, sans-serif); line-height: normal; }
   .contents { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 4px; }
   .entry { text-align: left; background: var(--surface); color: var(--text); border: none; border-radius: 8px; padding: 12px; font-size: 15px; }
   .entry.here { color: var(--accent); font-weight: 600; background: var(--surface2); }
