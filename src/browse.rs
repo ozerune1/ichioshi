@@ -723,30 +723,28 @@ pub async fn search(
 ) -> Result<(Vec<Media>, bool)> {
     let adult_filter = if adult { "" } else { "isAdult: false, " };
     // A kind of only some formats (novels): only those.
-    let only = if kind.only_formats().is_empty() {
-        ""
+    // (Declared only then: AniList refuses a variable not used.)
+    let (only_var, only) = if kind.only_formats().is_empty() {
+        ("", "")
     } else {
-        "format_in: $only, "
+        (", $only: [MediaFormat]", "format_in: $only, ")
     };
     let q = format!(
-        "query ($page: Int, $search: String, $type: MediaType, $not: [MediaFormat], \
-         $only: [MediaFormat]) {{ \
+        "query ($page: Int, $search: String, $type: MediaType, $not: [MediaFormat]{only_var}) {{ \
          Page(page: $page, perPage: {PER_PAGE}) {{ pageInfo {{ hasNextPage }} \
          media(search: $search, type: $type, {adult_filter}{only}format_not_in: $not, \
          sort: SEARCH_MATCH) {{ {MEDIA} }} }} }}"
     );
-    let data = query(
-        client,
-        &q,
-        json!({
-            "page": page,
-            "search": query_text,
-            "type": kind.anilist_type(),
-            "not": kind.not_formats(),
-            "only": kind.only_formats(),
-        }),
-    )
-    .await?;
+    let mut vars = json!({
+        "page": page,
+        "search": query_text,
+        "type": kind.anilist_type(),
+        "not": kind.not_formats(),
+    });
+    if !kind.only_formats().is_empty() {
+        vars["only"] = json!(kind.only_formats());
+    }
+    let data = query(client, &q, vars).await?;
     let list = data["Page"]["media"]
         .as_array()
         .into_iter()
@@ -776,7 +774,7 @@ pub async fn by_ids(client: &reqwest::Client, ids: &[u64]) -> Result<Vec<Media>>
 async fn query(client: &reqwest::Client, q: &str, variables: Value) -> Result<Value> {
     let resp = client
         .post(crate::seadex::anilist_url())
-        .json(&json!({ "query": q, "variables": variables }))
+        .json(&crate::seadex::anilist_body(q, variables))
         .send()
         .await
         .context("could not reach AniList")?;

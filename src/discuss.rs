@@ -211,7 +211,7 @@ fn anilist_comment(c: &Value) -> Post {
 async fn anilist(client: &reqwest::Client, q: &str, variables: Value) -> Result<Value> {
     let resp = client
         .post(crate::seadex::anilist_url())
-        .json(&json!({ "query": q, "variables": variables }))
+        .json(&crate::seadex::anilist_body(q, variables))
         .send()
         .await
         .context("could not reach AniList")?;

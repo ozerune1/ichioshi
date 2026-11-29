@@ -332,7 +332,7 @@ async fn graphql<T: DeserializeOwned>(
     let mut req = http
         .post(api)
         .header("Accept", "application/json")
-        .json(&json!({ "query": query, "variables": variables }));
+        .json(&crate::seadex::anilist_body(query, variables));
     if let Some(t) = token {
         req = req.bearer_auth(t);
     }

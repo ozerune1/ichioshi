@@ -260,10 +260,10 @@ async fn anilist_page(
 
     let resp = client
         .post(anilist_url())
-        .json(&json!({
-            "query": search_query(adult),
-            "variables": { "search": query, "page": page.max(1) },
-        }))
+        .json(&anilist_body(
+            &search_query(adult),
+            json!({ "search": query, "page": page.max(1) }),
+        ))
         .send()
         .await
         .context("could not reach AniList")?;
@@ -364,6 +364,37 @@ pub static SEADEX_BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new
 #[cfg(test)]
 pub static ANILIST_BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
+/// A request to AniList: its query and variables. (Tests' stand-ins don't
+/// check a query as AniList does: one declaring a variable it doesn't use
+/// is refused there, "Variable "$x" is never used"; here, in tests too.)
+pub(crate) fn anilist_body(query: &str, variables: serde_json::Value) -> serde_json::Value {
+    #[cfg(test)]
+    if let Some(v) = unused_variable(query) {
+        panic!("AniList would refuse this query: Variable \"${v}\" is never used\n{query}");
+    }
+    json!({ "query": query, "variables": variables })
+}
+
+/// A variable a query declares (in its head, before its first "{") and
+/// doesn't use.
+#[cfg(test)]
+pub(crate) fn unused_variable(query: &str) -> Option<String> {
+    static DECLARED: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\$(\w+)\s*:").unwrap());
+    let (head, body) = query.split_at(query.find('{')?);
+    DECLARED
+        .captures_iter(head)
+        .map(|c| c[1].to_owned())
+        .find(|name| {
+            !body.match_indices(&format!("${name}")).any(|(at, m)| {
+                !body[at + m.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            })
+        })
+}
+
 pub(crate) fn anilist_url() -> String {
     #[cfg(test)]
     if let Some(base) = ANILIST_BASE.lock().unwrap().as_ref() {
@@ -377,7 +408,7 @@ pub(crate) fn anilist_url() -> String {
 pub async fn anilist_details(client: &reqwest::Client, id: u64) -> Result<crate::library::Details> {
     let resp = client
         .post(anilist_url())
-        .json(&json!({ "query": DETAILS_QUERY, "variables": { "id": id } }))
+        .json(&anilist_body(DETAILS_QUERY, json!({ "id": id })))
         .send()
         .await
         .context("could not reach AniList")?;
@@ -985,5 +1016,23 @@ mod tests {
         assert!(r.info_hash_hex().is_none());
         assert_eq!(r.total_size(), 5);
         assert!(r.nyaa_id().is_none());
+    }
+
+    /// A query AniList would refuse: a variable declared, not used.
+    #[test]
+    fn finds_unused_variables() {
+        assert_eq!(
+            unused_variable("query ($a: Int, $only: [MediaFormat]) { Page(page: $a) { x } }"),
+            Some("only".into())
+        );
+        assert_eq!(
+            unused_variable("query ($a: Int, $ab: Int) { Page(page: $ab, perPage: $a) { x } }"),
+            None
+        );
+        assert_eq!(
+            unused_variable("query ($a: Int, $ab: Int) { Page(page: $ab) { x } }"),
+            Some("a".into()),
+            "$ab isn't $a"
+        );
     }
 }
