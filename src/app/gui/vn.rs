@@ -12,9 +12,52 @@ use crate::app::discover_ui::Loaded;
 use crate::app::vn_ui::{LANGUAGES, VnAction, VnFilter, VnPage};
 use crate::app::{Action, Origin, fmt_bytes};
 use crate::vn::vndb::{Label, Sort, Vn};
-use crate::vn::{gog, play};
+use crate::vn::{gog, play, runners};
 
 use super::style::*;
+
+/// A Wine or Proton build to pick: the default (what it is now, said) or
+/// one here.
+#[derive(Clone, PartialEq)]
+enum RunnerChoice {
+    Default(String),
+    Runner(runners::Runner),
+}
+
+impl RunnerChoice {
+    fn path(self) -> Option<std::path::PathBuf> {
+        match self {
+            RunnerChoice::Default(_) => None,
+            RunnerChoice::Runner(r) => Some(r.path),
+        }
+    }
+}
+
+impl std::fmt::Display for RunnerChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RunnerChoice::Default(label) => f.write_str(label),
+            RunnerChoice::Runner(r) => write!(f, "{r}"),
+        }
+    }
+}
+
+/// The builds to pick from (the default first), and the one picked (the
+/// default when none is, or the one picked isn't here any more).
+fn runner_choices(
+    found: &[runners::Runner],
+    default: String,
+    picked: Option<&std::path::PathBuf>,
+) -> (Vec<RunnerChoice>, Option<RunnerChoice>) {
+    let mut options = vec![RunnerChoice::Default(default)];
+    options.extend(found.iter().cloned().map(RunnerChoice::Runner));
+    let selected = picked
+        .and_then(|p| found.iter().find(|r| &r.path == p))
+        .cloned()
+        .map(RunnerChoice::Runner)
+        .unwrap_or_else(|| options[0].clone());
+    (options, Some(selected))
+}
 
 fn vn(a: VnAction) -> Message {
     act(Action::Vn(a))
@@ -389,14 +432,15 @@ impl Gui {
                 .spacing(6),
             );
         } else if let Some(game) = entry.and_then(|e| e.installed.as_ref()) {
-            let how = if game.os == "windows" && play::os_here() != "windows" {
-                if cfg!(target_os = "android") {
-                    " · Windows game, run by Ichioshi's runtime"
-                } else {
-                    " · Windows game, run with Wine"
-                }
-            } else {
+            let windows_here = game.os == "windows" && play::os_here() != "windows";
+            let how = if !windows_here {
                 ""
+            } else if cfg!(target_os = "android") {
+                " · Windows game, run by Ichioshi's runtime"
+            } else if cfg!(target_os = "linux") {
+                " · Windows game"
+            } else {
+                " · Windows game, run with Wine"
             };
             c = c
                 .push(
@@ -418,6 +462,27 @@ impl Gui {
                     game.version,
                     fmt_bytes(game.bytes)
                 )));
+            // What runs it (on Linux): its own pick, or Settings'.
+            if windows_here && cfg!(target_os = "linux") {
+                let picked = entry.and_then(|e| e.runner.as_ref());
+                let now = s.runner().map_or("none here".into(), |r| r.to_string());
+                let (options, selected) =
+                    runner_choices(&s.runners, format!("Settings' choice ({now})"), picked);
+                c = c.push(line(vec![
+                    weak("Runs with").into(),
+                    dropdown(options, selected, move |c| {
+                        vn(VnAction::SetGameRunner(id, c.path()))
+                    }),
+                ]));
+                if let Some(p) = picked
+                    && !s.runners.iter().any(|r| &r.path == p)
+                {
+                    c = c.push(weak(format!(
+                        "The one picked for it ({}) isn't here any more: Settings' choice runs it.",
+                        p.display()
+                    )));
+                }
+            }
             // Its saves, synced with GOG (or how to have them synced).
             if let Some((said, button)) = self.app.saves_line(id) {
                 let mut line = row![weak(said)].spacing(12).align_y(Alignment::Center);
@@ -554,6 +619,109 @@ impl Gui {
             gap(18.0),
             c
         ])
+    }
+
+    /// Settings › Player › Windows games (on Linux): what runs them, Wine
+    /// or Proton, and versions of them to download.
+    pub(super) fn runner_settings(&self) -> Element<'_, Message> {
+        let s = &self.app.vn;
+        let now = runners::automatic(&s.runners).map_or("none here".into(), |r| r.to_string());
+        let (options, selected) = runner_choices(
+            &s.runners,
+            format!("Automatic ({now})"),
+            s.settings.runner.as_ref(),
+        );
+        let mut c = column![line(vec![
+            weak("Run them with").into(),
+            dropdown(options, selected, |c| vn(VnAction::SetRunner(c.path()))),
+        ])]
+        .spacing(10);
+        if let Some(p) = &s.settings.runner
+            && !s.runners.iter().any(|r| &r.path == p)
+        {
+            c = c.push(weak(format!(
+                "The one picked ({}) isn't here any more: the automatic one runs them.",
+                p.display()
+            )));
+        }
+        if s.runners.is_empty() {
+            c = c.push(weak(
+                "None found: install Wine with your system's package manager, or download a \
+                 version below.",
+            ));
+        }
+        if let Some(r) = s.runner() {
+            if r.kind == runners::Kind::Proton {
+                c = c.push(weak(if runners::umu_here() {
+                    "Proton runs in Steam's runtime (umu-launcher's here)."
+                } else {
+                    "Proton runs by itself. With umu-launcher installed (umu-run), it runs in \
+                     Steam's runtime, as Heroic and Lutris run it."
+                }));
+            }
+            if r.source == runners::Source::Ichioshi {
+                c = c.push(link(
+                    "Delete this version",
+                    Some(vn(VnAction::DeleteRunner(r.path.clone()))),
+                ));
+            }
+        }
+        c = c
+            .push(rule())
+            .push(text("Download a version").size(15).font(SEMI).color(TEXT))
+            .push(weak(
+                "Proton-GE, Proton-CachyOS, and Wine (Kron4ek's builds: plain, Staging and \
+                 Staging-TkG), from their releases on GitHub.",
+            ));
+        let downloading = s.runner_download.is_some();
+        match &s.runner_releases {
+            None => c = c.push(secondary("Find versions", Some(vn(VnAction::FindRunners)))),
+            Some(Loaded::Loading) => c = c.push(weak("Looking on GitHub…")),
+            Some(Loaded::Failed(e)) => {
+                c = c
+                    .push(error_text(e.clone()))
+                    .push(secondary("Try again", Some(vn(VnAction::FindRunners))));
+            }
+            Some(Loaded::Ready(list)) => {
+                c = c.push(line(vec![
+                    dropdown(list.clone(), s.runner_pick.clone(), |r| {
+                        vn(VnAction::PickRunner(r))
+                    }),
+                    secondary(
+                        if downloading {
+                            "Downloading…"
+                        } else {
+                            "Download"
+                        },
+                        (!downloading && s.runner_pick.is_some()).then(|| vn(VnAction::GetRunner)),
+                    ),
+                ]));
+            }
+        }
+        if let Some(d) = &s.runner_download {
+            use std::sync::atomic::Ordering::Relaxed;
+            let (done, total) = (
+                d.progress.done.load(Relaxed),
+                d.progress.total.load(Relaxed),
+            );
+            c = c.push(
+                row![
+                    weak(format!(
+                        "Downloading {}… {} of {}",
+                        d.release.name,
+                        fmt_bytes(done),
+                        fmt_bytes(total)
+                    )),
+                    small("Cancel", Some(vn(VnAction::CancelRunner))),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            );
+        }
+        if let Some(e) = &s.runner_error {
+            c = c.push(error_text(e.clone()));
+        }
+        c.into()
     }
 
     /// Settings › Lists: VNDB (your list), Steam and GOG (what you own).

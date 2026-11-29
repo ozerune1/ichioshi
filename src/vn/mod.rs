@@ -7,6 +7,7 @@ pub mod gog;
 pub mod library;
 pub mod ludusavi;
 pub mod play;
+pub mod runners;
 pub mod saves;
 pub mod steam;
 pub mod vndb;

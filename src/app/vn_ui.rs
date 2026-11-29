@@ -17,7 +17,7 @@ use super::{App, DeleteTarget, Msg, Origin, Page};
 use crate::media::MediaKind;
 use crate::vn::library::Installed;
 use crate::vn::vndb::{self, Ask, Label, ListEntry, Release, Sort, Vn};
-use crate::vn::{VnLibrary, gog, play, steam};
+use crate::vn::{VnLibrary, gog, play, runners, steam};
 
 /// How long a page of visual novels is kept.
 const KEEP: Duration = Duration::from_secs(15 * 60);
@@ -73,6 +73,21 @@ pub(super) struct GogAccount {
     pub(super) name: String,
     /// Games' saves not synced with GOG (they are unless turned off).
     pub(super) no_save_sync: bool,
+}
+
+/// Your settings for visual novels' games.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct VnSettings {
+    /// What runs Windows games on Linux (Wine's program or Proton's
+    /// folder); none: automatic (the system's Wine, else the newest Proton).
+    pub(super) runner: Option<PathBuf>,
+}
+
+/// A Wine or Proton build being downloaded.
+pub(super) struct RunnerDownload {
+    pub(super) release: runners::Release,
+    pub(super) progress: Arc<gog::Progress>,
 }
 
 /// Which visual novels the library shows.
@@ -181,6 +196,16 @@ pub(super) struct VnState {
     pub(super) playing: Option<u32>,
     /// Games played but not synced since, looked for (once, at start).
     pending_looked: bool,
+    pub(super) settings: VnSettings,
+    settings_path: PathBuf,
+    /// The Wine and Proton builds here (looked for while Settings shows).
+    pub(super) runners: Vec<runners::Runner>,
+    runners_at: Option<Instant>,
+    /// Wine and Proton builds to download (their GitHub releases).
+    pub(super) runner_releases: Option<Loaded<Vec<runners::Release>>>,
+    pub(super) runner_pick: Option<runners::Release>,
+    pub(super) runner_download: Option<RunnerDownload>,
+    pub(super) runner_error: Option<String>,
 }
 
 impl VnState {
@@ -190,10 +215,17 @@ impl VnState {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        let settings_path = state_dir.join("vn-settings.json");
+        let settings = std::fs::read(&settings_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
         VnState {
             library: VnLibrary::load(state_dir.join("vn-library.json")),
             path,
             accounts,
+            settings,
+            settings_path,
             ask: Ask {
                 language: Some("en".into()),
                 ..Default::default()
@@ -211,6 +243,33 @@ impl VnState {
             }
             Err(e) => tracing::warn!("couldn't save the accounts: {e}"),
         }
+    }
+
+    pub(super) fn save_settings(&self) {
+        match serde_json::to_vec_pretty(&self.settings) {
+            Ok(json) => {
+                if let Err(e) = std::fs::write(&self.settings_path, json) {
+                    tracing::warn!("couldn't save {}: {e}", self.settings_path.display());
+                }
+            }
+            Err(e) => tracing::warn!("couldn't save the visual novel settings: {e}"),
+        }
+    }
+
+    /// What runs a visual novel's Windows game: the one picked for it, if
+    /// it's still here, else Settings' one.
+    pub(super) fn runner_for(&self, id: u32) -> Option<&runners::Runner> {
+        (self.library.find(id).and_then(|e| e.runner.as_ref()))
+            .and_then(|p| self.runners.iter().find(|r| &r.path == p))
+            .or_else(|| self.runner())
+    }
+
+    /// What runs Windows games: the one picked in Settings, if it's still
+    /// here, else the automatic one.
+    pub(super) fn runner(&self) -> Option<&runners::Runner> {
+        (self.settings.runner.as_ref())
+            .and_then(|p| self.runners.iter().find(|r| &r.path == p))
+            .or_else(|| runners::automatic(&self.runners))
     }
 
     pub(super) fn save_library(&self) {
@@ -363,6 +422,19 @@ pub(super) enum VnAction {
     SyncAnyway(u32, bool),
     /// Games' saves synced with GOG (or not).
     SyncSaves(bool),
+    /// What runs Windows games (Wine's program or Proton's folder; none:
+    /// automatic).
+    SetRunner(Option<PathBuf>),
+    /// What runs a visual novel's Windows game (none: Settings' choice).
+    SetGameRunner(u32, Option<PathBuf>),
+    /// The Wine and Proton builds to download, asked of GitHub.
+    FindRunners,
+    PickRunner(runners::Release),
+    /// The picked one downloaded (and then used).
+    GetRunner,
+    CancelRunner,
+    /// One Ichioshi downloaded, deleted.
+    DeleteRunner(PathBuf),
 }
 
 pub(super) enum VnMsg {
@@ -407,6 +479,8 @@ pub(super) enum VnMsg {
     },
     /// A game (started on a computer) closed.
     Closed(u32),
+    RunnerReleases(Result<Vec<runners::Release>, String>),
+    RunnerGot(Result<runners::Runner, String>),
 }
 
 /// GOG's tokens, refreshed when they're old.
@@ -467,6 +541,11 @@ impl App {
         self.request_vn_list();
         self.request_owned();
         self.request_known();
+        if matches!(self.page, Page::Settings | Page::Vn(_))
+            && !cfg!(any(target_os = "android", target_os = "windows"))
+        {
+            self.look_for_runners(false);
+        }
         if !cfg!(target_os = "android")
             && self
                 .vn
@@ -783,6 +862,31 @@ impl App {
                 self.saves_done(id, job, *state, result);
             }
             VnMsg::Closed(id) => self.game_closed(id),
+            VnMsg::RunnerReleases(result) => {
+                self.vn.runner_releases = Some(match result {
+                    Ok(list) => {
+                        if self.vn.runner_pick.is_none() {
+                            self.vn.runner_pick = list.first().cloned();
+                        }
+                        Loaded::Ready(list)
+                    }
+                    Err(e) => Loaded::Failed(e),
+                });
+            }
+            VnMsg::RunnerGot(result) => {
+                self.vn.runner_download = None;
+                match result {
+                    Ok(r) => {
+                        self.set_info(format!("{} downloaded: Windows games run with it", r.name));
+                        self.vn.settings.runner = Some(r.path);
+                        self.vn.save_settings();
+                        self.vn.runner_error = None;
+                    }
+                    Err(e) if e == "cancelled" => {}
+                    Err(e) => self.vn.runner_error = Some(e),
+                }
+                self.look_for_runners(true);
+            }
             VnMsg::Downloaded { id, tokens, result } => {
                 self.vn.downloads.remove(&id);
                 if let (Some(t), Some(g)) = (tokens, &mut self.vn.accounts.gog) {
@@ -991,6 +1095,79 @@ impl App {
             VnAction::Play(id) => self.play_with_saves(id),
             VnAction::SyncAnyway(id, on) => self.sync_anyway(id, on),
             VnAction::SyncSaves(on) => self.sync_saves_setting(on),
+            VnAction::SetRunner(path) => {
+                self.vn.settings.runner = path;
+                self.vn.save_settings();
+            }
+            VnAction::SetGameRunner(id, path) => {
+                if let Some(e) = self.vn.library.find_mut(id) {
+                    e.runner = path;
+                    self.vn.save_library();
+                }
+            }
+            VnAction::FindRunners => {
+                self.vn.runner_releases = Some(Loaded::Loading);
+                let http = self.http.clone();
+                self.spawn(async move {
+                    let result = runners::releases(&http).await.map_err(|e| format!("{e:#}"));
+                    Msg::Vn(VnMsg::RunnerReleases(result))
+                });
+            }
+            VnAction::PickRunner(r) => self.vn.runner_pick = Some(r),
+            VnAction::GetRunner => {
+                let Some(release) = self.vn.runner_pick.clone() else {
+                    return;
+                };
+                if self.vn.runner_download.is_some() {
+                    return;
+                }
+                let progress = Arc::new(gog::Progress::default());
+                self.vn.runner_download = Some(RunnerDownload {
+                    release: release.clone(),
+                    progress: progress.clone(),
+                });
+                self.vn.runner_error = None;
+                let http = self.http.clone();
+                let own = self.runners_dir();
+                self.spawn(async move {
+                    let result = runners::install(&http, &release, &own, progress)
+                        .await
+                        .map_err(|e| format!("{e:#}"));
+                    Msg::Vn(VnMsg::RunnerGot(result))
+                });
+            }
+            VnAction::CancelRunner => {
+                if let Some(d) = &self.vn.runner_download {
+                    d.progress.cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            VnAction::DeleteRunner(path) => {
+                let Some(r) = self.vn.runners.iter().find(|r| r.path == path).cloned() else {
+                    return;
+                };
+                match runners::remove(&r, &self.runners_dir()) {
+                    Ok(()) => {
+                        if self.vn.settings.runner.as_ref() == Some(&path) {
+                            self.vn.settings.runner = None;
+                            self.vn.save_settings();
+                        }
+                        // (Games it ran: Settings' choice runs them.)
+                        let mut changed = false;
+                        for e in &mut self.vn.library.items {
+                            if e.runner.as_ref() == Some(&path) {
+                                e.runner = None;
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            self.vn.save_library();
+                        }
+                        self.set_info(format!("{} deleted", r.name));
+                    }
+                    Err(e) => self.set_error(format!("Couldn't delete it: {e:#}")),
+                }
+                self.look_for_runners(true);
+            }
             VnAction::Uninstall(id) => {
                 let Some(dir) = (self.vn.library.find(id))
                     .and_then(|e| e.installed.as_ref())
@@ -1156,10 +1333,15 @@ impl App {
             return;
         }
         let title = e.vn.title.clone();
-        let started = play::command(&game, &prefixes).and_then(|mut c| {
-            use anyhow::Context as _;
-            c.spawn().context("couldn't start it")
-        });
+        // (What's here now: what runs it, Wine or Proton, the one picked.)
+        self.look_for_runners(true);
+        let places = runners::Places::here(&self.runners_dir());
+        let runner = self.vn.runner_for(id).cloned();
+        let started =
+            play::command(&game, &prefixes, runner.as_ref(), &places).and_then(|mut c| {
+                use anyhow::Context as _;
+                c.spawn().context("couldn't start it")
+            });
         match started {
             Ok(mut child) => {
                 self.set_info(format!("Starting {title}"));
@@ -1174,6 +1356,26 @@ impl App {
                 self.set_error(format!("Couldn't start it: {err:#}"));
             }
         }
+    }
+
+    /// Where Ichioshi's downloaded Wine and Proton builds are.
+    pub(super) fn runners_dir(&self) -> PathBuf {
+        self.state_dir.join("runners")
+    }
+
+    /// The Wine and Proton builds here, looked for (again, when `now`, or
+    /// half a minute on).
+    pub(super) fn look_for_runners(&mut self, now: bool) {
+        if !now
+            && self
+                .vn
+                .runners_at
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(30))
+        {
+            return;
+        }
+        self.vn.runners_at = Some(Instant::now());
+        self.vn.runners = runners::find(&runners::Places::here(&self.runners_dir()));
     }
 
     /// The phone's runtime closed (its game): its saves synced.
@@ -1384,4 +1586,47 @@ fn urlencoding_decode(s: &str) -> String {
         .next()
         .map(|(_, v)| v.into_owned())
         .unwrap_or_else(|| s.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vn::runners::{Kind, Runner, Source};
+
+    /// A game's own pick runs it; else Settings' one; else the automatic one
+    /// (the system's Wine); a pick no longer here is passed over.
+    #[test]
+    fn a_games_runner_then_settings_then_automatic() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = |kind, name: &str, source| Runner {
+            kind,
+            name: name.into(),
+            path: format!("/r/{name}").into(),
+            source,
+        };
+        let mut s = VnState {
+            runners: vec![
+                r(Kind::Proton, "GE", Source::Ichioshi),
+                r(Kind::Proton, "Cachy", Source::System),
+                r(Kind::Wine, "Wine 11.0", Source::System),
+            ],
+            ..Default::default()
+        };
+        let vn = Vn {
+            id: 17,
+            title: "Lamp Street".into(),
+            ..Default::default()
+        };
+        s.library.add(&vn, vec![], dir.path());
+        assert_eq!(s.runner_for(17).unwrap().name, "Wine 11.0");
+        s.settings.runner = Some("/r/Cachy".into());
+        assert_eq!(s.runner_for(17).unwrap().name, "Cachy");
+        s.library.find_mut(17).unwrap().runner = Some("/r/GE".into());
+        assert_eq!(s.runner_for(17).unwrap().name, "GE");
+        assert_eq!(s.runner_for(99).unwrap().name, "Cachy");
+        s.runners.remove(0);
+        assert_eq!(s.runner_for(17).unwrap().name, "Cachy");
+        s.runners.remove(0);
+        assert_eq!(s.runner_for(17).unwrap().name, "Wine 11.0");
+    }
 }

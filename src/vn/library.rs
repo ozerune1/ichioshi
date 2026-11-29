@@ -22,6 +22,9 @@ pub struct VnEntry {
     pub releases: Vec<Release>,
     /// The game, downloaded here and how it's started.
     pub installed: Option<Installed>,
+    /// What runs its Windows game on Linux (Wine's program or Proton's
+    /// folder); none: the one picked in Settings.
+    pub runner: Option<PathBuf>,
 }
 
 /// A game downloaded (from GOG) into a visual novel's folder.
@@ -100,6 +103,7 @@ impl VnLibrary {
             added: chrono::Utc::now().timestamp(),
             releases,
             installed: None,
+            runner: None,
         });
         self.items.last_mut().unwrap()
     }

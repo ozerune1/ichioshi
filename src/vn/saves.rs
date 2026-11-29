@@ -216,19 +216,6 @@ impl Places {
         }
     }
 
-    /// A Wine prefix's user: the one its users folder has (Public aside),
-    /// else `fallback` (the one it will have).
-    pub fn wine_user(drive_c: &Path, fallback: &str) -> String {
-        std::fs::read_dir(drive_c.join("users"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().is_dir())
-            .filter_map(|e| e.file_name().into_string().ok())
-            .find(|n| !n.eq_ignore_ascii_case("public"))
-            .unwrap_or_else(|| fallback.to_owned())
-    }
-
     /// On Windows itself.
     pub fn windows(install: &Path) -> Self {
         let env = |k: &str| std::env::var_os(k).map(PathBuf::from);

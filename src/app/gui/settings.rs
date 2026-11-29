@@ -875,6 +875,20 @@ impl Gui {
     }
 
     fn player_settings(&self) -> Element<'_, Message> {
+        let player = self.media_player_settings();
+        if !cfg!(target_os = "linux") {
+            return player;
+        }
+        let games = group(
+            "Windows games",
+            "What runs GOG's Windows games here: Wine, or Proton (Steam's, or a community \
+             build: GE's, CachyOS's). A game can have its own, on its page.",
+            self.runner_settings(),
+        );
+        column![player, games].spacing(18).into()
+    }
+
+    fn media_player_settings(&self) -> Element<'_, Message> {
         let p = &self.app.settings.player;
         group(
             "Player",

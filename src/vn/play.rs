@@ -1,13 +1,15 @@
 //! Starting a game Ichioshi downloaded: on Windows, itself; on Linux and
-//! macOS, its own build itself, or a Windows build through Wine (each game
-//! its own Wine prefix). On Android, the phone's own runtime starts it
-//! (Wine, an x86 emulator and graphics drivers it downloads; see mobile).
+//! macOS, its own build itself, or a Windows build through Wine or Proton
+//! (see runners; each game its own prefix). On Android, the phone's own
+//! runtime starts it (Wine, an x86 emulator and graphics drivers it
+//! downloads; see mobile).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
 use super::library::Installed;
+use super::runners::{self, Places, Runner};
 
 /// The OS here, as GOG calls it.
 pub fn os_here() -> &'static str {
@@ -32,16 +34,14 @@ pub fn builds_wanted() -> &'static [&'static str] {
     }
 }
 
-/// Wine, when it's installed (on Linux and macOS).
-pub fn wine() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .flat_map(|d| ["wine", "wine64"].map(|n| d.join(n)))
-        .find(|p| p.is_file())
-}
-
-/// How a game starts here: the command (not yet run).
-pub fn command(game: &Installed, prefixes: &Path) -> Result<std::process::Command> {
+/// How a game starts here: the command (not yet run). A Windows build
+/// elsewhere runs with `runner` (Wine or Proton, found in `places`).
+pub fn command(
+    game: &Installed,
+    prefixes: &Path,
+    runner: Option<&Runner>,
+    places: &Places,
+) -> Result<std::process::Command> {
     let exe = game.dir.join(&game.exe);
     if !exe.is_file() {
         bail!(
@@ -57,17 +57,11 @@ pub fn command(game: &Installed, prefixes: &Path) -> Result<std::process::Comman
     };
     let args: Vec<String> = split_args(&game.args);
     let mut cmd = if game.os == "windows" && os_here() != "windows" {
-        let wine = wine().context(
-            "Windows games need Wine here: install it (your system's package manager has it)",
+        let runner = runner.context(
+            "Windows games need Wine or Proton here: install Wine (your system's package \
+             manager has it), or download a version in Settings › Player",
         )?;
-        let prefix = prefixes.join(game.gog.to_string());
-        std::fs::create_dir_all(&prefix)?;
-        let mut c = std::process::Command::new(wine);
-        c.env("WINEPREFIX", &prefix)
-            // (No "Wine wants to install Mono/Gecko" questions.)
-            .env("WINEDLLOVERRIDES", "mscoree,mshtml=")
-            .arg(&exe);
-        c
+        runners::command(runner, places, &exe, &prefixes.join(game.gog.to_string()))?
     } else if exe.extension().is_some_and(|e| e == "sh") {
         let mut c = std::process::Command::new("sh");
         c.arg(&exe);
@@ -151,7 +145,11 @@ mod tests {
             args: "hi".into(),
             ..Default::default()
         };
-        let status = command(&g, dir.path()).unwrap().status().unwrap();
+        let places = Places::here(dir.path());
+        let status = command(&g, dir.path(), None, &places)
+            .unwrap()
+            .status()
+            .unwrap();
         assert!(status.success());
         assert_eq!(
             std::fs::read_to_string(game.join("started"))
@@ -160,5 +158,58 @@ mod tests {
             "hi"
         );
         assert!(builds_wanted().contains(&"windows"));
+    }
+
+    /// A Windows game on Linux: with nothing to run it, said; with Wine (a
+    /// stand-in that says how it was started), in the game's prefix as
+    /// Proton's user.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn starts_a_windows_game_with_the_runner() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("Lamp.exe"), "").unwrap();
+        let g = Installed {
+            gog: 1207,
+            os: "windows".into(),
+            dir: game.clone(),
+            exe: "Lamp.exe".into(),
+            args: "-w".into(),
+            ..Default::default()
+        };
+        let places = Places::here(&dir.path().join("own"));
+        let prefixes = dir.path().join("prefixes");
+        let err = command(&g, &prefixes, None, &places).unwrap_err();
+        assert!(format!("{err:#}").contains("Wine or Proton"), "{err:#}");
+
+        let wine = dir.path().join("wine");
+        std::fs::write(
+            &wine,
+            "#!/bin/sh\necho \"$WINEPREFIX $USER $1 $2\" > \"$WINEPREFIX/said\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&wine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let runner = Runner {
+            kind: runners::Kind::Wine,
+            name: "Wine".into(),
+            path: wine,
+            source: runners::Source::System,
+        };
+        let status = command(&g, &prefixes, Some(&runner), &places)
+            .unwrap()
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let prefix = prefixes.join("1207");
+        assert_eq!(
+            std::fs::read_to_string(prefix.join("said")).unwrap().trim(),
+            format!(
+                "{} steamuser {} -w",
+                prefix.display(),
+                game.join("Lamp.exe").display()
+            )
+        );
     }
 }

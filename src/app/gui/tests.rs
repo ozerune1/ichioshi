@@ -991,6 +991,105 @@ fn player_screens() {
     snapshot(&h, &out.join("4-playing"));
 }
 
+/// Settings › Player on Linux: what runs Windows games (Wine or Proton),
+/// versions to download, one downloading (screenshots in
+/// `$LIVE_TEST_DIR/runner-settings`).
+#[test]
+#[ignore = "screenshots"]
+fn runner_settings() {
+    use crate::vn::runners::{Family, Kind, Release, Runner, Source};
+    let _net = crate::mock_http::mocked();
+    let base = tempfile::tempdir().unwrap();
+    let out = screens_dir(base.path(), "runner-settings");
+    let mut h = harness(base.path(), &base.path().join("state"));
+    // (The desktop's settings are one page: tall enough for its end.)
+    set_size(1280.0, 7000.0);
+    h.app.page = Page::Settings;
+    let runner = |kind, name: &str, path: &str, source| Runner {
+        kind,
+        name: name.into(),
+        path: path.into(),
+        source,
+    };
+    h.app.vn.runners = vec![
+        runner(
+            Kind::Proton,
+            "GE-Proton11-15",
+            "/own/GE-Proton11-15",
+            Source::Ichioshi,
+        ),
+        runner(
+            Kind::Proton,
+            "proton-cachyos",
+            "/usr/share/steam/compatibilitytools.d/proton-cachyos",
+            Source::System,
+        ),
+        runner(
+            Kind::Proton,
+            "Proton 10.0",
+            "/steam/Proton 10.0",
+            Source::Steam,
+        ),
+        runner(Kind::Wine, "Wine 11.0", "/usr/bin/wine", Source::System),
+    ];
+    snapshot(&h, &out.join("1-automatic"));
+    let release = |family, name: &str, mb: u64| Release {
+        family,
+        name: name.into(),
+        url: String::new(),
+        size: mb * 1_000_000,
+    };
+    let list = vec![
+        release(Family::ProtonGe, "GE-Proton11-15", 598),
+        release(
+            Family::ProtonCachyos,
+            "proton-cachyos-11.0-20261015-slr-x86_64_v3",
+            341,
+        ),
+        release(Family::Wine, "wine-11.23-staging-amd64-wow64", 100),
+    ];
+    h.app.vn.settings.runner = Some("/own/GE-Proton11-15".into());
+    h.app.vn.runner_pick = Some(list[1].clone());
+    let progress = std::sync::Arc::new(crate::vn::gog::Progress::default());
+    progress
+        .total
+        .store(341_000_000, std::sync::atomic::Ordering::Relaxed);
+    progress
+        .done
+        .store(120_000_000, std::sync::atomic::Ordering::Relaxed);
+    h.app.vn.runner_download = Some(crate::app::vn_ui::RunnerDownload {
+        release: list[1].clone(),
+        progress,
+    });
+    h.app.vn.runner_releases = Some(crate::app::discover_ui::Loaded::Ready(list));
+    snapshot(&h, &out.join("2-picked-and-downloading"));
+
+    // A game's page: its own pick (Steam's Proton), Settings' GE otherwise.
+    let vn = crate::vn::vndb::Vn {
+        id: 17,
+        title: "Lamp Street".into(),
+        ..Default::default()
+    };
+    let root = base.path().join("vns");
+    let e = h.app.vn.library.add(&vn, vec![], &root);
+    e.installed = Some(crate::vn::library::Installed {
+        gog: 1207,
+        os: "windows".into(),
+        dir: root.join("Lamp Street"),
+        exe: "Lamp.exe".into(),
+        version: "1.2".into(),
+        bytes: 2_000_000_000,
+        ..Default::default()
+    });
+    e.runner = Some("/steam/Proton 10.0".into());
+    h.app.page = Page::Vn(crate::app::vn_ui::VnPage {
+        vn,
+        origin: crate::app::Origin::Library,
+    });
+    set_size(1280.0, 1000.0);
+    snapshot(&h, &out.join("3-game-page"));
+}
+
 /// A phone's settings: More, each group, the library on servers, and the
 /// sheets (screenshots in `$LIVE_TEST_DIR/phone-settings`).
 #[test]

@@ -80,14 +80,14 @@ impl App {
                 .join(".wine/drive_c");
             return saves::Places::wine(&drive_c, "xuser", &game.dir);
         }
-        let drive_c = self
+        // (Its user: the one it has, else Proton's, a new prefix's under
+        // Wine too; see runners.)
+        let prefix = self
             .state_dir
             .join("wine-prefixes")
-            .join(game.gog.to_string())
-            .join("drive_c");
-        let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
-        let user = saves::Places::wine_user(&drive_c, &user);
-        saves::Places::wine(&drive_c, &user, &game.dir)
+            .join(game.gog.to_string());
+        let user = crate::vn::runners::prefix_user(&prefix);
+        saves::Places::wine(&prefix.join("drive_c"), &user, &game.dir)
     }
 
     /// Whether you want the game's saves synced: syncing's on, and GOG
