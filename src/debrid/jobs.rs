@@ -863,25 +863,50 @@ impl Manager {
 
         self.set_phase(live, cancel, Phase::Downloading);
         live.lock().unwrap().note = None;
+        // One file that won't come doesn't hold up the rest: they're
+        // fetched, then it's tried again (with the job).
+        let mut failed: Vec<anyhow::Error> = Vec::new();
         for ((i, file), r) in missing.iter().zip(matched) {
+            if cancel.load(Ordering::Relaxed) {
+                bail!("cancelled");
+            }
             let remote_file = &remote.files[r.expect("checked above")];
-            let url = client
-                .link(&remote_id, remote_file)
+            let got = async {
+                let url = client
+                    .link(&remote_id, remote_file)
+                    .await
+                    .context("asking for the download link")?;
+                let dest = job.dest(file);
+                fetch(&self.http, &url, &dest, file.len, cancel, |have, speed| {
+                    let mut l = live.lock().unwrap();
+                    l.have[*i] = have;
+                    l.speed = speed;
+                    drop(l);
+                    (self.notify)();
+                })
                 .await
-                .context("asking for the download link")?;
-            let dest = job.dest(file);
-            fetch(&self.http, &url, &dest, file.len, cancel, |have, speed| {
-                let mut l = live.lock().unwrap();
-                l.have[*i] = have;
-                l.speed = speed;
-                drop(l);
-                (self.notify)();
-            })
-            .await
-            .with_context(|| format!("downloading {}", file.path))?;
-            live.lock().unwrap().have[*i] = file.len;
+                .with_context(|| format!("downloading {}", file.path))
+            }
+            .await;
+            match got {
+                Ok(()) => live.lock().unwrap().have[*i] = file.len,
+                Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
+                // (The service has lost it: the job starts over.)
+                Err(e) if e.is::<Gone>() => return Err(e),
+                Err(e) => {
+                    tracing::warn!("{e:#}");
+                    failed.push(e);
+                }
+            }
         }
-        Ok(())
+        match failed.len() {
+            0 => Ok(()),
+            1 => Err(failed.remove(0)),
+            n => {
+                let first = failed.remove(0);
+                Err(first.context(format!("{n} files didn't come; the first")))
+            }
+        }
     }
 }
 
@@ -1148,12 +1173,24 @@ pub(crate) async fn fetch(
                 .get(reqwest::header::CONTENT_RANGE)
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|r| r.starts_with(&format!("bytes {have}-")));
-        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-            // Our partial file is no good to the server: start over.
+        // Our partial file is no good to the server (416; some servers
+        // answer a resume they won't do with another 4xx, as 400): start
+        // over, from the beginning.
+        if have > 0
+            && (status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE
+                || (status.is_client_error()
+                    && !matches!(status.as_u16(), 401 | 403 | 404 | 410 | 429)))
+        {
             let _ = tokio::fs::remove_file(&part).await;
-            bail!("the server refused to resume");
+            bail!("the server wouldn't resume it (HTTP {status}): starting it over");
         }
         if !status.is_success() {
+            // What the server says of it, when it says something short.
+            let said = resp.text().await.unwrap_or_default();
+            let said: String = said.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !said.is_empty() && said.len() <= 300 && !said.starts_with('<') {
+                bail!("the download server returned HTTP {status}: {said}");
+            }
             bail!("the download server returned HTTP {status}");
         }
         let mut file = tokio::fs::OpenOptions::new()
@@ -1600,6 +1637,104 @@ pub(crate) mod tests {
         assert_eq!(
             std::fs::read_to_string(out.join("Movie.mkv")).unwrap(),
             body
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file the service's download server won't give doesn't hold up
+    /// the rest (they come, it's tried again, its reason said); a resume
+    /// the server answers with a 400 starts the file over.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_file_failing_doesnt_hold_up_the_rest() {
+        let (a, b, c) = (content(1, 20_000), content(2, 20_000), content(3, 20_000));
+        let torrent = make_torrent(
+            "Ink Road",
+            &[
+                ("Ink Road 001.cbz", 20_000),
+                ("Ink Road 002.cbz", 20_000),
+                ("Ink Road 003.cbz", 20_000),
+            ],
+        );
+        let listing = crate::engine::listing_from_bytes(torrent.clone()).unwrap();
+        let fixed = Arc::new(AtomicBool::new(false));
+        let base_cell = Arc::new(Mutex::new(String::new()));
+        let (fixed_in, base_for) = (fixed.clone(), base_cell.clone());
+        let (a_in, b_in, c_in) = (a.clone(), b.clone(), c.clone());
+        let base = mock(move |req| {
+            let ok = |data: serde_json::Value| reply(200, json!({"success": true, "data": data}));
+            let file = |body: &str| Resp {
+                status: 200,
+                headers: vec![],
+                body: body.as_bytes().to_vec(),
+            };
+            match req.target.split('?').next().unwrap() {
+                "/torrents/createtorrent" => ok(json!({"torrent_id": 4, "hash": "h"})),
+                "/torrents/mylist" => {
+                    ok(json!({"id": 4, "download_state": "cached", "progress": 1.0,
+                    "download_finished": true, "download_present": true,
+                    "files": [{"id": 0, "name": "Ink Road/Ink Road 001.cbz", "size": 20_000},
+                              {"id": 1, "name": "Ink Road/Ink Road 002.cbz", "size": 20_000},
+                              {"id": 2, "name": "Ink Road/Ink Road 003.cbz", "size": 20_000}]}))
+                }
+                "/torrents/requestdl" => {
+                    let id = req.query()["file_id"].clone();
+                    ok(json!(format!("{}/cdn/{id}", base_for.lock().unwrap())))
+                }
+                "/cdn/0" if !fixed_in.load(Ordering::SeqCst) => {
+                    reply(400, json!({"detail": "This file isn't ready yet"}))
+                }
+                "/cdn/0" => file(&a_in),
+                // No resuming here: a range asked for is a bad request.
+                "/cdn/1" if req.headers.contains_key("range") => Resp {
+                    status: 400,
+                    headers: vec![],
+                    body: b"Bad Request".to_vec(),
+                },
+                "/cdn/1" => file(&b_in),
+                "/cdn/2" => file(&c_in),
+                other => panic!("unexpected {other}"),
+            }
+        })
+        .await;
+        *base_cell.lock().unwrap() = base.clone();
+        let dir = scratch("tb-one-failing");
+        let out = dir.join("Ink Road");
+        std::fs::create_dir_all(&out).unwrap();
+        // The second, begun before.
+        std::fs::write(part_path(&out.join("Ink Road 002.cbz")), &b[..5_000]).unwrap();
+
+        let m = manager(&dir.join("state"), Provider::TorBox, &base);
+        m.add(Provider::TorBox, &listing, &[0, 1, 2], out.clone())
+            .unwrap();
+        let id = m.job_for(&listing_hash(&torrent)).unwrap();
+        let v = wait_for(&m, id, "the others fetched past the first", |v| {
+            v.live.have[1] == 20_000 && v.live.have[2] == 20_000
+        })
+        .await;
+        assert_ne!(v.live.have[0], 20_000, "not the first");
+        let v = wait_for(&m, id, "its reason said", |v| {
+            v.live
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("This file isn't ready yet"))
+        })
+        .await;
+        assert!(v.live.note.unwrap().contains("HTTP 400"));
+        assert_eq!(
+            std::fs::read_to_string(out.join("Ink Road 002.cbz")).unwrap(),
+            b,
+            "begun again"
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.join("Ink Road 003.cbz")).unwrap(),
+            c
+        );
+
+        fixed.store(true, Ordering::SeqCst);
+        wait_for(&m, id, "done", |v| v.live.phase == Phase::Done).await;
+        assert_eq!(
+            std::fs::read_to_string(out.join("Ink Road 001.cbz")).unwrap(),
+            a
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
