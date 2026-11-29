@@ -52,6 +52,7 @@ class GameActivity : Activity() {
         const val EXTRA_ARGS = "args"
         const val EXTRA_WORKING_DIR = "workingDir"
         const val EXTRA_ID = "id"
+        const val EXTRA_LOCALE = "locale"
     }
 
     private lateinit var status: TextView
@@ -287,6 +288,12 @@ class GameActivity : Activity() {
                 vars.put("MESA_DEBUG", "silent")
                 vars.put("MESA_NO_ERROR", "1")
                 vars.put("WINEESYNC", "1")
+                // Its own language's locale (a Japanese game's text in
+                // Japan's code page).
+                intent.getStringExtra(EXTRA_LOCALE)?.takeIf { it.isNotEmpty() }?.let {
+                    vars.put("LC_ALL", it)
+                    container.setLC_ALL(it)
+                }
                 // (Each part the game loads, and its crashes: how far it got.)
                 vars.put("WINEDEBUG", "fixme-all,warn+seh,+loaddll")
                 vars.put("ANDROID_ALSA_SERVER", rootPath + UnixSocketConfig.ALSA_SERVER_PATH)

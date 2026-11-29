@@ -81,6 +81,7 @@ class GameArgs {
   var args: String = ""
   var working_dir: String = ""
   var prefix: String = ""
+  var locale: String = ""
 }
 
 @InvokeArg
@@ -243,6 +244,7 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       putExtra(app.ichioshi.games.GameActivity.EXTRA_WORKING_DIR, args.working_dir)
       // (Its prefix's folder names it: one per game.)
       putExtra(app.ichioshi.games.GameActivity.EXTRA_ID, java.io.File(args.prefix).name)
+      putExtra(app.ichioshi.games.GameActivity.EXTRA_LOCALE, args.locale)
     }
     activity.startActivity(intent)
     invoke.resolve()

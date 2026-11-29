@@ -51,6 +51,7 @@ object GameSetup {
     ) {
         val root = imageFs.rootDir
         drives(container, root, gameDir)
+        cjkFonts(container)
         // GameNative's Vulkan wrapper and its libraries, once.
         val stamp = File(RuntimeParts.root(context), ".graphics-wrapper")
         if (!stamp.exists()) {
@@ -86,13 +87,10 @@ object GameSetup {
         env.put("GALLIUM_DRIVER", "zink")
         env.put("LIBGL_KOPPER_DISABLE", "true")
         env.put("vblank_mode", "0")
-        if (turnip != null) {
-            try {
-                AdrenotoolsManager(context).setDriverById(env, imageFs, turnip)
-            } catch (e: Exception) {
-                Log.w(TAG, "the Turnip driver", e)
-            }
-        }
+        // The phone's own Vulkan driver, through the wrapper (GameNative's
+        // default, "System"): Turnip (`turnip`) only works on some Adreno
+        // GPUs, and not at all on others (a Snapdragon 8 Elite's, Mali,
+        // Xclipse).
         // Vulkan's patch version, as Android says it (not asked of the
         // driver natively: where there's no Vulkan device that crashes).
         val patch = context.packageManager.systemAvailableFeatures
@@ -140,6 +138,49 @@ object GameSetup {
         link("../drive_c", "c:")
         link(root.canonicalPath, "z:")
         if (!gameDir.isNullOrEmpty()) link(gameDir, "d:")
+    }
+
+    /**
+     * Japanese, Chinese and Korean text: the phone's own Noto Sans CJK in its
+     * Windows' fonts, standing in for Windows' Japanese, Chinese and Korean
+     * fonts, and linked to the others (their missing characters drawn from
+     * it).
+     */
+    private fun cjkFonts(container: Container) {
+        val font = File("/system/fonts/NotoSansCJK-Regular.ttc")
+        if (!font.isFile) return
+        try {
+            val fonts = File(container.rootDir, ".wine/drive_c/windows/Fonts").apply { mkdirs() }
+            val copy = File(fonts, font.name)
+            if (copy.length() != font.length()) font.copyTo(copy, overwrite = true)
+            val face = "Noto Sans CJK JP"
+            File(container.rootDir, ".wine/user.reg").takeIf { it.isFile }?.let { reg ->
+                WineRegistryEditor(reg).use { r ->
+                    r.setCreateKeyIfNotExist(true)
+                    for (name in listOf(
+                        "MS Gothic", "MS PGothic", "MS UI Gothic", "MS Mincho", "MS PMincho",
+                        "Meiryo", "Meiryo UI", "Yu Gothic", "Yu Gothic UI", "Yu Mincho",
+                        "SimSun", "NSimSun", "SimHei", "Microsoft YaHei", "MingLiU", "PMingLiU",
+                        "Microsoft JhengHei", "Gulim", "Dotum", "Batang", "Malgun Gothic",
+                    )) r.setStringValue("Software\\Wine\\Fonts\\Replacements", name, face)
+                }
+            }
+            File(container.rootDir, ".wine/system.reg").takeIf { it.isFile }?.let { reg ->
+                WineRegistryEditor(reg).use { r ->
+                    r.setCreateKeyIfNotExist(true)
+                    for (name in listOf(
+                        "Tahoma", "MS Shell Dlg", "MS Shell Dlg 2", "Arial", "Microsoft Sans Serif",
+                        "Segoe UI", "Times New Roman", "Courier New", "Lucida Sans Unicode", "Verdana",
+                    )) r.setMultiStringValue(
+                        "Software\\Microsoft\\Windows NT\\CurrentVersion\\FontLink\\SystemLink",
+                        name,
+                        "${font.name},$face",
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "the CJK fonts", e)
+        }
     }
 
     /** The Turnip driver (an Adrenotools package), installed: its id. */

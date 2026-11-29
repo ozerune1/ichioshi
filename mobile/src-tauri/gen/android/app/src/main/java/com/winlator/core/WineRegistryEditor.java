@@ -180,6 +180,11 @@ public class WineRegistryEditor implements Closeable {
         setRawValue(key, name, str);
     }
 
+    /** A list of strings (REG_MULTI_SZ), here one. (Ichioshi: font links.) */
+    public void setMultiStringValue(String key, String name, String value) {
+        setRawValue(key, name, "str(7):\"" + escape(value != null ? value : "") + "\\0\"");
+    }
+
     public void setExpandStringValue(String key, String name, String value) {
         setRawValue(key, name, "str(2):\"" + escape(value != null ? value : "") + "\"");
     }

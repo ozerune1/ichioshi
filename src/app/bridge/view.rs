@@ -409,6 +409,7 @@ mod tests {
             args: String::new(),
             working_dir: Default::default(),
             prefix: dir.path().join("wine-prefixes/1207"),
+            locale: "ja_JP.UTF-8".into(),
         });
         act(&mut app, &mut core, Action::Vn(VnAction::Play(17)));
         let sent = sent.lock().unwrap().clone();
@@ -418,5 +419,10 @@ mod tests {
         assert_eq!(name, "run_game");
         assert_eq!(game["exe"], "Lamp.exe");
         assert!(game["prefix"].as_str().unwrap().ends_with("1207"));
+        assert_eq!(game["locale"], "ja_JP.UTF-8");
+        assert_eq!(
+            crate::app::vn_ui::wine_locale(Some("zh-Hant")),
+            "zh_TW.UTF-8"
+        );
     }
 }
