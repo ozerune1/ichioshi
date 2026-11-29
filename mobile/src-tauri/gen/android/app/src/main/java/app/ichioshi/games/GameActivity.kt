@@ -246,9 +246,10 @@ class GameActivity : Activity() {
         val m = resources.displayMetrics
         val (w, h) = maxOf(m.widthPixels, m.heightPixels) to minOf(m.widthPixels, m.heightPixels)
         // A visual novel's own size is small, 1280×720 (or less), and some
-        // won't start on a desktop smaller than that: at least 1280×720,
-        // the phone's shape.
-        val scale = maxOf(1280f / w, 720f / h)
+        // won't start unless their window, title bar and all, fits above the
+        // desktop's taskbar: at least 1080 high (and 1280 wide), the phone's
+        // shape.
+        val scale = maxOf(1280f / w, 1080f / h)
         return "${(w * scale).toInt() / 2 * 2}x${(h * scale).toInt() / 2 * 2}"
     }
 

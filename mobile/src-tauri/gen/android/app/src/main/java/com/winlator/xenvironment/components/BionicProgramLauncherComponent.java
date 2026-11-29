@@ -604,7 +604,19 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
         File[] old = servers.listFiles();
         if (old != null) for (File dir : old) new File(dir, "socket").delete();
         long started = System.currentTimeMillis();
-        int serverPid = ProcessHelper.exec(winePath + "/wineserver -f -p", envVars.toStringArray(), rootDir, null);
+        // Its own path for "/proc/self/exe" (Ichioshi's exec shim answers it
+        // with this): started through the system's linker, it would find its
+        // files beside the linker, not itself, and stop at once ("failed to
+        // load l_intl.nls"); Wine then started a server of its own, by fork().
+        File server = new File(winePath, "wineserver");
+        EnvVars serverEnv = new EnvVars();
+        serverEnv.putAll(envVars);
+        try {
+            serverEnv.put("ICHIOSHI_SELF_EXE", server.getCanonicalPath());
+        } catch (IOException e) {
+            serverEnv.put("ICHIOSHI_SELF_EXE", server.getPath());
+        }
+        int serverPid = ProcessHelper.exec(server.getPath() + " -f -p", serverEnv.toStringArray(), rootDir, null);
         Log.i("BionicProgramLauncherComponent", "Wine's server started: " + serverPid);
         if (serverPid == -1) return;
         while (System.currentTimeMillis() - started < 5000) {

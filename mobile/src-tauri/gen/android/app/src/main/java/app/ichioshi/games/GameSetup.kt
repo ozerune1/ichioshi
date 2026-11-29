@@ -51,6 +51,7 @@ object GameSetup {
         val root = imageFs.rootDir
         drives(container, root, gameDir)
         cjkFonts(container)
+        androidLibrariesFirst(imageFs)
         // GameNative's Vulkan wrapper and its libraries, once.
         val stamp = File(RuntimeParts.root(context), ".graphics-" + graphics.wrapper)
         if (!stamp.exists()) {
@@ -131,6 +132,27 @@ object GameSetup {
             }
         }
         container.saveData()
+    }
+
+    /**
+     * Android's own libraries, for Android's: the runtime has libraries by
+     * the same names (OpenSSL's libcrypto.so for one), and its folder comes
+     * first in the library path, so a system library asking for "libcrypto.so"
+     * (Samsung's libsqlite, which the Vulkan driver's loading pulls in) got
+     * OpenSSL 3, not Android's BoringSSL, and failed: no Vulkan driver, no
+     * Direct3D. The runtime's own programs ask for these by their versioned
+     * names (libcrypto.so.3), so its links by the plain names are put aside.
+     */
+    private fun androidLibrariesFirst(imageFs: ImageFs) {
+        val lib = File(imageFs.rootDir, "usr/lib")
+        val aside = File(lib, "ichioshi-aside")
+        for (name in listOf("libcrypto.so", "libssl.so", "libjpeg.so", "libxml2.so", "libvulkan.so")) {
+            val link = File(lib, name)
+            if (!java.nio.file.Files.isSymbolicLink(link.toPath())) continue
+            aside.mkdirs()
+            File(aside, name).delete()
+            if (!link.renameTo(File(aside, name))) Log.w(TAG, "couldn't put aside $name")
+        }
     }
 
     /**
