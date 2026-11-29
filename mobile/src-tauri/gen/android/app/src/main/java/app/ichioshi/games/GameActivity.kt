@@ -298,6 +298,12 @@ class GameActivity : Activity() {
             xServer.renderer = view.renderer
             // No pointer drawn: it's a touch screen.
             view.renderer.setCursorVisible(false)
+            // Only the game: Wine's desktop (explorer's, with its taskbar)
+            // isn't drawn, and the game's window fills the screen (drawn
+            // stretched, its title bar not; touch is mapped back), as
+            // GameNative shows games.
+            view.renderer.setUnviewableWMClasses("explorer.exe")
+            view.renderer.forceFullscreenWMClass = exeName()
             // Its window handler (window focus, processes; Wine's side talks
             // to it), as GameNative's screen makes it.
             xServer.winHandler = com.winlator.winhandler.WinHandler(xServer, view)
@@ -308,6 +314,7 @@ class GameActivity : Activity() {
         frame.removeAllViews()
         frame.addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         view.setOnTouchListener { v, e -> touch(xServer, v, e) }
+        coverUntilShown(xServer)
 
         thread(name = "ichioshi-wine") {
             try {
@@ -457,6 +464,41 @@ class GameActivity : Activity() {
         }
     }
 
+    /** The game's program's name ("Game.exe"). */
+    private fun exeName(): String =
+        (intent.getStringExtra(EXTRA_EXE) ?: "").substringAfterLast('/').substringAfterLast('\\')
+
+    /**
+     * Black, "Starting…", over the display until the game's first window
+     * shows (Wine's own start, its desktop hidden, is a black screen).
+     */
+    private fun coverUntilShown(xServer: XServer) {
+        val cover = TextView(this).apply {
+            text = "Starting ${intent.getStringExtra(EXTRA_TITLE) ?: "the game"}…"
+            setTextColor(android.graphics.Color.LTGRAY)
+            setBackgroundColor(android.graphics.Color.BLACK)
+            gravity = android.view.Gravity.CENTER
+            textSize = 16f
+        }
+        frame.addView(cover, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        val name = exeName()
+        lateinit var listener: com.winlator.xserver.WindowManager.OnWindowModificationListener
+        fun uncover() = runOnUiThread {
+            if (cover.parent != null) frame.removeView(cover)
+            xServer.windowManager.removeOnWindowModificationListener(listener)
+        }
+        listener = object : com.winlator.xserver.WindowManager.OnWindowModificationListener {
+            fun check(window: com.winlator.xserver.Window) {
+                if (name.isNotEmpty() && window.className.contains(name, ignoreCase = true)) uncover()
+            }
+            override fun onMapWindow(window: com.winlator.xserver.Window) = check(window)
+            override fun onUpdateWindowContent(window: com.winlator.xserver.Window) = check(window)
+        }
+        xServer.windowManager.addOnWindowModificationListener(listener)
+        // (A game that never makes a window of its own: shown anyway.)
+        frame.postDelayed({ uncover() }, 90_000)
+    }
+
     /**
      * The game closed: the player too. Wine's desktop and services outlive
      * the game (they're what Wine's start is waited on), so the game's own
@@ -562,16 +604,34 @@ class GameActivity : Activity() {
         later(v, pressAt + HOLD_MS) { x.injectPointerButtonRelease(button) }
     }
 
+    /**
+     * Where a touch is on the X screen. The game's window is drawn stretched
+     * to fill the screen (aspect kept, centered), not where it is: a touch
+     * on it is mapped back into it.
+     */
+    private fun at(x: XServer, v: View, ex: Float, ey: Float): Pair<Int, Int> {
+        val sw = x.screenInfo.width.toFloat()
+        val sh = x.screenInfo.height.toFloat()
+        var px = ex * sw / v.width.coerceAtLeast(1)
+        var py = ey * sh / v.height.coerceAtLeast(1)
+        val w = display?.renderer?.fullscreenWindow
+        if (w != null && w[2] > 0 && w[3] > 0) {
+            val drawnH = minOf(sh, sw / w[2] * w[3])
+            val drawnW = drawnH / w[3] * w[2]
+            px = w[0] + (px - (sw - drawnW) / 2) * w[2] / drawnW
+            py = w[1] + (py - (sh - drawnH) / 2) * w[3] / drawnH
+        }
+        return px.toInt() to py.toInt()
+    }
+
     private fun touch(x: XServer, v: View, e: MotionEvent): Boolean {
-        val sx = x.screenInfo.width.toFloat() / v.width.coerceAtLeast(1)
-        val sy = x.screenInfo.height.toFloat() / v.height.coerceAtLeast(1)
         val slop = 2 * android.view.ViewConfiguration.get(v.context).scaledTouchSlop
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 cancelPending(v)
                 lastX = e.x; lastY = e.y; moved = 0f; fingers = 1; down = true
                 downAt = e.eventTime
-                x.injectPointerMove((e.x * sx).toInt(), (e.y * sy).toInt())
+                at(x, v, e.x, e.y).let { (px, py) -> x.injectPointerMove(px, py) }
                 // Held still: pressed there (a drag, if it then moves).
                 pending = later(v, maxOf(downAt + HOVER_MS, busyUntil + GAP_MS)) {
                     pending = null
@@ -591,7 +651,7 @@ class GameActivity : Activity() {
                 if (fingers == 1) {
                     moved += Math.abs(e.x - lastX) + Math.abs(e.y - lastY)
                     lastX = e.x; lastY = e.y
-                    x.injectPointerMove((e.x * sx).toInt(), (e.y * sy).toInt())
+                    at(x, v, e.x, e.y).let { (px, py) -> x.injectPointerMove(px, py) }
                     // Slid away before the press: only a move.
                     if (pressed == null && moved > slop) cancelPending(v)
                 }
@@ -604,7 +664,7 @@ class GameActivity : Activity() {
                     fingers >= 2 -> clickAt(x, v, Pointer.Button.BUTTON_RIGHT, now)
                     pressed != null -> releaseHeld(x, v)
                     moved <= slop -> {
-                        x.injectPointerMove((e.x * sx).toInt(), (e.y * sy).toInt())
+                        at(x, v, e.x, e.y).let { (px, py) -> x.injectPointerMove(px, py) }
                         clickAt(x, v, Pointer.Button.BUTTON_LEFT, maxOf(now, downAt + HOVER_MS))
                     }
                 }

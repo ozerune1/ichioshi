@@ -48,6 +48,10 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
     private final Drawable rootCursorDrawable;
     private final ArrayList<RenderableWindow> renderableWindows = new ArrayList<>();
     private String forceFullscreenWMClass = null;
+    /** Ichioshi: the window drawn filling the screen, {x, y, width, height}
+     * on the X screen (where it really is), or null; for touch, mapped back. */
+    private volatile short[] fullscreenWindow = null;
+    private short[] sceneFullscreenWindow = null;
     private boolean fullscreen = false;
     private boolean toggleFullscreen = false;
     private boolean viewportNeedsUpdate = true;
@@ -414,7 +418,9 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
         if (!flatPresentationEnabled) return;
         try (XLock lock = xServer.lock(XServer.Lockable.WINDOW_MANAGER, XServer.Lockable.DRAWABLE_MANAGER)) {
             renderableWindows.clear();
+            sceneFullscreenWindow = null;
             collectRenderableWindows(xServer.windowManager.rootWindow, xServer.windowManager.rootWindow.getX(), xServer.windowManager.rootWindow.getY());
+            fullscreenWindow = sceneFullscreenWindow;
         }
     }
 
@@ -457,6 +463,7 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
                         }
                     }
 
+                    if (forceFullscreen) sceneFullscreenWindow = new short[]{(short)x, (short)y, width, height};
                     renderableWindows.add(new RenderableWindow(window.getContent(), x, y, forceFullscreen));
                 }
                 else renderableWindows.add(new RenderableWindow(window.getContent(), x, y));
@@ -512,6 +519,11 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
     public void setScreenOffsetYRelativeToCursor(boolean screenOffsetYRelativeToCursor) {
         this.screenOffsetYRelativeToCursor = screenOffsetYRelativeToCursor;
         xServerView.requestRender();
+    }
+
+    /** Ichioshi: see {@link #fullscreenWindow}. */
+    public short[] getFullscreenWindow() {
+        return fullscreenWindow;
     }
 
     public String getForceFullscreenWMClass() {
