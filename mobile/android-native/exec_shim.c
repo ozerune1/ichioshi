@@ -326,7 +326,10 @@ char *realpath(const char *path, char *resolved) {
  * so ran every game in English, a Japanese one's text garbled. Here
  * setlocale() takes any name, and "" as the environment says: the C
  * library is set to UTF-8 (or "C"), and the name asked for is what
- * setlocale() answers from then on. */
+ * setlocale() answers from then on. LC_ALL's "" sets each category from
+ * its own variable, as glibc's does: Wine takes Windows' code page from
+ * LC_CTYPE and its language from LC_MESSAGES (a Japanese game's text in
+ * Japan's code page, the game in English). */
 #define CATEGORIES 16
 static char locale_names[CATEGORIES][64];
 
@@ -354,6 +357,15 @@ char *setlocale(int category, const char *locale) {
     if (!real) return NULL;
     if (category < 0 || category >= CATEGORIES) return real(category, locale);
     if (!locale) return locale_names[category][0] ? locale_names[category] : real(category, NULL);
+    if (category == LC_ALL && !*locale) {
+        static const int each[] = { LC_CTYPE, LC_NUMERIC, LC_TIME, LC_COLLATE, LC_MONETARY, LC_MESSAGES };
+        for (size_t i = 0; i < sizeof each / sizeof *each; i++)
+            if (!setlocale(each[i], locale_env(each[i]))) return NULL;
+        /* (LC_ALL's answer: LC_CTYPE's.) */
+        char *ctype = setlocale(LC_CTYPE, NULL);
+        if (ctype && strlen(ctype) < sizeof locale_names[0]) strcpy(locale_names[LC_ALL], ctype);
+        return ctype;
+    }
     const char *want = *locale ? locale : locale_env(category);
     if (!strcmp(want, "C") || !strcmp(want, "POSIX") || !strncmp(want, "C.", 2)) {
         /* (One the C library has: its own answer from now on.) */

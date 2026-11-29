@@ -347,11 +347,21 @@ class GameActivity : Activity() {
                 // known-good settings for a visual novel use Proton 9,
                 // which hasn't it.)
                 vars.put("PROTON_NO_NTSYNC", "1")
-                // Its own language's locale (a Japanese game's text in
-                // Japan's code page).
-                intent.getStringExtra(EXTRA_LOCALE)?.takeIf { it.isNotEmpty() }?.let {
-                    vars.put("LC_ALL", it)
-                    container.setLC_ALL(it)
+                // Its locale: one name (LC_ALL), or each part's, as setlocale
+                // writes them ("LC_CTYPE=ja_JP.UTF-8;LC_MESSAGES=en_US.UTF-8"):
+                // Wine takes Windows' code page from LC_CTYPE (a Japanese
+                // game's text in Japan's) and its language from LC_MESSAGES
+                // (the one a game starts in: its files', English).
+                intent.getStringExtra(EXTRA_LOCALE)?.takeIf { it.isNotEmpty() }?.let { l ->
+                    if ('=' !in l) {
+                        vars.put("LC_ALL", l)
+                        container.setLC_ALL(l)
+                    } else for (part in l.split(';')) {
+                        val kv = part.split('=', limit = 2)
+                        if (kv.size == 2 && kv[0].startsWith("LC_") && kv[0] != "LC_ALL" && kv[1].isNotEmpty()) {
+                            vars.put(kv[0], kv[1])
+                        }
+                    }
                 }
                 // (Each part the game loads, and its crashes: how far it got.)
                 vars.put("WINEDEBUG", "fixme-all,warn+seh,+loaddll")
