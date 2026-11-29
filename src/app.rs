@@ -2460,6 +2460,50 @@ impl App {
 
     // ── Drawing ────────────────────────────────────────────────────────
 
+    /// What's downloading, for a phone's notification while the app's in
+    /// the background: how many (under way or waiting), and how far along
+    /// they are together, in bytes, where that's known.
+    pub(super) fn download_summary(&self) -> (usize, Option<f32>) {
+        let mut done = 0u64;
+        let mut total = 0u64;
+        let mut add = |have: u64, of: u64| {
+            if of > 0 {
+                done += have.min(of);
+                total += of;
+            }
+        };
+        if let Some(e) = self.engine() {
+            for (_, h) in e.torrents() {
+                let st = h.stats();
+                if !st.finished {
+                    add(st.progress_bytes, st.total_bytes);
+                }
+            }
+        }
+        for v in self.debrid.manager.views() {
+            if v.live.active() {
+                add(v.have_bytes(), v.job.wanted_bytes());
+            }
+        }
+        for v in self.usenet.manager.views() {
+            if v.live.active() {
+                add(v.have_bytes(), v.job.wanted_bytes());
+            }
+        }
+        for v in self.streams.views() {
+            if v.live.active() {
+                add(v.live.done, v.live.total.unwrap_or(0));
+            }
+        }
+        for v in self.manga.jobs.views() {
+            if v.live.active() {
+                add((v.live.fraction() * 1000.0) as u64, 1000);
+            }
+        }
+        let count = self.active_downloads();
+        (count, (total > 0).then(|| done as f32 / total as f32))
+    }
+
     /// Downloads under way (or waiting).
     fn active_downloads(&self) -> usize {
         let torrents = self.engine().map_or(0, |e| {

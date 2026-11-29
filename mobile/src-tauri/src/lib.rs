@@ -126,6 +126,48 @@ fn party_poll(app: tauri::AppHandle, bridge: Bridge) {
         .expect("failed to start the party's poll");
 }
 
+/// While anything downloads: the downloads' service, so Android doesn't
+/// freeze Ichioshi once you're in another app (its notification says how
+/// it's going); stopped once nothing is. Asked again until it's running
+/// (Android won't start it while Ichioshi's out of sight).
+#[cfg(target_os = "android")]
+fn downloads_watch(app: tauri::AppHandle, bridge: Bridge) {
+    use std::time::Duration;
+    std::thread::Builder::new()
+        .name("downloads-watch".into())
+        .spawn(move || {
+            // What the service was last told (and it's running).
+            let mut told: Option<serde_json::Value> = None;
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let Ok(now) = tauri::async_runtime::block_on(bridge.downloading()) else {
+                    continue;
+                };
+                let active = now["active"] == true;
+                let was = told.as_ref().is_some_and(|t| t["active"] == true);
+                if (!active && !was) || told.as_ref() == Some(&now) {
+                    continue;
+                }
+                let player = app.state::<Player>();
+                let said = tauri::async_runtime::block_on(
+                    player
+                        .0
+                        .run_mobile_plugin_async::<serde_json::Value>("downloads", now.clone()),
+                );
+                match said {
+                    Ok(r) if r["running"] == true || !active => told = Some(now),
+                    // Not started: asked again.
+                    Ok(_) => told = None,
+                    Err(e) => {
+                        tracing::warn!("the downloads' service: {e}");
+                        told = None;
+                    }
+                }
+            }
+        })
+        .expect("failed to start the downloads' watch");
+}
+
 /// Play in the phone's player; how far it got (and what next) goes
 /// straight to the core when it closes. Not through the web UI, which
 /// sleeps while the player's open, or while it's in picture in picture
@@ -291,6 +333,8 @@ pub fn run() {
             let _ = core.set(bridge.clone());
             #[cfg(target_os = "android")]
             party_poll(app.handle().clone(), bridge.clone());
+            #[cfg(target_os = "android")]
+            downloads_watch(app.handle().clone(), bridge.clone());
             app.manage(bridge);
             Ok(())
         })

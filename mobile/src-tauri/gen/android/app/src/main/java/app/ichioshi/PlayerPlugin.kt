@@ -45,6 +45,15 @@ class ControlArgs {
   var close: Boolean = false
 }
 
+/** What's downloading (from the app's core), for its notification. */
+@InvokeArg
+class DownloadsArgs {
+  var active: Boolean = false
+  var text: String = ""
+  /** 0–100; -1: not known. */
+  var percent: Int = -1
+}
+
 /** A downloaded update, for the system's installer. */
 @InvokeArg
 class InstallArgs {
@@ -157,4 +166,51 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
     activity.moveTaskToBack(true)
     invoke.resolve()
   }
+
+  /**
+   * Downloading or not: the downloads' service started (keeping Ichioshi
+   * running while you're in other apps), its notification updated, or it
+   * stopped. Says whether it's running: Android may refuse to start it
+   * while Ichioshi's out of sight, so the core asks again.
+   */
+  @Command
+  fun downloads(invoke: Invoke) {
+    val args = invoke.parseArgs(DownloadsArgs::class.java)
+    val context = activity.applicationContext
+    val service = Intent(context, DownloadService::class.java)
+    if (!args.active) {
+      if (DownloadService.running) context.stopService(service)
+      invoke.resolve(JSObject().apply { put("running", false) })
+      return
+    }
+    if (DownloadService.running) {
+      DownloadService.update(context, args.text, args.percent)
+    } else {
+      askToNotify()
+      try {
+        context.startForegroundService(
+          service.putExtra("text", args.text).putExtra("percent", args.percent)
+        )
+      } catch (e: Exception) {
+        // Out of sight (Android 12 and later): next time Ichioshi's open.
+        android.util.Log.i("Ichioshi", "downloads' service not started: ${e.message}")
+        invoke.resolve(JSObject().apply { put("running", false) })
+        return
+      }
+    }
+    invoke.resolve(JSObject().apply { put("running", true) })
+  }
+
+  /** Once: may Ichioshi show notifications (its downloads', in the background)? */
+  private fun askToNotify() {
+    if (asked) return
+    asked = true
+    val permission = android.Manifest.permission.POST_NOTIFICATIONS
+    if (android.os.Build.VERSION.SDK_INT < 33 ||
+      activity.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    ) return
+    Handler(Looper.getMainLooper()).post { activity.requestPermissions(arrayOf(permission), 41) }
+  }
+
+  private var asked = false
 }

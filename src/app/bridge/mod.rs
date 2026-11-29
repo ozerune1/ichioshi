@@ -211,6 +211,25 @@ impl Bridge {
         rx.await.map_err(|_| "the app has stopped".to_owned())
     }
 
+    /// What's downloading, for the phone's notification while the app's
+    /// in the background: whether anything is, what to say, and how far
+    /// along it all is (a percentage; -1: not known).
+    pub async fn downloading(&self) -> Result<Value, String> {
+        self.read(|app, _| {
+            let (count, fraction) = app.download_summary();
+            let text = match count {
+                1 => "1 download".to_owned(),
+                n => format!("{n} downloads"),
+            };
+            serde_json::json!({
+                "active": count > 0,
+                "text": text,
+                "percent": fraction.map_or(-1, |f| (f * 100.0).floor() as i32),
+            })
+        })
+        .await
+    }
+
     /// Do something (press a button, type into a field, go somewhere…).
     /// What it says back (`{"exit": true}`: back from the first page).
     pub async fn command(&self, command: Command) -> Result<Value, String> {
