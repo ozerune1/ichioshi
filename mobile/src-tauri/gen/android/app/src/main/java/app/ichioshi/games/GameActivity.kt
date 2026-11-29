@@ -46,6 +46,12 @@ import kotlin.concurrent.thread
 class GameActivity : Activity() {
     companion object {
         private const val TAG = "IchioshiGame"
+        /** A tap's press, this long after the pointer got there. */
+        private const val HOVER_MS = 100L
+        /** A click's button, down at least this long. */
+        private const val HOLD_MS = 80L
+        /** Between one click's release and the next press. */
+        private const val GAP_MS = 20L
         const val EXTRA_TITLE = "title"
         const val EXTRA_DIR = "dir"
         const val EXTRA_EXE = "exe"
@@ -290,6 +296,8 @@ class GameActivity : Activity() {
             // or SurfaceFlinger), its renderer the X server's.
             view = XServerViewGL(this, xServer)
             xServer.renderer = view.renderer
+            // No pointer drawn: it's a touch screen.
+            view.renderer.setCursorVisible(false)
             // Its window handler (window focus, processes; Wine's side talks
             // to it), as GameNative's screen makes it.
             xServer.winHandler = com.winlator.winhandler.WinHandler(xServer, view)
@@ -393,6 +401,7 @@ class GameActivity : Activity() {
                 lastOutput = System.currentTimeMillis()
                 env.startEnvironmentComponents()
                 watch()
+                watchGameExit()
             } catch (e: Throwable) {
                 fail("Couldn't start the game.", e)
             }
@@ -448,38 +457,163 @@ class GameActivity : Activity() {
         }
     }
 
-    /** Touch as a touchpad: a finger moves the pointer, a tap clicks, two fingers right-click. */
+    /**
+     * The game closed: the player too. Wine's desktop and services outlive
+     * the game (they're what Wine's start is waited on), so the game's own
+     * processes are watched: Windows programs from outside C:\windows (a
+     * launcher's game counts). Once one has run and none has been left for
+     * 2 seconds, the player closes (and Wine with it).
+     */
+    private fun watchGameExit() {
+        thread(name = "ichioshi-exit", isDaemon = true) {
+            var seen = false
+            var goneSince = 0L
+            while (!closing) {
+                try {
+                    Thread.sleep(1_000)
+                } catch (e: InterruptedException) {
+                    return@thread
+                }
+                val now = System.currentTimeMillis()
+                if (gameRunning()) {
+                    seen = true
+                    goneSince = 0L
+                } else if (seen) {
+                    if (goneSince == 0L) goneSince = now
+                    else if (now - goneSince >= 2_000) {
+                        Log.i(TAG, "the game exited: closing the player")
+                        runOnUiThread { if (!closing) finish() }
+                        return@thread
+                    }
+                }
+            }
+        }
+    }
+
+    /** Whether a game's (a Windows program's from outside C:\windows) process runs. */
+    private fun gameRunning(): Boolean {
+        val pids = File("/proc").list { _, name -> name.all { it.isDigit() } } ?: return false
+        return pids.any { pid ->
+            val args = try {
+                File("/proc/$pid/cmdline").readText().split('\u0000')
+            } catch (e: Exception) {
+                return@any false
+            }
+            // (Wine's programs run through the system's linker.)
+            val program = (if (args.firstOrNull()?.endsWith("linker64") == true) args.getOrNull(1) else args.firstOrNull()) ?: ""
+            Regex("^[A-Za-z]:\\\\").containsMatchIn(program) && !program.lowercase().startsWith("c:\\windows\\")
+        }
+    }
+
+    /**
+     * Touch as a touch screen: the pointer goes where the finger is, a tap
+     * clicks there (two fingers: a right click), a finger held still presses
+     * there (and drags as it moves), a finger that slides only moves the
+     * pointer. The press comes HOVER_MS after the pointer got there: a game
+     * that sees what's under the mouse once a frame would otherwise get the
+     * press before the pointer's new place, and take a tap for a move. The
+     * button is held at least HOLD_MS, for games that look at it once a frame
+     * (DirectInput's).
+     */
     private var lastX = 0f
     private var lastY = 0f
     private var moved = 0f
     private var fingers = 0
+    private var down = false
+    private var downAt = 0L
+    private var pressed: Pointer.Button? = null
+    private var pressedAt = 0L
+    /** When the last click's button comes up (the next press waits for it). */
+    private var busyUntil = 0L
+    private var pending: Runnable? = null
+
+    private fun later(v: View, at: Long, run: () -> Unit): Runnable {
+        val r = Runnable { run() }
+        v.postDelayed(r, (at - android.os.SystemClock.uptimeMillis()).coerceAtLeast(0))
+        return r
+    }
+
+    private fun cancelPending(v: View) {
+        pending?.let { v.removeCallbacks(it) }
+        pending = null
+    }
+
+    private fun pressNow(x: XServer, button: Pointer.Button) {
+        x.injectPointerButtonPress(button)
+        pressed = button
+        pressedAt = android.os.SystemClock.uptimeMillis()
+        busyUntil = pressedAt + HOLD_MS
+    }
+
+    private fun releaseHeld(x: XServer, v: View) {
+        val button = pressed ?: return
+        pressed = null
+        val at = maxOf(android.os.SystemClock.uptimeMillis(), pressedAt + HOLD_MS)
+        busyUntil = at
+        later(v, at) { x.injectPointerButtonRelease(button) }
+    }
+
+    /** A click at the pointer: pressed at `at` (or once the last click is
+     * done), released HOLD_MS later. */
+    private fun clickAt(x: XServer, v: View, button: Pointer.Button, at: Long) {
+        val pressAt = maxOf(at, busyUntil + GAP_MS)
+        busyUntil = pressAt + HOLD_MS
+        later(v, pressAt) { x.injectPointerButtonPress(button) }
+        later(v, pressAt + HOLD_MS) { x.injectPointerButtonRelease(button) }
+    }
 
     private fun touch(x: XServer, v: View, e: MotionEvent): Boolean {
         val sx = x.screenInfo.width.toFloat() / v.width.coerceAtLeast(1)
         val sy = x.screenInfo.height.toFloat() / v.height.coerceAtLeast(1)
+        val slop = 2 * android.view.ViewConfiguration.get(v.context).scaledTouchSlop
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                lastX = e.x; lastY = e.y; moved = 0f; fingers = 1
-                // Where the finger is, the pointer goes (a visual novel's buttons are tapped).
+                cancelPending(v)
+                lastX = e.x; lastY = e.y; moved = 0f; fingers = 1; down = true
+                downAt = e.eventTime
                 x.injectPointerMove((e.x * sx).toInt(), (e.y * sy).toInt())
+                // Held still: pressed there (a drag, if it then moves).
+                pending = later(v, maxOf(downAt + HOVER_MS, busyUntil + GAP_MS)) {
+                    pending = null
+                    if (down && fingers == 1 && moved <= slop && pressed == null) pressNow(x, Pointer.Button.BUTTON_LEFT)
+                }
             }
-            MotionEvent.ACTION_POINTER_DOWN -> fingers = maxOf(fingers, e.pointerCount)
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                fingers = maxOf(fingers, e.pointerCount)
+                // Two fingers: a right click, not a left press.
+                cancelPending(v)
+                if (pressed == Pointer.Button.BUTTON_LEFT) {
+                    pressed = null
+                    x.injectPointerButtonRelease(Pointer.Button.BUTTON_LEFT)
+                }
+            }
             MotionEvent.ACTION_MOVE -> {
-                moved += Math.abs(e.x - lastX) + Math.abs(e.y - lastY)
-                lastX = e.x; lastY = e.y
-                x.injectPointerMove((e.x * sx).toInt(), (e.y * sy).toInt())
+                if (fingers == 1) {
+                    moved += Math.abs(e.x - lastX) + Math.abs(e.y - lastY)
+                    lastX = e.x; lastY = e.y
+                    x.injectPointerMove((e.x * sx).toInt(), (e.y * sy).toInt())
+                    // Slid away before the press: only a move.
+                    if (pressed == null && moved > slop) cancelPending(v)
+                }
             }
             MotionEvent.ACTION_UP -> {
-                // A tap (however long; a finger that didn't wander off, by
-                // Android's own measure): a click where it lifted, the button
-                // held for a few frames: games that look at the mouse once a
-                // frame (DirectInput's) miss a press and release at one instant.
-                if (moved < 2 * android.view.ViewConfiguration.get(v.context).scaledTouchSlop) {
-                    val button = if (fingers >= 2) Pointer.Button.BUTTON_RIGHT else Pointer.Button.BUTTON_LEFT
-                    if (fingers < 2) x.injectPointerMove((e.x * sx).toInt(), (e.y * sy).toInt())
-                    x.injectPointerButtonPress(button)
-                    v.postDelayed({ x.injectPointerButtonRelease(button) }, 80)
+                down = false
+                cancelPending(v)
+                val now = android.os.SystemClock.uptimeMillis()
+                when {
+                    fingers >= 2 -> clickAt(x, v, Pointer.Button.BUTTON_RIGHT, now)
+                    pressed != null -> releaseHeld(x, v)
+                    moved <= slop -> {
+                        x.injectPointerMove((e.x * sx).toInt(), (e.y * sy).toInt())
+                        clickAt(x, v, Pointer.Button.BUTTON_LEFT, maxOf(now, downAt + HOVER_MS))
+                    }
                 }
+                fingers = 0
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                down = false
+                cancelPending(v)
+                releaseHeld(x, v)
                 fingers = 0
             }
         }
