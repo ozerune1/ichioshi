@@ -78,9 +78,12 @@ fn read(body: &Value) -> Vec<Skip> {
 
 /// An episode's marks, all of them (whatever lengths they're for); kept a
 /// day.
+/// Marks kept: by where they're from (a stand-in's, in tests), the
+/// episode; when they came.
+type Kept = HashMap<(String, u64, u32), (Instant, Vec<Skip>)>;
+
 pub async fn times(http: &reqwest::Client, mal: u64, episode: u32) -> Result<Vec<Skip>> {
-    static KEPT: Mutex<Option<HashMap<(String, u64, u32), (Instant, Vec<Skip>)>>> =
-        Mutex::new(None);
+    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
     let key = (base(), mal, episode);
     if let Some((at, found)) = KEPT.lock().unwrap().get_or_insert_default().get(&key)
         && at.elapsed() < Duration::from_secs(24 * 3600)
