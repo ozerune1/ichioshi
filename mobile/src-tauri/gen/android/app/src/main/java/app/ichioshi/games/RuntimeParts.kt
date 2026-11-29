@@ -182,7 +182,8 @@ object RuntimeParts {
             val dest = File(libs, path.substringAfterLast('/'))
             say.say("Getting the runtime's libraries (${i + 1} of ${NATIVE_LIBS.size})…", null)
             download("$GN_RAW/$path", dest) {}
-            dest.setExecutable(true)
+            // (Read-only: Android 14 and later won't load it otherwise.)
+            dest.setReadOnly()
         }
 
         // The Linux image (with Android's libc) the games' Wine runs in.

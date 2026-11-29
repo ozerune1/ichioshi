@@ -23,10 +23,17 @@ object NativeLibs {
         root = File(context.filesDir, "runtime/lib")
     }
 
-    /** `lib<name>.so`: the downloaded one, else one in the app. */
+    /** `lib<name>.so`: the downloaded one (read-only: Android 14 and later
+     * won't load native code from a file the app can still write), else
+     * one in the app. */
     @JvmStatic
     fun load(name: String) {
         val file = root?.let { File(it, "lib$name.so") }
-        if (file != null && file.isFile) System.load(file.absolutePath) else System.loadLibrary(name)
+        if (file != null && file.isFile) {
+            if (file.canWrite()) file.setReadOnly()
+            System.load(file.absolutePath)
+        } else {
+            System.loadLibrary(name)
+        }
     }
 }
