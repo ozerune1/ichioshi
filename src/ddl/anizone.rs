@@ -169,7 +169,7 @@ async fn find_by(http: &reqwest::Client, want: &Wanted, query: &str) -> Result<O
     if count == 0 {
         return Ok(None);
     }
-    let episodes = (1..=count)
+    let episodes: Vec<StreamEpisode> = (1..=count)
         .map(|n| StreamEpisode {
             site: StreamSite::AniZone,
             episode: n,
@@ -177,9 +177,17 @@ async fn find_by(http: &reqwest::Client, want: &Wanted, query: &str) -> Result<O
             title: format!("{} - {n:02}", want.title),
         })
         .collect();
+    // Its best resolution: the first episode's master playlist says.
+    let resolution = match stream(http, &episodes[0].url).await {
+        Ok(s) => super::resolution(http, &s, SITE).await,
+        Err(e) => {
+            tracing::info!("{SITE}: {e:#}");
+            None
+        }
+    };
     Ok(Some(Found {
         episodes,
-        resolution: None,
+        resolution,
     }))
 }
 
@@ -254,9 +262,24 @@ mod tests {
             item("new22222", "Ink Road (2026)", 2026, 14)
         );
         let rt = tokio::runtime::Runtime::new().unwrap();
+        let here = std::sync::Arc::new(Mutex::new(String::new()));
+        let at = here.clone();
         let server = rt.block_on(mock(move |req| {
             let path = req.target.split('?').next().unwrap();
             match path {
+                // The first episode's player: its master playlist says the
+                // show's resolution.
+                "/anime/new22222/1" => Resp::html(
+                    200,
+                    &format!(
+                        r#"<div x-data="vidstackPlayer(JSON.parse('{{\u0022src\u0022:\u0022{}/master.m3u8\u0022}}'))">"#,
+                        at.lock().unwrap()
+                    ),
+                ),
+                "/master.m3u8" => Resp::html(
+                    200,
+                    "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=946000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=3476000,RESOLUTION=1920x1080\nhigh.m3u8\n",
+                ),
                 "/anime" => {
                     assert_eq!(req.query()["search"], "Ink Road: The Long Way");
                     Resp::html(200, &search)
@@ -268,6 +291,7 @@ mod tests {
                 other => panic!("unexpected {other}"),
             }
         }));
+        *here.lock().unwrap() = server.clone();
         *BASE.lock().unwrap() = Some(server.clone());
         let _reset = Reset;
         let http = reqwest::Client::new();
@@ -281,6 +305,7 @@ mod tests {
         let found = rt.block_on(find(&http, &want)).unwrap().expect("there");
         assert_eq!(found.episodes.len(), 12, "AniList's count, not its 14");
         assert_eq!(found.episodes[2].url, format!("{server}/anime/new22222/3"));
+        assert_eq!(found.resolution, Some(1080));
         // Of its name, but no year said: two, so neither.
         let unsure = Wanted {
             year: None,

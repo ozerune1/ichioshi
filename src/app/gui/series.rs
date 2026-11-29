@@ -1047,7 +1047,9 @@ impl Gui {
             .align_y(Alignment::Center),
         ]
         .spacing(10);
-        if search.query.trim() == search.default_plan.display_query()
+        // (Torrents off, the search's words don't choose what's shown.)
+        if self.app.settings.torrents
+            && search.query.trim() == search.default_plan.display_query()
             && let Some(season) = search.default_plan.season
         {
             c = c.push(weak(format!(
@@ -1089,7 +1091,12 @@ impl Gui {
             Length::Fixed(90.0),
             Length::Fixed(90.0),
         ];
-        c = c.push(self.choose_button(search.chosen.is_some()));
+        if self
+            .app
+            .offers_file_choice(search.chosen.and_then(|i| search.releases.get(i)))
+        {
+            c = c.push(self.choose_button(search.chosen.is_some()));
+        }
         let mut rows = Column::new().spacing(2).push(header_row(&headers, &widths));
         for (i, r) in search.releases.iter().enumerate().take(MAX_NYAA_ROWS) {
             rows = rows.push(self.nyaa_row(i, r, search.chosen == Some(i), &widths, usenet));
@@ -1151,7 +1158,7 @@ impl Gui {
             },
             cell(r.quality_label()),
             cell(if r.dual_audio { "Dual audio" } else { "" }),
-            cell(fmt_bytes(r.size)),
+            cell(r.size_label()),
             seeders,
             match &r.kind {
                 ReleaseKind::Torrent { item, .. } => link(

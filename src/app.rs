@@ -2038,7 +2038,13 @@ impl App {
         }
     }
 
-    /// Search Nyaa for the anime on the current page and rank what it finds.
+    /// Whether "Choose files…" goes with a series page's releases: not
+    /// with torrents off, nor with a streaming site's release chosen (they
+    /// have no files to pick; their episodes are downloaded from the list).
+    pub(super) fn offers_file_choice(&self, chosen: Option<&crate::fallback::NyaaRelease>) -> bool {
+        self.settings.torrents && chosen.is_none_or(|r| r.stream_site().is_none())
+    }
+
     /// What a series page says of its search for releases, and its button.
     pub(super) fn release_search_words(
         &self,

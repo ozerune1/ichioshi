@@ -131,6 +131,16 @@ impl NyaaRelease {
             .join(" ")
     }
 
+    /// Its size; nothing for a streaming site's, which isn't known until
+    /// it's downloaded.
+    pub fn size_label(&self) -> String {
+        if self.size == 0 && self.stream_site().is_some() {
+            String::new()
+        } else {
+            crate::app::fmt_bytes(self.size)
+        }
+    }
+
     pub fn seeders_label(&self) -> String {
         if self.stream_site().is_some_and(|s| s.direct_rank() > 0) {
             "Direct".to_owned()
@@ -899,6 +909,41 @@ mod tests {
             entry: None,
             adult: false,
         }
+    }
+
+    /// A streaming site's release: no size (it isn't known), not "0 B".
+    #[test]
+    fn a_direct_release_has_no_size() {
+        let site = StreamSite::AniZone;
+        let mut r = NyaaRelease {
+            group: site.name().to_owned(),
+            rank: crate::tiers::Rank {
+                score: 0,
+                label: String::new(),
+            },
+            resolution: Some(1080),
+            source: Source::Web,
+            dual_audio: false,
+            size: 0,
+            min_seeders: 0,
+            max_seeders: 0,
+            remake: false,
+            trusted: false,
+            incomplete: false,
+            kind: ReleaseKind::Stream {
+                site,
+                episodes: vec![crate::streams::StreamEpisode {
+                    site,
+                    episode: 1,
+                    url: "https://x/1".into(),
+                    title: "Ink Road - 01".into(),
+                }],
+            },
+        };
+        assert_eq!(r.size_label(), "");
+        assert_eq!(r.seeders_label(), "Direct");
+        r.size = 3 << 30;
+        assert_eq!(r.size_label(), "3.0 GiB");
     }
 
     #[test]

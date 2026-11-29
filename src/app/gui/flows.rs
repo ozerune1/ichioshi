@@ -6656,6 +6656,14 @@ fn torrents_off_takes_direct_downloads() {
         "ReAnime's release, as a direct download"
     );
     assert!(!shows(&h, "Search Nyaa"));
+    assert!(
+        !shows(&h, "Choose files…"),
+        "a direct download has no files to pick"
+    );
+    assert!(
+        !shows_containing(&h, "Showing season"),
+        "its words don't choose"
+    );
     click(&mut h, "Done");
     let Page::Anime(AnimePage { nyaa: Some(s), .. }) = &h.app.page else {
         unreachable!()

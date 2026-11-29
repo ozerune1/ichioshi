@@ -104,16 +104,7 @@ async fn find_now(http: &reqwest::Client, anilist: u64, title: &str) -> Result<O
         .collect();
     // Its best resolution: the first episode's master playlist says.
     let resolution = match stream(http, &id, 1).await {
-        Ok(s) => {
-            let session = crate::sites::web::Session::new(http, SITE);
-            match url::Url::parse(&s.master) {
-                Ok(u) => crate::hls::resolution(&session, &u, s.referer.as_deref())
-                    .await
-                    .ok()
-                    .flatten(),
-                Err(_) => None,
-            }
-        }
+        Ok(s) => super::resolution(http, &s, SITE).await,
         Err(e) => {
             tracing::info!("{SITE}: {e:#}");
             None

@@ -658,7 +658,8 @@ fn release(ui: &mut Ui, ap: &AnimePage) -> Value {
                 (!s.loading && !s.query.trim().is_empty()).then_some(Action::SearchNyaa),
             ),
         });
-        if s.query.trim() == s.default_plan.display_query()
+        if app.settings.torrents
+            && s.query.trim() == s.default_plan.display_query()
             && let Some(season) = s.default_plan.season
         {
             notes.push(json!({"text": format!("Showing season {season} only. Edit the search to see everything."), "tone": "faint"}));
@@ -679,7 +680,8 @@ fn release(ui: &mut Ui, ap: &AnimePage) -> Value {
             if r.dual_audio {
                 facts.push("Dual audio".into());
             }
-            facts.push(fmt_bytes(r.size));
+            facts.push(r.size_label());
+            facts.retain(|f| !f.is_empty());
             facts.push(match r.stream_site() {
                 // "Direct", "Streamed": no seeders.
                 Some(_) => r.seeders_label(),
@@ -768,12 +770,17 @@ fn release(ui: &mut Ui, ap: &AnimePage) -> Value {
     } else {
         "Or pick which files to download yourself.".to_owned()
     };
-    let choose = (!app.page_on_servers() && (!cards.is_empty() || has_choice)).then(|| {
-        json!({
-            "button": ui.button("Choose files…", enabled.then_some(Action::ChooseFiles)),
-            "note": note,
-        })
-    });
+    let files_to_pick = match &ap.nyaa {
+        Some(s) => app.offers_file_choice(s.chosen.and_then(|i| s.releases.get(i))),
+        None => true,
+    };
+    let choose = (files_to_pick && !app.page_on_servers() && (!cards.is_empty() || has_choice))
+        .then(|| {
+            json!({
+                "button": ui.button("Choose files…", enabled.then_some(Action::ChooseFiles)),
+                "note": note,
+            })
+        });
     json!({
         "title": title,
         "chosen": source.is_some(),

@@ -78,6 +78,22 @@ pub(crate) async fn text(
     Ok((status, body))
 }
 
+/// A stream's best resolution, as its master playlist says (none if it
+/// can't be read).
+pub(crate) async fn resolution(
+    http: &reqwest::Client,
+    s: &Stream,
+    site: &'static str,
+) -> Option<u32> {
+    let session = Session::new(http, site);
+    let master = url::Url::parse(&s.master).ok()?;
+    crate::hls::resolution(&session, &master, s.referer.as_deref())
+        .await
+        .inspect_err(|e| tracing::info!("{site}: {e:#}"))
+        .ok()
+        .flatten()
+}
+
 /// How good a subtitle file is, for its language: full ASS from a fansub
 /// first; then the service's ASS; then plain text; a closed-caption, SDH,
 /// signs-only or dubtitle track after any full one.
@@ -281,8 +297,13 @@ mod tests {
             .block_on(anizone::find(&http, &want))
             .unwrap()
             .expect("on AniZone");
-        println!("AniZone: {} episodes", az.episodes.len());
+        println!(
+            "AniZone: {} episodes, {:?}p",
+            az.episodes.len(),
+            az.resolution
+        );
         assert_eq!(az.episodes.len(), 28);
+        assert!(az.resolution >= Some(720));
         for ep in [&pm.episodes[0], &az.episodes[0]] {
             let s = rt.block_on(stream(&http, ep)).unwrap();
             let session = Session::new(&http, ep.site.name());
