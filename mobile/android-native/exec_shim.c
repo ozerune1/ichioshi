@@ -122,9 +122,23 @@ typedef int (*execve_t)(const char *, char *const[], char *const[]);
 typedef int (*spawn_t)(pid_t *, const char *, const posix_spawn_file_actions_t *,
                        const posix_spawnattr_t *, char *const[], char *const[]);
 
+/* A program started through the linker explicitly ("linker64 <program>
+ * …", as Wine starts wineserver): the program, for /proc/self/exe. */
+static const char *linked_program(const char *path, char *const argv[], char *resolved) {
+    if (!path || strcmp(path, LINKER) != 0 || !argv || !argv[0] || !argv[1] || argv[1][0] != '/')
+        return NULL;
+    return realpath(argv[1], resolved) ? resolved : argv[1];
+}
+
 static int run(const char *path, char *const argv[], char *const envp[]) {
     static execve_t real;
     if (!real) real = (execve_t)dlsym(RTLD_NEXT, "execve");
+    char linked[PATH_MAX];
+    const char *program = linked_program(path, argv, linked);
+    if (program) {
+        char **e = with_self(envp, program);
+        return real(path, argv, e ? e : envp);
+    }
     if (needs_linker(path)) {
         char resolved[PATH_MAX];
         const char *self = realpath(path, resolved) ? resolved : path;
@@ -217,7 +231,9 @@ static int spawn(const char *sym, pid_t *pid, const char *path,
         spawn_t plain = (spawn_t)dlsym(RTLD_NEXT, "posix_spawn");
         if (a && e && plain) return plain(pid, LINKER, fa, attr, a, e);
     }
-    char **e = with_self(envp ? envp : environ, NULL);
+    char linked[PATH_MAX];
+    const char *program = linked_program(found, argv, linked);
+    char **e = with_self(envp ? envp : environ, program);
     return real(pid, path, fa, attr, argv, e ? e : envp);
 }
 
