@@ -39,6 +39,7 @@ mod library_ui;
 mod manage_ui;
 mod manga_ui;
 mod nhentai_ui;
+mod novels_ui;
 mod offline_ui;
 mod party_share;
 mod party_ui;
@@ -359,6 +360,11 @@ enum Msg {
     MangaTorrents {
         id: u64,
         result: Result<Vec<NyaaItem>, String>,
+    },
+    /// What a torrent holds, as its files say (a novel's search).
+    TorrentHolds {
+        hash: String,
+        holds: Option<crate::manga::volumes::Holds>,
     },
     /// Files chosen to add to a manga's folder.
     MangaFilesPicked {
@@ -981,6 +987,8 @@ pub struct App {
     tracking: tracking_ui::TrackingState,
     /// The manga library.
     manga: manga_ui::MangaState,
+    /// What novels' torrents hold (their e-books, or the manga's pages).
+    checks: novels_ui::Checks,
     /// Reading manga.
     reader: reader_ui::ReaderState,
     /// Jellyfin, Sonarr and Radarr, when the library is there.
@@ -1082,6 +1090,7 @@ impl App {
             streams,
             tracking: tracking_ui::TrackingState::load(&state_dir),
             manga,
+            checks: Default::default(),
             reader: reader_ui::ReaderState::new(pages),
             servers,
             manage: None,
@@ -1189,6 +1198,7 @@ impl App {
         self.refresh_library_stats();
         self.request_details();
         self.manga_tick();
+        self.novels_tick();
         self.reader_tick();
         self.request_release_files();
         self.request_browse();
@@ -1458,6 +1468,7 @@ impl App {
                 Msg::MangaFilesPicked { id, paths } => self.import_manga_files(id, paths),
                 Msg::Volumes { seq, result } => self.handle_volumes(seq, result),
                 Msg::MangaTorrents { id, result } => self.found_torrents(id, result),
+                Msg::TorrentHolds { hash, holds } => self.handle_torrent_holds(hash, holds),
                 Msg::OnlineChapters { id, result } => self.handle_online_chapters(id, result),
                 Msg::SeriesEntry { id, result } => self.handle_series_entry(id, result),
                 Msg::Discovered {

@@ -144,6 +144,8 @@ pub enum Want {
     Volumes(BTreeSet<u32>),
     /// These chapters' files (by number).
     Chapters(Vec<f64>),
+    /// A novel's: every book in it (EPUB, PDF…).
+    Books,
 }
 
 impl Want {
@@ -157,7 +159,90 @@ impl Want {
                 .as_deref()
                 .and_then(|n| n.parse::<f64>().ok())
                 .is_some_and(|n| list.iter().any(|x| (x - n).abs() < 1e-6)),
+            Want::Books => true,
         }
+    }
+}
+
+/// What a torrent of books holds: a novel's (e-books), a manga's (pages),
+/// or an audiobook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holds {
+    Novel,
+    Manga,
+    Audio,
+}
+
+/// A manga's volume is pictures: far bigger than a novel's e-book (a few
+/// MiB, tens with its illustrations).
+const BOOK_MOST: u64 = 40 << 20;
+
+/// What a torrent holds, when its name (and size) say: an audiobook; a
+/// novel ("Light Novel", "LN", "EPUB", "Web Novel", PDF); the manga
+/// ("Manga", or volumes far bigger than e-books are). Else its files say.
+pub fn holds_by_title(title: &str, size: u64) -> Option<Holds> {
+    static AUDIO: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\baudio\s*books?\b|\baudiobooks?\b|\bmp3\b|\bm4b\b").unwrap()
+    });
+    static BOOKS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:light\s*novels?|web\s*novels?|novels?|LN|WN|epub|pdf|azw3|mobi)\b")
+            .unwrap()
+    });
+    static MANGA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bmanga\b|\bcbz\b").unwrap());
+    if AUDIO.is_match(title) {
+        return Some(Holds::Audio);
+    }
+    // (J-Novel Club publishes manga too.)
+    static PUBLISHER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)j-novel").unwrap());
+    let title = &*PUBLISHER.replace_all(title, " ");
+    if BOOKS.is_match(title) {
+        return Some(Holds::Novel);
+    }
+    if MANGA.is_match(title) {
+        return Some(Holds::Manga);
+    }
+    let volumes = coverage(title).volumes.len() as u64;
+    (volumes > 0 && size / volumes > BOOK_MOST).then_some(Holds::Manga)
+}
+
+/// A book file: an e-book (a novel's volume), not a manga's pages.
+pub fn is_book_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [".epub", ".pdf", ".azw3", ".azw", ".mobi", ".kepub", ".fb2"]
+        .iter()
+        .any(|x| lower.ends_with(x))
+}
+
+/// What a torrent holds, as its files say: most of its bytes in e-books,
+/// in pages (archives, pictures), or in sound.
+pub fn holds_by_files<'a>(files: impl IntoIterator<Item = (&'a str, u64)>) -> Option<Holds> {
+    let (mut books, mut pages, mut audio) = (0u64, 0u64, 0u64);
+    for (path, len) in files {
+        let lower = path.to_ascii_lowercase();
+        if is_book_file(&lower) {
+            books += len;
+        } else if [".cbz", ".cbr", ".cb7", ".zip", ".rar", ".7z"]
+            .iter()
+            .any(|x| lower.ends_with(x))
+            || super::files::is_image(&lower)
+        {
+            pages += len;
+        } else if [".mp3", ".m4b", ".m4a", ".aac", ".flac", ".ogg", ".opus"]
+            .iter()
+            .any(|x| lower.ends_with(x))
+        {
+            audio += len;
+        }
+    }
+    let most = books.max(pages).max(audio);
+    if most == 0 {
+        None
+    } else if most == books {
+        Some(Holds::Novel)
+    } else if most == pages {
+        Some(Holds::Manga)
+    } else {
+        Some(Holds::Audio)
     }
 }
 
@@ -307,6 +392,9 @@ pub fn plan(
 /// chapter, as its name says).
 pub fn wanted(path: &str, want: &Want) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
+    if matches!(want, Want::Books) {
+        return is_book_file(name);
+    }
     let lower = name.to_ascii_lowercase();
     if !(lower.ends_with(".cbz") || lower.ends_with(".zip") || super::files::is_image(name)) {
         return false;
@@ -325,12 +413,79 @@ pub fn wanted(path: &str, want: &Want) -> bool {
         Want::Chapters(list) => chapter
             .and_then(|c| c.parse::<f64>().ok())
             .is_some_and(|c| list.iter().any(|x| (x - c).abs() < 1e-6)),
+        Want::Books => unreachable!("taken above"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a torrent holds: a novel's e-books, the manga's pages, or an
+    /// audiobook, as its name and size say, else its files.
+    #[test]
+    fn tells_novels_from_manga() {
+        const MIB: u64 = 1 << 20;
+        let title = |t: &str, size: u64| holds_by_title(t, size);
+        assert_eq!(
+            title(
+                "Ink Road v01-23 (2015-2026) (Digital) (Scans-Empire)",
+                7300 * MIB
+            ),
+            Some(Holds::Manga),
+            "about 300 MiB a volume: pages"
+        );
+        assert_eq!(
+            title("Ink Road (Web Novel) Vol 01-24 EPUB [Complete]", 19 * MIB),
+            Some(Holds::Novel)
+        );
+        assert_eq!(
+            title("Ink Road Light Novels 1-25 PDF", 70 * MIB),
+            Some(Holds::Novel)
+        );
+        assert_eq!(
+            title("Ink Road [Audiobook] [Publisher]", 11_000 * MIB),
+            Some(Holds::Audio)
+        );
+        assert_eq!(
+            title("Ink Road v11 (2020) (Digital) (Manga)", 118 * MIB),
+            Some(Holds::Manga)
+        );
+        assert_eq!(
+            title("Ink Road v02 (J-Novel Club) (Digital)", 200 * MIB),
+            Some(Holds::Manga),
+            "a publisher of both: its size says"
+        );
+        // Names that don't say: their files do.
+        assert_eq!(
+            title(
+                "Ink Road - A Side Tale v01-03 [Publisher] [Ripper]",
+                34 * MIB
+            ),
+            None
+        );
+        assert_eq!(title("Ink Road [Publisher] [Ripper]", 391 * MIB), None);
+        let files = |f: &[(&'static str, u64)]| holds_by_files(f.iter().copied());
+        assert_eq!(
+            files(&[
+                ("Ink Road/Ink Road Vol. 1.epub", 12 * MIB),
+                ("Ink Road/cover.jpg", MIB)
+            ]),
+            Some(Holds::Novel)
+        );
+        assert_eq!(
+            files(&[("Ink Road v01.cbz", 300 * MIB)]),
+            Some(Holds::Manga)
+        );
+        assert_eq!(
+            files(&[("01.mp3", 90 * MIB), ("cover.jpg", MIB)]),
+            Some(Holds::Audio)
+        );
+        assert_eq!(files(&[("readme.txt", 1)]), None);
+        // A novel's files, taken whole.
+        assert!(wanted("Ink Road/Ink Road Vol. 3.epub", &Want::Books));
+        assert!(!wanted("Ink Road/cover.jpg", &Want::Books));
+    }
     use crate::nyaa::Site;
 
     fn item(id: u64, title: &str, seeders: u32, trusted: bool) -> NyaaItem {
@@ -514,6 +669,7 @@ mod tests {
             let what = match &p.want {
                 Want::Volumes(v) => format!("volumes {v:?}"),
                 Want::Chapters(c) => format!("{} chapters", c.len()),
+                Want::Books => "its books".to_owned(),
             };
             println!("PICK {what} from {}", p.item.title);
         }
@@ -531,6 +687,7 @@ mod tests {
             let wants = match &p.want {
                 Want::Volumes(v) => v.len(),
                 Want::Chapters(c) => c.len(),
+                Want::Books => taken.len(),
             };
             println!(
                 "FILES {} of {} taken for {wants} wanted; e.g. {:?}",

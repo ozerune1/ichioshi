@@ -77,7 +77,7 @@
     </div>
   {/if}
 
-  <h2>Chapters {#if page.chapters.note}<span class="muted small">{page.chapters.note}</span>{/if}</h2>
+  <h2>{page.chapters.title} {#if page.chapters.note}<span class="muted small">{page.chapters.note}</span>{/if}</h2>
   {#if page.chapters.text}<p class="small" class:error={page.chapters.error} class:muted={!page.chapters.error}>{page.chapters.text}</p>{/if}
   <div class="actions">
     {#if page.chapters.continue}<Button b={page.chapters.continue} kind="primary" />{/if}

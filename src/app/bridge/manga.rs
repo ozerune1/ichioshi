@@ -305,17 +305,15 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
         })
         .collect();
     json!({
+        "title": if app.book_kind(id) == MediaKind::Novel { "Saved volumes" } else { "Chapters" },
         "note": (!note.is_empty()).then_some(note),
         "text": text,
         "error": error,
         "continue": carry_on.map(|(label, key)| ui.button(label, Some(Action::Reader(ReaderAction::Open { id, key })))),
         "save_all": any_saveable.then(|| ui.button("↓  Save all", Some(Action::Manga(MangaAction::SaveAll(id))))),
-        "save_unread": (any_saveable && app.anything_read(id)).then(|| ui.button("↓  Save unread", Some(Action::Manga(MangaAction::SaveUnread(id))))),
+        "save_unread": (any_saveable && app.anything_read(id) && app.book_kind(id) != MediaKind::Novel).then(|| ui.button("↓  Save unread", Some(Action::Manga(MangaAction::SaveUnread(id))))),
         "refresh": ui.button("Look again", Some(Action::Reader(ReaderAction::Refresh(id)))),
-        "folder": in_library.map(|s| format!(
-            "Saved chapters go in {}. Put .cbz or .zip files there to read them here too.",
-            s.folder.display()
-        )),
+        "folder": in_library.map(|s| app.folder_hint(id, &s.folder)),
         "list": list,
         "missing": nowhere,
     })
@@ -333,25 +331,18 @@ fn volumes(ui: &mut Ui, mp: &MangaPage) -> Value {
         }
         None => None,
     };
-    let list: Vec<Value> = v
-        .results
-        .iter()
-        .take(15)
-        .enumerate()
-        .map(|(i, item)| {
-            let has = crate::manga::volumes::coverage(&item.title).describe();
-            let mut facts = Vec::new();
-            if !has.is_empty() {
-                facts.push(has);
-            }
-            facts.push(crate::app::fmt_bytes(item.size));
-            facts.push(format!("{} seeders", item.seeders));
-            if item.trusted {
-                facts.push("trusted".into());
-            }
+    let (shown, said) = ui.app.volume_rows(mp);
+    let text = text.or(said);
+    let rows: Vec<(usize, String, String)> = shown
+        .into_iter()
+        .map(|r| (r.index, r.item.title.clone(), r.facts))
+        .collect();
+    let list: Vec<Value> = rows
+        .into_iter()
+        .map(|(i, title, facts)| {
             json!({
-                "title": item.title,
-                "facts": facts.join(" · "),
+                "title": title,
+                "facts": facts,
                 "choose": ui.act(Action::Manga(MangaAction::ChooseVolume(i))),
             })
         })

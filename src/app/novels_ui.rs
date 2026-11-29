@@ -1,0 +1,272 @@
+//! Novels' volumes as torrents: which of a novel's search results are the
+//! novel's (its e-books), not the manga's (pages) or audiobooks. A name
+//! often doesn't say ("Ink Road [Publisher] [Ripper]"): then the torrent's
+//! files do, read one at a time while the novel's page is open.
+
+use std::collections::HashMap;
+
+use super::{App, Msg, Page};
+use crate::manga::volumes::{Holds, holds_by_files, holds_by_title};
+use crate::media::MediaKind;
+use crate::nyaa::NyaaItem;
+
+/// How many of a search's torrents (most seeded first) get their files
+/// read when their names don't say.
+pub(super) const CHECK_MOST: usize = 20;
+
+/// What's known of what torrents hold, by info hash.
+#[derive(Default)]
+pub(super) struct Checks {
+    /// What each holds (none: its files didn't say, or couldn't be read).
+    holds: HashMap<String, Option<Holds>>,
+    /// The one being read.
+    checking: Option<String>,
+    /// A novel to save once its torrents are known.
+    pub(super) save_after: Option<u64>,
+}
+
+/// What's known of what a torrent holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Told {
+    Holds(Holds),
+    /// Neither its name nor its files say.
+    Unknown,
+    /// Not yet: its files are still to be read.
+    Pending,
+}
+
+/// What a novel's page shows of its search: its own torrents (by where
+/// they are in the results), how many are still being checked, and how
+/// many were left out.
+pub(super) struct NovelVolumes<'a> {
+    pub(super) own: Vec<(usize, &'a NyaaItem)>,
+    pub(super) pending: usize,
+    pub(super) manga: usize,
+    pub(super) audio: usize,
+}
+
+impl App {
+    /// What a torrent holds, as far as is known.
+    pub(super) fn torrent_told(&self, item: &NyaaItem) -> Told {
+        if let Some(h) = holds_by_title(&item.title, item.size) {
+            return Told::Holds(h);
+        }
+        match self.checks.holds.get(&item.info_hash.to_ascii_lowercase()) {
+            Some(Some(h)) => Told::Holds(*h),
+            Some(None) => Told::Unknown,
+            None => Told::Pending,
+        }
+    }
+
+    /// The novel's page's torrents: its own, and what was left out.
+    pub(super) fn novel_volumes<'a>(&self, results: &'a [NyaaItem]) -> NovelVolumes<'a> {
+        let mut out = NovelVolumes {
+            own: Vec::new(),
+            pending: 0,
+            manga: 0,
+            audio: 0,
+        };
+        for (i, item) in results.iter().enumerate().take(CHECK_MOST) {
+            match self.torrent_told(item) {
+                Told::Holds(Holds::Novel) => out.own.push((i, item)),
+                Told::Holds(Holds::Manga) => out.manga += 1,
+                Told::Holds(Holds::Audio) => out.audio += 1,
+                Told::Unknown => {}
+                Told::Pending => out.pending += 1,
+            }
+        }
+        out
+    }
+
+    /// Whether a manga's page (or library entry) is a novel's.
+    fn novel_page(&self) -> Option<u64> {
+        match &self.page {
+            Page::Manga(mp) if self.book_kind(mp.media.id) == MediaKind::Novel => Some(mp.media.id),
+            _ => None,
+        }
+    }
+
+    /// The novel's torrents to read the files of, and those it found for
+    /// saving: still to check.
+    fn unchecked(&self, id: u64) -> Option<NyaaItem> {
+        let page = match &self.page {
+            Page::Manga(mp) if mp.media.id == id => mp.volumes.results.as_slice(),
+            _ => &[],
+        };
+        let found = self.manga.found(id).unwrap_or_default();
+        page.iter()
+            .take(CHECK_MOST)
+            .chain(found.iter().take(CHECK_MOST))
+            .find(|i| self.torrent_told(i) == Told::Pending)
+            .cloned()
+    }
+
+    /// Every tick: the next of the novel's torrents whose name doesn't say
+    /// what it holds, its files read; a save asked for meanwhile, done
+    /// once they're all known.
+    pub(super) fn novels_tick(&mut self) {
+        let ids: Vec<u64> = self
+            .novel_page()
+            .into_iter()
+            .chain(self.checks.save_after)
+            .collect();
+        if self.checks.checking.is_none()
+            && let Some(item) = ids.iter().find_map(|id| self.unchecked(*id))
+        {
+            let hash = item.info_hash.to_ascii_lowercase();
+            self.checks.checking = Some(hash.clone());
+            let http = self.http.clone();
+            self.spawn(async move {
+                let holds = match crate::nyaa::fetch_torrent(&http, item.torrent()).await {
+                    Ok(bytes) => crate::engine::listing_from_bytes(bytes).ok().and_then(|l| {
+                        holds_by_files(l.files.iter().map(|f| (f.path.as_str(), f.len)))
+                    }),
+                    Err(e) => {
+                        tracing::info!("{}: {e:#}", item.title);
+                        None
+                    }
+                };
+                Msg::TorrentHolds { hash, holds }
+            });
+        }
+        if let Some(id) = self.checks.save_after
+            && self.checks.checking.is_none()
+            && self.unchecked(id).is_none()
+        {
+            self.checks.save_after = None;
+            self.save_all(id);
+        }
+    }
+
+    pub(super) fn handle_torrent_holds(&mut self, hash: String, holds: Option<Holds>) {
+        self.checks.holds.insert(hash.clone(), holds);
+        if self.checks.checking.as_deref() == Some(&hash) {
+            self.checks.checking = None;
+        }
+    }
+
+    /// Whether a novel's torrents (those found for it) are still being
+    /// checked: its save waits for them.
+    pub(super) fn novel_checks_pending(&self, id: u64) -> bool {
+        self.unchecked(id).is_some() || self.checks.checking.is_some()
+    }
+
+    /// A novel's best torrent of its volumes: the publisher's books (not a
+    /// fan translation of the web novel), the most of them (the biggest),
+    /// then the most seeded.
+    pub(super) fn best_novel_torrent(&self, id: u64) -> Option<NyaaItem> {
+        static WEB: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"(?i)\bweb\s*novels?\b|\bWN\b").unwrap()
+        });
+        self.manga
+            .found(id)?
+            .iter()
+            .filter(|i| self.torrent_told(i) == Told::Holds(Holds::Novel) && i.seeders > 0)
+            .max_by_key(|i| (!WEB.is_match(&i.title), i.size, i.seeders))
+            .cloned()
+    }
+}
+
+/// A volume torrent's row on a manga's (or novel's) page.
+pub(super) struct VolumeRow<'a> {
+    /// Where it is in the search's results.
+    pub(super) index: usize,
+    pub(super) item: &'a NyaaItem,
+    /// What it has, its size, seeders.
+    pub(super) facts: String,
+}
+
+impl App {
+    /// The page's volume torrents to show, and what to say of them: a
+    /// manga's as they came; a novel's, only its own (its e-books), and
+    /// how many were left out or are still being checked.
+    pub(super) fn volume_rows<'a>(
+        &self,
+        mp: &'a super::manga_ui::MangaPage,
+    ) -> (Vec<VolumeRow<'a>>, Option<String>) {
+        let novel = self.book_kind(mp.media.id) == MediaKind::Novel;
+        let facts = |item: &NyaaItem| {
+            let mut has = crate::manga::volumes::coverage(&item.title);
+            let mut facts = Vec::new();
+            if novel {
+                // (A novel's are whole books: "Vol 01-20" isn't chapters.)
+                has.novel = false;
+                has.chapters = None;
+                static WEB: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                    regex::Regex::new(r"(?i)\bweb\s*novels?\b|\bWN\b").unwrap()
+                });
+                if WEB.is_match(&item.title) {
+                    facts.push("the web novel".to_owned());
+                }
+            }
+            let has = has.describe();
+            if !has.is_empty() {
+                facts.insert(0, has);
+            }
+            facts.push(crate::app::fmt_bytes(item.size));
+            facts.push(format!("{} seeders", item.seeders));
+            if item.trusted {
+                facts.push("trusted".into());
+            }
+            facts.join(" · ")
+        };
+        let results = &mp.volumes.results;
+        if !novel {
+            let rows = (results.iter().enumerate().take(15))
+                .map(|(index, item)| VolumeRow {
+                    index,
+                    item,
+                    facts: facts(item),
+                })
+                .collect();
+            return (rows, None);
+        }
+        let v = self.novel_volumes(results);
+        let rows: Vec<VolumeRow<'a>> = (v.own.iter().take(15))
+            .map(|(index, item)| VolumeRow {
+                index: *index,
+                item,
+                facts: facts(item),
+            })
+            .collect();
+        let mut said = Vec::new();
+        if v.pending > 0 {
+            said.push(format!("Checking what {} more of them hold…", v.pending));
+        } else if rows.is_empty() && mp.volumes.searched && !mp.volumes.loading {
+            said.push(format!(
+                "None of the novel's on Nyaa for “{}”.",
+                mp.volumes.query
+            ));
+        }
+        let mut out = Vec::new();
+        if v.manga > 0 {
+            out.push(format!("{} of the manga", v.manga));
+        }
+        if v.audio > 0 {
+            out.push(format!(
+                "{} audiobook{}",
+                v.audio,
+                if v.audio == 1 { "" } else { "s" }
+            ));
+        }
+        if !out.is_empty() {
+            said.push(format!("Left out: {}.", out.join(", ")));
+        }
+        (rows, (!said.is_empty()).then(|| said.join(" ")))
+    }
+
+    /// Where a book's saved files go, and what may be put there.
+    pub(super) fn folder_hint(&self, id: u64, folder: &std::path::Path) -> String {
+        if self.book_kind(id) == MediaKind::Novel {
+            format!(
+                "Saved volumes go in {}. Put .epub files there to keep them here too.",
+                folder.display()
+            )
+        } else {
+            format!(
+                "Saved chapters go in {}. Put .cbz or .zip files there to read them here too.",
+                folder.display()
+            )
+        }
+    }
+}

@@ -6904,3 +6904,186 @@ fn chapters_marked_and_saved_whether_read_or_not() {
     click(&mut h, "↓  Save all");
     assert_eq!(saving(&h), ["c1", "c2", "c3"]);
 }
+
+/// A novel's volumes are its e-books: of what Nyaa finds, the manga (its
+/// pages, by their size or their files) and audiobooks are left out, a
+/// torrent whose name doesn't say has its files read; "Save all" takes
+/// the best of the novel's (the publisher's, not the web novel's), its
+/// e-books only, into the Novels folder.
+#[test]
+fn a_novels_volumes_are_its_ebooks() {
+    let _net = crate::mock_http::mocked();
+    use crate::debrid::jobs::tests::make_torrent;
+    use crate::mock_http::{Resp, mock, reply};
+    use serde_json::{Value, json};
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+            *crate::mangadex::BASE.lock().unwrap() = None;
+            *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = None;
+        }
+    }
+    const MIB: u64 = 1 << 20;
+    // The publisher's volumes (its name doesn't say), and a side story's
+    // manga (nor does its).
+    let books = make_torrent(
+        "Lamp Street Tales",
+        &[
+            ("Lamp Street Tales Vol. 1.epub", 3 * MIB),
+            ("Lamp Street Tales Vol. 2.epub", 3 * MIB),
+            ("Lamp Street Tales Vol. 3.epub", 3 * MIB),
+            ("cover.jpg", 100_000),
+        ],
+    );
+    let side = make_torrent(
+        "Side Story",
+        &[("Lamp Street Tales - Side Story v01.cbz", 20 * MIB)],
+    );
+    let (hb, hs) = (
+        crate::engine::info_hash_of(&books).unwrap(),
+        crate::engine::info_hash_of(&side).unwrap(),
+    );
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (books_bytes, side_bytes) = (books.clone(), side.clone());
+    let (hb2, hs2) = (hb.clone(), hs.clone());
+    let server = rt.block_on(mock(move |req| {
+        let path = req.target.split('?').next().unwrap().to_owned();
+        if path.starts_with("/nyaa") {
+            let item = |id: u32, title: &str, hash: &str, size: &str, seeders: u32| format!(
+                "<item><title>{title}</title><guid>https://nyaa.si/view/{id}</guid>\
+                 <nyaa:seeders>{seeders}</nyaa:seeders><nyaa:infoHash>{hash}</nyaa:infoHash>\
+                 <nyaa:size>{size}</nyaa:size><nyaa:trusted>No</nyaa:trusted>\
+                 <nyaa:remake>No</nyaa:remake></item>");
+            let other = |n: u32| format!("{n:040}");
+            return Resp::html(200, &format!(
+                r#"<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel>{}{}{}{}{}</channel></rss>"#,
+                item(901, "Lamp Street Tales [Publisher] [Ripper]", &hb2, "9.1 MiB", 90),
+                item(902, "Lamp Street Tales v01-12 (Digital) (Scans-Empire)", &other(2), "3.6 GiB", 50),
+                item(903, "Lamp Street Tales - Side Story v01 [Publisher] [Other]", &hs2, "20 MiB", 30),
+                item(904, "Lamp Street Tales (Web Novel) Vol 01-20 EPUB", &other(4), "15 MiB", 10),
+                item(905, "Lamp Street Tales [Audiobook] [Publisher]", &other(5), "900 MiB", 5),
+            ));
+        }
+        match path.as_str() {
+            "/download/901.torrent" => return Resp::binary(200, books_bytes.clone()),
+            "/download/903.torrent" => return Resp::binary(200, side_bytes.clone()),
+            p if p.starts_with("/download/") => panic!("{p}: its name says what it holds"),
+            _ => {}
+        }
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let q = body["query"].as_str().unwrap_or_default();
+        let novel = json!({"id": 40001, "type": "MANGA", "format": "NOVEL",
+            "title": {"english": "Lamp Street Tales"}, "countryOfOrigin": "JP", "volumes": 3});
+        if q.contains("Media(id: $id)") {
+            return reply(200, json!({"data": {"Media": novel}}));
+        }
+        if q.contains("type: $type") {
+            return reply(200, json!({"data": {"Page": {"pageInfo": {"hasNextPage": false, "lastPage": 1},
+                "media": [novel]}}}));
+        }
+        reply(200, json!({"data": {}}))
+    }));
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server.clone());
+    *crate::mangadex::BASE.lock().unwrap() = Some(format!("{server}/md"));
+    *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = Some(server.clone());
+    let _reset = Reset;
+    let _nyaa = NyaaAt::new(&server);
+
+    let (base, out) = dir("novel-volumes");
+    let mut h = app_harness(base.path());
+    set_size(1440.0, 1400.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+    wait_until(&mut h, "the torrent engine", |g| {
+        matches!(g.app.engine, crate::app::EngineState::Ready(_))
+    });
+    click(&mut h, "Novels");
+    click(&mut h, "Discover");
+    wait_for(&mut h, "Lamp Street Tales");
+    click(&mut h, "Lamp Street Tales");
+    wait_until(&mut h, "its torrents checked", |g| {
+        shows_containing(g, "Left out: 2 of the manga, 1 audiobook.")
+    });
+    assert!(shows(&h, "Lamp Street Tales [Publisher] [Ripper]"));
+    assert!(shows(&h, "Lamp Street Tales (Web Novel) Vol 01-20 EPUB"));
+    assert!(shows_containing(&h, "the web novel"));
+    assert!(!shows(
+        &h,
+        "Lamp Street Tales v01-12 (Digital) (Scans-Empire)"
+    ));
+    assert!(!shows(
+        &h,
+        "Lamp Street Tales - Side Story v01 [Publisher] [Other]"
+    ));
+    assert!(
+        !shows_containing(&h, "Not on any site"),
+        "no chapters to count"
+    );
+    assert!(!shows(&h, "↓  Save unread"));
+    save(&h, &out, "1-volumes");
+
+    // Saved: the publisher's, its e-books, in the Novels folder.
+    click(&mut h, "↓  Save all");
+    let folder = h
+        .app
+        .manga
+        .library
+        .find(40001)
+        .expect("kept")
+        .folder
+        .clone();
+    assert!(folder.starts_with(base.path().join("Novels")));
+    assert_eq!(
+        h.app.status.as_ref().map(|s| s.text.as_str()),
+        Some("Saving its books from 1 torrent")
+    );
+    wait_until(&mut h, "the novel's torrent downloading", |g| {
+        g.app.engine().is_some_and(|e| {
+            e.torrents()
+                .iter()
+                .any(|(_, t)| t.info_hash().as_string().eq_ignore_ascii_case(&hb))
+        })
+    });
+    let engine = h.app.engine().unwrap();
+    let torrents = engine.torrents();
+    assert_eq!(torrents.len(), 1);
+    assert!(torrents[0].1.output_folder().starts_with(&folder));
+    assert_eq!(
+        torrents[0].1.only_files(),
+        Some(vec![0, 1, 2]),
+        "the e-books, not the cover"
+    );
+
+    // One here: a volume of it (read in an e-book app, for now).
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("Lamp Street Tales Vol. 1.epub"), b"an e-book").unwrap();
+    h.app.manga.rescan(40001, true);
+    let keys: Vec<String> = (h.app.listed_chapters(40001).iter())
+        .map(|l| l.chapter.key())
+        .collect();
+    // (With the torrent's own, once it's made its files.)
+    assert!(keys.contains(&"v1".to_owned()), "{keys:?}");
+    assert!(keys.iter().all(|k| k.starts_with('v')), "volumes: {keys:?}");
+    wait_until(&mut h, "its volume listed", |g| {
+        shows_containing(g, "Volume 1 · Lamp Street Tales Vol. 1.epub")
+    });
+    assert!(shows_containing(&h, "Put .epub files there"));
+    save(&h, &out, "2-saved");
+    send(
+        &mut h,
+        [act(Action::Reader(
+            crate::app::reader_ui::ReaderAction::Open {
+                id: 40001,
+                key: "v1".into(),
+            },
+        ))],
+    );
+    assert!(h.app.reader.reading.is_none());
+    assert!(
+        h.app.status.as_ref().is_some_and(|s| s
+            .text
+            .starts_with("Reading novels in Ichioshi is coming soon")),
+        "{:?}",
+        h.app.status.as_ref().map(|s| &s.text)
+    );
+}

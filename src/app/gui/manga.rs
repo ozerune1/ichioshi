@@ -369,7 +369,7 @@ impl Gui {
                 "↓  Save all",
                 Some(manga(MangaAction::SaveAll(id))),
             ));
-            if a.anything_read(id) {
+            if a.anything_read(id) && a.book_kind(id) != MediaKind::Novel {
                 top = top.push(secondary(
                     "↓  Save unread",
                     Some(manga(MangaAction::SaveUnread(id))),
@@ -527,7 +527,15 @@ impl Gui {
                 Element::from(entry)
             });
         }
-        let mut c = column![section("Chapters", (!note.is_empty()).then_some(note))].spacing(12);
+        let mut c = column![section(
+            if a.book_kind(id) == MediaKind::Novel {
+                "Saved volumes"
+            } else {
+                "Chapters"
+            },
+            (!note.is_empty()).then_some(note),
+        )]
+        .spacing(12);
         for n in notes {
             c = c.push(n);
         }
@@ -536,10 +544,7 @@ impl Gui {
             c = c.push(weak(n));
         }
         if let Some(s) = in_library {
-            c = c.push(weak(format!(
-                "Saved chapters go in {}. Put .cbz or .zip files there to read them here too.",
-                s.folder.display()
-            )));
+            c = c.push(weak(a.folder_hint(id, &s.folder)));
         }
         c.into()
     }
@@ -577,23 +582,17 @@ impl Gui {
             search
         ]
         .spacing(12);
+        let (shown, said) = self.app.volume_rows(mp);
         if let Some(e) = &v.error {
             c = c.push(error_text(format!("Couldn't search {site}: {e}")));
         } else if v.searched && !v.loading && v.results.is_empty() {
             c = c.push(weak(format!("Nothing on {site} for “{}”.", v.query)));
+        } else if let Some(said) = said {
+            c = c.push(weak(said));
         }
         let mut rows = Column::new().spacing(4);
-        for (i, item) in v.results.iter().take(15).enumerate() {
-            let has = crate::manga::volumes::coverage(&item.title).describe();
-            let mut facts = Vec::new();
-            if !has.is_empty() {
-                facts.push(has);
-            }
-            facts.push(crate::app::fmt_bytes(item.size));
-            facts.push(format!("{} seeders", item.seeders));
-            if item.trusted {
-                facts.push("trusted".into());
-            }
+        for row in shown {
+            let (i, item, facts) = (row.index, row.item, row.facts);
             rows = rows.push(
                 container(
                     row![
@@ -602,7 +601,7 @@ impl Gui {
                                 .size(14)
                                 .font(MEDIUM)
                                 .color(TEXT),
-                            text(facts.join(" · ")).size(12).color(FAINT),
+                            text(facts).size(12).color(FAINT),
                         ]
                         .spacing(2)
                         .width(Fill),

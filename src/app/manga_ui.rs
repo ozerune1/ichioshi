@@ -534,6 +534,11 @@ impl App {
         self.save_planned(id, what, true);
     }
 
+    /// Save everything of it not here yet.
+    pub(super) fn save_all(&mut self, id: u64) {
+        self.save(id, SaveWhat::All);
+    }
+
     /// [`Self::save`]; `later_ok`: chapters may wait for the volumes coming.
     fn save_planned(&mut self, id: u64, what: SaveWhat, later_ok: bool) {
         if let Page::Manga(mp) = &self.page
@@ -542,6 +547,12 @@ impl App {
         {
             self.manga.save_after_search = Some((id, what));
             self.set_info("Looking for its torrents first…");
+            return;
+        }
+        // A novel: once what its torrents hold is known (their files read).
+        if self.book_kind(id) == MediaKind::Novel && self.novel_checks_pending(id) {
+            self.checks.save_after = Some(id);
+            self.set_info("Checking which of its torrents are the novel's…");
             return;
         }
         let one = match &what {
@@ -614,6 +625,7 @@ impl App {
                         _ => "volumes".into(),
                     },
                     crate::manga::volumes::Want::Chapters(c) => format!("{} chapters", c.len()),
+                    crate::manga::volumes::Want::Books => "its books".into(),
                 })
                 .collect();
             // (One torrent picked for its volumes and its chapters is one.)
@@ -673,7 +685,13 @@ impl App {
             self.set_info(format!("Saving {}", said.join("; ")));
             return;
         }
-        if said.is_empty() {
+        if said.is_empty() && self.book_kind(id) == MediaKind::Novel {
+            self.set_info(if self.settings.torrents {
+                "No torrent of the novel's volumes to save (Nyaa's are the manga's, or nobody's seeding)"
+            } else {
+                "Novels' volumes come from torrents, and torrents are off (Settings)"
+            });
+        } else if said.is_empty() {
             self.set_info("Nothing to save: it's all here (or read)");
         } else {
             self.set_info(format!("Saving {}", said.join(" and ")));
@@ -692,6 +710,25 @@ impl App {
         use crate::manga::volumes::Pick;
         use crate::mangadex::Chapter;
         use std::collections::BTreeSet;
+        // A novel: its best torrent's books, all of them (they're small).
+        if self.book_kind(id) == MediaKind::Novel {
+            let torrents = (self
+                .best_novel_torrent(id)
+                .filter(|_| self.settings.torrents))
+            .map(|item| Pick {
+                coverage: crate::manga::volumes::coverage(&item.title),
+                item,
+                want: crate::manga::volumes::Want::Books,
+            })
+            .into_iter()
+            .map(|p| (p, Vec::new()))
+            .collect();
+            return SavePlan {
+                torrents,
+                mangadex: Vec::new(),
+                later: false,
+            };
+        }
         let chapters = self.chapters_of(id);
         // Its own torrents.
         let details = self.details(id);
@@ -771,7 +808,7 @@ impl App {
         };
         let untold = picks.iter().any(|p| match &p.want {
             crate::manga::volumes::Want::Volumes(v) => v.iter().any(|v| !told(*v)),
-            crate::manga::volumes::Want::Chapters(_) => false,
+            crate::manga::volumes::Want::Chapters(_) | crate::manga::volumes::Want::Books => false,
         });
         if one.is_none() && later_ok && untold {
             let torrents = picks.into_iter().map(|p| (p, Vec::new())).collect();
@@ -1093,7 +1130,10 @@ impl App {
                     files.sort_unstable();
                     files.dedup();
                 }
-                if files.is_empty() {
+                if files.is_empty() && t.fallback.is_empty() {
+                    self.set_info(format!("{} hasn't the books it seemed to", t.item.title));
+                    self.torrent_failed(t.anilist, "it hasn't the books it seemed to");
+                } else if files.is_empty() {
                     self.set_info(format!(
                         "{} hasn't the files its name says: saving from MangaDex",
                         t.item.title
@@ -1103,6 +1143,10 @@ impl App {
                 } else {
                     self.download_files(listing, files, nzbs.to_vec(), t.folder.clone());
                 }
+            }
+            Err(e) if t.fallback.is_empty() => {
+                self.set_error(format!("{e} ({})", t.item.title));
+                self.torrent_failed(t.anilist, e);
             }
             Err(e) => {
                 self.set_error(format!(
@@ -1261,8 +1305,8 @@ impl App {
     }
 
     /// A volume torrent's files, to choose: its pages' files ticked (.cbz,
-    /// .zip and pictures; all of them when there are none), into the
-    /// manga's folder.
+    /// .zip and pictures; a novel's, its e-books; all of them when there
+    /// are none), into the manga's folder.
     pub(super) fn choose_manga_files(
         &mut self,
         listing: crate::engine::Listing,
@@ -1277,8 +1321,13 @@ impl App {
             .library
             .find(mp.media.id)
             .map(|s| s.folder.clone());
+        // A novel's e-books; a manga's pages.
+        let novel = self.book_kind(mp.media.id) == MediaKind::Novel;
         let manga_file = |p: &str| {
             let lower = p.to_ascii_lowercase();
+            if novel {
+                return crate::manga::volumes::is_book_file(&lower);
+            }
             lower.ends_with(".cbz") || lower.ends_with(".zip") || crate::manga::files::is_image(p)
         };
         let mut page = super::FilesPage::new(listing, None, subtitle);

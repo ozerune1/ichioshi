@@ -316,6 +316,18 @@ impl App {
     fn open_chapter_itself(&mut self, id: u64, chapter: Chapter) {
         let key = chapter.key();
         let key = key.as_str();
+        // A novel's e-book: not read here yet.
+        if let Some(b) = self.manga.local_book(id, key)
+            && crate::manga::volumes::is_book_file(&b.name)
+        {
+            let folder = b.path.parent().map(|p| p.display().to_string());
+            self.set_info(format!(
+                "Reading novels in Ichioshi is coming soon: for now, open {} in an e-book app                  (it's in {})",
+                b.name,
+                folder.unwrap_or_default()
+            ));
+            return;
+        }
         // Saved here: read from its file (no network wanted).
         let saved = self
             .manga
@@ -767,6 +779,11 @@ impl App {
     fn contents(&self, id: u64) -> (Vec<Chapter>, Vec<f64>) {
         let local = self.manga.local(id);
         let mut all = self.reader.contents_with(id, local);
+        // A novel: its volumes here (no sites have it, nor chapters of it
+        // to count; its torrents are whole books).
+        if self.book_kind(id) == MediaKind::Novel {
+            return (all, Vec::new());
+        }
         let number = |c: &Chapter| c.number.as_deref().and_then(|n| n.parse::<f64>().ok());
         // Chapters only a volume here knows of (its pages say): read in it.
         for b in local.iter().filter(|b| b.number.is_none()) {

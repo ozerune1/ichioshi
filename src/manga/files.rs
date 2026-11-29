@@ -310,6 +310,14 @@ fn scan_in(folder: &Path, deeper: bool) -> Vec<LocalBook> {
             chapters = chapters_in(&pictures);
             starts = chapter_starts(&pictures);
             numbers_in(&name)
+        } else if crate::manga::volumes::is_book_file(&name) {
+            // A novel's volume (an e-book): read in an e-book app for now.
+            chapters = None;
+            starts = Vec::new();
+            match numbers_in(&name) {
+                (n, None) => (None, n),
+                (_, v) => (None, v),
+            }
         } else if lower.ends_with(".cbz") || lower.ends_with(".zip") {
             match read_pages(&path) {
                 Ok((pages, _)) if pages.is_empty() => continue,
