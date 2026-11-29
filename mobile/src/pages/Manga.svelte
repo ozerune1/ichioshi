@@ -83,6 +83,7 @@
     {#if page.chapters.continue}<Button b={page.chapters.continue} kind="primary" />{/if}
     {#if page.chapters.save_all}<Button b={page.chapters.save_all} kind="secondary" small />{/if}
     {#if page.chapters.save_unread}<Button b={page.chapters.save_unread} kind="secondary" small />{/if}
+    {#if page.chapters.add_files}<Button b={page.chapters.add_files} kind="secondary" small />{/if}
     {#if page.chapters.refresh}<Button b={page.chapters.refresh} kind="link" small />{/if}
   </div>
   {#if page.chapters.list?.length}

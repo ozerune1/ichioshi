@@ -38,7 +38,8 @@ type Command =
   | { do: "tab"; tab: View["tab"] }
   | { do: "back" }
   | { do: "dismiss_note" }
-  | { do: "played"; id: number; episode: number; position: number; duration: number; then: string | null };
+  | { do: "played"; id: number; episode: number; position: number; duration: number; then: string | null }
+  | { do: "picked"; id: number; added: number; failed: string[]; other: string[] };
 
 export function command(c: Command): Promise<any> {
   return invoke("command", { command: c });

@@ -7091,7 +7091,38 @@ fn a_novels_volumes_are_its_ebooks() {
     wait_until(&mut h, "its volume listed", |g| {
         shows_containing(g, "Volume 1 · Lamp Street Tales Vol. 1.epub")
     });
-    assert!(shows_containing(&h, "Put .epub files there"));
+    assert!(shows_containing(
+        &h,
+        "Add files… puts your own e-books there too"
+    ));
+    assert!(shows(&h, "Add files…"));
+    // Your own, added: e-books (a comic archive isn't one of its volumes).
+    let mine = base.path().join("mine");
+    std::fs::create_dir_all(&mine).unwrap();
+    std::fs::write(mine.join("Lamp Street Tales Vol. 2.epub"), b"another").unwrap();
+    std::fs::write(mine.join("Lamp Street Tales Ch. 3.cbz"), b"pages").unwrap();
+    let picked = vec![
+        mine.join("Lamp Street Tales Vol. 2.epub"),
+        mine.join("Lamp Street Tales Ch. 3.cbz"),
+    ];
+    h.app.import_manga_files(40001, picked.clone());
+    assert!(folder.join("Lamp Street Tales Vol. 2.epub").exists());
+    assert!(!folder.join("Lamp Street Tales Ch. 3.cbz").exists());
+    assert_eq!(
+        h.app.status.as_ref().map(|s| s.text.as_str()),
+        Some(
+            "Left out Lamp Street Tales Ch. 3.cbz (not e-books: epub, pdf, azw3, azw, mobi, \
+             kepub, fb2)"
+        )
+    );
+    wait_until(&mut h, "the added volume listed", |g| {
+        shows_containing(g, "Volume 2 · Lamp Street Tales Vol. 2.epub")
+    });
+    h.app.import_manga_files(40001, picked[..1].to_vec());
+    assert_eq!(
+        h.app.status.as_ref().map(|s| s.text.as_str()),
+        Some("They're already there.")
+    );
     save(&h, &out, "2-saved");
     send(
         &mut h,

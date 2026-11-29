@@ -135,6 +135,28 @@ impl MangaState {
     }
 }
 
+/// What a series' "Add files…" takes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Importable {
+    /// The picker's title.
+    pub(crate) title: &'static str,
+    /// What they are ("E-books").
+    pub(crate) name: &'static str,
+    pub(crate) extensions: &'static [&'static str],
+    /// Their media types (for the phone's picker).
+    pub(crate) mimes: &'static [&'static str],
+}
+
+impl Importable {
+    /// Whether a file of this name is one.
+    pub(crate) fn takes(&self, name: &str) -> bool {
+        let lower = name.to_ascii_lowercase();
+        self.extensions
+            .iter()
+            .any(|x| lower.ends_with(&format!(".{x}")))
+    }
+}
+
 /// A manga's page.
 #[derive(Clone, Debug)]
 pub(super) struct MangaPage {
@@ -418,13 +440,11 @@ impl App {
                     return;
                 };
                 let start = dirs::download_dir().unwrap_or_else(|| folder.clone());
+                let takes = self.importable(id);
                 self.spawn(async move {
-                    let paths = crate::pick::files(
-                        "Add chapters or volumes",
-                        ("Comic books", &["cbz", "zip"]),
-                        &start,
-                    )
-                    .await;
+                    let paths =
+                        crate::pick::files(takes.title, (takes.name, takes.extensions), &start)
+                            .await;
                     Msg::MangaFilesPicked { id, paths }
                 });
             }
@@ -1204,6 +1224,36 @@ impl App {
 
     /// Files chosen for a manga's folder: copied in (.cbz and .zip as
     /// they are; a name already there isn't copied over).
+    /// What "Add files…" takes for a series: e-books for a novel, comic
+    /// archives for manga.
+    pub(super) fn importable(&self, id: u64) -> Importable {
+        if self.book_kind(id) == MediaKind::Novel {
+            Importable {
+                title: "Add volumes",
+                name: "E-books",
+                extensions: &["epub", "pdf", "azw3", "azw", "mobi", "kepub", "fb2"],
+                mimes: &[
+                    "application/epub+zip",
+                    "application/pdf",
+                    "application/x-mobipocket-ebook",
+                    "application/vnd.amazon.ebook",
+                    "application/x-fictionbook+xml",
+                ],
+            }
+        } else {
+            Importable {
+                title: "Add chapters or volumes",
+                name: "Comic books",
+                extensions: &["cbz", "zip"],
+                mimes: &[
+                    "application/vnd.comicbook+zip",
+                    "application/x-cbz",
+                    "application/zip",
+                ],
+            }
+        }
+    }
+
     pub(super) fn import_manga_files(&mut self, id: u64, paths: Vec<PathBuf>) {
         let Some(folder) = self.manga.library.find(id).map(|s| s.folder.clone()) else {
             return;
@@ -1211,11 +1261,17 @@ impl App {
         if paths.is_empty() {
             return;
         }
+        let takes = self.importable(id);
         let mut added = 0;
         let mut failed = Vec::new();
+        let mut other = Vec::new();
         for p in paths {
             let Some(name) = p.file_name() else { continue };
             let name = crate::engine::sanitize_folder_name(&name.to_string_lossy());
+            if !takes.takes(&name) {
+                other.push(name);
+                continue;
+            }
             let to = folder.join(&name);
             if to.exists() {
                 continue;
@@ -1225,11 +1281,37 @@ impl App {
                 Err(e) => failed.push(format!("{name}: {e}")),
             }
         }
+        self.files_added(id, added, failed, other);
+    }
+
+    /// Files put in a series' folder (here, or by the phone's own picker):
+    /// looked at again, and said.
+    pub(super) fn files_added(
+        &mut self,
+        id: u64,
+        added: usize,
+        failed: Vec<String>,
+        other: Vec<String>,
+    ) {
+        let Some(s) = self.manga.library.find(id) else {
+            return;
+        };
+        let folder = s.folder.display().to_string();
+        let takes = self.importable(id);
         self.manga.rescan(id, true);
-        if failed.is_empty() {
-            self.set_info(format!("Added {added} to {}", folder.display()));
-        } else {
+        if !failed.is_empty() {
             self.set_error(format!("Couldn't add {}", failed.join("; ")));
+        } else if !other.is_empty() {
+            self.set_error(format!(
+                "Left out {} (not {}: {})",
+                other.join(", "),
+                takes.name.to_lowercase(),
+                takes.extensions.join(", ")
+            ));
+        } else if added == 0 {
+            self.set_info("They're already there.".to_owned());
+        } else {
+            self.set_info(format!("Added {added} to {folder}"));
         }
     }
 

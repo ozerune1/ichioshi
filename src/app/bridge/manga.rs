@@ -313,6 +313,7 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
         "save_all": any_saveable.then(|| ui.button("↓  Save all", Some(Action::Manga(MangaAction::SaveAll(id))))),
         "save_unread": (any_saveable && app.anything_read(id) && app.book_kind(id) != MediaKind::Novel).then(|| ui.button("↓  Save unread", Some(Action::Manga(MangaAction::SaveUnread(id))))),
         "refresh": ui.button("Look again", Some(Action::Reader(ReaderAction::Refresh(id)))),
+        "add_files": in_library.is_some().then(|| ui.button("Add files…", Some(Action::Manga(MangaAction::AddFiles(id))))),
         "folder": in_library.map(|s| app.folder_hint(id, &s.folder)),
         "list": list,
         "missing": nowhere,

@@ -35,6 +35,29 @@ async fn play(
     }
 }
 
+/// The phone's file picker, for a series' "Add files…": what's picked is
+/// copied into its folder (and said how many).
+#[tauri::command]
+async fn pick_files(
+    app: tauri::AppHandle,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let player = app.state::<Player>();
+        player
+            .0
+            .run_mobile_plugin_async("pickFiles", request)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, request);
+        Err("Picking files is the phone's".into())
+    }
+}
+
 /// Install a downloaded update (Android): the system's installer asks, and
 /// takes over.
 #[tauri::command]
@@ -343,6 +366,7 @@ pub fn run() {
             command,
             play,
             install_update,
+            pick_files,
             to_background
         ])
         .run(tauri::generate_context!())

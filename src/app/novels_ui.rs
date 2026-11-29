@@ -279,12 +279,12 @@ impl App {
     pub(super) fn folder_hint(&self, id: u64, folder: &std::path::Path) -> String {
         if self.book_kind(id) == MediaKind::Novel {
             format!(
-                "Saved volumes go in {}. Put .epub files there to keep them here too.",
+                "Saved volumes go in {}; Add files… puts your own e-books there too.",
                 folder.display()
             )
         } else {
             format!(
-                "Saved chapters go in {}. Put .cbz or .zip files there to read them here too.",
+                "Saved chapters go in {}; Add files… puts your own .cbz or .zip files there too.",
                 folder.display()
             )
         }

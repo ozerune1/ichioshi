@@ -58,6 +58,18 @@ export function start() {
       say(String(err));
     }
   });
+  // A series' "Add files…": the phone's own picker, which copies them into
+  // its folder; the core looks again and says what came in.
+  listen<any>("pick", async (e) => {
+    const p = e.payload;
+    try {
+      const r: any = await invoke("pick_files", { request: p });
+      if (r?.cancelled) return;
+      await command({ do: "picked", id: p.id, added: r?.added ?? 0, failed: r?.failed ?? [], other: r?.other ?? [] });
+    } catch (err) {
+      say(String(err));
+    }
+  });
   // A downloaded update: the phone's installer takes it from here.
   listen<any>("install", async (e) => {
     try {

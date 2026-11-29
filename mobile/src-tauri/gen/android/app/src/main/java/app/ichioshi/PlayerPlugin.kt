@@ -2,15 +2,21 @@ package app.ichioshi
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
+import androidx.activity.result.ActivityResult
 import androidx.core.content.FileProvider
+import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.io.File
 
 /** What to play (from the app's core, through the web UI). */
 @InvokeArg
@@ -36,6 +42,14 @@ class PlayArgs {
   var paused: Boolean = false
   /** The party's speed (none: the speed you play at). */
   var speed: Double? = null
+}
+
+/** A series' "Add files…": what it takes, and the folder they go in. */
+@InvokeArg
+class PickArgs {
+  var folder: String = ""
+  var mimes: Array<String> = arrayOf()
+  var extensions: Array<String> = arrayOf()
 }
 
 /** What the watch party wants the player to do. */
@@ -68,6 +82,78 @@ class InstallArgs {
  */
 @TauriPlugin
 class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
+  /** The system's file picker, for a series' "Add files…"; what's picked
+   *  (of the kinds it takes) is copied into its folder. */
+  @Command
+  fun pickFiles(invoke: Invoke) {
+    val args = invoke.parseArgs(PickArgs::class.java)
+    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+      addCategory(Intent.CATEGORY_OPENABLE)
+      type = "*/*"
+      // (Some file managers call them all octet-stream.)
+      putExtra(Intent.EXTRA_MIME_TYPES, args.mimes + "application/octet-stream")
+      putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+    }
+    startActivityForResult(invoke, intent, "filesPicked")
+  }
+
+  @ActivityCallback
+  fun filesPicked(invoke: Invoke, result: ActivityResult) {
+    val args = invoke.parseArgs(PickArgs::class.java)
+    val uris = mutableListOf<Uri>()
+    val data = result.data
+    if (result.resultCode == Activity.RESULT_OK && data != null) {
+      val clip = data.clipData
+      if (clip != null) for (i in 0 until clip.itemCount) uris += clip.getItemAt(i).uri
+      else data.data?.let { uris += it }
+    }
+    if (uris.isEmpty()) {
+      invoke.resolve(JSObject().apply { put("cancelled", true) })
+      return
+    }
+    // Copied off the main thread (a volume can be big).
+    Thread {
+      var added = 0
+      val failed = JSArray()
+      val other = JSArray()
+      val folder = File(args.folder)
+      folder.mkdirs()
+      for (uri in uris) {
+        val name = (displayName(uri) ?: uri.lastPathSegment ?: "file")
+          .replace(Regex("[/\\\\:*?\"<>|\\u0000-\\u001f]"), "_").trim().ifEmpty { "file" }
+        val lower = name.lowercase()
+        if (args.extensions.none { lower.endsWith(".$it") }) {
+          other.put(name)
+          continue
+        }
+        val to = File(folder, name)
+        if (to.exists()) continue
+        val part = File(folder, "$name.part")
+        try {
+          val input = activity.contentResolver.openInputStream(uri) ?: throw java.io.IOException("it can't be opened")
+          input.use { i -> part.outputStream().use { o -> i.copyTo(o) } }
+          if (!part.renameTo(to)) throw java.io.IOException("it couldn't be put in place")
+          added++
+        } catch (e: Exception) {
+          part.delete()
+          failed.put("$name: ${e.message}")
+        }
+      }
+      invoke.resolve(JSObject().apply {
+        put("added", added)
+        put("failed", failed)
+        put("other", other)
+      })
+    }.start()
+  }
+
+  private fun displayName(uri: Uri): String? = try {
+    activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+      ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+  } catch (e: Exception) {
+    null
+  }
+
   companion object {
     /** The players' plays, waiting for them to say how far they got. */
     private val waiting = java.util.concurrent.ConcurrentHashMap<Long, Invoke>()

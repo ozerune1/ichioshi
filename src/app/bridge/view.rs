@@ -41,6 +41,17 @@ pub enum Command {
         #[serde(default)]
         then: Option<String>,
     },
+    /// Files the phone's picker put in a series' folder (its "Add
+    /// files…"): how many, and what couldn't be, or wasn't of its kind.
+    Picked {
+        id: u64,
+        #[serde(default)]
+        added: usize,
+        #[serde(default)]
+        failed: Vec<String>,
+        #[serde(default)]
+        other: Vec<String>,
+    },
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +109,12 @@ pub(super) fn command(app: &mut App, core: &mut Core, command: Command) -> Value
             duration,
             then,
         } => play::played(app, core, id, episode, position, duration, then.as_deref()),
+        Command::Picked {
+            id,
+            added,
+            failed,
+            other,
+        } => app.files_added(id, added, failed, other),
     }
     Value::Null
 }
@@ -110,6 +127,22 @@ fn act(app: &mut App, core: &mut Core, action: Action) {
         Action::Update(crate::app::update_ui::UpdateAction::Install) => {
             if let crate::app::update_ui::Status::Ready { path, .. } = &app.update.status {
                 (core.emit)("install", json!({"path": path}));
+            }
+        }
+        // The phone's own picker chooses the files, and copies them in.
+        Action::Manga(crate::app::manga_ui::MangaAction::AddFiles(id)) => {
+            if let Some(s) = app.manga.library.find(id) {
+                let takes = app.importable(id);
+                (core.emit)(
+                    "pick",
+                    json!({
+                        "id": id,
+                        "folder": s.folder,
+                        "title": takes.title,
+                        "mimes": takes.mimes,
+                        "extensions": takes.extensions,
+                    }),
+                );
             }
         }
         other => app.perform(other),
@@ -205,4 +238,89 @@ pub(super) fn view(app: &App, handles: &mut Handles) -> Value {
         "downloading": app.active_downloads(),
         "note": app.status.as_ref().map(|s| json!({"text": s.text, "error": s.error})),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::app::manga_ui::MangaAction;
+
+    /// A novel's "Add files…" on the phone: the phone's own picker is asked
+    /// (for e-books, into its folder); what it put there is looked at and
+    /// said.
+    #[test]
+    fn adding_files_asks_the_phones_picker() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        let media = crate::browse::Media {
+            id: 40002,
+            english: Some("Plum Lantern".into()),
+            format: Some("NOVEL".into()),
+            ..Default::default()
+        };
+        let folder = app
+            .manga
+            .library
+            .add(&media, &dir.path().join("Novels"))
+            .folder
+            .clone();
+        let sent: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let into = sent.clone();
+        let mut core = Core {
+            handles: Handles::default(),
+            emit: Arc::new(move |name, v| into.lock().unwrap().push((name.to_owned(), v))),
+            rt: rt.handle().clone(),
+        };
+        act(
+            &mut app,
+            &mut core,
+            Action::Manga(MangaAction::AddFiles(40002)),
+        );
+        let sent = sent.lock().unwrap().clone();
+        let [(name, ask)] = &sent[..] else {
+            panic!("{sent:?}")
+        };
+        assert_eq!(name, "pick");
+        assert_eq!(ask["id"], 40002);
+        assert_eq!(ask["folder"], json!(folder));
+        assert!(
+            ask["mimes"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("application/epub+zip"))
+        );
+        assert!(
+            ask["extensions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("epub"))
+        );
+
+        // The picker copied one in.
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Plum Lantern Vol. 1.epub"), b"a book").unwrap();
+        command(
+            &mut app,
+            &mut core,
+            serde_json::from_value(json!({"do": "picked", "id": 40002, "added": 1})).unwrap(),
+        );
+        assert_eq!(
+            app.status.as_ref().map(|s| s.text.clone()),
+            Some(format!("Added 1 to {}", folder.display()))
+        );
+        let keys: Vec<String> = (app.listed_chapters(40002).iter())
+            .map(|l| l.chapter.key())
+            .collect();
+        assert_eq!(keys, ["v1"]);
+    }
 }
