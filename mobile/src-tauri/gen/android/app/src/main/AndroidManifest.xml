@@ -43,6 +43,16 @@
             android:configChanges="orientation|keyboardHidden|keyboard|navigation|touchscreen|screenSize|smallestScreenSize|screenLayout|uiMode|density|fontScale|fontWeightAdjustment|locale|layoutDirection|colorMode"
             android:theme="@style/Theme.ichioshi_mobile" />
 
+        <!-- Windows games (visual novels from GOG), run by Ichioshi's own
+             runtime (from GameNative and Winlator, GPL-3.0). -->
+        <activity
+            android:name=".games.GameActivity"
+            android:exported="false"
+            android:taskAffinity="app.ichioshi.game"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|keyboardHidden|keyboard|navigation|touchscreen|screenSize|smallestScreenSize|screenLayout|uiMode|density"
+            android:theme="@style/Theme.ichioshi_mobile" />
+
         <service
             android:name=".DownloadService"
             android:exported="false"

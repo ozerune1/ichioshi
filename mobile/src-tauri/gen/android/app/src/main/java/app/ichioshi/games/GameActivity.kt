@@ -1,0 +1,256 @@
+package app.ichioshi.games
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.graphics.Color
+import android.os.Bundle
+import android.util.Log
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import app.ichioshi.games.compat.PluviaApp
+import com.winlator.alsaserver.ALSAClient
+import com.winlator.container.Container
+import com.winlator.container.ContainerManager
+import com.winlator.contents.ContentsManager
+import com.winlator.core.envvars.EnvVars
+import com.winlator.core.WineInfo
+import com.winlator.widget.XServerView
+import com.winlator.xconnector.UnixSocketConfig
+import com.winlator.xenvironment.ImageFs
+import com.winlator.xenvironment.XEnvironment
+import com.winlator.xenvironment.components.ALSAServerComponent
+import com.winlator.xenvironment.components.BionicProgramLauncherComponent
+import com.winlator.xenvironment.components.SysVSharedMemoryComponent
+import com.winlator.xenvironment.components.XServerComponent
+import com.winlator.xserver.Pointer
+import com.winlator.xserver.ScreenInfo
+import com.winlator.xserver.XServer
+import org.json.JSONObject
+import java.io.File
+import kotlin.concurrent.thread
+
+/**
+ * A Windows game (a visual novel from GOG), run by Ichioshi's own runtime:
+ * its parts got ready (downloaded the first time), a Wine prefix of its own,
+ * then an X server shown here, with Wine (Proton, for ARM; FEX emulating
+ * x86) running the game on it. Built from GameNative's and Winlator's
+ * runtime (GPL-3.0). Touch moves the mouse; a tap clicks; two fingers
+ * right-click.
+ */
+class GameActivity : Activity() {
+    companion object {
+        private const val TAG = "IchioshiGame"
+        const val EXTRA_TITLE = "title"
+        const val EXTRA_DIR = "dir"
+        const val EXTRA_EXE = "exe"
+        const val EXTRA_ARGS = "args"
+        const val EXTRA_WORKING_DIR = "workingDir"
+        const val EXTRA_ID = "id"
+    }
+
+    private lateinit var status: TextView
+    private lateinit var bar: ProgressBar
+    private lateinit var frame: FrameLayout
+    private var environment: XEnvironment? = null
+    @Volatile private var closing = false
+
+    @SuppressLint("SetTextI18n")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN
+            or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
+        frame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(48, 48, 48, 48)
+        }
+        val title = TextView(this).apply {
+            text = intent.getStringExtra(EXTRA_TITLE) ?: "Game"
+            setTextColor(Color.WHITE)
+            textSize = 22f
+            gravity = Gravity.CENTER
+        }
+        status = TextView(this).apply {
+            text = "Getting ready…"
+            setTextColor(Color.LTGRAY)
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setPadding(0, 24, 0, 24)
+        }
+        bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
+        box.addView(title)
+        box.addView(status)
+        box.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        frame.addView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        setContentView(frame)
+        thread(name = "ichioshi-game") { prepareAndRun() }
+    }
+
+    private fun say(what: String, progress: Float?) {
+        runOnUiThread {
+            status.text = what
+            if (progress == null) {
+                bar.isIndeterminate = true
+            } else {
+                bar.isIndeterminate = false
+                bar.progress = (progress * 1000).toInt()
+            }
+        }
+    }
+
+    private fun fail(what: String, e: Throwable?) {
+        Log.e(TAG, what, e)
+        runOnUiThread {
+            status.text = what + (e?.message?.let { "\n\n$it" } ?: "") +
+                "\n\nIchioshi's runtime for Windows games is new and doesn't run every game (or phone) yet."
+            bar.visibility = View.GONE
+        }
+    }
+
+    private fun prepareAndRun() {
+        try {
+            val ready = RuntimeParts.ensure(this) { what, p -> say(what, p) }
+            if (closing) return
+            say("Setting up its Windows…", null)
+            val container = container(ready.wine) ?: return fail("Couldn't set up its Windows (Wine prefix).", null)
+            if (closing) return
+            runOnUiThread { start(container) }
+        } catch (e: Throwable) {
+            fail("Couldn't get the runtime ready.", e)
+        }
+    }
+
+    /** The game's own Wine prefix (made the first time), its folder as drive D:. */
+    private fun container(wine: String): Container? {
+        val id = "ichioshi-" + (intent.getStringExtra(EXTRA_ID) ?: "game")
+        val manager = ContainerManager(this)
+        val dir = intent.getStringExtra(EXTRA_DIR) ?: return null
+        val existing = manager.getContainerById(id)
+        if (existing != null) {
+            existing.drives = "D:$dir"
+            existing.saveData()
+            return existing
+        }
+        val data = JSONObject()
+            .put("name", intent.getStringExtra(EXTRA_TITLE) ?: "Game")
+            .put("wineVersion", wine)
+            .put("drives", "D:$dir")
+            .put("screenSize", screenSize())
+            .put("containerVariant", Container.BIONIC)
+            .put("emulator", "FEXCore")
+            .put("audioDriver", "alsa")
+        return manager.createContainer(id, data)
+    }
+
+    private fun screenSize(): String {
+        val m = resources.displayMetrics
+        val (w, h) = maxOf(m.widthPixels, m.heightPixels) to minOf(m.widthPixels, m.heightPixels)
+        // A visual novel's own size is small: 1280 wide, the phone's shape.
+        val height = (1280f * h / w).toInt() / 2 * 2
+        return "1280x$height"
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun start(container: Container) {
+        val screen = screenSize()
+        PluviaApp.screenSize = screen
+        val xServer = XServer(ScreenInfo(screen), false)
+        val view = XServerView(this, xServer, "gl")
+        frame.removeAllViews()
+        frame.addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        view.setOnTouchListener { v, e -> touch(xServer, v, e) }
+
+        thread(name = "ichioshi-wine") {
+            try {
+                val imageFs = ImageFs.find(this)
+                val rootPath = imageFs.rootDir.path
+                val contents = ContentsManager(this)
+                contents.syncContents()
+                val wineProfile = contents.getProfileByEntryName(container.wineVersion)
+                val env = XEnvironment(this, imageFs)
+                env.addComponent(SysVSharedMemoryComponent(xServer, UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.SYSVSHM_SERVER_PATH)))
+                env.addComponent(XServerComponent(xServer, UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.XSERVER_PATH)))
+                val vars = EnvVars()
+                vars.put("WINEPREFIX", imageFs.wineprefix)
+                vars.put("MESA_DEBUG", "silent")
+                vars.put("MESA_NO_ERROR", "1")
+                vars.put("WINEESYNC", "1")
+                vars.put("ANDROID_ALSA_SERVER", rootPath + UnixSocketConfig.ALSA_SERVER_PATH)
+                vars.put("ANDROID_ASERVER_USE_SHM", "true")
+                env.addComponent(ALSAServerComponent(UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.ALSA_SERVER_PATH), ALSAClient.Options.fromKeyValueSet(null)))
+                val launcher = BionicProgramLauncherComponent(contents, wineProfile)
+                launcher.setContainer(container)
+                launcher.setWineInfo(WineInfo.fromIdentifier(this, contents, container.wineVersion))
+                val exe = intent.getStringExtra(EXTRA_EXE) ?: ""
+                val args = intent.getStringExtra(EXTRA_ARGS) ?: ""
+                val windowsExe = "D:\\" + exe.replace('/', '\\')
+                launcher.setGuestExecutable("wine explorer /desktop=shell,$screen \"$windowsExe\"" + if (args.isNotEmpty()) " $args" else "")
+                launcher.setBindingPaths(arrayOf(intent.getStringExtra(EXTRA_DIR) ?: ""))
+                vars.putAll(container.envVars)
+                launcher.setEnvVars(vars)
+                launcher.setTerminationCallback { code ->
+                    Log.i(TAG, "the game ended ($code)")
+                    if (!closing) runOnUiThread { finish() }
+                }
+                env.addComponent(launcher)
+                environment = env
+                env.startEnvironmentComponents()
+            } catch (e: Throwable) {
+                fail("Couldn't start the game.", e)
+            }
+        }
+    }
+
+    /** Touch as a touchpad: a finger moves the pointer, a tap clicks, two fingers right-click. */
+    private var lastX = 0f
+    private var lastY = 0f
+    private var downAt = 0L
+    private var moved = 0f
+    private var fingers = 0
+
+    private fun touch(x: XServer, v: View, e: MotionEvent): Boolean {
+        val sx = x.screenInfo.width.toFloat() / v.width.coerceAtLeast(1)
+        val sy = x.screenInfo.height.toFloat() / v.height.coerceAtLeast(1)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                lastX = e.x; lastY = e.y; downAt = e.eventTime; moved = 0f; fingers = 1
+                // Where the finger is, the pointer goes (a visual novel's buttons are tapped).
+                x.injectPointerMove((e.x * sx).toInt(), (e.y * sy).toInt())
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> fingers = maxOf(fingers, e.pointerCount)
+            MotionEvent.ACTION_MOVE -> {
+                moved += Math.abs(e.x - lastX) + Math.abs(e.y - lastY)
+                lastX = e.x; lastY = e.y
+                x.injectPointerMove((e.x * sx).toInt(), (e.y * sy).toInt())
+            }
+            MotionEvent.ACTION_UP -> {
+                if (e.eventTime - downAt < 300 && moved < 40) {
+                    val button = if (fingers >= 2) Pointer.Button.BUTTON_RIGHT else Pointer.Button.BUTTON_LEFT
+                    x.injectPointerButtonPress(button)
+                    x.injectPointerButtonRelease(button)
+                }
+                fingers = 0
+            }
+        }
+        return true
+    }
+
+    override fun onDestroy() {
+        closing = true
+        try {
+            environment?.stopEnvironmentComponents()
+        } catch (e: Throwable) {
+            Log.w(TAG, "stopping", e)
+        }
+        super.onDestroy()
+    }
+}

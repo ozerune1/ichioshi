@@ -74,6 +74,16 @@ class DownloadsArgs {
 
 /** A downloaded update, for the system's installer. */
 @InvokeArg
+class GameArgs {
+  var title: String = ""
+  var dir: String = ""
+  var exe: String = ""
+  var args: String = ""
+  var working_dir: String = ""
+  var prefix: String = ""
+}
+
+@InvokeArg
 class InstallArgs {
   var path: String = ""
 }
@@ -221,6 +231,23 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
    * Hand a downloaded APK to the system's installer, which asks first (and,
    * the first time, has you allow Ichioshi to install apps).
    */
+  /** A Windows game: the runtime's own screen runs it. */
+  @Command
+  fun runGame(invoke: Invoke) {
+    val args = invoke.parseArgs(GameArgs::class.java)
+    val intent = Intent(activity, app.ichioshi.games.GameActivity::class.java).apply {
+      putExtra(app.ichioshi.games.GameActivity.EXTRA_TITLE, args.title)
+      putExtra(app.ichioshi.games.GameActivity.EXTRA_DIR, args.dir)
+      putExtra(app.ichioshi.games.GameActivity.EXTRA_EXE, args.exe)
+      putExtra(app.ichioshi.games.GameActivity.EXTRA_ARGS, args.args)
+      putExtra(app.ichioshi.games.GameActivity.EXTRA_WORKING_DIR, args.working_dir)
+      // (Its prefix's folder names it: one per game.)
+      putExtra(app.ichioshi.games.GameActivity.EXTRA_ID, java.io.File(args.prefix).name)
+    }
+    activity.startActivity(intent)
+    invoke.resolve()
+  }
+
   @Command
   fun installApk(invoke: Invoke) {
     val args = invoke.parseArgs(InstallArgs::class.java)

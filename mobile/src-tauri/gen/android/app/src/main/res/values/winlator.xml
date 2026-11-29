@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the game runtime (from GameNative and Winlator, GPL-3.0) asks of
+     the app's resources. -->
+<resources>
+    <string name="stability">Stability</string>
+    <string name="compatibility">Compatibility</string>
+    <string name="intermediate">Intermediate</string>
+    <string name="performance">Performance</string>
+    <string name="extreme">Extreme</string>
+    <string name="unity">Unity</string>
+    <string name="unity_mono_bleeding_edge">Unity (Mono, bleeding edge)</string>
+    <string name="denuvo">Denuvo</string>
+    <string name="untitled">Untitled</string>
+    <string name="copy">copy</string>
+    <string name="shooter_mode_on">Shooter mode on</string>
+    <string name="shooter_mode_off">Shooter mode off</string>
+    <string-array name="bionic_wine_entries">
+        <item>proton-11.0-arm64ec</item>
+    </string-array>
+    <string-array name="fexcore_version_entries">
+        <item>FEXCore</item>
+    </string-array>
+    <item type="id" name="BTCancel" />
+    <item type="id" name="BTConfirm" />
+    <item type="id" name="EditText" />
+    <item type="id" name="FrameLayout" />
+    <item type="id" name="IVIcon" />
+    <item type="id" name="ListView" />
+    <item type="id" name="LLTitleBar" />
+    <item type="id" name="TextView" />
+    <item type="id" name="TVBottomBarText" />
+    <item type="id" name="TVFPS" />
+    <item type="id" name="TVMessage" />
+    <item type="id" name="TVTitle" />
+    <style name="ContentDialog" parent="android:Theme.Material.Dialog" />
+</resources>

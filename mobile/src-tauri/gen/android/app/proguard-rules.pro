@@ -23,3 +23,12 @@
 # its class from native code).
 -keep class app.ichioshi.** { *; }
 -keep class dev.jdtech.mpv.** { *; }
+
+# The game runtime (GameNative's and Winlator's): its native libraries call
+# back into its classes by name.
+-keep class com.winlator.** { *; }
+-keep class com.github.luben.zstd.** { *; }
+-dontwarn com.github.luben.zstd.**
+-dontwarn org.brotli.dec.**
+-dontwarn org.objectweb.asm.**
+-dontwarn com.github.luben.zstd.util.**

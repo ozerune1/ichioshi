@@ -338,4 +338,85 @@ mod tests {
             .collect();
         assert_eq!(keys, ["v1"]);
     }
+
+    /// Visual novels on the phone: Discover, the library and a page are
+    /// drawn (as nhentai's Discover is: sorts, languages, words), and Play
+    /// hands the game to the phone's own runtime.
+    #[test]
+    fn visual_novels_on_the_phone() {
+        use crate::app::discover_ui::{Loaded, Paged};
+        use crate::app::vn_ui::{Launch, VnAction};
+        use crate::vn::vndb::Vn;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        app.settings.kind = crate::media::MediaKind::VisualNovel;
+        let vn = Vn {
+            id: 17,
+            title: "Lamp Street".into(),
+            released: Some("2012-03-01".into()),
+            length_minutes: Some(1800),
+            ..Default::default()
+        };
+        let ask = app.vn_ask();
+        app.vn.cache.insert(
+            ask,
+            (
+                Loaded::Ready(Paged::first(vec![vn.clone()], false)),
+                std::time::Instant::now(),
+            ),
+        );
+        app.page = Page::Discover;
+        let mut handles = Handles::default();
+        let v = view(&app, &mut handles);
+        assert_eq!(v["page"]["nh"], true);
+        assert_eq!(v["page"]["list"][0]["title"], "Lamp Street");
+        assert_eq!(v["kind"]["key"], "vn");
+        assert_eq!(v["kind"]["choices"].as_array().unwrap().len(), 4);
+
+        app.vn
+            .library
+            .add(&vn, vec![], &dir.path().join("Visual novels"));
+        app.page = Page::Home;
+        let v = view(&app, &mut handles);
+        assert_eq!(v["page"]["kind"], "vn_library");
+        assert_eq!(v["page"]["list"][0]["facts"], "2012 · 30 h");
+
+        app.perform(Action::Vn(VnAction::OpenSaved(17)));
+        let v = view(&app, &mut handles);
+        assert_eq!(v["page"]["kind"], "vn");
+        assert_eq!(v["page"]["library"]["in"], true);
+
+        // The runtime's asked to start it.
+        let sent: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let into = sent.clone();
+        let mut core = Core {
+            handles: Handles::default(),
+            emit: Arc::new(move |name, v| into.lock().unwrap().push((name.to_owned(), v))),
+            rt: rt.handle().clone(),
+        };
+        app.vn.launch = Some(Launch {
+            title: "Lamp Street".into(),
+            dir: dir.path().join("game"),
+            exe: "Lamp.exe".into(),
+            args: String::new(),
+            working_dir: Default::default(),
+            prefix: dir.path().join("wine-prefixes/1207"),
+        });
+        act(&mut app, &mut core, Action::Vn(VnAction::Play(17)));
+        let sent = sent.lock().unwrap().clone();
+        let [(name, game)] = &sent[..] else {
+            panic!("{sent:?}")
+        };
+        assert_eq!(name, "run_game");
+        assert_eq!(game["exe"], "Lamp.exe");
+        assert!(game["prefix"].as_str().unwrap().ends_with("1207"));
+    }
 }

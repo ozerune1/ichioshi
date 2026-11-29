@@ -70,6 +70,14 @@ export function start() {
       say(String(err));
     }
   });
+  // A Windows game (a visual novel's): the phone's own runtime runs it.
+  listen<any>("run_game", async (e) => {
+    try {
+      await invoke("run_game", { request: e.payload });
+    } catch (err) {
+      say(String(err));
+    }
+  });
   // A downloaded update: the phone's installer takes it from here.
   listen<any>("install", async (e) => {
     try {

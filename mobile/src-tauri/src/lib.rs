@@ -35,6 +35,29 @@ async fn play(
     }
 }
 
+/// A Windows game (a visual novel's, from GOG), run by the phone's own
+/// runtime.
+#[tauri::command]
+async fn run_game(
+    app: tauri::AppHandle,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let player = app.state::<Player>();
+        player
+            .0
+            .run_mobile_plugin_async("runGame", request)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, request);
+        Err("Games run on the computer itself".into())
+    }
+}
+
 /// The phone's file picker, for a series' "Add files…": what's picked is
 /// copied into its folder (and said how many).
 #[tauri::command]
@@ -365,6 +388,7 @@ pub fn run() {
             view,
             command,
             play,
+            run_game,
             install_update,
             pick_files,
             to_background

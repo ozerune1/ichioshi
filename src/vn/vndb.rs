@@ -274,7 +274,8 @@ fn vn_of(v: &Value) -> Option<Vn> {
 }
 
 /// A page (from 1) of visual novels: those asked for, and whether there
-/// are more. 18+ ones (an explicit cover) left out unless asked.
+/// are more. 18+ ones (only released for adults, or an explicit cover) left
+/// out unless asked.
 pub async fn find(http: &reqwest::Client, a: &Ask, page: u32) -> Result<(Vec<Vn>, bool)> {
     let mut filters = vec![json!([
         "votecount",
@@ -289,6 +290,15 @@ pub async fn find(http: &reqwest::Client, a: &Ask, page: u32) -> Result<(Vec<Vn>
     }
     if a.sort == Sort::Newest {
         filters.push(json!(["released", "<=", "today"]));
+    }
+    // 18+ off: those only released for adults left out (one with an
+    // all-ages release stays).
+    if !a.adult {
+        filters.push(json!([
+            "or",
+            ["release", "=", ["minage", "<", 18]],
+            ["release", "!=", ["minage", "=", 18]]
+        ]));
     }
     let body = json!({
         "filters": std::iter::once(json!("and")).chain(filters).collect::<Vec<_>>(),
@@ -734,6 +744,14 @@ mod tests {
         );
         assert!(!releases.is_empty());
         let (popular, more) = rt.block_on(find(&http, &Ask::default(), 1)).unwrap();
+        let adult = Ask {
+            adult: true,
+            ..Default::default()
+        };
+        println!(
+            "with 18+: {}",
+            rt.block_on(find(&http, &adult, 1)).unwrap().0.len()
+        );
         println!("popular: {} ({more})", popular.len());
         assert!(popular.len() >= 20);
     }
