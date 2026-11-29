@@ -7144,6 +7144,146 @@ fn a_novels_volumes_are_its_ebooks() {
     );
 }
 
+/// A web novel (no torrent of its volumes): its chapters on Novel Phoenix
+/// listed on its page; one read here (got, made an EPUB of its own), and
+/// on through its end to the next; one saved, then listed as saved and
+/// read from its file with the site gone.
+#[test]
+fn reads_and_saves_a_web_novels_chapters() {
+    use crate::app::manga_ui::MangaAction;
+    use crate::app::novel_reader_ui::NovelAction;
+    use crate::app::reader_ui::ReaderAction;
+    use crate::mock_http::{Resp, mock};
+    let _net = crate::mock_http::mocked();
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::manga::webnovel::BASE.lock().unwrap() = None;
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+        }
+    }
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(mock(|req| {
+        let path = req.target.split('?').next().unwrap();
+        match path {
+            // AniList: the novel, as it has it.
+            "/" | "/graphql" => {
+                let body: serde_json::Value =
+                    serde_json::from_slice(&req.body).unwrap_or_default();
+                let q = body["query"].as_str().unwrap_or_default();
+                let novel = serde_json::json!({"id": 40003, "type": "MANGA", "format": "NOVEL",
+                    "title": {"english": "Plum Lantern"}, "countryOfOrigin": "KR"});
+                if q.contains("Media(id: $id)") {
+                    return crate::mock_http::reply(
+                        200,
+                        serde_json::json!({"data": {"Media": novel}}),
+                    );
+                }
+                crate::mock_http::reply(200, serde_json::json!({"data": {}}))
+            }
+            "/ajax/searchLive" => Resp::html(
+                200,
+                r#"{"data":[{"title":"Plum Lantern: Again","slug":"plum-lantern-again"},{"title":"Plum Lantern","slug":"plum-lantern"}]}"#,
+            ),
+            "/novel/plum-lantern/chapters" => Resp::html(
+                200,
+                r#"<ul class="chapter-list"><li><a href="/novel/plum-lantern/chapter-1"><span class="chapter-no">Ch. 1</span><strong class="chapter-title">The Lantern</strong></a></li><li><a href="/novel/plum-lantern/chapter-2"><span class="chapter-no">Ch. 2</span><strong class="chapter-title">The Plum</strong></a></li></ul>"#,
+            ),
+            "/novel/plum-lantern/chapter-1" => Resp::html(
+                200,
+                r#"<div id="content"><h4>Chapter 1 - The Lantern</h4><p>It was lit at dusk.</p></div>"#,
+            ),
+            "/novel/plum-lantern/chapter-2" => Resp::html(
+                200,
+                r#"<div id="content"><h4>Chapter 2 - The Plum</h4><p>The plum fell.</p></div>"#,
+            ),
+            other => panic!("unexpected {other}"),
+        }
+    }));
+    *crate::manga::webnovel::BASE.lock().unwrap() = Some(server.clone());
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server);
+    let _reset = Reset;
+    let _nyaa = NyaaAt::new("http://127.0.0.1:9");
+    let (base, out) = dir("web-novel");
+    let mut h = app_harness(base.path());
+    set_size(1280.0, 900.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+    let media = crate::browse::Media {
+        id: 40003,
+        english: Some("Plum Lantern".into()),
+        format: Some("NOVEL".into()),
+        kind: crate::media::MediaKind::Novel,
+        ..Default::default()
+    };
+    let root = h.app.book_root(crate::media::MediaKind::Novel);
+    let folder = h.app.manga.library.add(&media, &root).folder.clone();
+    send(&mut h, [act(Action::Manga(MangaAction::OpenSaved(40003)))]);
+    wait_until(&mut h, "its chapters listed", |g| {
+        shows_containing(g, "2 chapters on Novel Phoenix")
+    });
+    assert!(shows(&h, "Chapters"));
+    assert!(shows_containing(&h, "Chapter 1 · The Lantern"));
+    save(&h, &out, "1-chapters");
+
+    // Read here: got from the site, opened as a book of its own.
+    let open = |key: &str| {
+        act(Action::Reader(ReaderAction::Open {
+            id: 40003,
+            key: key.into(),
+        }))
+    };
+    send(&mut h, [open("1")]);
+    wait_until(&mut h, "chapter 1 open", |g| g.app.reader.novel.is_some());
+    let r = h.app.reader.novel.as_ref().unwrap();
+    assert_eq!(r.title, "Plum Lantern · Chapter 1: The Lantern");
+    assert!(r.blocks.iter().any(|b| b.text() == "It was lit at dusk."));
+    assert!(shows(&h, "Next chapter") && shows(&h, "Next ›"));
+    assert!(!shows(&h, "Finish"), "there's a chapter after it");
+    save(&h, &out, "2-reading");
+    // Through it: read, and on to the next.
+    send(
+        &mut h,
+        [act(Action::Reader(ReaderAction::Novel(NovelAction::Next)))],
+    );
+    assert!(h.app.read_mark(40003, "1").is_some_and(|m| m.done));
+    wait_until(&mut h, "chapter 2 open", |g| {
+        g.app.reader.novel.as_ref().is_some_and(|r| r.key == "2")
+    });
+    assert!(shows(&h, "Finish the chapter"), "the last there is");
+    assert!(shows(&h, "Finish"));
+    assert!(shows(&h, "‹ Previous"));
+    send(&mut h, [act(Action::Reader(ReaderAction::Close))]);
+
+    // Saved: an EPUB in its folder, listed as saved.
+    send(
+        &mut h,
+        [act(Action::Manga(MangaAction::Save {
+            id: 40003,
+            key: "2".into(),
+        }))],
+    );
+    let file = folder.join("Plum Lantern - Ch. 002 [Novel Phoenix].epub");
+    wait_until(&mut h, "chapter 2 saved", |_| file.exists());
+    h.app.manga.rescan(40003, true);
+    assert!(
+        h.app.manga.local_book(40003, "2").is_some(),
+        "known as chapter 2"
+    );
+    let all = h.app.chapters_of(40003);
+    let keys: Vec<String> = all.iter().map(|c| c.key()).collect();
+    assert_eq!(keys, ["1", "2"], "the saved one once, as the site's");
+    // With the site gone, read from its file.
+    *crate::manga::webnovel::BASE.lock().unwrap() = Some("http://127.0.0.1:9".into());
+    send(&mut h, [open("2")]);
+    let r = h
+        .app
+        .reader
+        .novel
+        .as_ref()
+        .expect("open at once, from its file");
+    assert!(r.blocks.iter().any(|b| b.text() == "The plum fell."));
+}
+
 /// A novel's EPUB, read here: from its first part, a part at a time (its
 /// text and pictures), its contents to go to a part; where it was left is
 /// where it opens again; through its last part, the volume's read.

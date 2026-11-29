@@ -9,5 +9,6 @@ pub mod library;
 pub mod online;
 pub mod pages;
 pub mod volumes;
+pub mod webnovel;
 
 pub use library::{MangaLibrary, MangaSeries, ReadMark, ReadMode};

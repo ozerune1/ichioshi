@@ -1,0 +1,466 @@
+//! Web novels' chapters from Novel Phoenix (what NovelFire became): a
+//! novel found by its names (its search's titles, matched strictly), its
+//! chapters listed (a hundred to a page of its list), and a chapter's text
+//! (its paragraphs; the site's lines about itself left out). A chapter is
+//! made a small EPUB, read (and kept, when saved) as a novel's volumes are.
+//! Asked politely (spaced); a browser check is left alone.
+
+use std::io::Write;
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use regex::Regex;
+
+use crate::mangadex::Chapter;
+use crate::net::Throttle;
+
+/// What its chapters' IDs start with ("np:/novel/ink-road/chapter-12").
+pub const PREFIX: &str = "np:";
+pub const NAME: &str = "Novel Phoenix";
+
+static ASKED: Throttle = Throttle::new(Duration::from_millis(400));
+
+/// A stand-in for the site, for tests.
+#[cfg_attr(not(test), allow(dead_code))]
+pub static BASE: Mutex<Option<String>> = Mutex::new(None);
+
+fn base() -> String {
+    #[cfg(test)]
+    {
+        if let Some(b) = BASE.lock().unwrap().clone() {
+            return b;
+        }
+        if std::env::var_os("ONLINE_QUERY").is_none() {
+            return "http://127.0.0.1:9".to_owned();
+        }
+    }
+    "https://novelphoenix.com".to_owned()
+}
+
+/// Whether a chapter's from here.
+pub fn is_chapter(id: &str) -> bool {
+    id.starts_with(PREFIX)
+}
+
+/// A chapter's page on the site.
+pub fn web(id: &str) -> Option<String> {
+    Some(format!("{}{}", base(), id.strip_prefix(PREFIX)?))
+}
+
+/// A page of the site, as a browser asks for it.
+async fn get(http: &reqwest::Client, path_and_query: &str) -> Result<String> {
+    ASKED.wait().await;
+    let resp = http
+        .get(format!("{}{path_and_query}", base()))
+        .header(reqwest::header::USER_AGENT, crate::ddl::AGENT)
+        .header(reqwest::header::REFERER, format!("{}/", base()))
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .with_context(|| format!("couldn't reach {NAME}"))?;
+    let status = resp.status();
+    let challenged = resp.headers().contains_key("cf-mitigated");
+    let body = resp
+        .text()
+        .await
+        .with_context(|| format!("{NAME}'s answer didn't come"))?;
+    if challenged || body.contains("Just a moment...") || body.contains("cf-chl") {
+        bail!("{NAME} asks for a browser check");
+    }
+    if !status.is_success() {
+        bail!("{NAME} answered {status}");
+    }
+    Ok(body)
+}
+
+/// A name, plainly: lowercase, words only.
+fn plainly(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_alphanumeric() {
+                c.to_lowercase().next().unwrap_or(c)
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// "&amp;" is "&", "&#8217;" is "’", and so on.
+fn unescape(s: &str) -> String {
+    static ENTITY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);").unwrap());
+    ENTITY
+        .replace_all(s, |c: &regex::Captures| {
+            let e = &c[1];
+            let ch = if let Some(hex) = e.strip_prefix("#x") {
+                u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+            } else if let Some(dec) = e.strip_prefix('#') {
+                dec.parse().ok().and_then(char::from_u32)
+            } else {
+                match e {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    "nbsp" => Some(' '),
+                    "hellip" => Some('…'),
+                    "mdash" => Some('—'),
+                    "ndash" => Some('–'),
+                    "lsquo" => Some('‘'),
+                    "rsquo" => Some('’'),
+                    "ldquo" => Some('“'),
+                    "rdquo" => Some('”'),
+                    _ => None,
+                }
+            };
+            ch.map_or_else(|| c[0].to_owned(), |ch| ch.to_string())
+        })
+        .into_owned()
+}
+
+/// Text without its tags, its spaces tidied.
+fn text_of(html: &str) -> String {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<[^>]*>").unwrap());
+    unescape(&TAG.replace_all(html, " "))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The novel there: the first its search finds (by each of its names in
+/// Latin letters, in turn) whose title is one of its names.
+pub async fn find(http: &reqwest::Client, names: &[String]) -> Result<Option<String>> {
+    let wanted: Vec<String> = names.iter().map(|n| plainly(n)).collect();
+    let latin = |n: &&String| {
+        n.chars()
+            .filter(|c| c.is_alphabetic())
+            .all(|c| c.is_ascii() || ('\u{c0}'..='\u{24f}').contains(&c))
+    };
+    let mut asked: Vec<String> = Vec::new();
+    for name in names.iter().filter(latin) {
+        let q = plainly(name);
+        if q.len() < 3 || asked.contains(&q) {
+            continue;
+        }
+        if asked.len() == 3 {
+            break;
+        }
+        asked.push(q.clone());
+        let query: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
+        let body = get(http, &format!("/ajax/searchLive?keyword={query}")).await?;
+        let found: serde_json::Value = serde_json::from_str(&body)
+            .with_context(|| format!("{NAME}'s answer wasn't readable"))?;
+        let hit = (found["data"].as_array().into_iter().flatten()).find(|n| {
+            n["title"]
+                .as_str()
+                .is_some_and(|t| wanted.contains(&plainly(&unescape(t))))
+        });
+        if let Some(slug) = hit.and_then(|n| n["slug"].as_str()) {
+            return Ok(Some(slug.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+/// A page of a novel's chapter list: its chapters, and how many pages the
+/// list has.
+fn list_page(html: &str) -> (Vec<Chapter>, u32) {
+    static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?s)<li[^>]*>\s*<a href="(/novel/[^"]+/chapter-[^"]+)"[^>]*>(.*?)</a>"#)
+            .unwrap()
+    });
+    static NO: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?s)class="chapter-no"[^>]*>\s*(?:Ch(?:apter)?\.?)?\s*(\d+(?:\.\d+)?)"#)
+            .unwrap()
+    });
+    static FROM_PATH: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"chapter-(\d+)(?:-(\d+))?$").unwrap());
+    static TITLE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?s)class="chapter-title"[^>]*>(.*?)</"#).unwrap());
+    static PAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"chapters\?page=(\d+)").unwrap());
+    let chapters = ENTRY
+        .captures_iter(html)
+        .filter_map(|c| {
+            let (path, inside) = (&c[1], &c[2]);
+            let number = match NO.captures(inside) {
+                Some(n) => n[1].to_owned(),
+                None => {
+                    let p = FROM_PATH.captures(path)?;
+                    match p.get(2) {
+                        Some(part) => format!("{}.{}", &p[1], part.as_str()),
+                        None => p[1].to_owned(),
+                    }
+                }
+            };
+            let number = number.parse::<f64>().ok().map(|n| {
+                if n.fract() == 0.0 {
+                    format!("{n:.0}")
+                } else {
+                    format!("{n}")
+                }
+            })?;
+            let title = TITLE
+                .captures(inside)
+                .map(|t| text_of(&t[1]))
+                .filter(|t| !t.is_empty());
+            Some(Chapter {
+                id: format!("{PREFIX}{path}"),
+                number: Some(number),
+                title,
+                lang: "en".into(),
+                group: Some(NAME.into()),
+                ..Default::default()
+            })
+        })
+        .collect();
+    let pages = PAGE
+        .captures_iter(html)
+        .filter_map(|c| c[1].parse::<u32>().ok())
+        .max()
+        .unwrap_or(1);
+    (chapters, pages)
+}
+
+/// A novel's chapters, in order (each number once).
+pub async fn chapters(http: &reqwest::Client, slug: &str) -> Result<Vec<Chapter>> {
+    let path = |page: u32| format!("/novel/{slug}/chapters?page={page}");
+    let (mut all, pages) = list_page(&get(http, &path(1)).await?);
+    // (A few thousand at most.)
+    for page in 2..=pages.min(60) {
+        all.extend(list_page(&get(http, &path(page)).await?).0);
+    }
+    let order = |c: &Chapter| c.number.as_deref().and_then(|n| n.parse::<f64>().ok());
+    all.sort_by(|a, b| order(a).unwrap_or(0.0).total_cmp(&order(b).unwrap_or(0.0)));
+    all.dedup_by(|a, b| a.number == b.number);
+    Ok(all)
+}
+
+/// A chapter's text: its heading, and its paragraphs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Text {
+    pub heading: Option<String>,
+    pub paragraphs: Vec<String>,
+}
+
+/// A chapter page's text (what's in its content block).
+fn text(html: &str) -> Text {
+    static BLOCK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?s)<div id="content"[^>]*>(.*?)</div>"#).unwrap());
+    static HEADING: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)<h\d[^>]*>(.*?)</h\d>").unwrap());
+    static PARAGRAPH: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)<p[^>]*>(.*?)</p>").unwrap());
+    // Lines a site slips in about itself.
+    static ABOUT_ITSELF: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)novel\s*(?:fire|phoenix)|(?:fire|phoenix)\s*\.\s*(?:net|com)").unwrap()
+    });
+    let Some(block) = BLOCK.captures(html) else {
+        return Text::default();
+    };
+    let inside = &block[1];
+    Text {
+        heading: HEADING
+            .captures(inside)
+            .map(|h| text_of(&h[1]))
+            .filter(|h| !h.is_empty()),
+        paragraphs: PARAGRAPH
+            .captures_iter(inside)
+            .map(|p| text_of(&p[1]))
+            .filter(|p| !p.is_empty() && !ABOUT_ITSELF.is_match(p))
+            .collect(),
+    }
+}
+
+/// A chapter's text, from its page.
+pub async fn chapter_text(http: &reqwest::Client, id: &str) -> Result<Text> {
+    let Some(path) = id.strip_prefix(PREFIX) else {
+        bail!("not a {NAME} chapter");
+    };
+    let t = text(&get(http, path).await?);
+    if t.paragraphs.is_empty() {
+        bail!("{NAME} shows no text for it");
+    }
+    Ok(t)
+}
+
+/// Text made fit for XHTML.
+fn escaped(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// A chapter as an EPUB: `title` its name ("Chapter 12: The Road"), its
+/// text its one part.
+pub fn epub(series: &str, title: &str, id: &str, t: &Text) -> Result<Vec<u8>> {
+    let mut body = String::new();
+    body.push_str(&format!(
+        "<h2>{}</h2>\n",
+        escaped(t.heading.as_deref().unwrap_or(title))
+    ));
+    for p in &t.paragraphs {
+        body.push_str(&format!("<p>{}</p>\n", escaped(p)));
+    }
+    let page = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html \
+         xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>{t}</title></head><body>\n{body}</body></html>\n",
+        t = escaped(title)
+    );
+    let nav = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html \
+         xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><head>\
+         <title>{t}</title></head><body><nav epub:type=\"toc\"><ol><li><a \
+         href=\"chapter.xhtml\">{t}</a></li></ol></nav></body></html>\n",
+        t = escaped(title)
+    );
+    let opf = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" \
+         version=\"3.0\" unique-identifier=\"id\"><metadata \
+         xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"id\">{id}</dc:identifier>\
+         <dc:title>{title}</dc:title><dc:creator>{series}</dc:creator><dc:language>en</dc:language>\
+         <dc:source>{source}</dc:source>\
+         <meta property=\"dcterms:modified\">{when}</meta></metadata><manifest><item id=\"nav\" \
+         href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/><item \
+         id=\"chapter\" href=\"chapter.xhtml\" media-type=\"application/xhtml+xml\"/></manifest>\
+         <spine><itemref idref=\"chapter\"/></spine></package>\n",
+        id = escaped(id),
+        title = escaped(title),
+        series = escaped(series),
+        source = escaped(&web(id).unwrap_or_default()),
+        when = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ"),
+    );
+    let container = "<?xml version=\"1.0\"?>\n<container version=\"1.0\" \
+                     xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles>\
+                     <rootfile full-path=\"OEBPS/content.opf\" \
+                     media-type=\"application/oebps-package+xml\"/></rootfiles></container>\n";
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let deflated = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    // (The mimetype first, as it is: as EPUBs must start.)
+    zip.start_file("mimetype", stored)?;
+    zip.write_all(b"application/epub+zip")?;
+    for (name, text) in [
+        ("META-INF/container.xml", container.to_owned()),
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/nav.xhtml", nav),
+        ("OEBPS/chapter.xhtml", page),
+    ] {
+        zip.start_file(name, deflated)?;
+        zip.write_all(text.as_bytes())?;
+    }
+    Ok(zip.finish().context("couldn't make the EPUB")?.into_inner())
+}
+
+/// What a chapter's called in its EPUB ("Chapter 12: The Road").
+pub fn title_of(c: &Chapter) -> String {
+    let n = c.number.as_deref().unwrap_or("?");
+    match &c.title {
+        Some(t) => format!("Chapter {n}: {t}"),
+        None => format!("Chapter {n}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_its_pages() {
+        let list = r#"<ul class="chapter-list"><li><a href="/novel/ink-road/chapter-1"><span class="chapter-no">Ch. 1</span><strong class="chapter-title">Volume 1 Prologue &amp; More</strong><time class="chapter-update">4 years ago</time></a></li><li><a href="/novel/ink-road/chapter-2-5"><strong class="chapter-title">An Aside</strong></a></li></ul>
+            <a href="/novel/ink-road/chapters?page=2">2</a><a href="/novel/ink-road/chapters?page=3">3</a>"#;
+        let (chapters, pages) = list_page(list);
+        assert_eq!(pages, 3);
+        let got: Vec<(&str, Option<&str>, Option<&str>)> = chapters
+            .iter()
+            .map(|c| (c.id.as_str(), c.number.as_deref(), c.title.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "np:/novel/ink-road/chapter-1",
+                    Some("1"),
+                    Some("Volume 1 Prologue & More")
+                ),
+                (
+                    "np:/novel/ink-road/chapter-2-5",
+                    Some("2.5"),
+                    Some("An Aside")
+                ),
+            ]
+        );
+
+        let page = r#"<div id="content" class="clearfix" data-chapter-id="9">
+            <h4>Chapter 1 - The Lamp</h4> <p> The lamp was lit at dusk.
+            </p><p>“It always is,” she said&hellip; <i>Always.</i></p>
+            <p>Read the latest chapters at NovelPhoenix .com</p><p> </p></div><div class="ads">x</div>"#;
+        let t = text(page);
+        assert_eq!(t.heading.as_deref(), Some("Chapter 1 - The Lamp"));
+        assert_eq!(
+            t.paragraphs,
+            [
+                "The lamp was lit at dusk.",
+                "“It always is,” she said… Always."
+            ]
+        );
+
+        // Made an EPUB the reader reads.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Ink Road - Ch. 001.epub");
+        let c = &chapters[0];
+        std::fs::write(&path, epub("Ink Road", &title_of(c), &c.id, &t).unwrap()).unwrap();
+        let book = crate::manga::epub::open(&path).unwrap();
+        assert_eq!(
+            book.title.as_deref(),
+            Some("Chapter 1: Volume 1 Prologue & More")
+        );
+        assert_eq!(book.parts.len(), 1);
+        let blocks = crate::manga::epub::blocks(&path, &book.parts[0].entry).unwrap();
+        let text: Vec<String> = blocks
+            .iter()
+            .filter(|b| matches!(b, crate::manga::epub::Block::Para(_)))
+            .map(crate::manga::epub::Block::text)
+            .collect();
+        assert_eq!(text, t.paragraphs);
+    }
+
+    /// The real site (`ONLINE_QUERY`: a web novel's name): found, its
+    /// chapters listed, the first one's text read (counts only).
+    #[test]
+    #[ignore = "network"]
+    fn live_site() {
+        let Ok(query) = std::env::var("ONLINE_QUERY") else {
+            return;
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let http = reqwest::Client::new();
+        let slug = rt
+            .block_on(find(&http, std::slice::from_ref(&query)))
+            .unwrap()
+            .expect("found");
+        let list = rt.block_on(chapters(&http, &slug)).unwrap();
+        println!(
+            "{slug}: {} chapters, {:?} to {:?}",
+            list.len(),
+            list.first().and_then(|c| c.number.clone()),
+            list.last().and_then(|c| c.number.clone())
+        );
+        let t = rt.block_on(chapter_text(&http, &list[0].id)).unwrap();
+        println!(
+            "chapter {:?}: {:?}, {} paragraphs",
+            list[0].number,
+            t.heading,
+            t.paragraphs.len()
+        );
+        assert!(list.len() > 1 && t.paragraphs.len() > 5);
+    }
+}

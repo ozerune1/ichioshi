@@ -311,10 +311,14 @@ fn scan_in(folder: &Path, deeper: bool) -> Vec<LocalBook> {
             starts = chapter_starts(&pictures);
             numbers_in(&name)
         } else if crate::manga::volumes::is_book_file(&name) {
-            // A novel's volume (an e-book): read in an e-book app for now.
+            // A novel's volume (an e-book); a chapter of a web novel saved,
+            // when its name says so ("Ch. 12").
+            static SAYS_CHAPTER: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new(r"(?i)\bch(?:apter|\.)\s*\d").unwrap());
             chapters = None;
             starts = Vec::new();
             match numbers_in(&name) {
+                (Some(c), None) if SAYS_CHAPTER.is_match(&name) => (Some(c), None),
                 (n, None) => (None, n),
                 (_, v) => (None, v),
             }

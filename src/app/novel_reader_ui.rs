@@ -1,6 +1,8 @@
 //! Reading a novel's volume here (an EPUB): a part of it at a time, as the
 //! app draws it (its text, and its pictures); where you were kept (the
 //! part, and how far down it), and the volume read once you're through it.
+//! A web novel's chapter is read the same way (made an EPUB of its own),
+//! through it on to the next chapter.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -37,9 +39,18 @@ pub(super) struct NovelReading {
     /// Their bytes (the desktop draws them from these).
     pub(super) bytes: HashMap<String, Arc<Vec<u8>>>,
     pub(super) error: Option<String>,
+    /// A web novel's chapter (not a volume): the chapters before and after
+    /// it (their keys), to go on to.
+    pub(super) chapter: Option<(Option<String>, Option<String>)>,
 }
 
 impl NovelReading {
+    /// Whether there's anything to go back to (a part before, or the
+    /// chapter before).
+    pub(super) fn has_prev(&self) -> bool {
+        self.part > 0 || matches!(&self.chapter, Some((Some(_), _)))
+    }
+
     /// What the part shown is called.
     pub(super) fn part_title(&self) -> String {
         self.book.part_title(self.part)
@@ -54,12 +65,21 @@ impl NovelReading {
         self.part + 1 >= self.book.parts.len()
     }
 
+    /// At its last part with nothing after it (a chapter has the next).
+    pub(super) fn ends_here(&self) -> bool {
+        self.last() && !matches!(&self.chapter, Some((_, Some(_))))
+    }
+
     /// What going on says: "Finish the volume" at its end; the next part's
     /// name, when it has one of its own (a picture in this chapter
     /// hasn't); else "Next".
     pub(super) fn next_label(&self) -> String {
         if self.last() {
-            return "Finish the volume".to_owned();
+            return match &self.chapter {
+                Some((_, Some(_))) => "Next chapter".to_owned(),
+                Some((_, None)) => "Finish the chapter".to_owned(),
+                None => "Finish the volume".to_owned(),
+            };
         }
         match &self.book.parts[self.part + 1].title {
             Some(t) => format!("Next: {t}"),
@@ -124,6 +144,16 @@ impl App {
             .collect::<Vec<_>>()
             .join(" · ");
         let part = part.min(book.parts.len().saturating_sub(1));
+        // A chapter (its key a number), not a volume: the ones either side.
+        let chapter = key.parse::<f64>().is_ok().then(|| {
+            let shown = self.shown_chapters(id);
+            let at = shown.iter().position(|c| c.key() == key);
+            let near = |i: Option<usize>| i.and_then(|i| shown.get(i)).map(|c| c.key());
+            (
+                near(at.and_then(|i| i.checked_sub(1))),
+                near(at.map(|i| i + 1)),
+            )
+        });
         self.reader.reading = None;
         self.reader.novel = Some(NovelReading {
             id,
@@ -139,6 +169,7 @@ impl App {
             pictures: Vec::new(),
             bytes: HashMap::new(),
             error: None,
+            chapter,
         });
         self.show_part(part, spot);
     }
@@ -203,6 +234,11 @@ impl App {
         };
         let (id, key, part, parts, spot) =
             (r.id, r.key.clone(), r.part, r.book.parts.len(), r.spot);
+        let chapter = (r.chapter.is_some())
+            .then(|| key.parse::<f64>().ok())
+            .flatten()
+            .filter(|n| *n >= 1.0)
+            .map(|n| n.floor() as u32);
         let volume = self
             .manga
             .local_book(id, &key)
@@ -224,6 +260,11 @@ impl App {
             spot,
         };
         self.reader.dirty = Some(Instant::now());
+        // A chapter read: your lists' chapters up to it.
+        if newly && let Some(n) = chapter {
+            self.sync_watched(id, n);
+            return;
+        }
         if newly
             && let Some(v) = volume
             && self.tracking.config.sync_watched
@@ -246,12 +287,24 @@ impl App {
                 }
             }
             NovelAction::Next if r.last() => {
-                // The end: read.
+                // The end: read (a chapter: on to the next one).
                 r.spot = 1.0;
+                let (id, chapter) = (r.id, r.chapter.clone());
                 self.keep_novel_place(true);
                 self.save_read_marks();
-                self.reader.novel = None;
-                self.set_info("Volume read");
+                match chapter {
+                    Some((_, Some(next))) => {
+                        self.reader_action(super::reader_ui::ReaderAction::Open { id, key: next })
+                    }
+                    Some((_, None)) => {
+                        self.reader.novel = None;
+                        self.set_info("Chapter read: that's the last there is");
+                    }
+                    None => {
+                        self.reader.novel = None;
+                        self.set_info("Volume read");
+                    }
+                }
             }
             NovelAction::Next => {
                 let next = r.part + 1;
@@ -261,6 +314,9 @@ impl App {
                 if r.part > 0 {
                     let prev = r.part - 1;
                     self.show_part(prev, 0.0);
+                } else if let Some((Some(before), _)) = r.chapter.clone() {
+                    let id = r.id;
+                    self.reader_action(super::reader_ui::ReaderAction::Open { id, key: before });
                 }
             }
             NovelAction::Spot(y) => {

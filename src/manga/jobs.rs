@@ -34,11 +34,16 @@ pub struct Job {
 
 impl Job {
     pub fn file_name(&self) -> String {
-        super::files::chapter_file(
+        let name = super::files::chapter_file(
             &self.series,
             self.chapter.number.as_deref(),
             self.chapter.group.as_deref(),
-        )
+        );
+        // A web novel's chapter: an EPUB.
+        if super::webnovel::is_chapter(&self.chapter.id) {
+            return format!("{}.epub", name.trim_end_matches(".cbz"));
+        }
+        name
     }
 }
 
@@ -366,6 +371,26 @@ impl Manager {
         if job.chapter.external.is_some() {
             bail!("only its publisher's site has this chapter");
         }
+        // A web novel's chapter: its text, as an EPUB.
+        if super::webnovel::is_chapter(&job.chapter.id) {
+            set(Phase::Downloading, 0, 1);
+            let text = super::webnovel::chapter_text(&self.http, &job.chapter.id).await?;
+            let title = super::webnovel::title_of(&job.chapter);
+            let bytes = super::webnovel::epub(&job.series, &title, &job.chapter.id, &text)?;
+            let path = job.folder.join(job.file_name());
+            let part = super::files::part_path(&path);
+            tokio::fs::create_dir_all(&job.folder)
+                .await
+                .with_context(|| format!("couldn't make {}", job.folder.display()))?;
+            tokio::fs::write(&part, bytes)
+                .await
+                .with_context(|| format!("couldn't write {}", part.display()))?;
+            tokio::fs::rename(&part, &path)
+                .await
+                .with_context(|| format!("couldn't name it {}", path.display()))?;
+            set(Phase::Downloading, 1, 1);
+            return Ok(path);
+        }
         if let Some(site) = super::online::Site::of(&job.chapter.id) {
             let (urls, referer) = super::online::pages(&self.http, &job.chapter.id).await?;
             let total = urls.len();
@@ -465,7 +490,32 @@ fn extension(bytes: &[u8]) -> &'static str {
 }
 
 /// Where a chapter's saved from ("MangaDex", "Weeb Central").
+/// What a chapter's card says of where saving it is at (`dot` between
+/// what it says).
+pub fn detail(v: &View, dot: &str) -> String {
+    let site = source(&v.job.chapter);
+    // (A web novel's chapter is its text: no pages to count.)
+    let text = super::webnovel::is_chapter(&v.job.chapter.id);
+    let pages = (!text).then(|| format!("{} of {} pages", v.live.done, v.live.total));
+    let with = |s: String| match &pages {
+        Some(p) => format!("{p}{dot}{s}"),
+        None => s,
+    };
+    match &v.live.phase {
+        Phase::Queued => "Waiting for the chapters before it".to_owned(),
+        Phase::Starting if text => format!("Asking {site} for its text…"),
+        Phase::Starting => format!("Asking {site} where its pages are…"),
+        Phase::Downloading => with(format!("Saving from {site}")),
+        Phase::Done => format!("Saved · from {site}"),
+        Phase::Paused => with("Paused".to_owned()),
+        Phase::Failed(_) => pages.unwrap_or_default(),
+    }
+}
+
 pub fn source(chapter: &Chapter) -> &'static str {
+    if super::webnovel::is_chapter(&chapter.id) {
+        return super::webnovel::NAME;
+    }
     super::online::Site::of(&chapter.id).map_or("MangaDex", |s| s.name())
 }
 

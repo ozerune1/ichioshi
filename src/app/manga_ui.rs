@@ -730,19 +730,43 @@ impl App {
         use crate::manga::volumes::Pick;
         use crate::mangadex::Chapter;
         use std::collections::BTreeSet;
-        // A novel: its best torrent's books, all of them (they're small).
+        // A novel: its best torrent's books, all of them (they're small);
+        // with no torrent of them, its chapters online (a web novel's).
         if self.book_kind(id) == MediaKind::Novel {
-            let torrents = (self
+            let web = |c: &&Chapter| crate::manga::webnovel::is_chapter(&c.id);
+            let unsaved = |c: &&Chapter| self.manga.local_book(id, &c.key()).is_none();
+            if let Some(one) = one.filter(web) {
+                return SavePlan {
+                    torrents: Vec::new(),
+                    mangadex: vec![one.clone()],
+                    later: false,
+                };
+            }
+            let best = self
                 .best_novel_torrent(id)
-                .filter(|_| self.settings.torrents))
-            .map(|item| Pick {
-                coverage: crate::manga::volumes::coverage(&item.title),
-                item,
-                want: crate::manga::volumes::Want::Books,
-            })
-            .into_iter()
-            .map(|p| (p, Vec::new()))
-            .collect();
+                .filter(|_| self.settings.torrents);
+            if best.is_none() {
+                let chapters: Vec<Chapter> = (self.chapters_of(id).iter())
+                    .filter(web)
+                    .filter(unsaved)
+                    .filter(|c| read_too || !self.chapter_read(id, c, &[]))
+                    .cloned()
+                    .collect();
+                return SavePlan {
+                    torrents: Vec::new(),
+                    mangadex: chapters,
+                    later: false,
+                };
+            }
+            let torrents = best
+                .map(|item| Pick {
+                    coverage: crate::manga::volumes::coverage(&item.title),
+                    item,
+                    want: crate::manga::volumes::Want::Books,
+                })
+                .into_iter()
+                .map(|p| (p, Vec::new()))
+                .collect();
             return SavePlan {
                 torrents,
                 mangadex: Vec::new(),
@@ -1222,8 +1246,6 @@ impl App {
         }
     }
 
-    /// Files chosen for a manga's folder: copied in (.cbz and .zip as
-    /// they are; a name already there isn't copied over).
     /// What "Add files…" takes for a series: e-books for a novel, comic
     /// archives for manga.
     pub(super) fn importable(&self, id: u64) -> Importable {
@@ -1254,6 +1276,8 @@ impl App {
         }
     }
 
+    /// Files chosen for a series' folder: copied in, those of the kinds it
+    /// takes (a name already there isn't copied over).
     pub(super) fn import_manga_files(&mut self, id: u64, paths: Vec<PathBuf>) {
         let Some(folder) = self.manga.library.find(id).map(|s| s.folder.clone()) else {
             return;

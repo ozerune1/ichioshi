@@ -305,6 +305,12 @@ impl Gui {
                 }
             }
         }
+        // A novel's chapters online (a web novel's).
+        match a.web_chapters_note(id) {
+            Some((e, true)) => notes.push(error_text(e).into()),
+            Some((n, false)) => note = n,
+            None => {}
+        }
         let saved = a.manga.local(id).len();
         if saved > 0 {
             if !note.is_empty() {
@@ -528,11 +534,7 @@ impl Gui {
             });
         }
         let mut c = column![section(
-            if a.book_kind(id) == MediaKind::Novel {
-                "Saved volumes"
-            } else {
-                "Chapters"
-            },
+            a.book_list_title(id),
             (!note.is_empty()).then_some(note),
         )]
         .spacing(12);

@@ -362,6 +362,14 @@ enum Msg {
         id: u64,
         result: Result<Vec<crate::mangadex::Chapter>, String>,
     },
+    /// A web novel's chapter, made an EPUB to read (opened unless the
+    /// reader's `seq` has moved on).
+    WebChapter {
+        id: u64,
+        key: String,
+        seq: u64,
+        result: Result<PathBuf, String>,
+    },
     /// A manga's torrents, looked for away from its page.
     MangaTorrents {
         id: u64,
@@ -1496,6 +1504,12 @@ impl App {
                 Msg::FoundElsewhere { id, found } => self.handle_found_elsewhere(id, found),
                 Msg::SkipMarks { id, episode, marks } => self.handle_skip_marks(id, episode, marks),
                 Msg::OnlineChapters { id, result } => self.handle_online_chapters(id, result),
+                Msg::WebChapter {
+                    id,
+                    key,
+                    seq,
+                    result,
+                } => self.handle_web_chapter(id, key, seq, result),
                 Msg::SeriesEntry { id, result } => self.handle_series_entry(id, result),
                 Msg::Discovered {
                     filter,

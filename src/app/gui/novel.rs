@@ -134,9 +134,9 @@ impl Gui {
                 },
                 Some(novel(NovelAction::Contents))
             ),
-            small("‹ Previous", (r.part > 0).then(|| novel(NovelAction::Prev))),
+            small("‹ Previous", r.has_prev().then(|| novel(NovelAction::Prev))),
             small(
-                if r.last() { "Finish" } else { "Next ›" },
+                if r.ends_here() { "Finish" } else { "Next ›" },
                 Some(novel(NovelAction::Next))
             ),
         ]

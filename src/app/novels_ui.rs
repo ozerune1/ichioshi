@@ -275,11 +275,48 @@ impl App {
         (rows, (!said.is_empty()).then(|| said.join(" ")))
     }
 
+    /// What a book's list is called: a novel's, its saved volumes (with
+    /// its chapters online too, both).
+    pub(super) fn book_list_title(&self, id: u64) -> &'static str {
+        if self.book_kind(id) != MediaKind::Novel {
+            return "Chapters";
+        }
+        let web = self.reader.online_list(id).is_some_and(|l| !l.is_empty());
+        match (web, self.manga.local(id).is_empty()) {
+            (true, true) => "Chapters",
+            (true, false) => "Volumes and chapters",
+            (false, _) => "Saved volumes",
+        }
+    }
+
+    /// What a novel's page says of its chapters online: being looked for,
+    /// how many there are, or why not (an error).
+    pub(super) fn web_chapters_note(&self, id: u64) -> Option<(String, bool)> {
+        use super::discover_ui::Loaded;
+        use crate::manga::webnovel::NAME;
+        if self.book_kind(id) != MediaKind::Novel {
+            return None;
+        }
+        match self.reader.online.get(&id).map(|(l, _)| l) {
+            Some(Loaded::Loading) => Some((format!("Looking on {NAME}…"), false)),
+            Some(Loaded::Failed(e)) => Some((format!("Couldn't read {NAME}: {e}"), true)),
+            Some(Loaded::Ready(l)) if !l.is_empty() => {
+                Some((format!("{} chapters on {NAME}", l.len()), false))
+            }
+            _ => None,
+        }
+    }
+
     /// Where a book's saved files go, and what may be put there.
     pub(super) fn folder_hint(&self, id: u64, folder: &std::path::Path) -> String {
         if self.book_kind(id) == MediaKind::Novel {
             format!(
-                "Saved volumes go in {}; Add files… puts your own e-books there too.",
+                "Saved {} go in {}; Add files… puts your own e-books there too.",
+                if self.reader.online_list(id).is_some_and(|l| !l.is_empty()) {
+                    "volumes and chapters"
+                } else {
+                    "volumes"
+                },
                 folder.display()
             )
         } else {

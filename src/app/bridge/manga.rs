@@ -153,6 +153,15 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
             }
         }
     }
+    // A novel's chapters online (a web novel's).
+    match app.web_chapters_note(id) {
+        Some((e, true)) => {
+            text = Some(e);
+            error = true;
+        }
+        Some((n, false)) => note = n,
+        None => {}
+    }
     let saved = app.manga.local(id).len();
     if saved > 0 {
         if !note.is_empty() {
@@ -305,7 +314,7 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
         })
         .collect();
     json!({
-        "title": if app.book_kind(id) == MediaKind::Novel { "Saved volumes" } else { "Chapters" },
+        "title": app.book_list_title(id),
         "note": (!note.is_empty()).then_some(note),
         "text": text,
         "error": error,
@@ -501,7 +510,7 @@ pub(super) fn novel(ui: &mut Ui) -> Value {
         "toggle_contents": ui.button(if shown { "Back to the text" } else { "Contents" }, novel(NovelAction::Contents)),
         "smaller": ui.button("A−", novel(NovelAction::Font(-1))),
         "bigger": ui.button("A+", novel(NovelAction::Font(1))),
-        "prev": ui.button("‹ Previous", (at > 1).then_some(Action::Reader(ReaderAction::Novel(NovelAction::Prev)))),
+        "prev": ui.button("‹ Previous", r.has_prev().then_some(Action::Reader(ReaderAction::Novel(NovelAction::Prev)))),
         "next": ui.button(next_label, novel(NovelAction::Next)),
         "close": ui.act(Action::Reader(ReaderAction::Close)),
     })

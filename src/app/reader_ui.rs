@@ -323,6 +323,14 @@ impl App {
     fn open_chapter_itself(&mut self, id: u64, chapter: Chapter) {
         let key = chapter.key();
         let key = key.as_str();
+        // A web novel's chapter not saved here: its text, made an EPUB of
+        // its own, read as a volume is.
+        if crate::manga::webnovel::is_chapter(&chapter.id)
+            && self.manga.local_book(id, key).is_none()
+        {
+            self.read_web_chapter(id, chapter);
+            return;
+        }
         // A novel's e-book: read here (an EPUB), else in an e-book app.
         if let Some(b) = self.manga.local_book(id, key)
             && crate::manga::volumes::is_book_file(&b.name)
@@ -431,6 +439,85 @@ impl App {
             let result = store.prepare(&token).await.map_err(|e| format!("{e:#}"));
             Msg::ChapterReady { seq, result }
         });
+    }
+
+    /// Where a web novel's chapter read here (not saved) is kept a while.
+    fn web_chapter_file(&self, id: u64, key: &str) -> std::path::PathBuf {
+        self.state_dir
+            .join("web-chapters")
+            .join(id.to_string())
+            .join(format!("{key}.epub"))
+    }
+
+    /// A web novel's chapter: got (its text) and opened, unless something
+    /// else is opened meanwhile.
+    fn read_web_chapter(&mut self, id: u64, chapter: Chapter) {
+        if self.manga.library.find(id).is_none()
+            && matches!(&self.page, Page::Manga(mp) if mp.media.id == id)
+        {
+            self.manga_action(MangaAction::Add);
+        }
+        self.save_read_marks();
+        let key = chapter.key();
+        let path = self.web_chapter_file(id, &key);
+        self.reader.seq += 1;
+        if path.exists() {
+            self.open_novel(id, &key, &path);
+            return;
+        }
+        let seq = self.reader.seq;
+        let series = self
+            .manga
+            .library
+            .find(id)
+            .map(|s| s.title().to_owned())
+            .unwrap_or_default();
+        self.set_info(format!(
+            "Getting chapter {key} from {}…",
+            crate::manga::webnovel::NAME
+        ));
+        let http = self.http.clone();
+        self.spawn(async move {
+            use crate::manga::webnovel;
+            let result = async {
+                let text = webnovel::chapter_text(&http, &chapter.id).await?;
+                let book =
+                    webnovel::epub(&series, &webnovel::title_of(&chapter), &chapter.id, &text)?;
+                if let Some(dir) = path.parent() {
+                    tokio::fs::create_dir_all(dir).await?;
+                }
+                tokio::fs::write(&path, book).await?;
+                anyhow::Ok(path)
+            }
+            .await
+            .map_err(|e| format!("{e:#}"));
+            Msg::WebChapter {
+                id,
+                key,
+                seq,
+                result,
+            }
+        });
+    }
+
+    pub(super) fn handle_web_chapter(
+        &mut self,
+        id: u64,
+        key: String,
+        seq: u64,
+        result: Result<std::path::PathBuf, String>,
+    ) {
+        // (Something else opened meanwhile: not this.)
+        if self.reader.seq != seq {
+            return;
+        }
+        match result {
+            Ok(path) => {
+                self.status = None;
+                self.open_novel(id, &key, &path);
+            }
+            Err(e) => self.set_error(format!("Couldn't get chapter {key}: {e}")),
+        }
     }
 
     pub(super) fn handle_chapter_ready(&mut self, seq: u64, result: Result<usize, String>) {
@@ -557,8 +644,9 @@ impl App {
             Page::Manga(mp) if mp.media.id == id => mp.media.adult,
             _ => self.manga.library.find(id).is_some_and(|s| s.adult),
         };
-        // The manga sites have no novels.
-        if fresh || (adult && !self.adult_on()) || self.book_kind(id) == MediaKind::Novel {
+        let novel = self.book_kind(id) == MediaKind::Novel;
+        // (A web novel's chapters: none 18+ there.)
+        if fresh || (adult && !self.adult_on()) || (novel && adult) {
             return;
         }
         let language =
@@ -588,6 +676,20 @@ impl App {
             .online
             .insert(id, (Loaded::Loading, Instant::now()));
         self.spawn(async move {
+            // A novel: its chapters on Novel Phoenix (a web novel's, or one
+            // translated chapter by chapter).
+            if novel {
+                use crate::manga::webnovel;
+                let result = async {
+                    match webnovel::find(&http, &names).await? {
+                        Some(slug) => webnovel::chapters(&http, &slug).await,
+                        None => Ok(Vec::new()),
+                    }
+                }
+                .await
+                .map_err(|e: anyhow::Error| format!("{e:#}"));
+                return Msg::OnlineChapters { id, result };
+            }
             if adult {
                 let result =
                     crate::manga::online::nhentai_galleries(&http, &names, language, total)
@@ -800,9 +902,30 @@ impl App {
     fn contents(&self, id: u64) -> (Vec<Chapter>, Vec<f64>) {
         let local = self.manga.local(id);
         let mut all = self.reader.contents_with(id, local);
-        // A novel: its volumes here (no sites have it, nor chapters of it
-        // to count; its torrents are whole books).
+        // A novel: its volumes here, and its chapters online (a web
+        // novel's: one saved here shown as the site's, its file still read);
+        // none to count missing (its torrents are whole books).
         if self.book_kind(id) == MediaKind::Novel {
+            if let Some(online) = self.reader.online_list(id).filter(|l| !l.is_empty()) {
+                for c in online {
+                    match all.iter().position(|x| x.key() == c.key()) {
+                        Some(i) => all[i] = c.clone(),
+                        None => all.push(c.clone()),
+                    }
+                }
+                // Its volumes first, then its chapters in order.
+                let order = |c: &Chapter| -> (bool, f64) {
+                    let n = |s: Option<&str>| s.and_then(|n| n.parse::<f64>().ok());
+                    match n(c.number.as_deref()) {
+                        Some(n) => (true, n),
+                        None => (false, n(c.volume.as_deref()).unwrap_or(f64::MAX)),
+                    }
+                };
+                all.sort_by(|a, b| {
+                    let (a, b) = (order(a), order(b));
+                    a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+                });
+            }
             return (all, Vec::new());
         }
         let number = |c: &Chapter| c.number.as_deref().and_then(|n| n.parse::<f64>().ok());

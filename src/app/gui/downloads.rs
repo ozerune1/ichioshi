@@ -899,15 +899,7 @@ fn chapter_card<'a>(v: &crate::manga::jobs::View) -> Card<'a> {
     let job = &v.job;
     let id = job.id;
     let site = crate::manga::jobs::source(&job.chapter);
-    let pages = format!("{} of {} pages", v.live.done, v.live.total);
-    let detail = match &v.live.phase {
-        Phase::Queued => "Waiting for the chapters before it".to_owned(),
-        Phase::Starting => format!("Asking {site} where its pages are…"),
-        Phase::Downloading => format!("{pages}  ·  Saving from {site}"),
-        Phase::Done => format!("Saved · from {site}"),
-        Phase::Paused => format!("{pages}  ·  Paused"),
-        Phase::Failed(_) => pages,
-    };
+    let detail = crate::manga::jobs::detail(v, "  ·  ");
     let manga = |a: MangaAction| act(Action::Manga(a));
     let mut b = Vec::new();
     match &v.live.phase {
