@@ -419,13 +419,29 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
         try (XLock lock = xServer.lock(XServer.Lockable.WINDOW_MANAGER, XServer.Lockable.DRAWABLE_MANAGER)) {
             renderableWindows.clear();
             sceneFullscreenWindow = null;
-            collectRenderableWindows(xServer.windowManager.rootWindow, xServer.windowManager.rootWindow.getX(), xServer.windowManager.rootWindow.getY());
+            Window root = xServer.windowManager.rootWindow;
+            collectRenderableWindows(root, root.getX(), root.getY(), root.getX(), root.getY(), root.getX() + root.getWidth(), root.getY() + root.getHeight());
             fullscreenWindow = sceneFullscreenWindow;
         }
     }
 
-    private void collectRenderableWindows(Window window, int x, int y) {
+    /**
+     * Ichioshi: a window is shown only where it's inside its parent (within
+     * clipLeft..clipBottom, its parent's shown part, on the screen), as on an
+     * X server: one wholly outside isn't drawn, nor what's in it. Wine keeps
+     * the drawing windows of a game's that aren't on its screen in a 1x1
+     * window at -1,-1 ("dummy parent"), which hides them there; drawn whole,
+     * one was a black box over the game.
+     */
+    public static boolean outsideParent(int x, int y, int width, int height, int clipLeft, int clipTop, int clipRight, int clipBottom) {
+        return Math.min(clipRight, x + width) <= Math.max(clipLeft, x) || Math.min(clipBottom, y + height) <= Math.max(clipTop, y);
+    }
+
+    private void collectRenderableWindows(Window window, int x, int y, int clipLeft, int clipTop, int clipRight, int clipBottom) {
         if (!window.attributes.isMapped()) return;
+        if (outsideParent(x, y, window.getWidth(), window.getHeight(), clipLeft, clipTop, clipRight, clipBottom)) return;
+        int left = Math.max(clipLeft, x), top = Math.max(clipTop, y);
+        int right = Math.min(clipRight, x + window.getWidth()), bottom = Math.min(clipBottom, y + window.getHeight());
         if (window != xServer.windowManager.rootWindow) {
             boolean viewable = true;
 
@@ -471,7 +487,7 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
         }
 
         for (Window child : window.getChildren()) {
-            collectRenderableWindows(child, child.getX() + x, child.getY() + y);
+            collectRenderableWindows(child, child.getX() + x, child.getY() + y, left, top, right, bottom);
         }
     }
 

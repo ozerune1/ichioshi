@@ -116,6 +116,11 @@ object GameSetup {
         env.put("MESA_VK_WSI_PRESENT_MODE", "mailbox")
         env.put("WRAPPER_RESOURCE_TYPE", "auto")
         env.put("WRAPPER_DISABLE_PRESENT_WAIT", "0")
+        // Each frame finished before it's shown (GameNative's "Sync frame"):
+        // the player's X server copies a presented frame at once, not
+        // waiting for its fence, and a full-screen game's bottom rows (the
+        // GPU's last) flickered with an unfinished one's.
+        env.put("MESA_VK_WSI_DEBUG", "forcesync")
         env.put("WRAPPER_EMULATE_BCN", "3")
         env.put("WRAPPER_USE_BCN_CACHE", "0")
         env.put("WRAPPER_BCN_GPU", "0")

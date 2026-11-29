@@ -504,6 +504,7 @@ class GameActivity : Activity() {
                 frame.removeView(cover)
                 // (What the game's windows are, in the log, once it's shown.)
                 frame.postDelayed({ logWindows(xServer) }, 3_000)
+                frame.postDelayed({ logWindows(xServer) }, 30_000)
             }
             xServer.windowManager.removeOnWindowModificationListener(listener)
         }
@@ -583,19 +584,24 @@ class GameActivity : Activity() {
         }
     }
 
-    /** The X screen's windows (two levels), in the log: what a game's
-     * shown from, when it shows wrong. */
+    /** The X screen's windows (all of them, each in its parent), in the
+     * log: what a game's shown from, when it shows wrong. */
     private fun logWindows(xServer: XServer) {
-        fun said(w: com.winlator.xserver.Window) =
-            "${w.id} \"${w.className}\" at ${w.rootX},${w.rootY} ${w.width}x${w.height}" +
-                (if (w.attributes.isMapped) "" else " (unmapped)") + " children ${w.childCount}"
         val lines = mutableListOf("ichioshi: the X screen's windows (${xServer.screenInfo.width}x${xServer.screenInfo.height}), " +
             "shown: ${display?.renderer?.fullscreenWindow?.joinToString(",") ?: "all"}")
+        fun walk(w: com.winlator.xserver.Window, depth: Int, x: Int, y: Int, clip: IntArray) {
+            if (lines.size > 200) return
+            val outside = com.winlator.renderer.GLRenderer.outsideParent(x, y, w.width.toInt(), w.height.toInt(), clip[0], clip[1], clip[2], clip[3])
+            lines += "  ".repeat(depth) + "${w.id} \"${w.className}\" at $x,$y ${w.width}x${w.height}" +
+                (if (w.attributes.isMapped) "" else " (unmapped)") +
+                (if (outside && w.attributes.isMapped) " (outside its parent: not drawn)" else "")
+            val inner = intArrayOf(maxOf(clip[0], x), maxOf(clip[1], y), minOf(clip[2], x + w.width), minOf(clip[3], y + w.height))
+            for (c in w.children) walk(c, depth + 1, x + c.x, y + c.y, inner)
+        }
         xServer.lock(XServer.Lockable.WINDOW_MANAGER).use {
-            for (w in xServer.windowManager.rootWindow.children) {
-                lines += "  " + said(w)
-                for (c in w.children) lines += "    " + said(c)
-            }
+            val root = xServer.windowManager.rootWindow
+            val screen = intArrayOf(0, 0, root.width.toInt(), root.height.toInt())
+            for (w in root.children) walk(w, 1, w.x.toInt(), w.y.toInt(), screen)
         }
         for (line in lines) {
             Log.i(TAG, line)
