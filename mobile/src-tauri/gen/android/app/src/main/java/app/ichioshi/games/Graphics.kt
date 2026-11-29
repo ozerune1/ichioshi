@@ -39,7 +39,11 @@ object Graphics {
         val r = renderer.lowercase(Locale.ENGLISH)
         val adreno = "adreno" in r
         fun model(pattern: String) = adreno && Regex("\\b($pattern)\\b").containsMatchIn(r)
-        val dxvk = "2.4.1-gplasync"
+        // DXVK 1.10.3 (async): what GameNative's own known-good settings
+        // give a visual novel on a Snapdragon 8 Elite (its general default
+        // there, 2.4.1-gplasync, is for heavier games); visual novels'
+        // engines are old Direct3D 9 to 11 ones.
+        val dxvk = "async-1.10.3"
         return when {
             // Adreno 6xx and 7xx (the 710, 720 and 732 with the phone's own).
             model("[67][0-9]{2}") -> Choice(

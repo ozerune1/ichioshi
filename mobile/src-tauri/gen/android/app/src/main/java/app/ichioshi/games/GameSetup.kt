@@ -81,7 +81,13 @@ object GameSetup {
         env.put("DXVK_LOG_PATH", "none")
         env.put("VK_LOADER_DEBUG", "error,warn")
         env.put("WRAPPER_LOG_LEVEL", "warn")
-        env.put("WINEDLLOVERRIDES", "d3d8,d3d9,d3d10core,d3d11,dxgi=n,b")
+        // Microsoft's Windows components (Direct3D's helpers, DirectSound,
+        // Visual C++ 2010, the Windows Media decoders), as GameNative has them.
+        val components = WinComponents.install(context, container, File(root, ImageFs.WINEPREFIX + "/drive_c/windows"), say)
+        env.put(
+            "WINEDLLOVERRIDES",
+            "d3d8,d3d9,d3d10,d3d10_1,d3d10core,d3d11,dxgi=n,b" + if (components.isNotEmpty()) ";$components=n,b" else "",
+        )
 
         // Vulkan: the wrapper's ICD over the GPU's driver; OpenGL: zink.
         env.put("MESA_VK_WSI_DEBUG", "sw")
@@ -109,7 +115,7 @@ object GameSetup {
         env.put("WRAPPER_RESOURCE_TYPE", "auto")
         env.put("WRAPPER_DISABLE_PRESENT_WAIT", "0")
         env.put("WRAPPER_EMULATE_BCN", "3")
-        env.put("WRAPPER_USE_BCN_CACHE", "1")
+        env.put("WRAPPER_USE_BCN_CACHE", "0")
         env.put("WRAPPER_BCN_GPU", "0")
         env.put("WRAPPER_ASTC_BLOCK", "8x8")
 

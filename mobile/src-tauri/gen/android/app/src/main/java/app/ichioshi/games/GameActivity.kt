@@ -242,13 +242,13 @@ class GameActivity : Activity() {
     private fun screenSize(): String {
         val m = resources.displayMetrics
         val (w, h) = maxOf(m.widthPixels, m.heightPixels) to minOf(m.widthPixels, m.heightPixels)
-        // A visual novel's own size is small: 1280 wide, the phone's shape.
-        val height = (1280f * h / w).toInt() / 2 * 2
-        return "1280x$height"
+        // A visual novel's own size is small, 1280×720 (or less), and some
+        // won't start on a desktop smaller than that: at least 1280×720,
+        // the phone's shape.
+        val scale = maxOf(1280f / w, 720f / h)
+        return "${(w * scale).toInt() / 2 * 2}x${(h * scale).toInt() / 2 * 2}"
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    /** What's been made ready for the game's launch. */
     /**
      * Its prefix made the user's home ("home/xuser", a link to it). A real
      * folder in the link's place (which can't be deleted for one) is moved
@@ -271,6 +271,8 @@ class GameActivity : Activity() {
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
+    /** What's been made ready for the game's launch. */
     private class Launching(val imageFs: ImageFs, val contents: ContentsManager, val wineInfo: WineInfo, val vars: EnvVars)
 
     private fun start(container: Container, l: Launching) {
@@ -330,7 +332,9 @@ class GameActivity : Activity() {
                 // Through GameNative's winhandler.exe (in its prefix), as it starts
                 // its games: it keeps the desktop up while the game runs and
                 // talks to the window handler.
-                launcher.setGuestExecutable("wine explorer /desktop=shell,$screen winhandler.exe \"$windowsExe\"" + if (args.isNotEmpty()) " $args" else "")
+                val command = "wine explorer /desktop=shell,$screen winhandler.exe \"$windowsExe\"" + if (args.isNotEmpty()) " $args" else ""
+                Log.i(TAG, "starting: $command")
+                launcher.setGuestExecutable(command)
                 vars.put("WINEPATH", "D:\\")
                 launcher.setBindingPaths(arrayOf(intent.getStringExtra(EXTRA_DIR) ?: ""))
                 // Started in its own folder (visual novels read their data from there).
