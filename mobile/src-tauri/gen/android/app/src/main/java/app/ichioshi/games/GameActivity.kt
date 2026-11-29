@@ -287,7 +287,8 @@ class GameActivity : Activity() {
                 vars.put("MESA_DEBUG", "silent")
                 vars.put("MESA_NO_ERROR", "1")
                 vars.put("WINEESYNC", "1")
-                vars.put("WINEDEBUG", "fixme-all")
+                // (Each part the game loads, and its crashes: how far it got.)
+                vars.put("WINEDEBUG", "fixme-all,warn+seh,+loaddll")
                 vars.put("ANDROID_ALSA_SERVER", rootPath + UnixSocketConfig.ALSA_SERVER_PATH)
                 vars.put("ANDROID_ASERVER_USE_SHM", "true")
                 env.addComponent(ALSAServerComponent(UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.ALSA_SERVER_PATH), ALSAClient.Options.fromKeyValueSet(null)))
@@ -297,7 +298,11 @@ class GameActivity : Activity() {
                 val exe = intent.getStringExtra(EXTRA_EXE) ?: ""
                 val args = intent.getStringExtra(EXTRA_ARGS) ?: ""
                 val windowsExe = "D:\\" + exe.replace('/', '\\')
-                launcher.setGuestExecutable("wine explorer /desktop=shell,$screen \"$windowsExe\"" + if (args.isNotEmpty()) " $args" else "")
+                // Through GameNative's winhandler.exe (in its prefix), as it starts
+                // its games: it keeps the desktop up while the game runs and
+                // talks to the window handler.
+                launcher.setGuestExecutable("wine explorer /desktop=shell,$screen winhandler.exe \"$windowsExe\"" + if (args.isNotEmpty()) " $args" else "")
+                vars.put("WINEPATH", "D:\\")
                 launcher.setBindingPaths(arrayOf(intent.getStringExtra(EXTRA_DIR) ?: ""))
                 // Started in its own folder (visual novels read their data from there).
                 intent.getStringExtra(EXTRA_DIR)?.let { dir ->
