@@ -1,0 +1,556 @@
+//! Streams from the direct-download sites played without being saved: a
+//! small HTTP server on this computer (127.0.0.1 only) that the player
+//! asks, and that asks the site as its own player does (its Referer, a
+//! browser's agent). A stream's master playlist is made one choice: the
+//! best video and the original audio, no subtitles (they come apart, as
+//! files). Each playlist's addresses become its own, and only those it gave
+//! out are fetched: it's no open proxy.
+
+use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasher, Hasher};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use url::Url;
+
+use crate::hls::m3u8::{self, Playlist, RenditionKind};
+
+/// Streams kept (the oldest let go).
+const KEPT: usize = 6;
+
+/// A stream being played: what to send its site, and what's been given
+/// out (by number).
+struct Entry {
+    referer: Option<String>,
+    urls: Vec<Url>,
+    numbers: HashMap<Url, usize>,
+}
+
+impl Entry {
+    /// The number an address goes by (given it, if it's new).
+    fn number(&mut self, url: &Url) -> usize {
+        if let Some(n) = self.numbers.get(url) {
+            return *n;
+        }
+        self.urls.push(url.clone());
+        self.numbers.insert(url.clone(), self.urls.len() - 1);
+        self.urls.len() - 1
+    }
+}
+
+struct Proxy {
+    port: u16,
+    http: reqwest::Client,
+    streams: Mutex<(HashMap<String, Entry>, VecDeque<String>)>,
+}
+
+static PROXY: tokio::sync::OnceCell<Arc<Proxy>> = tokio::sync::OnceCell::const_new();
+
+/// A token no one can guess.
+fn token() -> String {
+    let mut out = String::new();
+    for i in 0..2u64 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(i);
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+        );
+        out.push_str(&format!("{:016x}", h.finish()));
+    }
+    out
+}
+
+/// The server, started (on `rt`) the first time it's wanted.
+async fn proxy(rt: &tokio::runtime::Handle, http: &reqwest::Client) -> Result<Arc<Proxy>> {
+    let http = http.clone();
+    let rt = rt.clone();
+    PROXY
+        .get_or_try_init(|| async move {
+            let listener = TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .context("couldn't start the streams' server")?;
+            let port = listener.local_addr()?.port();
+            let p = Arc::new(Proxy {
+                port,
+                http,
+                streams: Mutex::new(Default::default()),
+            });
+            let served = p.clone();
+            rt.spawn(async move {
+                loop {
+                    let Ok((sock, _)) = listener.accept().await else {
+                        continue;
+                    };
+                    let p = served.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = handle(p, sock).await {
+                            tracing::debug!("stream server: {e:#}");
+                        }
+                    });
+                }
+            });
+            anyhow::Ok(p)
+        })
+        .await
+        .cloned()
+}
+
+/// The address the player plays `master` (sent with `referer`) at.
+pub async fn serve(
+    rt: &tokio::runtime::Handle,
+    http: &reqwest::Client,
+    master: &str,
+    referer: Option<&str>,
+) -> Result<String> {
+    let p = proxy(rt, http).await?;
+    let url = Url::parse(master).context("the stream's address isn't one")?;
+    let token = token();
+    let mut entry = Entry {
+        referer: referer.map(str::to_owned),
+        urls: Vec::new(),
+        numbers: HashMap::new(),
+    };
+    let n = entry.number(&url);
+    let mut s = p.streams.lock().unwrap();
+    s.0.insert(token.clone(), entry);
+    s.1.push_back(token.clone());
+    while s.1.len() > KEPT {
+        if let Some(old) = s.1.pop_front() {
+            s.0.remove(&old);
+        }
+    }
+    Ok(format!("http://127.0.0.1:{}/{token}/{n}.m3u8", p.port))
+}
+
+/// What an address is served as: its own name's ending (".ts", ".key"),
+/// a playlist's ".m3u8".
+fn ending(url: &Url, playlist: bool) -> String {
+    if playlist {
+        return ".m3u8".to_owned();
+    }
+    let name = url.path().rsplit('/').next().unwrap_or("");
+    match name.rsplit_once('.') {
+        Some((_, ext))
+            if !ext.is_empty()
+                && ext.len() <= 5
+                && ext.chars().all(|c| c.is_ascii_alphanumeric()) =>
+        {
+            format!(".{ext}")
+        }
+        _ => String::new(),
+    }
+}
+
+/// A playlist made the server's: a master one choice (the best video, the
+/// original audio, no subtitles); a media one's addresses its own.
+fn rewrite(e: &mut Entry, token: &str, url: &Url, text: &str) -> Result<String> {
+    let local = |e: &mut Entry, u: &Url, playlist: bool| {
+        format!("/{token}/{}{}", e.number(u), ending(u, playlist))
+    };
+    match m3u8::parse(text, url)? {
+        Playlist::Master(m) => {
+            let v = m
+                .best_variant(None)
+                .context("the master playlist has no variants")?;
+            let audio = v.audio.as_ref().and_then(|group| {
+                let mut found: Vec<&m3u8::Rendition> = (m.renditions.iter())
+                    .filter(|r| r.kind == RenditionKind::Audio && &r.group_id == group)
+                    .filter(|r| r.url.is_some())
+                    .collect();
+                let ja = |r: &m3u8::Rendition| {
+                    r.language
+                        .as_deref()
+                        .is_some_and(|l| l.to_ascii_lowercase().starts_with("ja"))
+                };
+                found.sort_by_key(|r| (!r.default, !ja(r)));
+                found.first().copied()
+            });
+            let mut out = String::from("#EXTM3U\n");
+            if let Some(a) = audio {
+                let at = local(e, a.url.as_ref().unwrap(), true);
+                out.push_str(&format!(
+                    "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"{}\",{}DEFAULT=YES,AUTOSELECT=YES,URI=\"{at}\"\n",
+                    a.name.replace('"', ""),
+                    a.language
+                        .as_deref()
+                        .map(|l| format!("LANGUAGE=\"{}\",", l.replace('"', "")))
+                        .unwrap_or_default(),
+                ));
+            }
+            let mut inf = format!("#EXT-X-STREAM-INF:BANDWIDTH={}", v.bandwidth.max(1));
+            if let Some((w, h)) = v.resolution {
+                inf.push_str(&format!(",RESOLUTION={w}x{h}"));
+            }
+            if let Some(c) = &v.codecs {
+                inf.push_str(&format!(",CODECS=\"{}\"", c.replace('"', "")));
+            }
+            if audio.is_some() {
+                inf.push_str(",AUDIO=\"a\"");
+            }
+            let at = local(e, &v.url, true);
+            out.push_str(&format!("{inf}\n{at}\n"));
+            Ok(out)
+        }
+        Playlist::Media(_) => {
+            let mut out = String::with_capacity(text.len());
+            for line in text.lines() {
+                let line = line.trim_end();
+                if line.starts_with('#') {
+                    // A key's, an init section's address.
+                    match line.find("URI=\"") {
+                        Some(i) => {
+                            let start = i + 5;
+                            let end = line[start..].find('"').map_or(line.len(), |j| start + j);
+                            let u = url.join(&line[start..end])?;
+                            let at = local(e, &u, u.path().ends_with(".m3u8"));
+                            out.push_str(&format!("{}{at}{}\n", &line[..start], &line[end..]));
+                        }
+                        None => {
+                            out.push_str(line);
+                            out.push('\n');
+                        }
+                    }
+                } else if line.trim().is_empty() {
+                    out.push('\n');
+                } else {
+                    let u = url.join(line.trim())?;
+                    let at = local(e, &u, u.path().ends_with(".m3u8"));
+                    out.push_str(&at);
+                    out.push('\n');
+                }
+            }
+            Ok(out)
+        }
+    }
+}
+
+async fn respond(
+    sock: &mut TcpStream,
+    status: &str,
+    kind: &str,
+    body: &[u8],
+    head: bool,
+) -> Result<()> {
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    sock.write_all(header.as_bytes()).await?;
+    if !head {
+        sock.write_all(body).await?;
+    }
+    sock.flush().await?;
+    Ok(())
+}
+
+async fn handle(p: Arc<Proxy>, mut sock: TcpStream) -> Result<()> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = tokio::time::timeout(Duration::from_secs(30), sock.read(&mut chunk)).await??;
+        if n == 0 || buf.len() > 32 * 1024 {
+            return Ok(());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let head = String::from_utf8_lossy(&buf);
+    let mut first = head.lines().next().unwrap_or("").split_whitespace();
+    let (method, target) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
+    let only_head = method == "HEAD";
+    if method != "GET" && !only_head {
+        return respond(
+            &mut sock,
+            "405 Method Not Allowed",
+            "text/plain",
+            b"",
+            false,
+        )
+        .await;
+    }
+    // "/<token>/<n>.<ending>"
+    let path = target.split('?').next().unwrap_or("");
+    let mut parts = path.trim_start_matches('/').splitn(2, '/');
+    let (token, file) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let n = file.split('.').next().and_then(|n| n.parse::<usize>().ok());
+    let found = n.and_then(|n| {
+        let s = p.streams.lock().unwrap();
+        let e = s.0.get(token)?;
+        Some((e.urls.get(n)?.clone(), e.referer.clone()))
+    });
+    let Some((url, referer)) = found else {
+        return respond(&mut sock, "404 Not Found", "text/plain", b"", only_head).await;
+    };
+    let mut req = p
+        .http
+        .get(url.clone())
+        .header(reqwest::header::USER_AGENT, super::AGENT)
+        .timeout(Duration::from_secs(60));
+    if let Some(r) = &referer {
+        req = req.header(reqwest::header::REFERER, r);
+    }
+    let resp = match req.send().await {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            tracing::info!("stream: {url} answered {}", r.status());
+            return respond(&mut sock, "502 Bad Gateway", "text/plain", b"", only_head).await;
+        }
+        Err(e) => {
+            tracing::info!("stream: {e:#}");
+            return respond(&mut sock, "502 Bad Gateway", "text/plain", b"", only_head).await;
+        }
+    };
+    let kind = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+    let body = resp
+        .bytes()
+        .await
+        .context("the stream's part didn't come")?;
+    let playlist = kind.to_ascii_lowercase().contains("mpegurl") || body.starts_with(b"#EXTM3U");
+    if playlist {
+        let text = String::from_utf8_lossy(&body).into_owned();
+        let made = {
+            let mut s = p.streams.lock().unwrap();
+            s.0.get_mut(token).map(|e| rewrite(e, token, &url, &text))
+        };
+        let Some(made) = made else {
+            return respond(&mut sock, "404 Not Found", "text/plain", b"", only_head).await;
+        };
+        return match made {
+            Ok(t) => {
+                respond(
+                    &mut sock,
+                    "200 OK",
+                    "application/vnd.apple.mpegurl",
+                    t.as_bytes(),
+                    only_head,
+                )
+                .await
+            }
+            Err(e) => {
+                tracing::info!("stream: {url}: {e:#}");
+                respond(&mut sock, "502 Bad Gateway", "text/plain", b"", only_head).await
+            }
+        };
+    }
+    respond(&mut sock, "200 OK", &kind, &body, only_head).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock_http::{Resp, mock};
+
+    /// A site's stream through the server: its master playlist one choice
+    /// (the best video, the original audio, no subtitles), its media
+    /// playlists' segments and key its own, asked of the site with its
+    /// Referer; nothing it didn't give out.
+    #[test]
+    fn serves_a_sites_stream_as_one_choice() {
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let site = rt.block_on(mock(|req| {
+            assert_eq!(
+                req.headers.get("referer").map(String::as_str),
+                Some("https://site.example/"),
+                "{}",
+                req.target
+            );
+            match req.target.as_str() {
+                "/v/master.m3u8" => Resp::html(
+                    200,
+                    "#EXTM3U\n\
+                     #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"English\",LANGUAGE=\"en\",DEFAULT=NO,URI=\"en/a.m3u8\"\n\
+                     #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"Japanese\",LANGUAGE=\"ja\",DEFAULT=YES,URI=\"ja/a.m3u8\"\n\
+                     #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",NAME=\"English\",LANGUAGE=\"en\",URI=\"subs.m3u8\"\n\
+                     #EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=640x360,AUDIO=\"aud\",SUBTITLES=\"s\"\n\
+                     low/v.m3u8\n\
+                     #EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\",AUDIO=\"aud\",SUBTITLES=\"s\"\n\
+                     high/v.m3u8\n",
+                ),
+                "/v/high/v.m3u8" => Resp::html(
+                    200,
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:4\n\
+                     #EXT-X-KEY:METHOD=AES-128,URI=\"../keys/k.key\",IV=0x01\n\
+                     #EXTINF:4.0,\nseg0.ts\n#EXTINF:4.0,\n//cdn.site.example/x/seg1.jpg\n#EXT-X-ENDLIST\n",
+                ),
+                "/v/high/seg0.ts" => Resp::binary(200, b"segment zero".to_vec()),
+                "/v/keys/k.key" => Resp::binary(200, vec![7; 16]),
+                other => panic!("unexpected {other}"),
+            }
+        }));
+        let http = reqwest::Client::new();
+        let get = |url: &str| {
+            rt.block_on(async {
+                let r = reqwest::get(url).await.unwrap();
+                (r.status().as_u16(), r.bytes().await.unwrap().to_vec())
+            })
+        };
+        let master = rt
+            .block_on(serve(
+                rt.handle(),
+                &http,
+                &format!("{site}/v/master.m3u8"),
+                Some("https://site.example/"),
+            ))
+            .unwrap();
+        assert!(master.starts_with("http://127.0.0.1:"));
+        let (status, body) = get(&master);
+        assert_eq!(status, 200);
+        let text = String::from_utf8(body).unwrap();
+        let base = master.rsplit_once('/').unwrap().0.to_owned();
+        let token = base.rsplit('/').next().unwrap().to_owned();
+        assert_eq!(
+            text,
+            format!(
+                "#EXTM3U\n\
+                 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Japanese\",LANGUAGE=\"ja\",DEFAULT=YES,AUTOSELECT=YES,URI=\"/{token}/1.m3u8\"\n\
+                 #EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\",AUDIO=\"a\"\n\
+                 /{token}/2.m3u8\n"
+            )
+        );
+        let (_, media) = get(&format!("{base}/2.m3u8"));
+        let media = String::from_utf8(media).unwrap();
+        assert!(
+            media.contains(&format!("URI=\"/{token}/3.key\",IV=0x01")),
+            "{media}"
+        );
+        assert!(media.contains(&format!("\n/{token}/4.ts\n")), "{media}");
+        assert!(media.contains(&format!("\n/{token}/5.jpg\n")), "{media}");
+        assert_eq!(
+            get(&format!("{base}/4.ts")),
+            (200, b"segment zero".to_vec())
+        );
+        assert_eq!(get(&format!("{base}/3.key")), (200, vec![7; 16]));
+        // Nothing it didn't give out.
+        assert_eq!(get(&format!("{base}/9.ts")).0, 404);
+        let port = master
+            .trim_start_matches("http://127.0.0.1:")
+            .split('/')
+            .next()
+            .unwrap();
+        assert_eq!(get(&format!("http://127.0.0.1:{port}/0123/0.m3u8")).0, 404);
+    }
+
+    /// As the phone's player takes it (mpv): a stream with its audio
+    /// apart, through the server, and a subtitle file beside it: one video,
+    /// one audio, the subtitles in their language.
+    #[test]
+    #[ignore = "needs mpv and ffmpeg"]
+    fn mpv_plays_it() {
+        let have = |tool: &str| {
+            std::process::Command::new(tool)
+                .arg("-version")
+                .output()
+                .is_ok()
+                || std::process::Command::new(tool)
+                    .arg("--version")
+                    .output()
+                    .is_ok()
+        };
+        if !have("mpv") || !have("ffmpeg") {
+            eprintln!("skipping: no mpv or ffmpeg");
+            return;
+        }
+        let _net = crate::mock_http::mocked();
+        let dir = tempfile::tempdir().unwrap();
+        for (d, input, codec) in [
+            (
+                "v",
+                "testsrc2=s=320x240:r=24:d=6",
+                [
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-g",
+                    "48",
+                ]
+                .as_slice(),
+            ),
+            (
+                "a",
+                "sine=f=440:d=6",
+                ["-c:a", "aac", "-b:a", "96k"].as_slice(),
+            ),
+        ] {
+            std::fs::create_dir_all(dir.path().join(d)).unwrap();
+            assert!(
+                std::process::Command::new("ffmpeg")
+                    .args(["-v", "error", "-y", "-f", "lavfi", "-i", input])
+                    .args(codec)
+                    .args(["-f", "hls", "-hls_time", "2", "-hls_playlist_type", "vod"])
+                    .arg("-hls_segment_filename")
+                    .arg(dir.path().join(d).join("seg%03d.ts"))
+                    .arg(dir.path().join(d).join("index.m3u8"))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        std::fs::write(
+            dir.path().join("master.m3u8"),
+            "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"Japanese\",LANGUAGE=\"ja\",DEFAULT=YES,URI=\"a/index.m3u8\"\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=320x240,AUDIO=\"aud\"\nv/index.m3u8\n",
+        )
+        .unwrap();
+        let subs = dir.path().join("episode.eng.ass");
+        std::fs::write(
+            &subs,
+            "[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,Hello\n",
+        )
+        .unwrap();
+        let files = dir.path().to_owned();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let site = rt.block_on(mock(move |req| {
+            match std::fs::read(files.join(req.target.trim_start_matches('/'))) {
+                Ok(b) => Resp::binary(200, b),
+                Err(_) => Resp::html(404, ""),
+            }
+        }));
+        let url = rt
+            .block_on(serve(
+                rt.handle(),
+                &reqwest::Client::new(),
+                &format!("{site}/master.m3u8"),
+                None,
+            ))
+            .unwrap();
+        let out = std::process::Command::new("mpv")
+            .args([
+                "--no-config",
+                "--vo=null",
+                "--ao=null",
+                "--length=2",
+                "--msg-level=all=info",
+            ])
+            .arg(format!("--sub-files={}", subs.display()))
+            .args(["--slang=eng,en", "--alang=jpn,ja"])
+            .arg(&url)
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{log}");
+        // (Chosen tracks: "●"; "(+)" before mpv 0.41.)
+        let chosen = |what: &str| {
+            log.lines()
+                .filter(|l| (l.contains('●') || l.contains("(+)")) && l.contains(what))
+                .count()
+        };
+        assert_eq!(chosen("Video"), 1, "{log}");
+        assert_eq!(chosen("Audio"), 1, "{log}");
+        assert_eq!(chosen("Subs"), 1, "{log}");
+    }
+}

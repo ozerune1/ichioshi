@@ -535,6 +535,159 @@ fn skips_the_opening_aniskip_marks() {
     });
 }
 
+/// An episode not on disk, streamed from a direct-download site (a
+/// stand-in AniZone): its HLS (the audio apart) through the stream server
+/// here, its subtitle file as one of its tracks.
+#[test]
+#[ignore = "needs GStreamer and ffmpeg"]
+fn streams_an_episode_not_on_disk() {
+    if !crate::gst_video::available() {
+        eprintln!("skipping: no GStreamer");
+        return;
+    }
+    let _net = crate::mock_http::mocked();
+    use crate::mock_http::{Resp, mock};
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::ddl::anizone::BASE.lock().unwrap() = None;
+        }
+    }
+    let base = tempfile::tempdir().unwrap();
+    // The stream: video and audio apart, as AniZone's are.
+    let hls = base.path().join("hls");
+    for (dir, input, codec) in [
+        (
+            "v",
+            "testsrc2=s=320x240:r=24:d=8",
+            [
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-g",
+                "48",
+            ]
+            .as_slice(),
+        ),
+        (
+            "a",
+            "sine=f=440:d=8",
+            ["-c:a", "aac", "-b:a", "96k"].as_slice(),
+        ),
+    ] {
+        std::fs::create_dir_all(hls.join(dir)).unwrap();
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", input])
+            .args(codec)
+            .args(["-f", "hls", "-hls_time", "2", "-hls_playlist_type", "vod"])
+            .arg("-hls_segment_filename")
+            .arg(hls.join(dir).join("seg%03d.ts"))
+            .arg(hls.join(dir).join("index.m3u8"))
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            eprintln!("skipping: no ffmpeg");
+            return;
+        }
+    }
+    std::fs::write(
+        hls.join("master.m3u8"),
+        "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"Japanese\",LANGUAGE=\"ja\",DEFAULT=YES,URI=\"a/index.m3u8\"\n\
+         #EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=320x240,CODECS=\"avc1.640015,mp4a.40.2\",AUDIO=\"aud\"\nv/index.m3u8\n",
+    )
+    .unwrap();
+    std::fs::write(
+        hls.join("en.ass"),
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 320\nPlayResY: 240\n\n[V4+ Styles]\n\
+         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
+         Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\n\n\
+         [Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+         Dialogue: 0,0:00:00.00,0:00:07.00,Default,,0,0,0,,Hello from the stream\n",
+    )
+    .unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let here = Arc::new(std::sync::Mutex::new(String::new()));
+    let at = here.clone();
+    let files = hls.clone();
+    let server = rt.block_on(mock(move |req| {
+        let path = req.target.split('?').next().unwrap();
+        let me = at.lock().unwrap().clone();
+        match path {
+            "/anime" => Resp::html(
+                200,
+                "<div x-data=\"{ items: JSON.parse('[{\\u0022slug\\u0022:\\u0022show1234\\u0022,\\u0022main_title\\u0022:\\u0022Show\\u0022,\\u0022type\\u0022:\\u0022TV Series\\u0022,\\u0022start_year\\u0022:2031,\\u0022episode_count\\u0022:2}]') }\">",
+            ),
+            "/anime/show1234/1" => Resp::html(
+                200,
+                &format!(
+                    "<div x-data=\"vidstackPlayer(JSON.parse('{{\\u0022src\\u0022:\\u0022{me}/hls/master.m3u8\\u0022,\\u0022subtitles\\u0022:[{{\\u0022title\\u0022:\\u0022English\\u0022,\\u0022format\\u0022:\\u0022ass\\u0022,\\u0022language\\u0022:\\u0022en\\u0022,\\u0022file\\u0022:\\u0022{me}/hls/en.ass\\u0022}}]}}'))\">"
+                ),
+            ),
+            p if p.starts_with("/hls/") => {
+                match std::fs::read(files.join(p.trim_start_matches("/hls/"))) {
+                    Ok(bytes) => Resp::binary(200, bytes),
+                    Err(_) => Resp::html(404, ""),
+                }
+            }
+            other => Resp::html(404, &format!("no {other}")),
+        }
+    }));
+    *here.lock().unwrap() = server.clone();
+    *crate::ddl::anizone::BASE.lock().unwrap() = Some(server);
+    let _reset = Reset;
+
+    let state = one_series(base.path(), &[]);
+    let mut h = harness(base.path(), &state);
+    send(&mut h, [play(9, 1)]);
+    assert_eq!(
+        h.app.status.as_ref().map(|s| s.text.as_str()),
+        Some("Finding episode 1 to stream…"),
+        "not on disk: streamed"
+    );
+    // (The GUI's own task, run here.)
+    let task = h.app.playable_task(9, 1).expect("streamable");
+    let found = h._rt_handle().block_on(task).expect("found on the site");
+    assert!(found.url.starts_with("http://127.0.0.1:"));
+    assert_eq!(found.subs.len(), 1);
+    assert_eq!(found.site, crate::streams::StreamSite::AniZone);
+    send(
+        &mut h,
+        [Message::DirectStream {
+            id: 9,
+            episode: 1,
+            result: Ok(found.clone()),
+        }],
+    );
+    assert!(
+        h.player.is_some(),
+        "{:?}",
+        h.app.status.as_ref().map(|s| &s.text)
+    );
+    wait(&mut h, "it playing", |g| {
+        g.player.as_ref().unwrap().position() > 1.0
+    });
+    let p = h.player.as_mut().unwrap();
+    assert!(p.duration() > 7.0, "the whole of it: {}", p.duration());
+    {
+        use gstreamer::prelude::ObjectExt;
+        let n_audio: i32 = p.video.pipeline().property("n-audio");
+        let n_video: i32 = p.video.pipeline().property("n-video");
+        assert_eq!((n_video, n_audio), (1, 1), "its video, and its audio apart");
+    }
+    assert!(p.subs.is_some(), "its subtitles chosen");
+    let track = crate::sidecar::read_ass(&found.subs[0].1).unwrap();
+    let mut subs = crate::mkv::TextSubtitles::default();
+    subs.tracks.insert(crate::sidecar::FIRST_NUMBER, track);
+    p.subs_loaded(Arc::new(subs));
+    p.draw_subs(Some(2.0));
+    assert!(p.overlay.is_some(), "its line on screen");
+    // The next: the site's episode 2.
+    assert_eq!(h.app.stream_neighbour(9, 1, true), Some(2));
+}
+
 /// Speed: the ] key steps it up to 2×, and the video (subtitles with it)
 /// goes twice as fast; the next episode starts at it too.
 #[test]

@@ -94,17 +94,25 @@ fn actions(ui: &mut Ui, ap: &AnimePage, rows: &[EpisodeRow]) -> Vec<Value> {
     let missing = missing(rows, &coverage);
     let mut buttons = Vec::new();
     if let Some(s) = series {
-        let disk = rows.iter().filter(|e| e.file.is_some()).map(|e| e.n);
-        if let Some(next) = up_next(s, disk, app.list_progress(id)) {
+        // Those on disk, and those out that can be streamed.
+        let playable: Vec<u32> = rows
+            .iter()
+            .filter(|e| e.file.is_some() || (e.out && app.streamable(id, e.n)))
+            .map(|e| e.n)
+            .collect();
+        if let Some(next) = up_next(s, playable.iter().copied(), app.list_progress(id)) {
             let resume = s
                 .watched
                 .get(&next)
                 .and_then(crate::library::Watch::resume_at);
-            let label = match (resume, s.one_episode()) {
-                (Some(at), true) => format!("▶  Resume · {}", clock(at)),
-                (None, true) => "▶  Play".to_owned(),
-                (Some(at), false) => format!("▶  Resume episode {next} · {}", clock(at)),
-                (None, false) => format!("▶  Play episode {next}"),
+            let on_disk = rows.iter().any(|e| e.n == next && e.file.is_some());
+            let label = match (resume, s.one_episode(), on_disk) {
+                (Some(at), true, _) => format!("▶  Resume · {}", clock(at)),
+                (None, true, true) => "▶  Play".to_owned(),
+                (None, true, false) => "▶  Stream".to_owned(),
+                (Some(at), false, _) => format!("▶  Resume episode {next} · {}", clock(at)),
+                (None, false, true) => format!("▶  Play episode {next}"),
+                (None, false, false) => format!("▶  Stream episode {next}"),
             };
             buttons.push(ui.button(
                 label,
@@ -521,6 +529,17 @@ fn episode(ui: &mut Ui, id: u64, e: &EpisodeRow, coverage: &Coverage<'_>) -> Val
         ));
     } else if app.page_on_servers() {
     } else {
+        // Streamed, or saved.
+        if app.streamable(id, n) {
+            play = ui.button(
+                if resumable {
+                    "▶ Resume"
+                } else {
+                    "▶ Stream"
+                },
+                Some(Action::Player(PlayerAction::Play { id, episode: n })),
+            );
+        }
         let why = (!coverage.has(n)).then(|| coverage.why_not());
         buttons.push(ui.button_why(
             "↓ Download",

@@ -194,6 +194,12 @@ pub(super) enum Message {
         episode: u32,
         result: Result<Box<crate::servers::jellyfin::Playable>, String>,
     },
+    /// An episode not saved, from the direct-download sites, to stream.
+    DirectStream {
+        id: u64,
+        episode: u32,
+        result: Result<crate::ddl::Playable, String>,
+    },
     Key(Key, keyboard::Modifiers),
     /// A window's size (logical), and the main window's display scale.
     Resized(iced::window::Id, iced::Size),
@@ -214,6 +220,9 @@ impl std::fmt::Debug for Message {
             Message::Key(k, _) => write!(f, "Key({k:?})"),
             Message::Image(url, _) => write!(f, "Image({url})"),
             Message::Stream { id, episode, .. } => write!(f, "Stream({id}, {episode})"),
+            Message::DirectStream { id, episode, .. } => {
+                write!(f, "DirectStream({id}, {episode})")
+            }
             other => f.write_str(match other {
                 Message::Act(_) => "Act",
                 Message::Edit(_) => "Edit",
@@ -408,6 +417,18 @@ impl Gui {
                 Err(e) => {
                     self.app
                         .set_error(format!("Couldn't play it from Jellyfin: {e}"));
+                    Task::none()
+                }
+            },
+            Message::DirectStream {
+                id,
+                episode,
+                result,
+            } => match result {
+                Ok(p) => self.open_direct_stream(id, episode, p),
+                Err(e) => {
+                    self.app
+                        .set_error(format!("Couldn't stream episode {episode}: {e}"));
                     Task::none()
                 }
             },
@@ -724,6 +745,7 @@ impl Gui {
     fn neighbour(&self, forward: bool) -> Option<u32> {
         let p = self.player.as_ref()?;
         let series = self.app.library.find(p.series)?;
+        let streamed = self.app.stream_neighbour(p.series, p.episode, forward);
         let files: std::collections::BTreeMap<u32, ()> = match &series.remote {
             Some(r) => r
                 .episodes
@@ -736,10 +758,16 @@ impl Gui {
                 .map(|n| (n, ()))
                 .collect(),
         };
-        if forward {
+        // On disk, or else streamed (the one right after, if the sites
+        // have it).
+        let on_disk = if forward {
             files.range(p.episode + 1..).next().map(|(e, _)| *e)
         } else {
             files.range(..p.episode).next_back().map(|(e, _)| *e)
+        };
+        match (on_disk, streamed) {
+            (Some(d), Some(s)) => Some(if forward { d.min(s) } else { d.max(s) }),
+            (d, s) => d.or(s),
         }
     }
 
@@ -764,15 +792,109 @@ impl Gui {
         }
         self.save_progress();
         let busy = self.app.busy_files();
+        // (Streamed from its page: into the library to keep its progress.)
+        if !self.app.on_servers(id) && self.app.playable_task(id, episode).is_some() {
+            self.app.add_to_library_to_watch(id);
+        }
         let Some(series) = self.app.library.find(id) else {
             return Task::none();
         };
         let Some(path) = episode_files(series, &busy).remove(&episode) else {
+            return self.stream_episode(id, episode);
+        };
+        self.play_file(id, episode, path)
+    }
+
+    /// An episode not on disk: streamed from the direct-download sites.
+    fn stream_episode(&mut self, id: u64, episode: u32) -> Task<Message> {
+        let Some(task) = self.app.playable_task(id, episode) else {
             self.app
                 .set_error(format!("Episode {episode} isn't in the library"));
             return Task::none();
         };
-        self.play_file(id, episode, path)
+        self.app
+            .set_info(format!("Finding episode {episode} to stream…"));
+        Task::perform(task, move |result| Message::DirectStream {
+            id,
+            episode,
+            result,
+        })
+    }
+
+    /// Android: a streamed episode opens in a player app.
+    #[cfg(target_os = "android")]
+    fn open_direct_stream(
+        &mut self,
+        id: u64,
+        episode: u32,
+        p: crate::ddl::Playable,
+    ) -> Task<Message> {
+        let opened = crate::android::view(&p.url, Some("video/*"));
+        self.watched_elsewhere(id, episode, opened);
+        Task::none()
+    }
+
+    /// An episode from the direct-download sites: its stream (the best
+    /// video, the original audio) with its subtitle files.
+    #[cfg(not(target_os = "android"))]
+    fn open_direct_stream(
+        &mut self,
+        id: u64,
+        episode: u32,
+        p: crate::ddl::Playable,
+    ) -> Task<Message> {
+        use crate::mkv::{TrackInfo, TrackKind};
+        let Some(series) = self.app.library.find(id) else {
+            return Task::none();
+        };
+        let prefs = self.app.prefs_for(series);
+        let track = |number: u64, kind: TrackKind, codec: &str, language: &str| TrackInfo {
+            number,
+            uid: number,
+            kind,
+            codec_id: codec.into(),
+            language: language.into(),
+            name: String::new(),
+            default: true,
+            forced: false,
+            hearing_impaired: false,
+            commentary: false,
+            channels: None,
+        };
+        let mut info = crate::mkv::MkvInfo {
+            title: None,
+            tracks: vec![
+                track(1, TrackKind::Video, "V_MPEG4/ISO/AVC", "und"),
+                track(2, TrackKind::Audio, "A_AAC", "jpn"),
+            ],
+            chapters: Vec::new(),
+        };
+        crate::sidecar::add_tracks(&mut info, &p.subs);
+        let described = crate::gst_video::describe_info(&info, Some(&prefs));
+        let key = PathBuf::from(format!("stream/{id}/{episode}"));
+        let files = p.subs.clone();
+        let subs = async move {
+            tokio::task::spawn_blocking(move || {
+                let mut subs: Option<crate::mkv::TextSubtitles> = None;
+                for (i, (_, file)) in files.iter().enumerate() {
+                    match crate::sidecar::read_ass(file) {
+                        Ok(track) => {
+                            subs.get_or_insert_with(Default::default)
+                                .tracks
+                                .insert(crate::sidecar::FIRST_NUMBER + i as u64, track);
+                        }
+                        Err(e) => tracing::warn!("{}: {e:#}", file.display()),
+                    }
+                }
+                subs
+            })
+            .await
+            .ok()
+            .flatten()
+        };
+        self.app
+            .set_info(format!("Streaming from {}", p.site.name()));
+        self.start_player(id, episode, &p.url, key, described, subs)
     }
 
     /// Android: an episode's file opens in a player app.

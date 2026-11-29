@@ -51,6 +51,7 @@ mod removing;
 mod remux_page;
 mod servers_ui;
 mod skips_ui;
+mod stream_ui;
 mod tracking_ui;
 pub(crate) mod update_ui;
 mod usenet_ui;

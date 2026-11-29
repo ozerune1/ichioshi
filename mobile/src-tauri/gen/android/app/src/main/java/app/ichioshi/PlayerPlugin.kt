@@ -31,6 +31,8 @@ class PlayArgs {
   var skipEndings: Boolean = false
   /** AniSkip's marks (JSON: kind, start, end, and the length each is for). */
   var skips: String = ""
+  /** A stream's subtitle files (JSON: path, lang). */
+  var subFiles: String = ""
   var hasNext: Boolean = false
   var hasPrev: Boolean = false
   /** The series and episode (for the watch party). */
@@ -191,6 +193,7 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       putExtra("skipOpenings", args.skipOpenings)
       putExtra("skipEndings", args.skipEndings)
       putExtra("skips", args.skips)
+      putExtra("subFiles", args.subFiles)
       putExtra("hasNext", args.hasNext)
       putExtra("hasPrev", args.hasPrev)
       putExtra("id", args.id)

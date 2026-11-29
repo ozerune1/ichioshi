@@ -8,6 +8,7 @@
 
 pub mod anipm;
 pub mod anizone;
+pub mod proxy;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -165,6 +166,40 @@ pub async fn download(
     Ok(file)
 }
 
+/// A subtitle file's text, as ASS (WebVTT made ASS); none if it can't be
+/// had.
+async fn subtitle_ass(http: &reqwest::Client, s: &Stream, sub: &Sub) -> Option<String> {
+    let mut req = http
+        .get(&sub.url)
+        .header(reqwest::header::USER_AGENT, AGENT)
+        .timeout(std::time::Duration::from_secs(60));
+    if let Some(r) = &s.referer {
+        req = req.header(reqwest::header::REFERER, r);
+    }
+    let resp = match req.send().await {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            tracing::info!("{}: HTTP {}", sub.label, r.status());
+            return None;
+        }
+        Err(e) => {
+            tracing::info!("{}: {e:#}", sub.label);
+            return None;
+        }
+    };
+    let body = resp.text().await.unwrap_or_default();
+    let ass = if sub.ass {
+        body
+    } else {
+        let cues = crate::hls::vtt::cues(&body, 0.0);
+        if cues.is_empty() {
+            return None;
+        }
+        crate::hls::vtt::ass(&cues)
+    };
+    (!ass.trim().is_empty()).then_some(ass)
+}
+
 /// The stream's best subtitles beside the video (in place of any the
 /// playlist had for those languages): ASS as it is, WebVTT made ASS.
 async fn write_subtitles(http: &reqwest::Client, s: &Stream, video: &Path) -> Result<()> {
@@ -174,37 +209,9 @@ async fn write_subtitles(http: &reqwest::Client, s: &Stream, video: &Path) -> Re
     let dir = video.parent().unwrap_or(Path::new("."));
     let had = crate::sidecar::find(video);
     for (lang, sub) in best_subtitles(&s.subtitles) {
-        let mut req = http
-            .get(&sub.url)
-            .header(reqwest::header::USER_AGENT, AGENT)
-            .timeout(std::time::Duration::from_secs(60));
-        if let Some(r) = &s.referer {
-            req = req.header(reqwest::header::REFERER, r);
-        }
-        let resp = match req.send().await {
-            Ok(r) if r.status().is_success() => r,
-            Ok(r) => {
-                tracing::info!("{}: HTTP {}", sub.label, r.status());
-                continue;
-            }
-            Err(e) => {
-                tracing::info!("{}: {e:#}", sub.label);
-                continue;
-            }
-        };
-        let body = resp.text().await.unwrap_or_default();
-        let ass = if sub.ass {
-            body
-        } else {
-            let cues = crate::hls::vtt::cues(&body, 0.0);
-            if cues.is_empty() {
-                continue;
-            }
-            crate::hls::vtt::ass(&cues)
-        };
-        if ass.trim().is_empty() {
+        let Some(ass) = subtitle_ass(http, s, &sub).await else {
             continue;
-        }
+        };
         // The playlist's own for this language goes.
         for (l, path) in &had {
             if *l == lang {
@@ -217,6 +224,112 @@ async fn write_subtitles(http: &reqwest::Client, s: &Stream, video: &Path) -> Re
             .with_context(|| format!("couldn't write {}", path.display()))?;
     }
     Ok(())
+}
+
+/// An episode played without saving it: the address the player plays
+/// (this computer's stream server), its subtitle files (each language's
+/// best, as ASS: `<dir>/episode.<language>.ass`), and the site it's from.
+#[derive(Clone, Debug)]
+pub struct Playable {
+    pub url: String,
+    pub subs: Vec<(String, PathBuf)>,
+    pub site: StreamSite,
+}
+
+/// Where a show's episodes are on the sites (by AniList ID): AniZone's,
+/// then ani.pm's; kept a while.
+type Kept = Vec<(u64, std::time::Instant, Vec<StreamEpisode>)>;
+static FOUND: std::sync::Mutex<Kept> = std::sync::Mutex::new(Vec::new());
+
+/// A show's episodes on the sites, best first (AniZone's, then ani.pm's).
+pub async fn episodes(
+    http: &reqwest::Client,
+    anilist: u64,
+    want: &anizone::Wanted,
+) -> Result<Vec<StreamEpisode>> {
+    {
+        let kept = FOUND.lock().unwrap();
+        if let Some((_, _, eps)) = kept
+            .iter()
+            .find(|(a, at, _)| *a == anilist && at.elapsed().as_secs() < 1800)
+        {
+            return Ok(eps.clone());
+        }
+    }
+    let (zone, pm) = tokio::join!(
+        anizone::find(http, want),
+        anipm::find(http, anilist, &want.title)
+    );
+    let mut out = Vec::new();
+    let mut failed = Vec::new();
+    for found in [zone, pm] {
+        match found {
+            Ok(Some(f)) => out.extend(f.episodes),
+            Ok(None) => {}
+            Err(e) => failed.push(format!("{e:#}")),
+        }
+    }
+    if out.is_empty() && !failed.is_empty() {
+        bail!("{}", failed.join("; "));
+    }
+    let mut kept = FOUND.lock().unwrap();
+    kept.retain(|(a, _, _)| *a != anilist);
+    kept.push((anilist, std::time::Instant::now(), out.clone()));
+    Ok(out)
+}
+
+/// The last episode the sites have of a show, as last found.
+pub fn episodes_known(anilist: u64) -> Option<u32> {
+    let kept = FOUND.lock().unwrap();
+    let (_, _, eps) = kept.iter().find(|(a, _, _)| *a == anilist)?;
+    eps.iter().map(|e| e.episode).max()
+}
+
+/// An episode to play without saving it: from the best site that has it
+/// (the next if one can't give it), through this computer's stream
+/// server, its subtitles in `dir`.
+pub async fn playable(
+    rt: &tokio::runtime::Handle,
+    http: &reqwest::Client,
+    anilist: u64,
+    want: &anizone::Wanted,
+    episode: u32,
+    dir: &Path,
+) -> Result<Playable> {
+    let all = episodes(http, anilist, want).await?;
+    let mut failed = Vec::new();
+    for ep in all.iter().filter(|e| e.episode == episode) {
+        let s = match stream(http, ep).await {
+            Ok(s) => s,
+            Err(e) => {
+                failed.push(format!("{}: {e:#}", ep.site.name()));
+                continue;
+            }
+        };
+        let url = proxy::serve(rt, http, &s.master, s.referer.as_deref()).await?;
+        let _ = tokio::fs::remove_dir_all(dir).await;
+        tokio::fs::create_dir_all(dir)
+            .await
+            .with_context(|| format!("couldn't make {}", dir.display()))?;
+        let mut subs = Vec::new();
+        for (lang, sub) in best_subtitles(&s.subtitles) {
+            if let Some(ass) = subtitle_ass(http, &s, &sub).await {
+                let path = dir.join(format!("episode.{lang}.ass"));
+                if tokio::fs::write(&path, ass).await.is_ok() {
+                    subs.push((lang, path));
+                }
+            }
+        }
+        return Ok(Playable {
+            url,
+            subs,
+            site: ep.site,
+        });
+    }
+    if failed.is_empty() {
+        bail!("no direct-download site has episode {episode}");
+    }
+    bail!("{}", failed.join("; "))
 }
 
 #[cfg(test)]
@@ -324,6 +437,47 @@ mod tests {
             );
             assert!(res >= Some(720));
             assert!(best.iter().any(|(l, _)| l == "eng"), "English subtitles");
+            // Through the stream server: one choice, its addresses its own
+            // (playlists only read; no video).
+            let local = rt
+                .block_on(proxy::serve(
+                    rt.handle(),
+                    &http,
+                    &s.master,
+                    s.referer.as_deref(),
+                ))
+                .unwrap();
+            let get = |u: &str| {
+                rt.block_on(async { reqwest::get(u).await.unwrap().text().await.unwrap() })
+            };
+            let master = get(&local);
+            let root = local.split('/').take(3).collect::<Vec<_>>().join("/");
+            let lists: Vec<&str> = master
+                .lines()
+                .filter(|l| !l.starts_with('#') && !l.is_empty())
+                .collect();
+            assert_eq!(lists.len(), 1, "{master}");
+            assert!(master.matches("TYPE=AUDIO").count() <= 1, "{master}");
+            assert!(!master.contains("SUBTITLES"), "{master}");
+            let media = get(&format!("{root}{}", lists[0]));
+            let segments: Vec<&str> = media
+                .lines()
+                .filter(|l| !l.starts_with('#') && !l.is_empty())
+                .collect();
+            println!(
+                "{}: through here, {} segments{}",
+                ep.site.name(),
+                segments.len(),
+                if master.contains("TYPE=AUDIO") {
+                    ", the audio apart"
+                } else {
+                    ""
+                }
+            );
+            assert!(
+                segments.len() > 10 && segments.iter().all(|l| l.starts_with('/')),
+                "{media}"
+            );
         }
     }
 }

@@ -128,6 +128,9 @@ class PlayerActivity : AppCompatActivity(), MPVLib.EventObserver, SurfaceHolder.
   private var hasNext = false
   private var hasPrev = false
   private var skipOpenings = false
+  /** A stream's subtitle files (path, language), added as it loads. */
+  private var streamSubs: List<Pair<String, String>> = emptyList()
+
   /** AniSkip's marks (JSON), for when the file's chapters don't say. */
   private var skipMarks: String? = null
   /** The chapters are AniSkip's (mpv doesn't know them: the chapter is
@@ -252,6 +255,12 @@ class PlayerActivity : AppCompatActivity(), MPVLib.EventObserver, SurfaceHolder.
     speed = if (intent.hasExtra("speed")) intent.getDoubleExtra("speed", 1.0) else lastSpeed
     skipOpenings = intent.getBooleanExtra("skipOpenings", false) && !member
     skipMarks = intent.getStringExtra("skips")
+    streamSubs = try {
+      val a = org.json.JSONArray(intent.getStringExtra("subFiles")?.takeIf { it.isNotEmpty() } ?: "[]")
+      (0 until a.length()).map { i -> a.getJSONObject(i).let { it.optString("path") to it.optString("lang") } }
+    } catch (e: Exception) {
+      emptyList()
+    }
     skipEndings = intent.getBooleanExtra("skipEndings", false) && !member
     hasNext = intent.getBooleanExtra("hasNext", false)
     hasPrev = intent.getBooleanExtra("hasPrev", false)
@@ -359,6 +368,7 @@ class PlayerActivity : AppCompatActivity(), MPVLib.EventObserver, SurfaceHolder.
     intent.getStringExtra("alang")?.takeIf { it.isNotEmpty() }?.let { mpv.setOptionString("alang", it) }
     intent.getStringExtra("slang")?.takeIf { it.isNotEmpty() }?.let { mpv.setOptionString("slang", it) }
     if (intent.getStringExtra("slang").isNullOrEmpty()) mpv.setOptionString("sid", "no")
+
     if (start > 0) mpv.setOptionString("start", fmt(start))
     if (intent.getBooleanExtra("paused", false)) mpv.setOptionString("pause", "yes")
     if (speed != 1.0) mpv.setOptionString("speed", fmt(speed))
@@ -1383,12 +1393,25 @@ class PlayerActivity : AppCompatActivity(), MPVLib.EventObserver, SurfaceHolder.
     main.post { if (!closed) gotTracks(t) }
   }
 
+  /** A stream's subtitle files added to it, each with its language (mpv
+   *  doesn't tell a stream's from their names): the one your subtitle
+   *  languages ask for chosen. */
+  private fun addStreamSubs(m: MPVLib) {
+    if (streamSubs.isEmpty()) return
+    val want = (intent.getStringExtra("slang") ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    val pick = want.firstNotNullOfOrNull { w -> streamSubs.firstOrNull { it.second == w } }
+    for (s in streamSubs) {
+      m.command(arrayOf("sub-add", s.first, if (s == pick) "select" else "auto", s.second, s.second))
+    }
+  }
+
   override fun event(eventId: Int) {
     when (eventId) {
       MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED -> {
         if (!mpvReady) return
         // A retry's start applies once.
         mpv.setPropertyString("start", "none")
+        addStreamSubs(mpv)
         val d = mpv.getPropertyDouble("duration") ?: 0.0
         val l = Loaded(
           d,

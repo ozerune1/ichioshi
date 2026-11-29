@@ -252,18 +252,26 @@ impl Gui {
         let coverage = self.app.coverage(ap);
         let missing = missing(&episodes, &coverage);
         let mut buttons = Row::new().spacing(10).align_y(Alignment::Center);
+        // Those on disk, and those out that can be streamed.
+        let playable: Vec<u32> = episodes
+            .iter()
+            .filter(|e| e.file.is_some() || (e.out && self.app.streamable(id, e.n)))
+            .map(|e| e.n)
+            .collect();
         if let Some(s) = series {
-            let disk = episodes.iter().filter(|e| e.file.is_some()).map(|e| e.n);
-            if let Some(next) = up_next(s, disk, self.app.list_progress(id)) {
+            if let Some(next) = up_next(s, playable.iter().copied(), self.app.list_progress(id)) {
                 let resume = s
                     .watched
                     .get(&next)
                     .and_then(crate::library::Watch::resume_at);
-                let label = match (resume, s.one_episode()) {
-                    (Some(at), true) => format!("▶  Resume · {}", clock(at)),
-                    (None, true) => "▶  Play".to_owned(),
-                    (Some(at), false) => format!("▶  Resume episode {next} · {}", clock(at)),
-                    (None, false) => format!("▶  Play episode {next}"),
+                let on_disk = episodes.iter().any(|e| e.n == next && e.file.is_some());
+                let label = match (resume, s.one_episode(), on_disk) {
+                    (Some(at), true, _) => format!("▶  Resume · {}", clock(at)),
+                    (None, true, true) => "▶  Play".to_owned(),
+                    (None, true, false) => "▶  Stream".to_owned(),
+                    (Some(at), false, _) => format!("▶  Resume episode {next} · {}", clock(at)),
+                    (None, false, true) => format!("▶  Play episode {next}"),
+                    (None, false, false) => format!("▶  Stream episode {next}"),
                 };
                 buttons = buttons.push(primary(
                     label,
@@ -778,6 +786,22 @@ impl Gui {
             .into()
         } else if !e.out {
             text("Not out yet").size(12).color(FAINT).into()
+        } else if self.app.streamable(id, n) && !self.app.page_on_servers() {
+            // Streamed, or saved.
+            row![
+                small(
+                    "▶ Stream",
+                    Some(act(Action::Player(PlayerAction::Play { id, episode: n })))
+                ),
+                if coverage.has(n) {
+                    small("↓ Download", Some(act(Action::DownloadEpisodes(vec![n]))))
+                } else {
+                    with_tip(small("↓ Download", None), coverage_why(coverage))
+                },
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into()
         } else if let Some(r) = series.and_then(|s| s.remote.as_ref()).filter(|r| {
             // Sonarr can only look for episodes it knows of.
             matches!(r.arr, crate::library::ArrRef::Radarr { .. })

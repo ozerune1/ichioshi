@@ -1,6 +1,6 @@
 //! Playing an episode on the phone: where from (its file, an offline copy,
-//! or Jellyfin's stream) and where to start, for the UI's player; and how
-//! far it got, saved.
+//! Jellyfin's stream, or a direct-download site's) and where to start, for
+//! the UI's player; and how far it got, saved.
 
 use std::sync::{Arc, Mutex};
 
@@ -42,6 +42,10 @@ fn open(
     party: Option<(Option<f64>, bool, Option<f64>)>,
     deliver: Deliver,
 ) {
+    // (Streamed from its page: into the library to keep its progress.)
+    if !app.on_servers(id) && app.playable_task(id, episode).is_some() {
+        app.add_to_library_to_watch(id);
+    }
     let Some(series) = app.library.find(id) else {
         return;
     };
@@ -87,8 +91,10 @@ fn open(
     // say: asked for first (a moment at most).
     let mal = app.mal_id(id);
     let (http, rt) = (app.http.clone(), core.rt.clone());
-    let send = move |url: String, kind: &str| {
+    // `subs`: a stream's subtitle files (JSON: path, and language).
+    let send = move |url: String, kind: &str, subs: String| {
         let mut request = json!({
+                "subFiles": subs,
                 "id": id,
                 "episode": episode,
                 "title": title,
@@ -138,7 +144,7 @@ fn open(
     // On the servers: its offline copy, else Jellyfin's stream.
     if app.on_servers(id) {
         if let Some(path) = app.offline_copy(id, episode) {
-            send(path.display().to_string(), "file");
+            send(path.display().to_string(), "file", String::new());
             return;
         }
         let Some(j) = app.jellyfin() else {
@@ -160,7 +166,7 @@ fn open(
         let waker = app.ctx.clone();
         core.rt.spawn(async move {
             match j.playable(&item).await {
-                Ok(p) => send(j.stream_url(&p), "stream"),
+                Ok(p) => send(j.stream_url(&p), "stream", String::new()),
                 Err(e) => tracing::warn!("couldn't open it from Jellyfin: {e:#}"),
             }
             waker.request_repaint();
@@ -168,10 +174,33 @@ fn open(
         return;
     }
     let busy = app.busy_files();
-    match episode_files(series, &busy).remove(&episode) {
-        Some(path) => send(path.display().to_string(), "file"),
-        None => app.set_error(format!("Episode {episode} isn't in the library")),
+    if let Some(path) = episode_files(series, &busy).remove(&episode) {
+        send(path.display().to_string(), "file", String::new());
+        return;
     }
+    // Not on disk: streamed from a direct-download site.
+    let Some(task) = app.playable_task(id, episode) else {
+        app.set_error(format!("Episode {episode} isn't in the library"));
+        return;
+    };
+    app.set_info(format!("Finding episode {episode} to stream…"));
+    let (emit, waker) = (core.emit.clone(), app.ctx.clone());
+    core.rt.spawn(async move {
+        match task.await {
+            Ok(p) => {
+                let subs: Vec<Value> = (p.subs.iter())
+                    .map(|(lang, f)| json!({"path": f, "lang": lang}))
+                    .collect();
+                emit("note", json!(format!("Streaming from {}", p.site.name())));
+                send(p.url, "stream", Value::Array(subs).to_string());
+            }
+            Err(e) => emit(
+                "note",
+                json!(format!("Couldn't stream episode {episode}: {e}")),
+            ),
+        }
+        waker.request_repaint();
+    });
 }
 
 /// How far the player got with an episode; then the next or previous one
@@ -215,10 +244,15 @@ fn neighbour(app: &App, id: u64, episode: u32, forward: bool) -> Option<u32> {
             .into_keys()
             .collect(),
     };
-    if forward {
+    let on_disk = if forward {
         there.range(episode + 1..).next().copied()
     } else {
         there.range(..episode).next_back().copied()
+    };
+    // Or streamed: the one right after (or before), if the sites have it.
+    match (on_disk, app.stream_neighbour(id, episode, forward)) {
+        (Some(d), Some(s)) => Some(if forward { d.min(s) } else { d.max(s) }),
+        (d, s) => d.or(s),
     }
 }
 
