@@ -113,7 +113,7 @@ pub struct Release {
     pub official: bool,
     pub patch: bool,
     pub freeware: bool,
-    /// Its Steam app, its GOG product (by its slug, "cinders", and its
+    /// Its Steam app, its GOG product (by its slug, "lamp_street", and its
     /// number).
     pub steam: Option<u32>,
     pub gog: Option<String>,
@@ -660,7 +660,7 @@ mod tests {
                 ("POST", "/release") => Resp::html(200, &json!({"results": [
                     {"id": "r5", "title": "Lamp Street", "platforms": ["win"], "languages": [{"lang": "en"}],
                      "minage": 12, "official": true, "patch": false, "freeware": false,
-                     "extlinks": [{"name": "steam", "id": "412830"}, {"name": "gog", "id": "lamp_street"}, {"name": "gogdb", "id": "1207"}]}
+                     "extlinks": [{"name": "steam", "id": "500140"}, {"name": "gog", "id": "lamp_street"}, {"name": "gogdb", "id": "1207"}]}
                 ]}).to_string()),
                 ("GET", "/authinfo") => {
                     assert_eq!(req.headers.get("authorization").map(String::as_str), Some("token tok"));
@@ -698,7 +698,7 @@ mod tests {
 
         let (vn, releases) = rt.block_on(details(&http, 17)).unwrap();
         assert_eq!(vn.description.as_deref(), Some("A long night."));
-        assert_eq!(releases[0].steam, Some(412830));
+        assert_eq!(releases[0].steam, Some(500140));
         assert_eq!(releases[0].gog.as_deref(), Some("lamp_street"));
         assert_eq!(releases[0].gog_id, Some(1207));
 

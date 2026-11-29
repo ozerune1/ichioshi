@@ -308,8 +308,8 @@ mod tests {
     #[test]
     fn reads_steam_ids_and_libraries() {
         assert_eq!(
-            id_of("https://steamcommunity.com/openid/id/76561197960287930"),
-            Some(76561197960287930)
+            id_of("https://steamcommunity.com/openid/id/76561198000000417"),
+            Some(76561198000000417)
         );
         assert_eq!(id_of("https://example.com/openid/id/7"), None);
         let url = sign_in_url("http://127.0.0.1:47343/steam");
@@ -331,10 +331,10 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::write(root.join("steamapps/appmanifest_412830.acf"), "").unwrap();
+        std::fs::write(root.join("steamapps/appmanifest_500140.acf"), "").unwrap();
         std::fs::write(other.join("steamapps/appmanifest_70.acf"), "").unwrap();
         let got = installed_under(&[root]);
-        assert_eq!(got, HashSet::from([412830, 70]));
+        assert_eq!(got, HashSet::from([500140, 70]));
     }
 
     /// Signed in through Steam's page (checked with Steam), then your games.
@@ -350,12 +350,12 @@ mod tests {
                     assert!(body.contains("openid.mode=check_authentication"), "{body}");
                     Resp::html(200, "ns:http://specs.openid.net/auth/2.0\nis_valid:true\n")
                 }
-                ("GET", "/steamcommunity.com/profiles/76561197960287930/games") => Resp::html(
+                ("GET", "/steamcommunity.com/profiles/76561198000000417/games") => Resp::html(
                     200,
-                    "<?xml version=\"1.0\"?><gamesList><games><game><appID>412830</appID></game>\
+                    "<?xml version=\"1.0\"?><gamesList><games><game><appID>500140</appID></game>\
                      <game><appID>70</appID></game></games></gamesList>",
                 ),
-                ("GET", "/steamcommunity.com/profiles/76561197960287930") => Resp::html(
+                ("GET", "/steamcommunity.com/profiles/76561198000000417") => Resp::html(
                     200,
                     "<?xml version=\"1.0\"?><profile><steamID><![CDATA[Reader]]></steamID></profile>",
                 ),
@@ -383,7 +383,7 @@ mod tests {
                     .append_pair("openid.mode", "id_res")
                     .append_pair(
                         "openid.claimed_id",
-                        "https://steamcommunity.com/openid/id/76561197960287930",
+                        "https://steamcommunity.com/openid/id/76561198000000417",
                     )
                     .append_pair("openid.sig", "x");
                 reqwest::get(to).await.unwrap().text().await.unwrap()
@@ -396,10 +396,10 @@ mod tests {
             assert!(browser.await.unwrap().contains("Signed in"));
             id
         });
-        assert_eq!(id, 76561197960287930);
+        assert_eq!(id, 76561198000000417);
         assert_eq!(rt.block_on(profile_name(&http, id)).unwrap(), "Reader");
         let mut games = rt.block_on(owned(&http, id, None)).unwrap();
         games.sort();
-        assert_eq!(games, [70, 412830]);
+        assert_eq!(games, [70, 500140]);
     }
 }

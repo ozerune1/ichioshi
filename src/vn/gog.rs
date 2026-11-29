@@ -179,7 +179,7 @@ pub async fn user_name(http: &reqwest::Client, access: &str) -> Result<String> {
 pub struct Owned {
     pub id: u64,
     pub title: String,
-    /// Its store page's name ("cinders"), as VNDB links it.
+    /// Its store page's name ("lamp_street"), as VNDB links it.
     pub slug: String,
 }
 
@@ -196,7 +196,7 @@ pub async fn owned(http: &reqwest::Client, access: &str) -> Result<Vec<Owned>> {
         for p in v["products"].as_array().into_iter().flatten() {
             let Some(id) = p["id"].as_u64() else { continue };
             let slug = p["slug"].as_str().map(str::to_owned).unwrap_or_else(|| {
-                // ("/en/game/cinders")
+                // ("/en/game/lamp_street")
                 p["url"]
                     .as_str()
                     .and_then(|u| u.rsplit('/').next())

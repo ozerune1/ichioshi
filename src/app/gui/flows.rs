@@ -7624,7 +7624,7 @@ fn visual_novels_from_vndb_and_gog() {
             ("POST", "/vndb/release") => Resp::html(200, &json!({"results": [
                 {"id": "r5", "title": "Lamp Street", "platforms": ["win", "lin"], "languages": [{"lang": "en"}],
                  "minage": 12, "official": true, "extlinks": [{"name": "gog", "id": "lamp_street"},
-                 {"name": "gogdb", "id": "1207"}, {"name": "steam", "id": "412830"}]}]}).to_string()),
+                 {"name": "gogdb", "id": "1207"}, {"name": "steam", "id": "500140"}]}]}).to_string()),
             ("GET", "/vndb/authinfo") => Resp::html(200, r#"{"id":"u7","username":"reader","permissions":["listread","listwrite"]}"#),
             ("POST", "/vndb/ulist") => Resp::html(200, r#"{"more":false,"results":[{"id":"v18","labels":[{"id":2}],"vote":70}]}"#),
             ("PATCH", "/vndb/ulist/v17") => Resp::html(204, ""),
