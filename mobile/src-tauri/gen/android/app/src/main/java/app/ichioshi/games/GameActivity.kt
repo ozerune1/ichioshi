@@ -323,6 +323,14 @@ class GameActivity : Activity() {
                 vars.put("MESA_DEBUG", "silent")
                 vars.put("MESA_NO_ERROR", "1")
                 vars.put("WINEESYNC", "1")
+                // Wine's own synchronization through its server, not Proton
+                // 11's "userspace ntsync" (locks in a file shared by the
+                // server and every Wine process): with it, the server's
+                // main thread waited on one of those locks forever at the
+                // first request, the game's screen black. (GameNative's
+                // known-good settings for a visual novel use Proton 9,
+                // which hasn't it.)
+                vars.put("PROTON_NO_NTSYNC", "1")
                 // Its own language's locale (a Japanese game's text in
                 // Japan's code page).
                 intent.getStringExtra(EXTRA_LOCALE)?.takeIf { it.isNotEmpty() }?.let {
@@ -411,9 +419,23 @@ class GameActivity : Activity() {
                     val proc = File("/proc/$pid")
                     val state = read(proc, "stat").substringAfterLast(") ").substringBefore(' ')
                     lines += "  $pid [$state] ${read(proc, "cmdline").take(160)}"
+                    // (What a lock wait's lock is in: its address's mapping.)
+                    val maps = read(proc, "maps").lines()
+                    fun mapping(address: String): String {
+                        val a = address.removePrefix("0x").toULongOrNull(16) ?: return "?"
+                        val line = maps.firstOrNull { m ->
+                            val range = m.substringBefore(' ').split('-')
+                            val lo = range.getOrNull(0)?.toULongOrNull(16)
+                            val hi = range.getOrNull(1)?.toULongOrNull(16)
+                            lo != null && hi != null && a >= lo && a < hi
+                        } ?: return "unmapped"
+                        return line.split(Regex("\\s+"), limit = 6).getOrNull(5)?.ifBlank { "anonymous" } ?: "anonymous"
+                    }
                     proc.resolve("task").listFiles()?.sortedBy { it.name.toIntOrNull() ?: 0 }?.take(16)?.forEach { t ->
                         val tstate = read(t, "stat").substringAfterLast(") ").substringBefore(' ')
-                        lines += "    ${t.name} ${read(t, "comm")} [$tstate] wchan=${read(t, "wchan")} syscall=${read(t, "syscall").substringBefore(' ')}"
+                        val call = read(t, "syscall").split(' ')
+                        val lock = if (call.firstOrNull() == "98" && call.size > 1) " lock=${call[1]} in ${mapping(call[1])}" else ""
+                        lines += "    ${t.name} ${read(t, "comm")} [$tstate] wchan=${read(t, "wchan")} syscall=${call.firstOrNull()}$lock"
                     }
                 }
                 for (line in lines) {
