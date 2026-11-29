@@ -200,9 +200,9 @@ class GameActivity : Activity() {
             contents.syncContents()
             val wineInfo = WineInfo.fromIdentifier(this, contents, container.wineVersion)
             if (wineInfo.path != null) imageFs.setWinePath(wineInfo.path)
-            ContainerManager(this).activateContainer(container)
+            activate(container)
             val vars = EnvVars()
-            GameSetup.prepare(this, container, imageFs, contents, vars, ready.turnip, intent.getStringExtra(EXTRA_DIR)) { what, p -> say(what, p) }
+            GameSetup.prepare(this, container, imageFs, vars, ready.graphics, ready.driver, intent.getStringExtra(EXTRA_DIR)) { what, p -> say(what, p) }
             if (closing) return
             runOnUiThread { start(container, Launching(imageFs, contents, wineInfo, vars)) }
         } catch (e: Throwable) {
@@ -249,6 +249,28 @@ class GameActivity : Activity() {
 
     @SuppressLint("ClickableViewAccessibility")
     /** What's been made ready for the game's launch. */
+    /**
+     * Its prefix made the user's home ("home/xuser", a link to it). A real
+     * folder in the link's place (which can't be deleted for one) is moved
+     * aside: Wine would otherwise run in it, not the game's own.
+     */
+    private fun activate(container: Container) {
+        val manager = ContainerManager(this)
+        manager.activateContainer(container)
+        val home = File(container.rootDir.parentFile, ImageFs.USER)
+        if (home.canonicalPath != container.rootDir.canonicalPath) {
+            if (home.isDirectory && !java.nio.file.Files.isSymbolicLink(home.toPath())) {
+                val aside = File(home.parentFile, ImageFs.USER + "-unlinked-" + System.currentTimeMillis())
+                Log.w(TAG, "home/${ImageFs.USER} was a folder: moved to ${aside.name}")
+                home.renameTo(aside)
+            }
+            manager.activateContainer(container)
+            if (home.canonicalPath != container.rootDir.canonicalPath) {
+                throw java.io.IOException("its Windows (Wine prefix) couldn't be made the user's home")
+            }
+        }
+    }
+
     private class Launching(val imageFs: ImageFs, val contents: ContentsManager, val wineInfo: WineInfo, val vars: EnvVars)
 
     private fun start(container: Container, l: Launching) {

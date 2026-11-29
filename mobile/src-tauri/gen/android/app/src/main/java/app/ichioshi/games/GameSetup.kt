@@ -1,12 +1,9 @@
 package app.ichioshi.games
 
 import android.content.Context
-import android.net.Uri
 import android.util.Log
 import com.winlator.container.Container
 import com.winlator.contents.AdrenotoolsManager
-import com.winlator.contents.ContentProfile
-import com.winlator.contents.ContentsManager
 import com.winlator.core.DXVKHelper
 import com.winlator.core.KeyValueSet
 import com.winlator.core.TarCompressorUtils
@@ -18,14 +15,16 @@ import java.io.File
 /**
  * A game's Wine made ready to run it, each launch (as GameNative does it,
  * for its Android-libc containers): graphics through GameNative's Vulkan
- * wrapper over the Turnip driver (OpenGL through zink), Direct3D through
- * DXVK, sound through the runtime's ALSA server.
+ * wrapper over the GPU's Turnip driver or the phone's own (OpenGL through
+ * zink), Direct3D through DXVK (see Graphics), sound through the runtime's
+ * ALSA server.
  */
 object GameSetup {
     private const val TAG = "IchioshiGame"
     private const val GN_DRIVERS = "https://downloads.gamenative.app/graphics_driver"
     private val DRIVER_PARTS = mapOf(
         "wrapper" to "$GN_DRIVERS/wrapper-20261127.tzst",
+        "wrapper-gamenative" to "$GN_DRIVERS/wrapper-gamenative-20261127.tzst",
         "extra_libs" to "$GN_DRIVERS/extra_libs-20261120.tzst",
         "zink_dlls" to "$GN_DRIVERS/zink_dlls.tzst",
     )
@@ -43,9 +42,9 @@ object GameSetup {
         context: Context,
         container: Container,
         imageFs: ImageFs,
-        contents: ContentsManager,
         env: EnvVars,
-        turnip: String?,
+        graphics: Graphics.Choice,
+        driver: String?,
         gameDir: String?,
         say: RuntimeParts.Say,
     ) {
@@ -53,9 +52,9 @@ object GameSetup {
         drives(container, root, gameDir)
         cjkFonts(container)
         // GameNative's Vulkan wrapper and its libraries, once.
-        val stamp = File(RuntimeParts.root(context), ".graphics-wrapper")
+        val stamp = File(RuntimeParts.root(context), ".graphics-" + graphics.wrapper)
         if (!stamp.exists()) {
-            part(context, "wrapper", root, say)
+            part(context, graphics.wrapper, root, say)
             part(context, "extra_libs", root, say)
             stamp.writeText("1")
         }
@@ -64,33 +63,41 @@ object GameSetup {
             container.putExtra("ichioshiZinkDlls", "1")
         }
 
-        // Direct3D through DXVK (its DLLs into the prefix).
+        // Direct3D through DXVK (its DLLs into the prefix): the one that
+        // works with the GPU's driver.
         say.say("Setting up its graphics…", null)
-        contents.getProfiles(ContentProfile.ContentType.CONTENT_TYPE_DXVK).firstOrNull()?.let {
-            try {
-                contents.applyContent(it)
-            } catch (e: Exception) {
-                Log.w(TAG, "DXVK", e)
-            }
+        if (container.getExtra("ichioshiDxvk") != graphics.dxvk) {
+            Graphics.dxvk(context, File(root, ImageFs.WINEPREFIX + "/drive_c/windows"), graphics.dxvk, say)
+            container.putExtra("ichioshiDxvk", graphics.dxvk)
         }
-        val dxwrapperConfig = KeyValueSet(Container.DEFAULT_DXWRAPPERCONFIG)
+        val dxwrapperConfig = KeyValueSet(Container.DEFAULT_DXWRAPPERCONFIG).apply { put("version", graphics.dxvk) }
         try {
             DXVKHelper.setEnvVars(context, dxwrapperConfig, env)
         } catch (e: Exception) {
             Log.w(TAG, "DXVK's settings", e)
         }
+        // (DXVK's and Vulkan's problems written in the Wine log.)
+        env.put("DXVK_LOG_LEVEL", "info")
+        env.put("DXVK_LOG_PATH", "none")
+        env.put("VK_LOADER_DEBUG", "error,warn")
+        env.put("WRAPPER_LOG_LEVEL", "warn")
         env.put("WINEDLLOVERRIDES", "d3d8,d3d9,d3d10core,d3d11,dxgi=n,b")
 
-        // Vulkan: the wrapper's ICD over the Turnip driver; OpenGL: zink.
+        // Vulkan: the wrapper's ICD over the GPU's driver; OpenGL: zink.
         env.put("MESA_VK_WSI_DEBUG", "sw")
         env.put("VK_ICD_FILENAMES", imageFs.shareDir.path + "/vulkan/icd.d/wrapper_icd.aarch64.json")
         env.put("GALLIUM_DRIVER", "zink")
         env.put("LIBGL_KOPPER_DISABLE", "true")
         env.put("vblank_mode", "0")
-        // The phone's own Vulkan driver, through the wrapper (GameNative's
-        // default, "System"): Turnip (`turnip`) only works on some Adreno
-        // GPUs, and not at all on others (a Snapdragon 8 Elite's, Mali,
-        // Xclipse).
+        // The GPU's Turnip driver, through Adrenotools (none: the phone's
+        // own, GameNative's "System").
+        if (driver != null) {
+            try {
+                AdrenotoolsManager(context).setDriverById(env, imageFs, driver)
+            } catch (e: Exception) {
+                Log.w(TAG, "the graphics driver", e)
+            }
+        }
         // Vulkan's patch version, as Android says it (not asked of the
         // driver natively: where there's no Vulkan device that crashes).
         val patch = context.packageManager.systemAvailableFeatures
@@ -148,7 +155,10 @@ object GameSetup {
      */
     private fun cjkFonts(container: Container) {
         val font = File("/system/fonts/NotoSansCJK-Regular.ttc")
-        if (!font.isFile) return
+        if (!font.isFile) {
+            Log.w(TAG, "no CJK font on this phone (${font.path})")
+            return
+        }
         try {
             val fonts = File(container.rootDir, ".wine/drive_c/windows/Fonts").apply { mkdirs() }
             val copy = File(fonts, font.name)
@@ -181,14 +191,5 @@ object GameSetup {
         } catch (e: Exception) {
             Log.w(TAG, "the CJK fonts", e)
         }
-    }
-
-    /** The Turnip driver (an Adrenotools package), installed: its id. */
-    fun installTurnip(context: Context, zip: File): String? {
-        val manager = AdrenotoolsManager(context)
-        val installed = manager.enumarateInstalledDrivers()
-        if (installed.isNotEmpty()) return installed.first()
-        val name = manager.installDriver(Uri.fromFile(zip))
-        return name.ifEmpty { null }
     }
 }

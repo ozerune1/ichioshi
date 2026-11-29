@@ -206,8 +206,16 @@ object RuntimeParts {
     }
 
     /** What's ready: the Wine (Proton) to run games with, by its entry name;
-     * FEX's and WOWBox64's versions (as installed). */
-    class Ready(val wine: String, val fex: String?, val wowbox: String?, val turnip: String?)
+     * FEX's and WOWBox64's versions (as installed); the graphics for this
+     * phone's GPU, and its Turnip driver as installed (null: the phone's
+     * own). */
+    class Ready(
+        val wine: String,
+        val fex: String?,
+        val wowbox: String?,
+        val graphics: Graphics.Choice,
+        val driver: String?,
+    )
 
     /** Everything the runtime needs, here (downloaded and unpacked as needed). */
     fun ensure(context: Context, say: Say): Ready {
@@ -277,13 +285,14 @@ object RuntimeParts {
         }
         component("GameNative/proton-wine", "Proton (Wine)") { it.endsWith("-arm64ec.wcp") && it.startsWith("proton-") }
         component("GameNative/FEX", "FEX (the x86 emulator)") { it.endsWith(".wcp") }
-        component("GameNative/dxvk", "DXVK") { it.endsWith(".wcp") }
         // (32-bit games' x86 emulator, alongside FEX.)
         component("Arihany/WinlatorWCPHub", "WOWBox64") { it == "wowbox64-0.4.2.wcp" }
 
-        // (No Turnip driver: the phone's own Vulkan driver is used, as
-        // GameNative does by default; GameSetup.installTurnip can add it.)
-        val turnip: String? = null
+        // Graphics for this phone's GPU, as GameNative chooses them.
+        val gpu = Graphics.renderer(context)
+        val graphics = Graphics.choose(gpu)
+        Log.i("IchioshiGame", "GPU \"$gpu\": $graphics")
+        val driver = graphics.driver?.let { Graphics.driver(context, it, say) }
 
         manager.syncContents()
         val fex = manager.getProfiles(ContentProfile.ContentType.CONTENT_TYPE_FEXCORE).firstOrNull()?.verName
@@ -293,6 +302,6 @@ object RuntimeParts {
             ?.let { ContentsManager.getEntryName(it) }
             ?: manager.getProfiles(ContentProfile.ContentType.CONTENT_TYPE_WINE).firstOrNull()?.let { ContentsManager.getEntryName(it) }
             ?: throw java.io.IOException("Proton didn't install")
-        return Ready(wine, fex, wowbox, turnip)
+        return Ready(wine, fex, wowbox, graphics, driver)
     }
 }
