@@ -38,13 +38,6 @@ fn group<'a>(
     )
 }
 
-/// What 18+ anime do, when they're on.
-pub(crate) const ADULT_TIP: &str = "They show up in search, Discover and the calendar. \
-    Releases come from Sukebei and TokyoTosho, then streaming sites (hstream.moe, \
-    oppai.stream, hentaihaven.com, hanime.tv, hanime.red, hentaimama.io, ohentai.org); the \
-    highest resolution wins, wherever it's from. They're always kept on this device, even when your \
-    library is on your servers: never sent to Sonarr, Radarr or Jellyfin.";
-
 impl Gui {
     pub(super) fn settings_page(&self) -> Element<'_, Message> {
         // A phone's: More, or one group.
@@ -172,24 +165,19 @@ impl Gui {
 
     fn adult_settings(&self) -> Element<'_, Message> {
         group(
-            "18+ anime",
-            "Adult anime are left out unless you turn them on.",
+            "18+",
+            "Left out unless you turn them on.",
             column![
-                with_tip(
-                    check("Show 18+ anime", self.app.settings.adult, |on| edit(
-                        move |g| g.app.set_adult(on)
-                    )),
-                    ADULT_TIP.into()
-                ),
+                check("Show 18+", self.app.settings.adult, |on| edit(move |g| g
+                    .app
+                    .set_adult(on))),
                 with_tip(
                     check(
-                        "Put 18+ anime on your AniList and MyAnimeList lists",
+                        "Put 18+ titles on your AniList and MyAnimeList lists",
                         self.app.settings.adult_lists,
                         |on| edit(move |g| g.app.settings.adult_lists = on)
                     ),
-                    "Off: watching them doesn't update your lists, and their pages don't \
-                     change them."
-                        .into()
+                    "Off: watching or reading them doesn't change your lists.".into()
                 ),
             ]
             .spacing(14),

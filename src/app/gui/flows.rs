@@ -5574,6 +5574,64 @@ fn one_download_of_a_torrent_picked_twice() {
     assert!(h.app.manga.jobs.views().is_empty(), "none from MangaDex");
 }
 
+/// Every download shows its series' cover: a chapter's manga's; a
+/// torrent's series'; else that of the series (or manga) whose folder it's
+/// going into (a stream's, a manga's torrent's).
+#[test]
+fn downloads_show_their_series_covers() {
+    let base = tempfile::tempdir().unwrap();
+    let h = app_harness(base.path());
+    let mut h = h;
+    let root = h.app.library_dir();
+    let anime = crate::library::NewSeries {
+        anilist_id: 1,
+        english: Some("Night Tide".into()),
+        cover: Some("https://covers.example/anime.jpg".into()),
+        ..Default::default()
+    };
+    h.app.library.add(&anime, &root);
+    let anime_folder = h.app.library.find(1).unwrap().folder.clone();
+    h.app
+        .library
+        .find_mut(1)
+        .unwrap()
+        .downloads
+        .insert("abc123".into());
+    let manga = crate::browse::Media {
+        id: 30001,
+        english: Some("Ink Road".into()),
+        cover: Some("https://covers.example/manga.jpg".into()),
+        ..Default::default()
+    };
+    let manga_root = h.app.settings.manga_dir.clone();
+    let manga_folder = h.app.manga.library.add(&manga, &manga_root).folder.clone();
+    let a = &h.app;
+    let cover = |s: &str| Some(format!("https://covers.example/{s}.jpg"));
+    // A chapter being saved: its manga's.
+    assert_eq!(
+        a.download_cover("", Some(&manga_folder), Some(30001)),
+        cover("manga")
+    );
+    // A torrent of a series: its.
+    assert_eq!(
+        a.download_cover("ABC123", Some(&root.join("elsewhere")), None),
+        cover("anime")
+    );
+    // Going into a folder: its series', or its manga's.
+    assert_eq!(
+        a.download_cover("", Some(&anime_folder.join("x")), None),
+        cover("anime")
+    );
+    assert_eq!(
+        a.download_cover("def", Some(&manga_folder.join("Ink Road (Digital)")), None),
+        cover("manga")
+    );
+    assert_eq!(
+        a.download_cover("def", Some(&base.path().join("other")), None),
+        None
+    );
+}
+
 /// Endless scrolling: a long shelf asks for its next page only once it's
 /// scrolled near its end, and then by itself (nothing to click); and the
 /// next again as that one is scrolled through.
@@ -6348,7 +6406,7 @@ fn adult_anime_stay_on_this_computer() {
     let mut h = app_harness(base);
     assert!(!h.app.adult_on(), "off at first");
     click(&mut h, "Settings");
-    click(&mut h, "Show 18+ anime");
+    click(&mut h, "Show 18+");
     assert!(h.app.adult_on());
 
     let overflow = crate::library::NewSeries {
@@ -6372,12 +6430,12 @@ fn adult_anime_stay_on_this_computer() {
     assert!(h.app.may_list(FRIEREN));
     click(
         &mut h,
-        "Put 18+ anime on your AniList and MyAnimeList lists",
+        "Put 18+ titles on your AniList and MyAnimeList lists",
     );
     assert!(h.app.may_list(OVERFLOW));
     click(
         &mut h,
-        "Put 18+ anime on your AniList and MyAnimeList lists",
+        "Put 18+ titles on your AniList and MyAnimeList lists",
     );
     assert!(!h.app.may_list(OVERFLOW));
     assert!(h.app.on_servers(FRIEREN), "anything else is the servers'");

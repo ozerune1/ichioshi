@@ -154,19 +154,6 @@ pub(super) fn page(ui: &mut Ui) -> Value {
     })
 }
 
-/// The series a download is for (its poster).
-fn cover_for(ui: &Ui, hash: &str) -> Option<String> {
-    let s = ui
-        .app
-        .library
-        .series
-        .iter()
-        .find(|s| s.downloads.iter().any(|h| h == hash))?;
-    s.cover
-        .clone()
-        .or(s.details.as_ref().and_then(|d| d.cover.clone()))
-}
-
 fn queue_status(q: &Queued) -> (&'static str, &'static str) {
     let failed = q.state.starts_with("failed") || q.status == "failed";
     let s = match (q.state.as_str(), q.status.as_str()) {
@@ -365,7 +352,9 @@ fn card(
     source: &str,
     tone: &str,
     name: &str,
-    hash: &str,
+    // What it's for (its cover's): its info hash, where it's going, the
+    // manga it's a chapter of.
+    whose: (&str, Option<&std::path::Path>, Option<u64>),
     fraction: f32,
     detail: String,
     error: Option<String>,
@@ -382,7 +371,7 @@ fn card(
         "detail": detail,
         "problem": error,
         "note": note,
-        "cover": cover_for(ui, hash),
+        "cover": ui.app.download_cover(whose.0, whose.1, whose.2),
         "buttons": buttons,
         "files": files.into_iter().map(|(f, p)| json!({"fraction": f, "path": p})).collect::<Vec<_>>(),
     })
@@ -472,7 +461,7 @@ fn torrent_card(
         "BitTorrent",
         "blue",
         &name,
-        &hash,
+        (&hash, Some(handle.output_folder()), None),
         fraction,
         detail,
         stats.error.clone(),
@@ -523,7 +512,7 @@ fn chapter_card(ui: &mut Ui, v: &crate::manga::jobs::View, key: String) -> Value
         site,
         "warn",
         &format!("{} · {}", job.series, job.chapter.label()),
-        "",
+        ("", Some(&job.folder), Some(job.anilist)),
         fraction,
         detail,
         match &v.live.phase {
@@ -577,7 +566,7 @@ fn stream_card(ui: &mut Ui, v: &crate::streams::View, key: String) -> Value {
         site,
         "accent",
         &job.stem(),
-        "",
+        ("", Some(&job.folder), None),
         fraction,
         detail,
         match &v.live.phase {
@@ -684,7 +673,7 @@ fn debrid_card(ui: &mut Ui, v: &crate::debrid::jobs::View, key: String) -> Value
         service,
         "accent",
         &job.name,
-        &job.info_hash,
+        (&job.info_hash, Some(&job.output_folder), None),
         fraction,
         detail,
         error,
@@ -781,7 +770,7 @@ fn usenet_card(ui: &mut Ui, v: &crate::usenet::jobs::View, key: String) -> Value
         "Usenet",
         "good",
         &job.name,
-        &job.info_hash,
+        (&job.info_hash, Some(&job.output_folder), None),
         fraction,
         detail,
         error,

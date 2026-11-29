@@ -1178,6 +1178,43 @@ impl App {
         }
     }
 
+    /// The cover of what a download's for: the manga a chapter's of; the
+    /// series a torrent's for; else the series (or manga) whose folder it's
+    /// going into.
+    pub(super) fn download_cover(
+        &self,
+        hash: &str,
+        folder: Option<&Path>,
+        manga: Option<u64>,
+    ) -> Option<String> {
+        let of_manga = |s: &crate::manga::MangaSeries| {
+            s.cover
+                .clone()
+                .or(s.details.as_ref().and_then(|d| d.cover.clone()))
+        };
+        let of_anime = |s: &Series| {
+            s.cover
+                .clone()
+                .or(s.details.as_ref().and_then(|d| d.cover.clone()))
+        };
+        if let Some(s) = manga.and_then(|id| self.manga.library.find(id)) {
+            return of_manga(s);
+        }
+        if !hash.is_empty()
+            && let Some(s) = (self.library.series.iter())
+                .find(|s| s.downloads.iter().any(|h| h.eq_ignore_ascii_case(hash)))
+        {
+            return of_anime(s);
+        }
+        let folder = folder?;
+        if let Some(s) = (self.library.series.iter()).find(|s| folder.starts_with(&s.folder)) {
+            return of_anime(s);
+        }
+        (self.manga.library.series.iter())
+            .find(|s| folder.starts_with(&s.folder))
+            .and_then(of_manga)
+    }
+
     /// Remux episodes from the library; Back comes back to the series.
     pub(super) fn remux_library(&mut self, id: u64, files: Vec<PathBuf>) {
         let Some(series) = self.library.find(id) else {

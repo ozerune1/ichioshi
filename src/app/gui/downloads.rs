@@ -21,6 +21,9 @@ struct Card<'a> {
     color: Color,
     name: String,
     hash: String,
+    /// Where it's going, and the manga it's a chapter of: for its cover.
+    folder: Option<std::path::PathBuf>,
+    manga: Option<u64>,
     fraction: f32,
     /// What it's doing: "Downloading · 12 MB/s · 3 min left".
     detail: String,
@@ -441,17 +444,10 @@ impl Gui {
     }
 
     fn download_card<'a>(&'a self, d: Card<'a>) -> Element<'a, Message> {
-        let series = self
+        let cover = self
             .app
-            .library
-            .series
-            .iter()
-            .find(|s| s.downloads.contains(&d.hash));
-        let cover = self.images.get(series.and_then(|s| {
-            s.cover
-                .as_deref()
-                .or(s.details.as_ref().and_then(|d| d.cover.as_deref()))
-        }));
+            .download_cover(&d.hash, d.folder.as_deref(), d.manga);
+        let cover = self.images.get(cover.as_deref());
         let color = d.color;
         let mut info = column![
             row![
@@ -794,6 +790,8 @@ fn torrent_card<'a>(
         source: "BitTorrent",
         color: BLUE,
         hash: handle.info_hash().as_string().to_ascii_lowercase(),
+        folder: Some(handle.output_folder().to_owned()),
+        manga: None,
         fraction,
         detail,
         error: stats.error.clone(),
@@ -878,6 +876,8 @@ fn stream_card<'a>(v: &crate::streams::View) -> Card<'a> {
         color: ACCENT,
         name: job.stem(),
         hash: String::new(),
+        folder: Some(job.folder.clone()),
+        manga: None,
         fraction,
         detail,
         error: match &v.live.phase {
@@ -937,6 +937,8 @@ fn chapter_card<'a>(v: &crate::manga::jobs::View) -> Card<'a> {
         color: GOLD,
         name: format!("{} · {}", job.series, job.chapter.label()),
         hash: String::new(),
+        folder: Some(job.folder.clone()),
+        manga: Some(job.anilist),
         fraction,
         detail,
         error: match &v.live.phase {
@@ -1023,6 +1025,8 @@ fn debrid_card<'a>(v: &crate::debrid::jobs::View, root: &std::path::Path) -> Car
         color: ACCENT,
         name: job.name.clone(),
         hash: job.info_hash.clone(),
+        folder: Some(job.output_folder.clone()),
+        manga: None,
         fraction,
         detail,
         error: match &v.live.phase {
@@ -1117,6 +1121,8 @@ fn usenet_card<'a>(v: &crate::usenet::jobs::View, root: &std::path::Path) -> Car
         color: GREEN,
         name: job.name.clone(),
         hash: job.info_hash.clone(),
+        folder: Some(job.output_folder.clone()),
+        manga: None,
         fraction,
         detail,
         error: match &v.live.phase {

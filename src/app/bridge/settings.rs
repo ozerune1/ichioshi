@@ -163,35 +163,24 @@ fn library(ui: &mut Ui) -> Vec<Value> {
     let mut items = library_items(ui);
     let app = ui.app;
     items.push(heading(
-        "18+ anime",
-        Some("Adult anime are left out unless you turn them on.".into()),
+        "18+",
+        Some("Left out unless you turn them on.".into()),
     ));
+    items.push(check(ui, "Show 18+", app.settings.adult, |app, on| {
+        app.set_adult(on)
+    }));
     items.push(check(
         ui,
-        "Show 18+ anime",
-        app.settings.adult,
-        |app, on| app.set_adult(on),
-    ));
-    items.push(said(ADULT_TIP, "muted"));
-    items.push(check(
-        ui,
-        "Put 18+ anime on your AniList and MyAnimeList lists",
+        "Put 18+ titles on your AniList and MyAnimeList lists",
         app.settings.adult_lists,
         |app, on| app.settings.adult_lists = on,
     ));
     items.push(said(
-        "Off: watching them doesn't update your lists, and their pages don't change them.",
+        "Off: watching or reading them doesn't change your lists.",
         "muted",
     ));
     items
 }
-
-/// Adult anime, said the phone's way.
-const ADULT_TIP: &str = "They show up in search, Discover and the calendar. Releases come \
-    from Sukebei and TokyoTosho, then streaming sites (hstream.moe, oppai.stream, \
-    hentaihaven.com, hanime.tv, hanime.red, hentaimama.io, ohentai.org); the highest \
-    resolution wins, wherever it's from. They're always kept on this phone, even when your library is on \
-    your servers: never sent to Sonarr, Radarr or Jellyfin.";
 
 fn library_items(ui: &mut Ui) -> Vec<Value> {
     let app = ui.app;
