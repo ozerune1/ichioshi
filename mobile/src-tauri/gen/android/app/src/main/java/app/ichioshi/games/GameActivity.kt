@@ -451,7 +451,6 @@ class GameActivity : Activity() {
     /** Touch as a touchpad: a finger moves the pointer, a tap clicks, two fingers right-click. */
     private var lastX = 0f
     private var lastY = 0f
-    private var downAt = 0L
     private var moved = 0f
     private var fingers = 0
 
@@ -460,7 +459,7 @@ class GameActivity : Activity() {
         val sy = x.screenInfo.height.toFloat() / v.height.coerceAtLeast(1)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                lastX = e.x; lastY = e.y; downAt = e.eventTime; moved = 0f; fingers = 1
+                lastX = e.x; lastY = e.y; moved = 0f; fingers = 1
                 // Where the finger is, the pointer goes (a visual novel's buttons are tapped).
                 x.injectPointerMove((e.x * sx).toInt(), (e.y * sy).toInt())
             }
@@ -471,10 +470,15 @@ class GameActivity : Activity() {
                 x.injectPointerMove((e.x * sx).toInt(), (e.y * sy).toInt())
             }
             MotionEvent.ACTION_UP -> {
-                if (e.eventTime - downAt < 300 && moved < 40) {
+                // A tap (however long; a finger that didn't wander off, by
+                // Android's own measure): a click where it lifted, the button
+                // held for a few frames: games that look at the mouse once a
+                // frame (DirectInput's) miss a press and release at one instant.
+                if (moved < 2 * android.view.ViewConfiguration.get(v.context).scaledTouchSlop) {
                     val button = if (fingers >= 2) Pointer.Button.BUTTON_RIGHT else Pointer.Button.BUTTON_LEFT
+                    if (fingers < 2) x.injectPointerMove((e.x * sx).toInt(), (e.y * sy).toInt())
                     x.injectPointerButtonPress(button)
-                    x.injectPointerButtonRelease(button)
+                    v.postDelayed({ x.injectPointerButtonRelease(button) }, 80)
                 }
                 fingers = 0
             }
