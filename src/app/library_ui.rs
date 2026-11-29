@@ -1207,11 +1207,13 @@ impl App {
             return of_anime(s);
         }
         let folder = folder?;
-        if let Some(s) = (self.library.series.iter()).find(|s| folder.starts_with(&s.folder)) {
+        if let Some(s) =
+            (self.library.series.iter()).find(|s| crate::fsutil::within(folder, &s.folder))
+        {
             return of_anime(s);
         }
         (self.manga.library.series.iter())
-            .find(|s| folder.starts_with(&s.folder))
+            .find(|s| crate::fsutil::within(folder, &s.folder))
             .and_then(of_manga)
     }
 

@@ -53,6 +53,13 @@ pub fn local_name(name: &str) -> String {
     }
 }
 
+/// Whether `path` is in `folder` (or is it). A folder that isn't one (an
+/// empty path: a series on your servers has none here) holds nothing;
+/// every path would "start with" it.
+pub fn within(path: &std::path::Path, folder: &std::path::Path) -> bool {
+    !folder.as_os_str().is_empty() && path.starts_with(folder)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

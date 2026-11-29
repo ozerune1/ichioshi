@@ -122,7 +122,7 @@ impl App {
         folder: Option<&Path>,
         hashes: &BTreeSet<String>,
     ) -> Downloads {
-        let mine = |f: &Path| folder.is_some_and(|d| f.starts_with(d));
+        let mine = |f: &Path| folder.is_some_and(|d| crate::fsutil::within(f, d));
         let hashed = |h: &str| hashes.contains(&h.to_ascii_lowercase());
         let mut d = Downloads::default();
         if let Some(engine) = self.engine() {

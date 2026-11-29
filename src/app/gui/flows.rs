@@ -5605,6 +5605,14 @@ fn downloads_show_their_series_covers() {
     };
     let manga_root = h.app.settings.manga_dir.clone();
     let manga_folder = h.app.manga.library.add(&manga, &manga_root).folder.clone();
+    // A series on your servers (Sonarr's): no folder here, first in the
+    // library. It's no download's.
+    let mut remote: crate::library::Series = serde_json::from_value(serde_json::json!({
+        "anilist_id": 2, "english": "Far Show", "folder": "",
+        "cover": "https://covers.example/remote.jpg"}))
+    .unwrap();
+    remote.folder = std::path::PathBuf::new();
+    h.app.library.series.insert(0, remote);
     let a = &h.app;
     let cover = |s: &str| Some(format!("https://covers.example/{s}.jpg"));
     // A chapter being saved: its manga's.

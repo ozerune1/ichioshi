@@ -1404,7 +1404,7 @@ impl App {
                 ctx.request_repaint();
             });
             let owner = (self.manga.library.series.iter())
-                .find(|s| handle.output_folder().starts_with(&s.folder))
+                .find(|s| crate::fsutil::within(handle.output_folder(), &s.folder))
                 .map(|s| s.anilist_id);
             if let Some(id) = owner {
                 self.manga.rescan(id, true);
