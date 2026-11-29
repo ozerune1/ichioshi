@@ -251,11 +251,12 @@ class GameActivity : Activity() {
     private fun screenSize(): String {
         val m = resources.displayMetrics
         val (w, h) = maxOf(m.widthPixels, m.heightPixels) to minOf(m.widthPixels, m.heightPixels)
-        // The phone's own resolution (a game's full screen is then the
-        // phone's, and a 1920×1080 window, title bar and all, fits above the
-        // desktop's taskbar), and at least 1080 high and 1280 wide: some games
-        // won't start unless their window fits.
-        val scale = maxOf(1280f / w, 1080f / h, 1f)
+        // A visual novel's own size is small, 1280×720 (or less), and some
+        // won't start unless their window, title bar and all, fits above the
+        // desktop's taskbar: 1080 high (and at least 1280 wide), the phone's
+        // shape. (Not the phone's own resolution: a game then opened a
+        // 1920×1080 window, which showed in pieces.)
+        val scale = maxOf(1280f / w, 1080f / h)
         return "${(w * scale).toInt() / 2 * 2}x${(h * scale).toInt() / 2 * 2}"
     }
 
@@ -299,10 +300,11 @@ class GameActivity : Activity() {
             // No pointer drawn: it's a touch screen.
             view.renderer.setCursorVisible(false)
             // Only the game: Wine's desktop (explorer's, with its taskbar)
-            // isn't drawn, and the view is a camera on the game's window's
-            // inside (its title bar cut off; touch is mapped back).
+            // isn't drawn, and the game's window fills the screen (drawn
+            // stretched, its title bar not; touch is mapped back), as
+            // GameNative shows games.
             view.renderer.setUnviewableWMClasses("explorer.exe")
-            view.renderer.setFillWMClass(exeName())
+            view.renderer.forceFullscreenWMClass = exeName()
             // Its window handler (window focus, processes; Wine's side talks
             // to it), as GameNative's screen makes it.
             xServer.winHandler = com.winlator.winhandler.WinHandler(xServer, view)
