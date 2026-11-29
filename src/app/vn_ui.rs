@@ -1,0 +1,1282 @@
+//! Visual novels: Discover and Search (VNDB's), a visual novel's page
+//! (VNDB's details; where you have it, on Steam or GOG), the library of
+//! them, your VNDB list (with a token from VNDB), and the game itself: a
+//! GOG game downloaded and started by Ichioshi (its own runtime on the
+//! phone), a Steam game installed and started through Steam.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use super::discover_ui::{Loaded, More, Paged};
+use super::{App, DeleteTarget, Msg, Origin, Page};
+use crate::media::MediaKind;
+use crate::vn::library::Installed;
+use crate::vn::vndb::{self, Ask, Label, ListEntry, Release, Sort, Vn};
+use crate::vn::{VnLibrary, gog, play, steam};
+
+/// How long a page of visual novels is kept.
+const KEEP: Duration = Duration::from_secs(15 * 60);
+/// How often your VNDB list, and what you own, are read again.
+const LIST_EVERY: Duration = Duration::from_secs(10 * 60);
+const STORES_EVERY: Duration = Duration::from_secs(30 * 60);
+
+/// The languages to look for visual novels in (VNDB's codes).
+pub(super) const LANGUAGES: [(&str, Option<&str>); 7] = [
+    ("Any language", None),
+    ("English", Some("en")),
+    ("Japanese", Some("ja")),
+    ("Chinese", Some("zh-Hans")),
+    ("Korean", Some("ko")),
+    ("Spanish", Some("es")),
+    ("Russian", Some("ru")),
+];
+
+/// A visual novel's details, and its releases.
+pub(super) type Details = (Vn, Vec<Release>);
+
+/// Your accounts: VNDB's (your list), Steam's and GOG's (what you own).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Accounts {
+    pub(super) vndb: Option<VndbAccount>,
+    pub(super) steam: Option<SteamAccount>,
+    pub(super) gog: Option<GogAccount>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct VndbAccount {
+    pub(super) token: String,
+    pub(super) user: String,
+    pub(super) name: String,
+    pub(super) can_write: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct SteamAccount {
+    pub(super) id: u64,
+    pub(super) name: String,
+    /// A Web API key of yours (for when your profile's games are private).
+    pub(super) key: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct GogAccount {
+    pub(super) tokens: gog::Tokens,
+    pub(super) name: String,
+}
+
+/// Which visual novels the library shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum VnFilter {
+    #[default]
+    All,
+    Label(Label),
+    /// Those whose game you own (on Steam or GOG).
+    Owned,
+}
+
+/// A game being downloaded.
+pub(super) struct Download {
+    pub(super) progress: Arc<gog::Progress>,
+    /// What it's doing ("Asking GOG…", "Downloading").
+    pub(super) what: String,
+}
+
+/// A game for the phone's runtime to start.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(super) struct Launch {
+    pub(super) title: String,
+    pub(super) dir: PathBuf,
+    pub(super) exe: PathBuf,
+    pub(super) args: String,
+    pub(super) working_dir: PathBuf,
+    /// Where its Wine prefix is.
+    pub(super) prefix: PathBuf,
+}
+
+#[derive(Default)]
+pub(super) struct VnState {
+    pub(super) ask: Ask,
+    /// What's typed in Discover's search box.
+    pub(super) typed: String,
+    pub(super) cache: HashMap<Ask, (Loaded<Paged<Vn>>, Instant)>,
+    pub(super) library: VnLibrary,
+    /// Visual novels' details (and their releases).
+    pub(super) details: HashMap<u32, (Loaded<Details>, Instant)>,
+    path: PathBuf,
+    pub(super) accounts: Accounts,
+    /// Your VNDB list.
+    pub(super) list: HashMap<u32, ListEntry>,
+    /// Visual novels on your list, or of games you own, that aren't in the
+    /// library: as VNDB has them.
+    pub(super) known: HashMap<u32, Vn>,
+    known_asked: HashSet<u32>,
+    list_at: Option<Instant>,
+    list_loading: bool,
+    pub(super) list_error: Option<String>,
+    /// List changes on their way to VNDB.
+    pub(super) saving: HashSet<u32>,
+    pub(super) steam_owned: HashSet<u32>,
+    pub(super) gog_owned: Vec<gog::Owned>,
+    /// The visual novels of games you own.
+    pub(super) owned_vns: HashSet<u32>,
+    stores_at: Option<Instant>,
+    stores_loading: bool,
+    pub(super) store_error: Option<String>,
+    pub(super) steam_installed: HashSet<u32>,
+    steam_scanned: Option<Instant>,
+    /// Signing in to Steam (cancelled by setting it).
+    pub(super) signing_in_steam: Option<Arc<AtomicBool>>,
+    pub(super) signing_in: bool,
+    pub(super) typed_token: String,
+    pub(super) typed_gog: String,
+    pub(super) typed_steam_key: String,
+    pub(super) downloads: HashMap<u32, Download>,
+    pub(super) filter: VnFilter,
+    /// What went wrong with a visual novel's game (by visual novel).
+    pub(super) errors: HashMap<u32, String>,
+    /// A game for the phone's runtime to start (the phone takes it).
+    pub(super) launch: Option<Launch>,
+}
+
+impl VnState {
+    pub(super) fn load(state_dir: &Path) -> Self {
+        let path = state_dir.join("vn-accounts.json");
+        let accounts = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        VnState {
+            library: VnLibrary::load(state_dir.join("vn-library.json")),
+            path,
+            accounts,
+            ask: Ask {
+                language: Some("en".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn save_accounts(&self) {
+        match serde_json::to_vec_pretty(&self.accounts) {
+            Ok(json) => {
+                if let Err(e) = crate::fsutil::write_private(&self.path, &json) {
+                    tracing::warn!("couldn't save {}: {e:#}", self.path.display());
+                }
+            }
+            Err(e) => tracing::warn!("couldn't save the accounts: {e}"),
+        }
+    }
+
+    fn save_library(&self) {
+        if let Err(e) = self.library.save() {
+            tracing::warn!("couldn't save the visual novel library: {e:#}");
+        }
+    }
+
+    /// A visual novel as known: the library's, its details', your list's.
+    pub(super) fn vn(&self, id: u32) -> Option<&Vn> {
+        (self.library.find(id).map(|e| &e.vn))
+            .or_else(|| match self.details.get(&id) {
+                Some((Loaded::Ready((v, _)), _)) => Some(v),
+                _ => None,
+            })
+            .or_else(|| self.known.get(&id))
+    }
+
+    /// A visual novel's releases, as known.
+    pub(super) fn releases(&self, id: u32) -> &[Release] {
+        match self.details.get(&id) {
+            Some((Loaded::Ready((_, r)), _)) => r,
+            _ => self
+                .library
+                .find(id)
+                .map(|e| e.releases.as_slice())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Its GOG product you own (none: not owned there).
+    pub(super) fn gog_owned_product(&self, id: u32) -> Option<u64> {
+        let releases = self.releases(id);
+        for r in releases {
+            if let Some(o) = self
+                .gog_owned
+                .iter()
+                .find(|o| Some(o.id) == r.gog_id || r.gog.as_deref().is_some_and(|s| s == o.slug))
+            {
+                return Some(o.id);
+            }
+        }
+        None
+    }
+
+    /// Its GOG store page.
+    pub(super) fn gog_store(&self, id: u32) -> Option<String> {
+        self.releases(id)
+            .iter()
+            .find_map(|r| r.gog.as_ref())
+            .map(|s| format!("https://www.gog.com/en/game/{s}"))
+    }
+
+    /// Its Steam apps: the one you own first.
+    pub(super) fn steam_apps(&self, id: u32) -> Vec<u32> {
+        let mut apps: Vec<u32> = self.releases(id).iter().filter_map(|r| r.steam).collect();
+        apps.sort_unstable();
+        apps.dedup();
+        apps.sort_by_key(|a| !self.steam_owned.contains(a));
+        apps
+    }
+
+    /// Whether you own its game (on Steam or GOG).
+    pub(super) fn owned(&self, id: u32) -> bool {
+        self.owned_vns.contains(&id)
+            || self.gog_owned_product(id).is_some()
+            || self
+                .steam_apps(id)
+                .iter()
+                .any(|a| self.steam_owned.contains(a))
+    }
+
+    /// Whether any store's signed in.
+    pub(super) fn stores_signed_in(&self) -> bool {
+        self.accounts.steam.is_some() || self.accounts.gog.is_some()
+    }
+
+    /// The visual novels the library page shows, as its filter says: the
+    /// library's, then your list's and your games' that aren't in it.
+    pub(super) fn shown(&self) -> Vec<(u32, &Vn)> {
+        let mut out: Vec<(u32, &Vn)> = self
+            .library
+            .items
+            .iter()
+            .map(|e| (e.vn.id, &e.vn))
+            .collect();
+        let mut extra: Vec<(u32, &Vn)> = (self.list.keys().chain(self.owned_vns.iter()))
+            .filter(|id| self.library.find(**id).is_none())
+            .filter_map(|id| self.known.get(id).map(|v| (*id, v)))
+            .collect();
+        extra.sort_by(|a, b| a.1.title.cmp(&b.1.title));
+        extra.dedup_by_key(|e| e.0);
+        out.extend(extra);
+        out.retain(|(id, _)| match self.filter {
+            VnFilter::All => true,
+            VnFilter::Label(l) => self.list.get(id).and_then(|e| e.label) == Some(l),
+            VnFilter::Owned => self.owned(*id),
+        });
+        out
+    }
+}
+
+/// A visual novel's page.
+pub(super) struct VnPage {
+    pub(super) vn: Vn,
+    pub(super) origin: Origin,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum VnAction {
+    Open(Box<Vn>, Origin),
+    /// One in the library (or on your list): its page.
+    OpenSaved(u32),
+    /// The page's visual novel into the library.
+    Add,
+    Remove(u32),
+    AskRemove(u32),
+    /// On your VNDB list with this label (none: off it).
+    SetLabel(u32, Option<Label>),
+    /// Your vote (10 to 100; 0: none).
+    Vote(u32, u8),
+    /// Discover's search box's words asked.
+    Search,
+    SetSort(Sort),
+    SetLanguage(Option<String>),
+    More,
+    Retry,
+    SetFilter(VnFilter),
+    VndbSignIn,
+    VndbSignOut,
+    SteamSignIn,
+    SteamCancel,
+    SteamSignOut,
+    SteamSetKey,
+    GogOpenSignIn,
+    GogSignIn,
+    GogSignOut,
+    RefreshStores,
+    /// The game downloaded from GOG (into its folder).
+    Download(u32),
+    CancelDownload(u32),
+    Play(u32),
+    /// Its files deleted (it stays in the library).
+    Uninstall(u32),
+    OpenFolder(u32),
+    /// Steam: install it, or start it.
+    SteamInstall(u32),
+    SteamPlay(u32),
+}
+
+pub(super) enum VnMsg {
+    Found {
+        ask: Ask,
+        page: u32,
+        result: Result<(Vec<Vn>, bool), String>,
+    },
+    Details {
+        id: u32,
+        result: Result<(Vn, Vec<Release>), String>,
+    },
+    Known(Result<Vec<Vn>, String>),
+    VndbSignedIn(Result<VndbAccount, String>),
+    List(Result<Vec<(u32, ListEntry)>, String>),
+    Saved {
+        id: u32,
+        entry: Option<ListEntry>,
+        result: Result<(), String>,
+    },
+    SteamSignedIn(Result<(u64, String), String>),
+    GogSignedIn(Result<GogAccount, String>),
+    Owned {
+        steam: Option<Result<Vec<u32>, String>>,
+        gog: Option<Result<Vec<gog::Owned>, String>>,
+        /// New GOG tokens (refreshed on the way).
+        tokens: Option<gog::Tokens>,
+        vns: Vec<u32>,
+    },
+    Downloaded {
+        id: u32,
+        tokens: Option<gog::Tokens>,
+        result: Result<Installed, String>,
+    },
+}
+
+/// GOG's tokens, refreshed when they're old.
+async fn fresh(http: &reqwest::Client, t: gog::Tokens) -> anyhow::Result<(gog::Tokens, bool)> {
+    if !t.stale() {
+        return Ok((t, false));
+    }
+    Ok((gog::refresh(http, &t.refresh).await?, true))
+}
+
+impl App {
+    /// What's asked of VNDB for Discover (18+ ones only with 18+ on).
+    pub(super) fn vn_ask(&self) -> Ask {
+        Ask {
+            adult: self.adult_on(),
+            ..self.vn.ask.clone()
+        }
+    }
+
+    /// Whether visual novels are shown.
+    pub(super) fn vns_shown(&self) -> bool {
+        self.kind() == MediaKind::VisualNovel
+    }
+
+    /// The visual novels folder (beside the manga and novels ones).
+    pub(super) fn vn_root(&self) -> PathBuf {
+        self.book_root(MediaKind::VisualNovel)
+    }
+
+    /// Searching VNDB (from Search): Discover shows what it finds.
+    pub(super) fn search_vn(&mut self, words: String) {
+        self.vn.typed = words.clone();
+        self.vn.ask.words = words;
+        self.page = Page::Discover;
+    }
+
+    /// What's due for visual novels: Discover's, a page's details, your
+    /// list and what you own.
+    pub(super) fn vn_tick(&mut self) {
+        if !self.vns_shown() && !matches!(self.page, Page::Vn(_)) {
+            return;
+        }
+        if matches!(self.page, Page::Discover | Page::Results) {
+            self.request_vns();
+        }
+        if let Page::Vn(p) = &self.page {
+            let id = p.vn.id;
+            self.request_vn_details(id);
+        }
+        self.request_vn_list();
+        self.request_owned();
+        self.request_known();
+        if !cfg!(target_os = "android")
+            && self
+                .vn
+                .steam_scanned
+                .is_none_or(|t| t.elapsed() > Duration::from_secs(30))
+        {
+            self.vn.steam_scanned = Some(Instant::now());
+            self.vn.steam_installed = steam::installed();
+        }
+    }
+
+    fn request_vns(&mut self) {
+        let ask = self.vn_ask();
+        let fresh = |(loaded, at): &(Loaded<Paged<Vn>>, Instant)| match loaded {
+            Loaded::Loading => true,
+            Loaded::Ready(_) => at.elapsed() < KEEP,
+            Loaded::Failed(_) => at.elapsed() < Duration::from_secs(60),
+        };
+        if self.vn.cache.get(&ask).is_some_and(fresh) {
+            return;
+        }
+        self.vn
+            .cache
+            .insert(ask.clone(), (Loaded::Loading, Instant::now()));
+        self.fetch_vns(ask, 1);
+    }
+
+    /// The next page of Discover's visual novels.
+    pub(super) fn vn_more(&mut self) {
+        let ask = self.vn_ask();
+        let Some((Loaded::Ready(shelf), _)) = self.vn.cache.get_mut(&ask) else {
+            return;
+        };
+        let Some(page) = shelf.wanted() else {
+            return;
+        };
+        shelf.more = More::Loading;
+        self.fetch_vns(ask, page);
+    }
+
+    fn fetch_vns(&mut self, ask: Ask, page: u32) {
+        let http = self.http.clone();
+        self.spawn(async move {
+            let result = vndb::find(&http, &ask, page)
+                .await
+                .map_err(|e| format!("{e:#}"));
+            Msg::Vn(VnMsg::Found { ask, page, result })
+        });
+    }
+
+    fn request_vn_details(&mut self, id: u32) {
+        let fresh = |(loaded, at): &(Loaded<Details>, Instant)| match loaded {
+            Loaded::Loading => true,
+            Loaded::Ready(_) => at.elapsed() < Duration::from_secs(3600),
+            Loaded::Failed(_) => at.elapsed() < Duration::from_secs(60),
+        };
+        if self.vn.details.get(&id).is_some_and(fresh) {
+            return;
+        }
+        self.vn
+            .details
+            .insert(id, (Loaded::Loading, Instant::now()));
+        let http = self.http.clone();
+        self.spawn(async move {
+            let result = vndb::details(&http, id).await.map_err(|e| format!("{e:#}"));
+            Msg::Vn(VnMsg::Details { id, result })
+        });
+    }
+
+    fn request_vn_list(&mut self) {
+        let Some(a) = self.vn.accounts.vndb.clone() else {
+            return;
+        };
+        if self.vn.list_loading || self.vn.list_at.is_some_and(|t| t.elapsed() < LIST_EVERY) {
+            return;
+        }
+        self.vn.list_loading = true;
+        self.vn.list_at = Some(Instant::now());
+        let http = self.http.clone();
+        self.spawn(async move {
+            let result = vndb::list(&http, &a.token, &a.user)
+                .await
+                .map_err(|e| format!("{e:#}"));
+            Msg::Vn(VnMsg::List(result))
+        });
+    }
+
+    fn request_owned(&mut self) {
+        if !self.vn.stores_signed_in()
+            || self.vn.stores_loading
+            || self
+                .vn
+                .stores_at
+                .is_some_and(|t| t.elapsed() < STORES_EVERY)
+        {
+            return;
+        }
+        self.vn.stores_loading = true;
+        self.vn.stores_at = Some(Instant::now());
+        let http = self.http.clone();
+        let steam = self.vn.accounts.steam.clone();
+        let gog = self.vn.accounts.gog.clone();
+        self.spawn(async move {
+            let steam = match steam {
+                Some(s) => Some(
+                    steam::owned(&http, s.id, s.key.as_deref())
+                        .await
+                        .map_err(|e| format!("{e:#}")),
+                ),
+                None => None,
+            };
+            let mut tokens = None;
+            let gog = match gog {
+                Some(g) => Some(
+                    async {
+                        let (t, refreshed) = fresh(&http, g.tokens).await?;
+                        if refreshed {
+                            tokens = Some(t.clone());
+                        }
+                        gog::owned(&http, &t.access).await
+                    }
+                    .await
+                    .map_err(|e| format!("{e:#}")),
+                ),
+                None => None,
+            };
+            let apps: Vec<u32> = steam
+                .iter()
+                .flat_map(|r| r.iter().flatten().copied())
+                .collect();
+            let slugs: Vec<String> = (gog.iter())
+                .flat_map(|r| r.iter().flatten().map(|o| o.slug.clone()))
+                .filter(|s| !s.is_empty())
+                .collect();
+            let vns = vndb::of_games(&http, &apps, &slugs)
+                .await
+                .unwrap_or_default();
+            Msg::Vn(VnMsg::Owned {
+                steam,
+                gog,
+                tokens,
+                vns,
+            })
+        });
+    }
+
+    /// VNDB's details of visual novels shown that aren't in the library
+    /// (your list's, your games').
+    fn request_known(&mut self) {
+        let wanted: Vec<u32> = (self.vn.list.keys().chain(self.vn.owned_vns.iter()))
+            .filter(|id| self.vn.library.find(**id).is_none())
+            .filter(|id| !self.vn.known.contains_key(id) && !self.vn.known_asked.contains(id))
+            .copied()
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        self.vn.known_asked.extend(&wanted);
+        let http = self.http.clone();
+        self.spawn(async move {
+            let result = vndb::by_ids(&http, &wanted)
+                .await
+                .map_err(|e| format!("{e:#}"));
+            Msg::Vn(VnMsg::Known(result))
+        });
+    }
+
+    pub(super) fn handle_vn_msg(&mut self, msg: VnMsg) {
+        match msg {
+            VnMsg::Found { ask, page, result } => {
+                if page > 1 {
+                    let Some((Loaded::Ready(shelf), _)) = self.vn.cache.get_mut(&ask) else {
+                        return;
+                    };
+                    match result {
+                        Ok((items, more)) => shelf.add(page, items, more, |v| v.id as u64),
+                        Err(e) if shelf.next == Some(page) => shelf.more = More::Failed(e),
+                        Err(_) => {}
+                    }
+                    return;
+                }
+                let loaded = match result {
+                    Ok((items, more)) => Loaded::Ready(Paged::first(items, more)),
+                    Err(e) => Loaded::Failed(e),
+                };
+                self.vn.cache.insert(ask, (loaded, Instant::now()));
+            }
+            VnMsg::Details { id, result } => {
+                if let (Ok((vn, releases)), Some(e)) = (&result, self.vn.library.find_mut(id)) {
+                    e.vn = vn.clone();
+                    e.releases = releases.clone();
+                    self.vn.save_library();
+                }
+                if let (Ok((vn, _)), Page::Vn(p)) = (&result, &mut self.page)
+                    && p.vn.id == id
+                {
+                    p.vn = vn.clone();
+                }
+                let loaded = match result {
+                    Ok(d) => Loaded::Ready(d),
+                    Err(e) => Loaded::Failed(e),
+                };
+                self.vn.details.insert(id, (loaded, Instant::now()));
+            }
+            VnMsg::Known(result) => match result {
+                Ok(list) => {
+                    for v in list {
+                        self.vn.known.insert(v.id, v);
+                    }
+                }
+                Err(e) => tracing::warn!("couldn't read visual novels from VNDB: {e}"),
+            },
+            VnMsg::VndbSignedIn(result) => {
+                self.vn.signing_in = false;
+                match result {
+                    Ok(a) => {
+                        self.set_info(format!("Signed in to VNDB as {}", a.name));
+                        self.vn.accounts.vndb = Some(a);
+                        self.vn.typed_token.clear();
+                        self.vn.list_at = None;
+                        self.vn.list_error = None;
+                        self.vn.save_accounts();
+                    }
+                    Err(e) => self.set_error(format!("Couldn't sign in to VNDB: {e}")),
+                }
+            }
+            VnMsg::List(result) => {
+                self.vn.list_loading = false;
+                match result {
+                    Ok(list) => {
+                        self.vn.list = list.into_iter().collect();
+                        self.vn.list_error = None;
+                    }
+                    Err(e) => self.vn.list_error = Some(e),
+                }
+            }
+            VnMsg::Saved { id, entry, result } => {
+                self.vn.saving.remove(&id);
+                match result {
+                    Ok(()) => match entry {
+                        Some(e) => {
+                            self.vn.list.insert(id, e);
+                        }
+                        None => {
+                            self.vn.list.remove(&id);
+                        }
+                    },
+                    Err(e) => self.set_error(format!("VNDB didn't take the change: {e}")),
+                }
+            }
+            VnMsg::SteamSignedIn(result) => {
+                self.vn.signing_in_steam = None;
+                match result {
+                    Ok((id, name)) => {
+                        self.set_info(format!("Signed in to Steam as {name}"));
+                        let key = self.vn.accounts.steam.take().and_then(|s| s.key);
+                        self.vn.accounts.steam = Some(SteamAccount { id, name, key });
+                        self.vn.stores_at = None;
+                        self.vn.save_accounts();
+                    }
+                    Err(e) if e.contains("cancelled") => {}
+                    Err(e) => self.set_error(format!("Couldn't sign in to Steam: {e}")),
+                }
+            }
+            VnMsg::GogSignedIn(result) => {
+                self.vn.signing_in = false;
+                match result {
+                    Ok(a) => {
+                        self.set_info(format!("Signed in to GOG as {}", a.name));
+                        self.vn.accounts.gog = Some(a);
+                        self.vn.typed_gog.clear();
+                        self.vn.stores_at = None;
+                        self.vn.save_accounts();
+                    }
+                    Err(e) => self.set_error(format!("Couldn't sign in to GOG: {e}")),
+                }
+            }
+            VnMsg::Owned {
+                steam,
+                gog,
+                tokens,
+                vns,
+            } => {
+                self.vn.stores_loading = false;
+                let mut errors = Vec::new();
+                match steam {
+                    Some(Ok(apps)) => self.vn.steam_owned = apps.into_iter().collect(),
+                    Some(Err(e)) => errors.push(format!("Steam: {e}")),
+                    None => self.vn.steam_owned.clear(),
+                }
+                match gog {
+                    Some(Ok(owned)) => self.vn.gog_owned = owned,
+                    Some(Err(e)) => errors.push(format!("GOG: {e}")),
+                    None => self.vn.gog_owned.clear(),
+                }
+                if let (Some(t), Some(g)) = (tokens, &mut self.vn.accounts.gog) {
+                    g.tokens = t;
+                    self.vn.save_accounts();
+                }
+                self.vn.owned_vns = vns.into_iter().collect();
+                self.vn.store_error = (!errors.is_empty()).then(|| errors.join(" · "));
+            }
+            VnMsg::Downloaded { id, tokens, result } => {
+                self.vn.downloads.remove(&id);
+                if let (Some(t), Some(g)) = (tokens, &mut self.vn.accounts.gog) {
+                    g.tokens = t;
+                    self.vn.save_accounts();
+                }
+                match result {
+                    Ok(installed) => {
+                        let title = self.vn.vn(id).map(|v| v.title.clone()).unwrap_or_default();
+                        if let Some(e) = self.vn.library.find_mut(id) {
+                            e.installed = Some(installed);
+                        }
+                        self.vn.save_library();
+                        self.vn.errors.remove(&id);
+                        self.set_info(format!("{title} is ready to play"));
+                    }
+                    Err(e) if e.contains("cancelled") => {}
+                    Err(e) => {
+                        self.vn.errors.insert(id, e.clone());
+                        self.set_error(format!("Couldn't download it: {e}"));
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn vn_action(&mut self, a: VnAction) {
+        match a {
+            VnAction::Open(vn, origin) => {
+                self.cancel_listing();
+                let vn = self.vn.library.find(vn.id).map_or(*vn, |e| e.vn.clone());
+                self.page = Page::Vn(VnPage { vn, origin });
+            }
+            VnAction::OpenSaved(id) => {
+                if let Some(vn) = self.vn.vn(id).cloned() {
+                    self.cancel_listing();
+                    self.page = Page::Vn(VnPage {
+                        vn,
+                        origin: Origin::Library,
+                    });
+                }
+            }
+            VnAction::Add => {
+                let Page::Vn(p) = &self.page else { return };
+                let vn = p.vn.clone();
+                let releases = self.vn.releases(vn.id).to_vec();
+                let root = self.vn_root();
+                self.vn.library.add(&vn, releases, &root);
+                self.vn.save_library();
+            }
+            VnAction::AskRemove(id) => {
+                let Some(e) = self.vn.library.find(id) else {
+                    return;
+                };
+                let has = std::fs::read_dir(&e.folder).is_ok_and(|mut d| d.next().is_some());
+                if has || self.vn.downloads.contains_key(&id) {
+                    self.confirm_delete = Some((DeleteTarget::Vn(id), e.vn.title.clone()));
+                } else {
+                    self.vn_action(VnAction::Remove(id));
+                }
+            }
+            VnAction::Remove(id) => {
+                self.confirm_delete = None;
+                if let Some(d) = self.vn.downloads.remove(&id) {
+                    d.progress.cancel.store(true, Ordering::Relaxed);
+                }
+                if let Some(e) = self.vn.library.remove(id) {
+                    if self.deletable(&e.folder)
+                        && e.folder.starts_with(self.vn_root())
+                        && let Err(err) = std::fs::remove_dir_all(&e.folder)
+                        && e.folder.exists()
+                    {
+                        self.set_error(format!("Couldn't delete {}: {err}", e.folder.display()));
+                    }
+                    self.vn.save_library();
+                }
+            }
+            VnAction::SetLabel(id, label) => self.vn_list_change(id, label.map(Some), None),
+            VnAction::Vote(id, vote) => self.vn_list_change(id, None, Some(vote)),
+            VnAction::Search => self.vn.ask.words = self.vn.typed.trim().to_owned(),
+            VnAction::SetSort(s) => self.vn.ask.sort = s,
+            VnAction::SetLanguage(l) => self.vn.ask.language = l,
+            VnAction::More => self.vn_more(),
+            VnAction::Retry => {
+                let ask = self.vn_ask();
+                self.vn.cache.remove(&ask);
+            }
+            VnAction::SetFilter(f) => self.vn.filter = f,
+            VnAction::VndbSignIn => {
+                let token = self.vn.typed_token.trim().to_owned();
+                if token.is_empty() || self.vn.signing_in {
+                    return;
+                }
+                self.vn.signing_in = true;
+                let http = self.http.clone();
+                self.spawn(async move {
+                    let result = vndb::account(&http, &token)
+                        .await
+                        .map(|a| VndbAccount {
+                            token,
+                            user: a.user,
+                            name: a.name,
+                            can_write: a.can_write,
+                        })
+                        .map_err(|e| format!("{e:#}"));
+                    Msg::Vn(VnMsg::VndbSignedIn(result))
+                });
+            }
+            VnAction::VndbSignOut => {
+                self.vn.accounts.vndb = None;
+                self.vn.list.clear();
+                self.vn.list_at = None;
+                self.vn.save_accounts();
+            }
+            VnAction::SteamSignIn => {
+                if self.vn.signing_in_steam.is_some() {
+                    return;
+                }
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.vn.signing_in_steam = Some(cancel.clone());
+                let (http, ctx) = (self.http.clone(), self.ctx.clone());
+                self.spawn(async move {
+                    let result = async {
+                        let id =
+                            steam::sign_in(&http, steam::PORT, &cancel, |url| ctx.open_url(&url))
+                                .await?;
+                        let name = steam::profile_name(&http, id)
+                            .await
+                            .unwrap_or_else(|_| "Steam".into());
+                        anyhow::Ok((id, name))
+                    }
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+                    Msg::Vn(VnMsg::SteamSignedIn(result))
+                });
+            }
+            VnAction::SteamCancel => {
+                if let Some(c) = self.vn.signing_in_steam.take() {
+                    c.store(true, Ordering::Relaxed);
+                }
+            }
+            VnAction::SteamSignOut => {
+                self.vn.accounts.steam = None;
+                self.vn.steam_owned.clear();
+                self.vn.stores_at = None;
+                self.vn.save_accounts();
+            }
+            VnAction::SteamSetKey => {
+                let key = self.vn.typed_steam_key.trim().to_owned();
+                if let Some(s) = &mut self.vn.accounts.steam {
+                    s.key = (!key.is_empty()).then_some(key);
+                    self.vn.typed_steam_key.clear();
+                    self.vn.stores_at = None;
+                    self.vn.save_accounts();
+                }
+            }
+            VnAction::GogOpenSignIn => self.ctx.open_url(&gog::sign_in_url()),
+            VnAction::GogSignIn => {
+                let Some(code) = gog::code_of(&self.vn.typed_gog) else {
+                    self.set_error(
+                        "Paste the address GOG's sign-in ended on (it has \"code=\" in it)",
+                    );
+                    return;
+                };
+                if self.vn.signing_in {
+                    return;
+                }
+                self.vn.signing_in = true;
+                let http = self.http.clone();
+                self.spawn(async move {
+                    let result = async {
+                        let tokens = gog::sign_in(&http, &code).await?;
+                        let name = gog::user_name(&http, &tokens.access)
+                            .await
+                            .unwrap_or_else(|_| "GOG".into());
+                        anyhow::Ok(GogAccount { tokens, name })
+                    }
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+                    Msg::Vn(VnMsg::GogSignedIn(result))
+                });
+            }
+            VnAction::GogSignOut => {
+                self.vn.accounts.gog = None;
+                self.vn.gog_owned.clear();
+                self.vn.stores_at = None;
+                self.vn.save_accounts();
+            }
+            VnAction::RefreshStores => {
+                self.vn.stores_at = None;
+                self.vn.list_at = None;
+            }
+            VnAction::Download(id) => self.download_game(id),
+            VnAction::CancelDownload(id) => {
+                if let Some(d) = self.vn.downloads.get(&id) {
+                    d.progress.cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            VnAction::Play(id) => self.play_game(id),
+            VnAction::Uninstall(id) => {
+                let Some(dir) = (self.vn.library.find(id))
+                    .and_then(|e| e.installed.as_ref())
+                    .map(|i| i.dir.clone())
+                else {
+                    return;
+                };
+                if dir.starts_with(self.vn_root()) && self.deletable(&dir) {
+                    let _ = std::fs::remove_dir_all(&dir);
+                }
+                if let Some(e) = self.vn.library.find_mut(id) {
+                    e.installed = None;
+                }
+                self.vn.save_library();
+            }
+            VnAction::OpenFolder(id) => {
+                if let Some(e) = self.vn.library.find(id) {
+                    let dir = e
+                        .installed
+                        .as_ref()
+                        .map_or(e.folder.clone(), |i| i.dir.clone());
+                    let _ = std::fs::create_dir_all(&dir);
+                    if let Err(e) = super::open_folder(&dir) {
+                        self.set_error(format!("Couldn't open the folder: {e}"));
+                    }
+                }
+            }
+            VnAction::SteamInstall(id) | VnAction::SteamPlay(id) => {
+                let Some(app) = self.vn.steam_apps(id).first().copied() else {
+                    return;
+                };
+                let install = matches!(a, VnAction::SteamInstall(_));
+                let url = if cfg!(target_os = "android") || !steam::present() {
+                    steam::store_url(app)
+                } else if install {
+                    steam::install_uri(app)
+                } else {
+                    steam::run_uri(app)
+                };
+                self.ctx.open_url(&url);
+                self.vn.steam_scanned = None;
+            }
+        }
+    }
+
+    /// Your list changed: a label (`Some(None)`: off the list), a vote.
+    fn vn_list_change(&mut self, id: u32, label: Option<Option<Label>>, vote: Option<u8>) {
+        let Some(a) = self.vn.accounts.vndb.clone() else {
+            self.set_error("Sign in to VNDB first (Settings › Lists)");
+            return;
+        };
+        if !a.can_write {
+            self.set_error("Your VNDB token can't change your list: make one with list access");
+            return;
+        }
+        if self.vn.saving.contains(&id) {
+            return;
+        }
+        self.vn.saving.insert(id);
+        let now = self.vn.list.get(&id).cloned();
+        let http = self.http.clone();
+        self.spawn(async move {
+            let (entry, result) = match label {
+                Some(None) => (None, vndb::remove(&http, &a.token, id).await),
+                _ => {
+                    let mut e = now.unwrap_or_default();
+                    if let Some(Some(l)) = label {
+                        e.label = Some(l);
+                    }
+                    if let Some(v) = vote {
+                        e.vote = (v > 0).then_some(v.clamp(10, 100));
+                    }
+                    // (On the list at all: a label, wishlist if none.)
+                    if e.label.is_none() {
+                        e.label = Some(Label::Wishlist);
+                    }
+                    let r = vndb::set(&http, &a.token, id, e.label, vote).await;
+                    (Some(e), r)
+                }
+            };
+            Msg::Vn(VnMsg::Saved {
+                id,
+                entry,
+                result: result.map_err(|e| format!("{e:#}")),
+            })
+        });
+    }
+
+    /// The game of a visual novel, from GOG, into its folder (it's added to
+    /// the library if it isn't there).
+    fn download_game(&mut self, id: u32) {
+        if self.vn.downloads.contains_key(&id) {
+            return;
+        }
+        let Some(account) = self.vn.accounts.gog.clone() else {
+            self.set_error("Sign in to GOG first (Settings › Lists)");
+            return;
+        };
+        let Some(product) = self.vn.gog_owned_product(id) else {
+            self.set_error("You don't own it on GOG");
+            return;
+        };
+        if self.vn.library.find(id).is_none() {
+            let Some(vn) = self.vn.vn(id).cloned() else {
+                return;
+            };
+            let releases = self.vn.releases(id).to_vec();
+            let root = self.vn_root();
+            self.vn.library.add(&vn, releases, &root);
+            self.vn.save_library();
+        }
+        let folder = self
+            .vn
+            .library
+            .find(id)
+            .map(|e| e.folder.clone())
+            .unwrap_or_default();
+        let progress = Arc::new(gog::Progress::default());
+        self.vn.downloads.insert(
+            id,
+            Download {
+                progress: progress.clone(),
+                what: "Asking GOG…".into(),
+            },
+        );
+        self.vn.errors.remove(&id);
+        let http = self.http.clone();
+        self.spawn(async move {
+            let mut tokens = None;
+            let result = async {
+                let (t, refreshed) = fresh(&http, account.tokens).await?;
+                if refreshed {
+                    tokens = Some(t.clone());
+                }
+                get_game(&http, &t.access, product, &folder, progress).await
+            }
+            .await
+            .map_err(|e| format!("{e:#}"));
+            Msg::Vn(VnMsg::Downloaded { id, tokens, result })
+        });
+    }
+
+    fn play_game(&mut self, id: u32) {
+        let Some(e) = self.vn.library.find(id) else {
+            return;
+        };
+        let Some(game) = e.installed.clone() else {
+            return;
+        };
+        let prefixes = self.state_dir.join("wine-prefixes");
+        if cfg!(target_os = "android") {
+            self.vn.launch = Some(Launch {
+                title: e.vn.title.clone(),
+                dir: game.dir.clone(),
+                exe: game.exe.clone(),
+                args: game.args.clone(),
+                working_dir: game.working_dir.clone(),
+                prefix: prefixes.join(game.gog.to_string()),
+            });
+            return;
+        }
+        match play::start(&game, &prefixes) {
+            Ok(()) => self.set_info(format!("Starting {}", e.vn.title)),
+            Err(err) => {
+                self.vn.errors.insert(id, format!("{err:#}"));
+                self.set_error(format!("Couldn't start it: {err:#}"));
+            }
+        }
+    }
+}
+
+/// A GOG game downloaded into `folder`: Galaxy's build of it for here (or
+/// a Windows one, to run through Wine or the phone's runtime); else, on a
+/// computer, its installer.
+async fn get_game(
+    http: &reqwest::Client,
+    access: &str,
+    product: u64,
+    folder: &Path,
+    progress: Arc<gog::Progress>,
+) -> anyhow::Result<Installed> {
+    use anyhow::Context;
+    for os in play::builds_wanted() {
+        let builds = gog::builds(http, Some(access), product, os)
+            .await
+            .unwrap_or_default();
+        let Some(build) = builds.first() else {
+            continue;
+        };
+        let contents = gog::contents(http, build, "en").await?;
+        let name = crate::engine::sanitize_folder_name(&contents.install_dir);
+        let dir = folder.join(if name.is_empty() { "Game".into() } else { name });
+        std::fs::create_dir_all(&dir)?;
+        gog::download(http, access, &contents, &dir, progress).await?;
+        let base = if contents.base_product != 0 {
+            contents.base_product
+        } else {
+            product
+        };
+        let (exe, args, working_dir) = gog::play_task(&dir, base)
+            .or_else(|| linux_start(&dir))
+            .context("the game doesn't say how it starts (no goggame-….info)")?;
+        return Ok(Installed {
+            gog: product,
+            version: build.version.clone(),
+            os: os.to_string(),
+            bytes: play::size_of(&dir),
+            dir,
+            exe,
+            args,
+            working_dir,
+        });
+    }
+    if cfg!(target_os = "android") {
+        anyhow::bail!("GOG has only installers for this game, which the phone can't set up yet");
+    }
+    install_from_installer(http, access, product, folder, progress).await
+}
+
+/// A Linux game's own start script.
+fn linux_start(dir: &Path) -> Option<(PathBuf, String, PathBuf)> {
+    dir.join("start.sh")
+        .is_file()
+        .then(|| (PathBuf::from("start.sh"), String::new(), PathBuf::new()))
+}
+
+/// The older way: GOG's installer downloaded and set up (on Windows, run
+/// quietly; a Linux one, unpacked).
+async fn install_from_installer(
+    http: &reqwest::Client,
+    access: &str,
+    product: u64,
+    folder: &Path,
+    progress: Arc<gog::Progress>,
+) -> anyhow::Result<Installed> {
+    use anyhow::{Context, bail};
+    let installers = gog::installers(http, access, product).await?;
+    let here = play::os_here();
+    let os_of = |i: &gog::Installer| {
+        if i.os == "mac" {
+            "osx".to_owned()
+        } else {
+            i.os.clone()
+        }
+    };
+    let pick = (["en"].iter())
+        .find_map(|l| {
+            installers
+                .iter()
+                .find(|i| os_of(i) == here && i.language == *l)
+        })
+        .or_else(|| installers.iter().find(|i| os_of(i) == here))
+        .context("GOG has no installer of it for this computer")?;
+    if !matches!(here, "windows" | "linux") {
+        bail!("installing GOG's installers isn't done on this computer yet");
+    }
+    let total: u64 = pick.files.iter().map(|f| f.0).sum();
+    progress.total.store(total, Ordering::Relaxed);
+    let store = folder.join(".installer");
+    std::fs::create_dir_all(&store)?;
+    let mut paths = Vec::new();
+    for (_, link) in &pick.files {
+        let url = gog::downlink(http, access, link).await?;
+        let mut resp = http
+            .get(&url)
+            .timeout(Duration::from_secs(6 * 3600))
+            .send()
+            .await?
+            .error_for_status()?;
+        let name = resp
+            .url()
+            .path_segments()
+            .and_then(|mut s| s.next_back().map(str::to_owned))
+            .map(|n| urlencoding_decode(&n))
+            .unwrap_or_else(|| "setup".into());
+        let path = store.join(crate::engine::sanitize_folder_name(&name));
+        let mut f = tokio::fs::File::create(&path).await?;
+        use tokio::io::AsyncWriteExt;
+        while let Some(chunk) = resp.chunk().await? {
+            if progress.cancel.load(Ordering::Relaxed) {
+                bail!("cancelled");
+            }
+            f.write_all(&chunk).await?;
+            progress
+                .done
+                .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        }
+        f.flush().await?;
+        paths.push(path);
+    }
+    let first = paths
+        .first()
+        .context("GOG's installer had no files")?
+        .clone();
+    let dir = folder.join("Game");
+    std::fs::create_dir_all(&dir)?;
+    let dir2 = dir.clone();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        if cfg!(target_os = "windows") {
+            let status = std::process::Command::new(&first)
+                .args([
+                    "/VERYSILENT",
+                    "/SUPPRESSMSGBOXES",
+                    "/NORESTART",
+                    "/SP-",
+                    "/NOICONS",
+                ])
+                .arg(format!("/DIR={}", dir2.display()))
+                .status()?;
+            if !status.success() {
+                bail!("its installer stopped ({status})");
+            }
+        } else {
+            // A Linux installer: a script with a zip after it.
+            let file = std::fs::File::open(&first)?;
+            let mut zip = zip::ZipArchive::new(file).context("its installer wasn't readable")?;
+            for i in 0..zip.len() {
+                let mut entry = zip.by_index(i)?;
+                let Some(name) = entry.enclosed_name() else {
+                    continue;
+                };
+                let Ok(rest) = name.strip_prefix("data/noarch") else {
+                    continue;
+                };
+                if rest.as_os_str().is_empty() {
+                    continue;
+                }
+                let to = dir2.join(rest);
+                if entry.is_dir() {
+                    std::fs::create_dir_all(&to)?;
+                    continue;
+                }
+                if let Some(p) = to.parent() {
+                    std::fs::create_dir_all(p)?;
+                }
+                let mut out = std::fs::File::create(&to)?;
+                std::io::copy(&mut entry, &mut out)?;
+                #[cfg(unix)]
+                if let Some(mode) = entry.unix_mode() {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&to, std::fs::Permissions::from_mode(mode));
+                }
+            }
+        }
+        Ok(())
+    })
+    .await??;
+    let _ = std::fs::remove_dir_all(&store);
+    let (exe, args, working_dir) = gog::play_task(&dir, product)
+        .or_else(|| linux_start(&dir))
+        .context("the game doesn't say how it starts")?;
+    Ok(Installed {
+        gog: product,
+        version: pick.version.clone(),
+        os: here.to_owned(),
+        bytes: play::size_of(&dir),
+        dir,
+        exe,
+        args,
+        working_dir,
+    })
+}
+
+/// "setup%20x.exe" read as "setup x.exe".
+fn urlencoding_decode(s: &str) -> String {
+    url::form_urlencoded::parse(format!("x={s}").as_bytes())
+        .next()
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_else(|| s.to_owned())
+}

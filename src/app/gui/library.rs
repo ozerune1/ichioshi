@@ -90,11 +90,13 @@ impl Gui {
                 mp.origin == Origin::Library
                     || (mp.origin == Origin::Results && manga_saved(mp.media.id))
             }
+            Page::Vn(p) => p.origin == Origin::Library,
             _ => false,
         };
         let on_discover = matches!(page, Page::Discover)
             || came_from(Origin::Discover)
-            || manga_from(Origin::Discover);
+            || manga_from(Origin::Discover)
+            || matches!(page, Page::Vn(p) if p.origin != Origin::Library);
         let on_calendar = matches!(page, Page::Calendar) || came_from(Origin::Calendar);
         let on_search = match page {
             Page::Results | Page::Files(_) => true,
@@ -176,7 +178,7 @@ impl Gui {
             let on = kind == now;
             r = r.push(
                 button(
-                    container(text(kind.name()).size(13).font(SEMI).color(if on {
+                    container(text(kind.short_name()).size(13).font(SEMI).color(if on {
                         TEXT
                     } else {
                         MUTED
@@ -421,6 +423,9 @@ impl Gui {
 
     pub(super) fn library_page(&self) -> Element<'_, Message> {
         let a = &self.app;
+        if a.kind() == MediaKind::VisualNovel {
+            return self.vn_library_page();
+        }
         if a.kind() != MediaKind::Anime {
             return self.manga_library_page();
         }

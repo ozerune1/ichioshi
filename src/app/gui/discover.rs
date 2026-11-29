@@ -187,6 +187,9 @@ impl Gui {
     }
 
     pub(super) fn discover_page(&self) -> Element<'_, Message> {
+        if self.app.vns_shown() {
+            return self.vn_discover();
+        }
         if self.app.nhentai_shown() {
             return self.nhentai_discover();
         }
@@ -444,6 +447,8 @@ impl Gui {
                     crate::media::MediaKind::Novel => {
                         "Light novels and web novels on AniList: open one for its page."
                     }
+                    // (Visual novels' Discover is VNDB's.)
+                    crate::media::MediaKind::VisualNovel => "",
                 }
                 .into()
             ),

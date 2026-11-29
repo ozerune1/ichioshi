@@ -65,12 +65,16 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
     let close = |app: &mut App| app.confirm_delete = None;
     let cancel = button_edit(ui, "Cancel", "secondary", Some(Box::new(close)));
     // A series (or manga) leaving its library, with what it has here.
-    if let DeleteTarget::Series(id) | DeleteTarget::Manga(id) = target {
+    let removing = match target {
+        DeleteTarget::Series(id) => Some(Action::RemoveSeries(id)),
+        DeleteTarget::Manga(id) => {
+            Some(Action::Manga(crate::app::manga_ui::MangaAction::Remove(id)))
+        }
+        DeleteTarget::Vn(id) => Some(Action::Vn(crate::app::vn_ui::VnAction::Remove(id))),
+        _ => None,
+    };
+    if let Some(confirm) = removing {
         let note = app.removal_note(&target, &name);
-        let confirm = match target {
-            DeleteTarget::Manga(_) => Action::Manga(crate::app::manga_ui::MangaAction::Remove(id)),
-            _ => Action::RemoveSeries(id),
-        };
         let buttons = vec![
             cancel,
             button(ui, "Remove and delete", "danger", Some(confirm)),
@@ -264,6 +268,7 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
         },
         DeleteTarget::Remux(path) => Action::DeleteRemux(path),
         DeleteTarget::Series(_)
+        | DeleteTarget::Vn(_)
         | DeleteTarget::Manga(_)
         | DeleteTarget::Queued(..)
         | DeleteTarget::Many(_)

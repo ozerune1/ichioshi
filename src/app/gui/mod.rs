@@ -42,6 +42,7 @@ mod settings;
 mod style;
 #[cfg(test)]
 mod tests;
+mod vn;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1437,6 +1438,7 @@ impl Gui {
         let page: Element<'_, Message> = match &self.app.page {
             Page::Anime(ap) => self.series_page(ap),
             Page::Manga(mp) => self.manga_page(mp),
+            Page::Vn(p) => self.vn_page(p),
             Page::Home => self.library_page(),
             Page::Results => self.search_page(),
             Page::Files(fp) => self.files_page(fp),

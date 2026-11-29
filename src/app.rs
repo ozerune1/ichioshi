@@ -56,6 +56,7 @@ mod stream_ui;
 mod tracking_ui;
 pub(crate) mod update_ui;
 mod usenet_ui;
+mod vn_ui;
 mod vpn_ui;
 mod watching;
 use debrid_ui::DebridState;
@@ -213,6 +214,7 @@ fn default_library_dir() -> PathBuf {
 /// Results of background work, sent back to the UI thread.
 enum Msg {
     Tracking(tracking_ui::TrackingMsg),
+    Vn(vn_ui::VnMsg),
     Servers(servers_ui::ServersMsg),
     Manage(manage_ui::ManageMsg),
     Offline(offline_ui::OfflineMsg),
@@ -548,6 +550,8 @@ enum Action {
     SetKind(crate::media::MediaKind),
     /// Manga: their pages, and the manga library.
     Manga(manga_ui::MangaAction),
+    /// Visual novels: their pages, the library, your VNDB list, the games.
+    Vn(vn_ui::VnAction),
     /// Reading a manga's chapters.
     Reader(reader_ui::ReaderAction),
     /// Discover's shelf scrolled to its end: its next page.
@@ -640,6 +644,8 @@ enum DeleteTarget {
     Series(u64),
     /// A manga leaving its library, the same.
     Manga(u64),
+    /// A visual novel leaving its library, with its game's files.
+    Vn(u32),
     /// A remuxed copy, or a folder of them.
     Remux(PathBuf),
     /// Something in Sonarr's or Radarr's queue.
@@ -674,6 +680,8 @@ enum Page {
     Anime(AnimePage),
     /// A manga's page.
     Manga(manga_ui::MangaPage),
+    /// A visual novel's page.
+    Vn(vn_ui::VnPage),
     Files(FilesPage),
     Remux(RemuxPage),
     Playlist(PlaylistPage),
@@ -1014,6 +1022,8 @@ pub struct App {
     tracking: tracking_ui::TrackingState,
     /// The manga library.
     manga: manga_ui::MangaState,
+    /// Visual novels: the library, your VNDB list, Steam and GOG.
+    vn: vn_ui::VnState,
     /// What novels' torrents hold (their e-books, or the manga's pages).
     checks: novels_ui::Checks,
     /// 18+ episodes their site couldn't give, looked for on the others.
@@ -1121,6 +1131,7 @@ impl App {
             streams,
             tracking: tracking_ui::TrackingState::load(&state_dir),
             manga,
+            vn: vn_ui::VnState::load(&state_dir),
             checks: Default::default(),
             elsewhere: Default::default(),
             skips: Default::default(),
@@ -1232,6 +1243,7 @@ impl App {
         self.request_details();
         self.manga_tick();
         self.novels_tick();
+        self.vn_tick();
         self.elsewhere_tick();
         self.reader_tick();
         self.request_release_files();
@@ -1494,6 +1506,7 @@ impl App {
                 Msg::Offline(msg) => self.handle_offline_msg(msg),
                 Msg::Update(msg) => self.handle_update_msg(msg),
                 Msg::Party(msg) => self.handle_party_msg(msg),
+                Msg::Vn(msg) => self.handle_vn_msg(msg),
                 Msg::Import(msg) => self.handle_import_msg(msg),
                 Msg::ReleaseFiles { id, result } => self.handle_release_files(id, result),
                 Msg::Details { id, result } => self.handle_details(id, result),
@@ -1556,6 +1569,15 @@ impl App {
                 }
             }
             Action::Back if matches!(self.page, Page::Manga(_)) => self.manga_back(),
+            Action::Back if matches!(self.page, Page::Vn(_)) => {
+                let Page::Vn(p) = std::mem::replace(&mut self.page, Page::Home) else {
+                    unreachable!()
+                };
+                self.page = match p.origin {
+                    Origin::Library => Page::Home,
+                    _ => Page::Discover,
+                };
+            }
             Action::Back => {
                 self.cancel_listing();
                 self.page = match std::mem::replace(&mut self.page, Page::Home) {
@@ -1734,6 +1756,7 @@ impl App {
             }
             Action::SetKind(kind) => self.set_kind(kind),
             Action::Manga(a) => self.manga_action(a),
+            Action::Vn(a) => self.vn_action(a),
             Action::Reader(a) => self.reader_action(a),
             Action::MoreDiscover => self.discover_more(),
             Action::MoreResults => self.search_more(),
@@ -1937,6 +1960,10 @@ impl App {
         }
         if self.nhentai_shown() {
             self.search_nhentai(query);
+            return;
+        }
+        if self.vns_shown() {
+            self.search_vn(query);
             return;
         }
         self.search_seq += 1;
@@ -2598,7 +2625,9 @@ impl App {
                 .views()
                 .iter()
                 .filter(|v| v.live.active())
-                .count();
+                .count()
+            // (Games from GOG.)
+            + self.vn.downloads.len();
         // On the servers: what's in Sonarr's and Radarr's queues too.
         let queued = if self.servers_mode() {
             self.servers.queue.len()

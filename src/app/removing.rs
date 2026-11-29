@@ -110,6 +110,7 @@ impl App {
             self.download_dir(),
             self.book_root(crate::media::MediaKind::Manga),
             self.book_root(crate::media::MediaKind::Novel),
+            self.book_root(crate::media::MediaKind::VisualNovel),
         ];
         folder.is_absolute()
             && folder.components().count() > 2
@@ -219,6 +220,13 @@ impl App {
         let (here, library) = match target {
             DeleteTarget::Series(id) => (self.series_here(*id), "your library"),
             DeleteTarget::Manga(id) => (self.manga_here(*id), "your manga library"),
+            DeleteTarget::Vn(id) => (
+                self.vn
+                    .library
+                    .find(*id)
+                    .map(|e| (vec![e.folder.clone()], Downloads::default())),
+                "your visual novel library",
+            ),
             _ => (None, ""),
         };
         let Some((dirs, downloads)) = here else {

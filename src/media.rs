@@ -1,8 +1,9 @@
-//! The kinds of media the app is for: anime, manga, and novels (light
-//! novels, web novels; visual novels to come). Library, Discover and Search
-//! show one kind at a time; Downloads and Settings are everyone's. Novels
-//! are AniList's manga of the novel format: on the same lists, kept in the
-//! same library as manga (each kind its own view of it).
+//! The kinds of media the app is for: anime, manga, novels (light novels,
+//! web novels) and visual novels. Library, Discover and Search show one
+//! kind at a time; Downloads and Settings are everyone's. Novels are
+//! AniList's manga of the novel format: on the same lists, kept in the
+//! same library as manga (each kind its own view of it). Visual novels are
+//! VNDB's, not AniList's: their own library, list and pages.
 
 use serde::{Deserialize, Serialize};
 
@@ -15,10 +16,17 @@ pub enum MediaKind {
     Anime,
     Manga,
     Novel,
+    #[serde(rename = "vn")]
+    VisualNovel,
 }
 
 impl MediaKind {
-    pub const ALL: [MediaKind; 3] = [MediaKind::Anime, MediaKind::Manga, MediaKind::Novel];
+    pub const ALL: [MediaKind; 4] = [
+        MediaKind::Anime,
+        MediaKind::Manga,
+        MediaKind::Novel,
+        MediaKind::VisualNovel,
+    ];
 
     /// "Anime", "Manga", "Novels".
     pub fn name(self) -> &'static str {
@@ -26,6 +34,15 @@ impl MediaKind {
             MediaKind::Anime => "Anime",
             MediaKind::Manga => "Manga",
             MediaKind::Novel => "Novels",
+            MediaKind::VisualNovel => "Visual novels",
+        }
+    }
+
+    /// As the sidebar's switch says it ("VNs").
+    pub fn short_name(self) -> &'static str {
+        match self {
+            MediaKind::VisualNovel => "VNs",
+            k => k.name(),
         }
     }
 
@@ -35,13 +52,14 @@ impl MediaKind {
             MediaKind::Anime => "anime",
             MediaKind::Manga => "manga",
             MediaKind::Novel => "novel",
+            MediaKind::VisualNovel => "vn",
         }
     }
 
     /// Read rather than watched (manga and novels: chapters, volumes, the
     /// manga library and reader).
     pub fn is_book(self) -> bool {
-        self != MediaKind::Anime
+        matches!(self, MediaKind::Manga | MediaKind::Novel)
     }
 
     /// The kind whose lists (AniList's, MyAnimeList's) it's on: novels are
@@ -62,11 +80,11 @@ impl MediaKind {
         }
     }
 
-    /// AniList's type: all are on AniList (as later kinds may not be).
+    /// AniList's type (visual novels aren't on AniList: never asked).
     pub fn anilist_type(self) -> &'static str {
         match self {
             MediaKind::Anime => "ANIME",
-            MediaKind::Manga | MediaKind::Novel => "MANGA",
+            MediaKind::Manga | MediaKind::Novel | MediaKind::VisualNovel => "MANGA",
         }
     }
 
@@ -74,7 +92,7 @@ impl MediaKind {
     /// are novels, a kind of their own.
     pub fn not_formats(self) -> &'static [&'static str] {
         match self {
-            MediaKind::Anime | MediaKind::Novel => &[],
+            MediaKind::Anime | MediaKind::Novel | MediaKind::VisualNovel => &[],
             MediaKind::Manga => &["NOVEL"],
         }
     }
@@ -93,6 +111,7 @@ impl MediaKind {
         match self {
             MediaKind::Anime => "eps",
             MediaKind::Manga | MediaKind::Novel => "ch",
+            MediaKind::VisualNovel => "h",
         }
     }
 
@@ -137,5 +156,12 @@ mod tests {
             MediaKind::Novel
         );
         assert!(MediaKind::Novel.is_book() && !MediaKind::Anime.is_book());
+        // Visual novels: VNDB's.
+        assert!(!MediaKind::VisualNovel.is_book());
+        assert_eq!(
+            serde_json::to_string(&MediaKind::VisualNovel).unwrap(),
+            "\"vn\""
+        );
+        assert_eq!(MediaKind::VisualNovel.short_name(), "VNs");
     }
 }

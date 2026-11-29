@@ -496,6 +496,16 @@ impl Gui {
     }
 
     fn list_settings(&self) -> Element<'_, Message> {
+        let vn = group(
+            "VNDB, Steam & GOG",
+            "Visual novels: your VNDB list, and the games you own on Steam and GOG (GOG's \
+             are downloaded and played in Ichioshi; Steam's through Steam).",
+            self.vn_settings(),
+        );
+        column![self.anilist_settings(), vn].spacing(18).into()
+    }
+
+    fn anilist_settings(&self) -> Element<'_, Message> {
         let t = &self.app.tracking;
         group(
             "AniList & MyAnimeList",

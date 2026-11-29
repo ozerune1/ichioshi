@@ -309,8 +309,8 @@ pub fn formats(kind: MediaKind) -> &'static [(&'static str, &'static str)] {
     match kind {
         MediaKind::Anime => &FORMATS,
         MediaKind::Manga => &MANGA_FORMATS,
-        // One format only: nothing to pick.
-        MediaKind::Novel => &[],
+        // One format only: nothing to pick (visual novels aren't AniList's).
+        MediaKind::Novel | MediaKind::VisualNovel => &[],
     }
 }
 

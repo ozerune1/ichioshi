@@ -67,7 +67,7 @@ pub(super) fn page(ui: &mut Ui) -> Value {
             "✓",
             "Lists",
             if lists.is_empty() {
-                "AniList and MyAnimeList".to_owned()
+                "AniList, MyAnimeList, VNDB, Steam, GOG".to_owned()
             } else {
                 lists.join(", ")
             },
@@ -587,6 +587,10 @@ fn list_settings(ui: &mut Ui) -> Vec<Value> {
             app.tracking.save();
         },
     ));
+    // Visual novels: VNDB, Steam, GOG.
+    for b in super::vn::settings(ui) {
+        items.push(boxed(b));
+    }
     items
 }
 

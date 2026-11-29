@@ -1,0 +1,463 @@
+//! Visual novels on the phone: Discover (VNDB's), a visual novel's page,
+//! the library, and Settings › Lists' accounts (VNDB, Steam, GOG).
+
+use serde_json::{Value, json};
+
+use super::form::{buttons, field, heading, link, said};
+use super::ui::Ui;
+use crate::app::discover_ui::Loaded;
+use crate::app::vn_ui::{LANGUAGES, VnAction, VnFilter, VnPage};
+use crate::app::{Action, Origin, fmt_bytes};
+use crate::vn::vndb::{Label, Sort, Vn};
+use crate::vn::{gog, play};
+
+fn vn(a: VnAction) -> Action {
+    Action::Vn(a)
+}
+
+fn label(l: Label) -> Value {
+    use crate::tracking::Status;
+    let status = match l {
+        Label::Playing => Status::Watching,
+        Label::Finished => Status::Completed,
+        Label::Stalled => Status::Paused,
+        Label::Dropped => Status::Dropped,
+        Label::Wishlist => Status::Planning,
+    };
+    json!({"name": l.name(), "key": format!("{status:?}").to_lowercase()})
+}
+
+/// A poster (as Discover's others are).
+fn poster(ui: &mut Ui, v: &Vn, open: Action) -> Value {
+    let s = &ui.app.vn;
+    let mut facts = Vec::new();
+    if let Some(y) = v.year() {
+        facts.push(y.to_owned());
+    }
+    if let Some(l) = v.length_label() {
+        facts.push(l);
+    }
+    if let Some(d) = v.developers.first() {
+        facts.push(d.clone());
+    }
+    let installed = s.library.find(v.id).is_some_and(|e| e.installed.is_some());
+    let cover = (v.cover_safe() || ui.app.adult_on())
+        .then(|| v.cover.clone())
+        .flatten();
+    json!({
+        "id": v.id,
+        "title": v.title,
+        "cover": cover,
+        "score": v.rating.map(|r| r.round() as u32),
+        "facts": facts.join(" · "),
+        "airing": s.downloads.get(&v.id).map(|d| format!("Downloading · {:.0}%", d.progress.fraction() * 100.0)),
+        "genres": v.tags.iter().take(3).cloned().collect::<Vec<_>>().join(" · "),
+        "status": s.list.get(&v.id).and_then(|e| e.label).map(label),
+        "in_library": installed || s.library.find(v.id).is_some(),
+        "open": ui.act(open),
+    })
+}
+
+/// Discover (and Search): as nhentai's is drawn (sort, language, words).
+pub(super) fn discover(ui: &mut Ui) -> Value {
+    let app = ui.app;
+    let s = &app.vn;
+    let sorts: Vec<Value> = Sort::ALL
+        .into_iter()
+        .map(|sort| {
+            json!({
+                "label": sort.name(),
+                "on": s.ask.sort == sort,
+                "id": ui.act(vn(VnAction::SetSort(sort))),
+            })
+        })
+        .collect();
+    let languages: Vec<Value> = LANGUAGES
+        .into_iter()
+        .map(|(name, code)| {
+            json!({
+                "label": name,
+                "on": s.ask.language.as_deref() == code,
+                "id": ui.act(vn(VnAction::SetLanguage(code.map(str::to_owned)))),
+            })
+        })
+        .collect();
+    let ask = app.vn_ask();
+    let (list, state) = match s.cache.get(&ask).map(|(l, _)| l) {
+        None | Some(Loaded::Loading) => (Vec::new(), json!({"text": "Asking VNDB…"})),
+        Some(Loaded::Failed(e)) => (
+            Vec::new(),
+            json!({
+                "text": format!("Couldn't read VNDB: {e}"),
+                "error": true,
+                "retry": ui.act(vn(VnAction::Retry)),
+            }),
+        ),
+        Some(Loaded::Ready(shelf)) if shelf.items.is_empty() => {
+            (Vec::new(), json!({"text": "Nothing on VNDB for that."}))
+        }
+        Some(Loaded::Ready(shelf)) => (
+            shelf
+                .items
+                .iter()
+                .map(|v| {
+                    poster(
+                        ui,
+                        v,
+                        vn(VnAction::Open(Box::new(v.clone()), Origin::Discover)),
+                    )
+                })
+                .collect(),
+            Value::Null,
+        ),
+    };
+    let more = match s.cache.get(&ask).map(|(l, _)| l) {
+        Some(Loaded::Ready(shelf)) => {
+            super::browse::list_end(ui, &shelf.more, shelf.next.is_some(), vn(VnAction::More))
+        }
+        _ => Value::Null,
+    };
+    json!({
+        "kind": "discover",
+        "calendar": false,
+        "nh": true,
+        "hint": "Search VNDB: a title, in any script",
+        "sources": Value::Null,
+        "sorts": sorts,
+        "languages": languages,
+        "nh_query": ui.field(&s.typed, |app, q| app.vn.typed = q),
+        "nh_go": json!({"label": "Search", "id": ui.act(vn(VnAction::Search))}),
+        "formats": [], "genres": [], "tags": [], "lists": [],
+        "list": list,
+        "state": state,
+        "more": more,
+    })
+}
+
+/// A visual novel's page.
+pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
+    let app = ui.app;
+    let s = &app.vn;
+    let v = s.vn(p.vn.id).unwrap_or(&p.vn).clone();
+    let id = v.id;
+    let mut facts = Vec::new();
+    if let Some(r) = &v.released {
+        facts.push(r.clone());
+    }
+    if let Some(l) = v.length_label() {
+        facts.push(l);
+    }
+    if let Some(r) = v.rating {
+        facts.push(format!("★ {r:.0}%"));
+    }
+    if !v.developers.is_empty() {
+        facts.push(v.developers.join(", "));
+    }
+    let url = v.url();
+    let vndb_link = ui.edit(move |app| app.ctx.open_url(&url));
+    let library = match s.library.find(id) {
+        Some(_) => {
+            json!({"in": true, "remove": ui.button("Remove", Some(vn(VnAction::AskRemove(id))))})
+        }
+        None => {
+            json!({"in": false, "add": ui.button("+  Add to library", Some(vn(VnAction::Add)))})
+        }
+    };
+    // Your VNDB list.
+    let list = match &s.accounts.vndb {
+        None => json!({"note": "Sign in to VNDB (More › Lists) to keep it on your list."}),
+        Some(a) => {
+            let writable = a.can_write && !s.saving.contains(&id);
+            let entry = s.list.get(&id).cloned();
+            let mut labels: Vec<Value> = vec![json!({
+                "label": "Not on my list",
+                "on": entry.is_none(),
+                "id": writable.then(|| ui.act(vn(VnAction::SetLabel(id, None)))),
+            })];
+            for l in Label::ALL {
+                labels.push(json!({
+                    "label": l.name(),
+                    "on": entry.as_ref().and_then(|e| e.label) == Some(l),
+                    "id": writable.then(|| ui.act(vn(VnAction::SetLabel(id, Some(l))))),
+                }));
+            }
+            let vote = entry.as_ref().and_then(|e| e.vote);
+            let mut votes: Vec<Value> = vec![json!({
+                "label": "No vote",
+                "on": vote.is_none(),
+                "id": writable.then(|| ui.act(vn(VnAction::Vote(id, 0)))),
+            })];
+            for n in (1..=10u8).rev() {
+                votes.push(json!({
+                    "label": format!("{n} / 10"),
+                    "on": vote.is_some_and(|v| (v + 5) / 10 == n),
+                    "id": writable.then(|| ui.act(vn(VnAction::Vote(id, n * 10)))),
+                }));
+            }
+            json!({
+                "labels": labels,
+                "votes": votes,
+                "note": (!a.can_write).then_some("Your token can only read your list."),
+            })
+        }
+    };
+    // Its game.
+    let mut game: Vec<Value> = Vec::new();
+    let entry = s.library.find(id);
+    if let Some(d) = s.downloads.get(&id) {
+        let total = d.progress.total.load(std::sync::atomic::Ordering::Relaxed);
+        let done = d.progress.done.load(std::sync::atomic::Ordering::Relaxed);
+        game.push(json!({
+            "progress": d.progress.fraction(),
+            "text": if total == 0 { d.what.clone() } else { format!("Downloading from GOG · {} of {}", fmt_bytes(done), fmt_bytes(total)) },
+            "cancel": ui.button("Cancel", Some(vn(VnAction::CancelDownload(id)))),
+        }));
+    } else if let Some(g) = entry.and_then(|e| e.installed.as_ref()) {
+        game.push(json!({
+            "buttons": [
+                ui.button("▶  Play", Some(vn(VnAction::Play(id)))),
+                ui.button("Delete its files", Some(vn(VnAction::Uninstall(id)))),
+            ],
+            "text": format!("From GOG · {}{}", fmt_bytes(g.bytes),
+                if g.os == "windows" && play::os_here() != "windows" { " · run by Ichioshi's Windows runtime" } else { "" }),
+        }));
+    } else if s.gog_owned_product(id).is_some() {
+        game.push(json!({
+            "buttons": [ui.button("↓  Download from GOG", Some(vn(VnAction::Download(id))))],
+            "text": "You own it on GOG.",
+        }));
+    }
+    let apps = s.steam_apps(id);
+    if let Some(app_id) = apps.first().copied() {
+        let owned = s.steam_owned.contains(&app_id);
+        let store = crate::vn::steam::store_url(app_id);
+        let open = ui.edit(move |app| app.ctx.open_url(&store));
+        game.push(json!({
+            "buttons": [{"label": "On Steam ↗", "id": open}],
+            "text": if owned { "You own it on Steam (Steam's games play on a computer, through Steam)." } else { "" },
+        }));
+    }
+    if s.gog_owned_product(id).is_none()
+        && let Some(store) = s.gog_store(id)
+    {
+        let open = ui.edit(move |app| app.ctx.open_url(&store));
+        game.push(json!({"buttons": [{"label": "On GOG ↗", "id": open}], "text": ""}));
+    }
+    if apps.is_empty() && s.gog_store(id).is_none() {
+        game.push(json!({"text": match s.details.get(&id) {
+            Some((Loaded::Loading, _)) | None => "Looking for its releases…",
+            _ => "VNDB knows of no release on Steam or GOG.",
+        }}));
+    }
+    if let Some(e) = s.errors.get(&id) {
+        game.push(json!({"text": e, "error": true}));
+    }
+    json!({
+        "kind": "vn",
+        "id": id,
+        "title": v.title,
+        "alt": v.alttitle.clone().filter(|a| *a != v.title),
+        "cover": (v.cover_safe() || app.adult_on()).then(|| v.cover.clone()).flatten(),
+        "facts": facts.join(" · "),
+        "genres": v.tags.iter().take(8).cloned().collect::<Vec<_>>(),
+        "links": [{"label": "VNDB ↗", "id": vndb_link}],
+        "description": v.description,
+        "library": library,
+        "list": list,
+        "game": game,
+    })
+}
+
+/// The library: yours, your VNDB list's and your games'.
+pub(super) fn library(ui: &mut Ui) -> Value {
+    let app = ui.app;
+    let s = &app.vn;
+    let mut filters = vec![json!({
+        "label": "All",
+        "on": s.filter == VnFilter::All,
+        "id": ui.act(vn(VnAction::SetFilter(VnFilter::All))),
+    })];
+    if s.accounts.vndb.is_some() {
+        for l in Label::ALL {
+            filters.push(json!({
+                "label": l.name(),
+                "on": s.filter == VnFilter::Label(l),
+                "id": ui.act(vn(VnAction::SetFilter(VnFilter::Label(l)))),
+            }));
+        }
+    }
+    if s.stores_signed_in() {
+        filters.push(json!({
+            "label": "Owned",
+            "on": s.filter == VnFilter::Owned,
+            "id": ui.act(vn(VnAction::SetFilter(VnFilter::Owned))),
+        }));
+    }
+    let shown: Vec<(u32, Vn)> = s
+        .shown()
+        .into_iter()
+        .map(|(id, v)| (id, v.clone()))
+        .collect();
+    let list: Vec<Value> = shown
+        .iter()
+        .map(|(id, v)| poster(ui, v, vn(VnAction::OpenSaved(*id))))
+        .collect();
+    let empty = match s.filter {
+        VnFilter::All if s.accounts.vndb.is_none() && !s.stores_signed_in() => {
+            "Nothing here yet: add visual novels from Discover, or sign in to VNDB, Steam or GOG (More › Lists)."
+        }
+        VnFilter::All => "Nothing here yet.",
+        _ => "None of these.",
+    };
+    let errors: Vec<String> = (s
+        .list_error
+        .iter()
+        .map(|e| format!("Couldn't read your VNDB list: {e}")))
+    .chain(s.store_error.iter().cloned())
+    .collect();
+    json!({
+        "kind": "vn_library",
+        "filters": filters,
+        "list": list,
+        "empty": empty,
+        "errors": errors,
+    })
+}
+
+/// Settings › Lists: VNDB, Steam, GOG.
+pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
+    let s = &ui.app.vn;
+    let a = s.accounts.clone();
+    let mut vndb = vec![heading("VNDB", Some("Your visual novel list".into()))];
+    match &a.vndb {
+        Some(acc) => {
+            vndb.push(said(
+                format!(
+                    "Signed in as {}{}",
+                    acc.name,
+                    if acc.can_write { "" } else { " (reading only)" }
+                ),
+                "good",
+            ));
+            let out = ui.button("Sign out", Some(vn(VnAction::VndbSignOut)));
+            vndb.push(buttons(vec![out], false));
+        }
+        None => {
+            vndb.push(said(
+                "Make a token on VNDB (your profile › Applications) with list access, then paste it here.",
+                "muted",
+            ));
+            vndb.push(link(
+                ui,
+                "vndb.org/u/tokens ↗",
+                "https://vndb.org/u/tokens".into(),
+            ));
+            let typed = s.typed_token.clone();
+            vndb.push(field(
+                ui,
+                "Token",
+                "Your VNDB token",
+                &typed,
+                true,
+                |app, v| app.vn.typed_token = v,
+            ));
+            let go = ui.button(
+                if s.signing_in {
+                    "Checking…"
+                } else {
+                    "Sign in"
+                },
+                (!s.signing_in).then_some(vn(VnAction::VndbSignIn)),
+            );
+            vndb.push(buttons(vec![go], true));
+        }
+    }
+    let mut steam = vec![heading("Steam", Some("The games you own".into()))];
+    match &a.steam {
+        Some(acc) => {
+            steam.push(said(
+                format!("Signed in as {} · {} games", acc.name, s.steam_owned.len()),
+                "good",
+            ));
+            let typed = s.typed_steam_key.clone();
+            steam.push(said(
+                if acc.key.is_some() {
+                    "Your games are read with your Web API key."
+                } else {
+                    "Your games are read from your profile (its game details must be public), or add a Web API key:"
+                },
+                "muted",
+            ));
+            steam.push(field(
+                ui,
+                "Web API key",
+                "Optional",
+                &typed,
+                true,
+                |app, v| app.vn.typed_steam_key = v,
+            ));
+            let save = ui.button("Save key", Some(vn(VnAction::SteamSetKey)));
+            let out = ui.button("Sign out", Some(vn(VnAction::SteamSignOut)));
+            steam.push(buttons(vec![save, out], false));
+        }
+        None if s.signing_in_steam.is_some() => {
+            steam.push(said("Sign in on Steam's page in your browser…", "muted"));
+            let cancel = ui.button("Cancel", Some(vn(VnAction::SteamCancel)));
+            steam.push(buttons(vec![cancel], false));
+        }
+        None => {
+            steam.push(said(
+                "On Steam's own page: Ichioshi only learns who you are.",
+                "muted",
+            ));
+            let go = ui.button("Sign in with Steam", Some(vn(VnAction::SteamSignIn)));
+            steam.push(buttons(vec![go], true));
+        }
+    }
+    let mut gog_items = vec![heading(
+        "GOG",
+        Some("Its games are downloaded and played in Ichioshi".into()),
+    )];
+    match &a.gog {
+        Some(acc) => {
+            gog_items.push(said(
+                format!("Signed in as {} · {} games", acc.name, s.gog_owned.len()),
+                "good",
+            ));
+            let out = ui.button("Sign out", Some(vn(VnAction::GogSignOut)));
+            gog_items.push(buttons(vec![out], false));
+        }
+        None => {
+            gog_items.push(said(
+                "Sign in on GOG's page; it ends on a blank page: copy its address (it has \"code=\" in it) and paste it here.",
+                "muted",
+            ));
+            let open = ui.button("Open GOG's sign-in", Some(vn(VnAction::GogOpenSignIn)));
+            gog_items.push(buttons(vec![open], false));
+            let typed = s.typed_gog.clone();
+            gog_items.push(field(
+                ui,
+                "The address",
+                "…on_login_success…code=…",
+                &typed,
+                false,
+                |app, v| app.vn.typed_gog = v,
+            ));
+            let go = ui.button(
+                if s.signing_in {
+                    "Signing in…"
+                } else {
+                    "Sign in"
+                },
+                (!s.signing_in && gog::code_of(&typed).is_some())
+                    .then_some(vn(VnAction::GogSignIn)),
+            );
+            gog_items.push(buttons(vec![go], true));
+        }
+    }
+    let mut out = vec![vndb, steam, gog_items];
+    if let Some(e) = &s.store_error {
+        out.push(vec![said(e.clone(), "error")]);
+    }
+    out
+}

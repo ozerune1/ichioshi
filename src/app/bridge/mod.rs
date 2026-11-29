@@ -22,6 +22,7 @@ mod series;
 mod settings;
 mod ui;
 mod view;
+mod vn;
 
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};

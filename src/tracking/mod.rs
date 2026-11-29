@@ -7,7 +7,7 @@
 //! registering the client.
 
 pub mod anilist;
-mod callback;
+pub(crate) mod callback;
 pub mod mal;
 
 use std::collections::BTreeMap;

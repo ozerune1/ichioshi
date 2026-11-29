@@ -23,6 +23,10 @@ fn on_files(f: impl Fn(&mut FilesPage) + Send + Sync + 'static) -> Message {
 
 impl Gui {
     pub(super) fn search_page(&self) -> Element<'_, Message> {
+        // (Visual novels' Search is Discover's, VNDB's.)
+        if self.app.vns_shown() {
+            return self.vn_discover();
+        }
         let a = &self.app;
         let kind = a.kind();
         let anime = kind == MediaKind::Anime;

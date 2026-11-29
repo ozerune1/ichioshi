@@ -126,15 +126,18 @@ impl Gui {
         name: &str,
     ) -> Element<'a, Message> {
         let cancel = edit(|g| g.app.confirm_delete = None);
-        // A series (or manga) leaving its library, with what it has here.
-        if let DeleteTarget::Series(id) | DeleteTarget::Manga(id) = target {
+        // A series (manga, visual novel) leaving its library, with what it
+        // has here.
+        let removing = match target {
+            DeleteTarget::Series(id) => Some(Action::RemoveSeries(id)),
+            DeleteTarget::Manga(id) => {
+                Some(Action::Manga(crate::app::manga_ui::MangaAction::Remove(id)))
+            }
+            DeleteTarget::Vn(id) => Some(Action::Vn(crate::app::vn_ui::VnAction::Remove(id))),
+            _ => None,
+        };
+        if let Some(confirm) = removing {
             let note = self.app.removal_note(&target, name);
-            let confirm = match target {
-                DeleteTarget::Manga(_) => {
-                    Action::Manga(crate::app::manga_ui::MangaAction::Remove(id))
-                }
-                _ => Action::RemoveSeries(id),
-            };
             let content = column![
                 dialog_title(format!("Remove {name}?"), Some(note)),
                 gap(20.0),
@@ -330,6 +333,7 @@ impl Gui {
             },
             DeleteTarget::Remux(path) => Action::DeleteRemux(path),
             DeleteTarget::Series(_)
+            | DeleteTarget::Vn(_)
             | DeleteTarget::Manga(_)
             | DeleteTarget::Queued(..)
             | DeleteTarget::Many(_)

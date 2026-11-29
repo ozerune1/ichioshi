@@ -11,6 +11,9 @@ use crate::tracking::Status;
 
 pub(super) fn page(ui: &mut Ui) -> Value {
     let app = ui.app;
+    if app.kind() == crate::media::MediaKind::VisualNovel {
+        return super::vn::library(ui);
+    }
     if app.kind() != crate::media::MediaKind::Anime {
         return super::manga::library(ui);
     }

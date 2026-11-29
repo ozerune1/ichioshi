@@ -78,6 +78,7 @@ mod tokyotosho;
 mod tracking;
 mod update;
 mod usenet;
+mod vn;
 mod vpn;
 
 #[cfg(feature = "gui")]

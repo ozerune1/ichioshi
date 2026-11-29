@@ -170,6 +170,9 @@ fn nhentai_discover(ui: &mut Ui) -> Value {
 }
 
 pub(super) fn discover(ui: &mut Ui) -> Value {
+    if ui.app.vns_shown() {
+        return super::vn::discover(ui);
+    }
     if ui.app.nhentai_shown() {
         return nhentai_discover(ui);
     }
@@ -433,7 +436,7 @@ pub(super) fn calendar(ui: &mut Ui) -> Value {
 /// The end of a list read a page at a time (null at the very end): the
 /// phone asks for the next page (`id`) when this comes into view, unless
 /// it's `loading`; after an `error`, a button asks again.
-fn list_end(ui: &mut Ui, more: &More, has_more: bool, action: Action) -> Value {
+pub(super) fn list_end(ui: &mut Ui, more: &More, has_more: bool, action: Action) -> Value {
     match more {
         More::Idle if !has_more => Value::Null,
         More::Loading => json!({"loading": true, "text": "Loading more…", "id": ui.act(action)}),
@@ -513,6 +516,10 @@ fn media_search(ui: &mut Ui) -> Value {
 }
 
 pub(super) fn search(ui: &mut Ui) -> Value {
+    // (Visual novels' Search is Discover's, VNDB's.)
+    if ui.app.vns_shown() {
+        return super::vn::discover(ui);
+    }
     let app = ui.app;
     if app.kind() != MediaKind::Anime {
         return media_search(ui);

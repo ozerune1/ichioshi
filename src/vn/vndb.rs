@@ -1,0 +1,740 @@
+//! VNDB (vndb.org), the visual novel database, through its API ("Kana",
+//! api.vndb.org/kana): visual novels found (by words, or listed by
+//! popularity, rating or release), one's details (its releases: their
+//! platforms, languages, age rating and stores — Steam's app IDs, GOG's
+//! slugs), and your VNDB list (with a token you make on VNDB: its labels
+//! and vote, read and changed). Asked politely (its limit is 200 requests
+//! in 5 minutes).
+
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use regex::Regex;
+use serde_json::{Value, json};
+
+use crate::net::Throttle;
+
+static ASKED: Throttle = Throttle::new(Duration::from_millis(350));
+
+/// A stand-in for the API, for tests.
+#[cfg_attr(not(test), allow(dead_code))]
+pub static BASE: Mutex<Option<String>> = Mutex::new(None);
+
+fn base() -> String {
+    #[cfg(test)]
+    {
+        if let Some(b) = BASE.lock().unwrap().clone() {
+            return b;
+        }
+        if std::env::var_os("ONLINE_QUERY").is_none() {
+            return "http://127.0.0.1:9".to_owned();
+        }
+    }
+    "https://api.vndb.org/kana".to_owned()
+}
+
+const AGENT: &str = concat!(
+    "Ichioshi/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/ozerune1/ichioshi)"
+);
+
+/// A visual novel, as VNDB has it.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Vn {
+    /// Its number ("v17" is 17).
+    pub id: u32,
+    pub title: String,
+    /// Its title in its own script ("シュタインズ・ゲート").
+    pub alttitle: Option<String>,
+    pub cover: Option<String>,
+    /// How explicit, how violent its cover is (0 none, 1 suggestive or
+    /// some, 2 explicit or extreme: VNDB's users' average).
+    pub cover_sexual: f32,
+    pub cover_violence: f32,
+    /// "2009-10-15" (or a year, "2009").
+    pub released: Option<String>,
+    pub length_minutes: Option<u32>,
+    /// Out of 100; how many voted.
+    pub rating: Option<f32>,
+    pub votes: u32,
+    /// Its description, as plain text (VNDB's markup taken out).
+    pub description: Option<String>,
+    pub developers: Vec<String>,
+    /// Its tags, most fitting first (no spoilers, no sexual ones).
+    pub tags: Vec<String>,
+    /// Languages it's in ("en", "ja") and platforms ("win", "and").
+    pub languages: Vec<String>,
+    pub platforms: Vec<String>,
+    /// The language it was made in.
+    pub olang: Option<String>,
+}
+
+impl Vn {
+    /// Its page on VNDB.
+    pub fn url(&self) -> String {
+        format!("https://vndb.org/v{}", self.id)
+    }
+
+    /// Its cover may be shown with 18+ off (not explicit).
+    pub fn cover_safe(&self) -> bool {
+        self.cover_sexual < 1.0
+    }
+
+    /// Its year ("2009").
+    pub fn year(&self) -> Option<&str> {
+        self.released.as_deref().and_then(|r| r.get(..4))
+    }
+
+    /// "About 30 hours".
+    pub fn length_label(&self) -> Option<String> {
+        let m = self.length_minutes?;
+        Some(if m < 120 {
+            format!("{m} min")
+        } else {
+            format!("{} h", (m + 30) / 60)
+        })
+    }
+}
+
+/// One release of a visual novel: an edition, a translation, a port.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Release {
+    pub id: u32,
+    pub title: String,
+    pub released: Option<String>,
+    pub platforms: Vec<String>,
+    pub languages: Vec<String>,
+    /// The youngest it's for (18: adults only).
+    pub minage: Option<u8>,
+    pub official: bool,
+    pub patch: bool,
+    pub freeware: bool,
+    /// Its Steam app, its GOG product (by its slug, "cinders", and its
+    /// number).
+    pub steam: Option<u32>,
+    pub gog: Option<String>,
+    pub gog_id: Option<u64>,
+}
+
+/// How a list of visual novels is ordered.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum Sort {
+    /// The most voted on.
+    #[default]
+    Popular,
+    TopRated,
+    Newest,
+}
+
+impl Sort {
+    pub const ALL: [Sort; 3] = [Sort::Popular, Sort::TopRated, Sort::Newest];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Sort::Popular => "Popular",
+            Sort::TopRated => "Top rated",
+            Sort::Newest => "Newest",
+        }
+    }
+
+    fn field(self) -> &'static str {
+        match self {
+            Sort::Popular => "votecount",
+            Sort::TopRated => "rating",
+            Sort::Newest => "released",
+        }
+    }
+}
+
+/// What's asked of VNDB: words (none: everything), the order, a language
+/// it must be in, and whether 18+ ones may be in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Ask {
+    pub words: String,
+    pub sort: Sort,
+    pub language: Option<String>,
+    pub adult: bool,
+}
+
+const VN_FIELDS: &str = "id, title, alttitle, released, length_minutes, rating, votecount, \
+     image.url, image.sexual, image.violence, developers.name, tags.name, tags.rating, \
+     tags.spoiler, tags.category, languages, platforms, olang";
+
+/// An API request: `path` ("/vn"), its body; `token` for your list's.
+async fn ask(
+    http: &reqwest::Client,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+    token: Option<&str>,
+) -> Result<Value> {
+    let mut tries = 0;
+    loop {
+        ASKED.wait().await;
+        let mut req = http
+            .request(method.clone(), format!("{}{path}", base()))
+            .header(reqwest::header::USER_AGENT, AGENT)
+            .timeout(Duration::from_secs(30));
+        if let Some(t) = token {
+            req = req.header(reqwest::header::AUTHORIZATION, format!("token {t}"));
+        }
+        if let Some(b) = &body {
+            req = req.json(b);
+        }
+        let resp = req.send().await.context("couldn't reach VNDB")?;
+        let status = resp.status();
+        // Asked too much: a moment, then again.
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS && tries < 2 {
+            tries += 1;
+            ASKED.hold(Duration::from_secs(10));
+            continue;
+        }
+        let text = resp.text().await.unwrap_or_default();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            bail!("VNDB didn't take your token (make a new one on VNDB, with list access)");
+        }
+        if !status.is_success() {
+            let why = text.trim();
+            bail!(
+                "VNDB answered {status}{}",
+                if why.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", why.chars().take(200).collect::<String>())
+                }
+            );
+        }
+        if text.trim().is_empty() {
+            return Ok(Value::Null);
+        }
+        return serde_json::from_str(&text).context("VNDB's answer wasn't readable");
+    }
+}
+
+/// VNDB's description markup ("[url=…]text[/url]", "[spoiler]…[/spoiler]",
+/// "[b]…[/b]") as plain text: links their words, spoilers left out.
+pub fn plain(markup: &str) -> String {
+    static SPOILER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)\[spoiler\].*?\[/spoiler\]").unwrap());
+    static TAG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\[/?(?:url(?:=[^\]]*)?|b|i|u|s|quote|raw|code)\]").unwrap()
+    });
+    let t = SPOILER.replace_all(markup, "");
+    let t = TAG.replace_all(&t, "");
+    t.trim().to_owned()
+}
+
+fn vn_of(v: &Value) -> Option<Vn> {
+    let id = v["id"].as_str()?.strip_prefix('v')?.parse().ok()?;
+    let strings = |key: &str| -> Vec<String> {
+        (v[key].as_array().into_iter().flatten())
+            .filter_map(|x| x.as_str().map(str::to_owned))
+            .collect()
+    };
+    let mut tags: Vec<(f64, String)> = (v["tags"].as_array().into_iter().flatten())
+        .filter(|t| t["spoiler"].as_f64().unwrap_or(0.0) < 1.0)
+        .filter(|t| t["category"].as_str() != Some("ero"))
+        .filter_map(|t| {
+            Some((
+                t["rating"].as_f64().unwrap_or(0.0),
+                t["name"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    tags.sort_by(|a, b| b.0.total_cmp(&a.0));
+    Some(Vn {
+        id,
+        title: v["title"].as_str().unwrap_or_default().to_owned(),
+        alttitle: v["alttitle"].as_str().map(str::to_owned),
+        cover: v["image"]["url"].as_str().map(str::to_owned),
+        cover_sexual: v["image"]["sexual"].as_f64().unwrap_or(0.0) as f32,
+        cover_violence: v["image"]["violence"].as_f64().unwrap_or(0.0) as f32,
+        released: v["released"].as_str().map(str::to_owned),
+        length_minutes: v["length_minutes"].as_u64().map(|m| m as u32),
+        rating: v["rating"].as_f64().map(|r| r as f32),
+        votes: v["votecount"].as_u64().unwrap_or(0) as u32,
+        description: v["description"]
+            .as_str()
+            .map(plain)
+            .filter(|d| !d.is_empty()),
+        developers: (v["developers"].as_array().into_iter().flatten())
+            .filter_map(|d| d["name"].as_str().map(str::to_owned))
+            .collect(),
+        tags: tags.into_iter().map(|(_, n)| n).take(12).collect(),
+        languages: strings("languages"),
+        platforms: strings("platforms"),
+        olang: v["olang"].as_str().map(str::to_owned),
+    })
+}
+
+/// A page (from 1) of visual novels: those asked for, and whether there
+/// are more. 18+ ones (an explicit cover) left out unless asked.
+pub async fn find(http: &reqwest::Client, a: &Ask, page: u32) -> Result<(Vec<Vn>, bool)> {
+    let mut filters = vec![json!([
+        "votecount",
+        ">=",
+        if a.words.trim().is_empty() { 20 } else { 0 }
+    ])];
+    if !a.words.trim().is_empty() {
+        filters.push(json!(["search", "=", a.words.trim()]));
+    }
+    if let Some(l) = &a.language {
+        filters.push(json!(["lang", "=", l]));
+    }
+    if a.sort == Sort::Newest {
+        filters.push(json!(["released", "<=", "today"]));
+    }
+    let body = json!({
+        "filters": std::iter::once(json!("and")).chain(filters).collect::<Vec<_>>(),
+        "fields": VN_FIELDS,
+        // (Words: the best matches first.)
+        "sort": if a.words.trim().is_empty() { a.sort.field() } else { "searchrank" },
+        "reverse": a.words.trim().is_empty(),
+        "results": 40,
+        "page": page,
+    });
+    let v = ask(http, reqwest::Method::POST, "/vn", Some(body), None).await?;
+    let list = (v["results"].as_array().into_iter().flatten())
+        .filter_map(vn_of)
+        .filter(|vn| a.adult || vn.cover_safe())
+        .collect();
+    Ok((list, v["more"].as_bool().unwrap_or(false)))
+}
+
+/// Visual novels by their numbers (your list's, the library's).
+pub async fn by_ids(http: &reqwest::Client, ids: &[u32]) -> Result<Vec<Vn>> {
+    let mut out = Vec::new();
+    for chunk in ids.chunks(100) {
+        let mut filters = vec![json!("or")];
+        filters.extend(chunk.iter().map(|id| json!(["id", "=", format!("v{id}")])));
+        let body = json!({
+            "filters": if chunk.len() == 1 { filters[1].clone() } else { json!(filters) },
+            "fields": VN_FIELDS,
+            "results": 100,
+        });
+        let v = ask(http, reqwest::Method::POST, "/vn", Some(body), None).await?;
+        out.extend((v["results"].as_array().into_iter().flatten()).filter_map(vn_of));
+    }
+    Ok(out)
+}
+
+fn release_of(r: &Value) -> Option<Release> {
+    let id = r["id"].as_str()?.strip_prefix('r')?.parse().ok()?;
+    let link = |name: &str| {
+        (r["extlinks"].as_array().into_iter().flatten())
+            .find(|e| e["name"].as_str() == Some(name))
+            .and_then(|e| e["id"].as_str().map(str::to_owned))
+    };
+    Some(Release {
+        id,
+        title: r["title"].as_str().unwrap_or_default().to_owned(),
+        released: r["released"].as_str().map(str::to_owned),
+        platforms: (r["platforms"].as_array().into_iter().flatten())
+            .filter_map(|p| p.as_str().map(str::to_owned))
+            .collect(),
+        languages: (r["languages"].as_array().into_iter().flatten())
+            .filter_map(|l| l["lang"].as_str().map(str::to_owned))
+            .collect(),
+        minage: r["minage"].as_u64().map(|m| m as u8),
+        official: r["official"].as_bool().unwrap_or(true),
+        patch: r["patch"].as_bool().unwrap_or(false),
+        freeware: r["freeware"].as_bool().unwrap_or(false),
+        steam: link("steam").and_then(|s| s.parse().ok()),
+        gog: link("gog"),
+        gog_id: link("gogdb").and_then(|s| s.parse().ok()),
+    })
+}
+
+/// A visual novel's details: it (with its description) and its releases.
+pub async fn details(http: &reqwest::Client, id: u32) -> Result<(Vn, Vec<Release>)> {
+    let body = json!({
+        "filters": ["id", "=", format!("v{id}")],
+        "fields": format!("{VN_FIELDS}, description"),
+    });
+    let v = ask(http, reqwest::Method::POST, "/vn", Some(body), None).await?;
+    let vn = (v["results"].as_array().into_iter().flatten())
+        .find_map(vn_of)
+        .with_context(|| format!("VNDB has no v{id}"))?;
+    let body = json!({
+        "filters": ["vn", "=", ["id", "=", format!("v{id}")]],
+        "fields": "id, title, released, platforms, languages.lang, minage, official, patch, \
+                   freeware, extlinks.name, extlinks.id",
+        "sort": "released",
+        "results": 100,
+    });
+    let r = ask(http, reqwest::Method::POST, "/release", Some(body), None).await?;
+    let releases = (r["results"].as_array().into_iter().flatten())
+        .filter_map(release_of)
+        .collect();
+    Ok((vn, releases))
+}
+
+/// The visual novels of games you own: on Steam (their apps) and GOG
+/// (their slugs).
+pub async fn of_games(http: &reqwest::Client, steam: &[u32], gog: &[String]) -> Result<Vec<u32>> {
+    let links: Vec<Value> = (steam.iter().map(|a| json!(["extlink", "=", ["steam", a]])))
+        .chain(gog.iter().map(|g| json!(["extlink", "=", ["gog", g]])))
+        .collect();
+    let mut out = Vec::new();
+    for chunk in links.chunks(50) {
+        let filters = if chunk.len() == 1 {
+            chunk[0].clone()
+        } else {
+            json!(
+                std::iter::once(json!("or"))
+                    .chain(chunk.iter().cloned())
+                    .collect::<Vec<_>>()
+            )
+        };
+        for page in 1..=10 {
+            let body =
+                json!({"filters": filters, "fields": "vns.id", "results": 100, "page": page});
+            let v = ask(http, reqwest::Method::POST, "/release", Some(body), None).await?;
+            for r in v["results"].as_array().into_iter().flatten() {
+                for vn in r["vns"].as_array().into_iter().flatten() {
+                    if let Some(id) = vn["id"]
+                        .as_str()
+                        .and_then(|i| i.strip_prefix('v')?.parse().ok())
+                    {
+                        out.push(id);
+                    }
+                }
+            }
+            if !v["more"].as_bool().unwrap_or(false) {
+                break;
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+/// Your VNDB account, as your token says: its user ID ("u123"), name, and
+/// whether it may change your list.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Account {
+    pub user: String,
+    pub name: String,
+    pub can_write: bool,
+}
+
+pub async fn account(http: &reqwest::Client, token: &str) -> Result<Account> {
+    let v = ask(http, reqwest::Method::GET, "/authinfo", None, Some(token)).await?;
+    let perms: Vec<&str> = (v["permissions"].as_array().into_iter().flatten())
+        .filter_map(|p| p.as_str())
+        .collect();
+    if !perms.contains(&"listread") {
+        bail!("this token can't read your list (make one with list access on VNDB)");
+    }
+    Ok(Account {
+        user: v["id"]
+            .as_str()
+            .context("VNDB didn't say who you are")?
+            .to_owned(),
+        name: v["username"].as_str().unwrap_or_default().to_owned(),
+        can_write: perms.contains(&"listwrite"),
+    })
+}
+
+/// Where a visual novel is on your list: its label, and your vote.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum Label {
+    Playing,
+    Finished,
+    Stalled,
+    Dropped,
+    #[default]
+    Wishlist,
+}
+
+impl Label {
+    pub const ALL: [Label; 5] = [
+        Label::Playing,
+        Label::Finished,
+        Label::Stalled,
+        Label::Dropped,
+        Label::Wishlist,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Label::Playing => "Playing",
+            Label::Finished => "Finished",
+            Label::Stalled => "Stalled",
+            Label::Dropped => "Dropped",
+            Label::Wishlist => "Wishlist",
+        }
+    }
+
+    /// VNDB's label number.
+    fn id(self) -> u64 {
+        match self {
+            Label::Playing => 1,
+            Label::Finished => 2,
+            Label::Stalled => 3,
+            Label::Dropped => 4,
+            Label::Wishlist => 5,
+        }
+    }
+
+    fn of(id: u64) -> Option<Label> {
+        Label::ALL.into_iter().find(|l| l.id() == id)
+    }
+}
+
+/// A visual novel on your list.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ListEntry {
+    pub label: Option<Label>,
+    /// 10 to 100.
+    pub vote: Option<u8>,
+}
+
+/// Your list: each visual novel on it (by number), its label and vote.
+pub async fn list(
+    http: &reqwest::Client,
+    token: &str,
+    user: &str,
+) -> Result<Vec<(u32, ListEntry)>> {
+    let mut out = Vec::new();
+    for page in 1..=50 {
+        let body = json!({
+            "user": user,
+            "fields": "id, vote, labels.id",
+            "results": 100,
+            "page": page,
+        });
+        let v = ask(
+            http,
+            reqwest::Method::POST,
+            "/ulist",
+            Some(body),
+            Some(token),
+        )
+        .await?;
+        for e in v["results"].as_array().into_iter().flatten() {
+            let Some(id) = e["id"]
+                .as_str()
+                .and_then(|i| i.strip_prefix('v')?.parse().ok())
+            else {
+                continue;
+            };
+            let label = (e["labels"].as_array().into_iter().flatten())
+                .filter_map(|l| Label::of(l["id"].as_u64()?))
+                .min_by_key(|l| l.id());
+            out.push((
+                id,
+                ListEntry {
+                    label,
+                    vote: e["vote"].as_u64().map(|v| v as u8),
+                },
+            ));
+        }
+        if !v["more"].as_bool().unwrap_or(false) {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Put a visual novel on your list (or change it there): its label (the
+/// others taken off), and your vote (none: left as it is; 0: taken off).
+pub async fn set(
+    http: &reqwest::Client,
+    token: &str,
+    id: u32,
+    label: Option<Label>,
+    vote: Option<u8>,
+) -> Result<()> {
+    let mut body = serde_json::Map::new();
+    if let Some(l) = label {
+        body.insert("labels_set".into(), json!([l.id()]));
+        let others: Vec<u64> = Label::ALL
+            .iter()
+            .filter(|o| **o != l)
+            .map(|o| o.id())
+            .collect();
+        body.insert("labels_unset".into(), json!(others));
+    }
+    match vote {
+        Some(0) => {
+            body.insert("vote".into(), Value::Null);
+        }
+        Some(v) => {
+            body.insert("vote".into(), json!(v.clamp(10, 100)));
+        }
+        None => {}
+    }
+    ask(
+        http,
+        reqwest::Method::PATCH,
+        &format!("/ulist/v{id}"),
+        Some(Value::Object(body)),
+        Some(token),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Take a visual novel off your list.
+pub async fn remove(http: &reqwest::Client, token: &str, id: u32) -> Result<()> {
+    ask(
+        http,
+        reqwest::Method::DELETE,
+        &format!("/ulist/v{id}"),
+        None,
+        Some(token),
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock_http::{Resp, mock};
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *BASE.lock().unwrap() = None;
+        }
+    }
+
+    #[test]
+    fn plain_text_of_markup() {
+        assert_eq!(
+            plain("A [url=/v1]tale[/url] of [b]lamps[/b].[spoiler] It ends.[/spoiler]"),
+            "A tale of lamps."
+        );
+    }
+
+    /// Found, its details (its releases' stores), your list read and
+    /// changed: as VNDB answers.
+    #[test]
+    fn reads_vndb() {
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(mock(|req| {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            let path = req.target.split('?').next().unwrap();
+            match (req.method.as_str(), path) {
+                ("POST", "/vn") if body["filters"].to_string().contains("search") => {
+                    assert_eq!(body["sort"], "searchrank");
+                    Resp::html(200, &json!({"more": false, "results": [
+                        {"id": "v17", "title": "Lamp Street", "alttitle": "ランプ通り",
+                         "image": {"url": "https://t.vndb.org/cv/1.jpg", "sexual": 0.0, "violence": 0.0},
+                         "rating": 81.5, "votecount": 900, "length_minutes": 1800, "released": "2012-03-01",
+                         "developers": [{"name": "Lantern Works"}],
+                         "tags": [{"name": "Mystery", "rating": 2.5, "spoiler": 0, "category": "cont"},
+                                  {"name": "A twist", "rating": 2.9, "spoiler": 2, "category": "cont"},
+                                  {"name": "Romance", "rating": 2.8, "spoiler": 0, "category": "cont"}],
+                         "languages": ["en", "ja"], "platforms": ["win"], "olang": "ja"},
+                        {"id": "v18", "title": "Plum Lantern",
+                         "image": {"url": "https://t.vndb.org/cv/2.jpg", "sexual": 2.0, "violence": 0.0}}
+                    ]}).to_string())
+                }
+                ("POST", "/vn") => Resp::html(200, &json!({"results": [
+                    {"id": "v17", "title": "Lamp Street", "description": "A [b]long[/b] night.",
+                     "image": {"url": "https://t.vndb.org/cv/1.jpg", "sexual": 0.0}}]}).to_string()),
+                ("POST", "/release") => Resp::html(200, &json!({"results": [
+                    {"id": "r5", "title": "Lamp Street", "platforms": ["win"], "languages": [{"lang": "en"}],
+                     "minage": 12, "official": true, "patch": false, "freeware": false,
+                     "extlinks": [{"name": "steam", "id": "412830"}, {"name": "gog", "id": "lamp_street"}, {"name": "gogdb", "id": "1207"}]}
+                ]}).to_string()),
+                ("GET", "/authinfo") => {
+                    assert_eq!(req.headers.get("authorization").map(String::as_str), Some("token tok"));
+                    Resp::html(200, &json!({"id": "u7", "username": "reader", "permissions": ["listread", "listwrite"]}).to_string())
+                }
+                ("POST", "/ulist") => Resp::html(200, &json!({"more": false, "results": [
+                    {"id": "v17", "vote": 80, "labels": [{"id": 2}, {"id": 7}]}]}).to_string()),
+                ("PATCH", "/ulist/v17") => {
+                    assert_eq!(body["labels_set"], json!([1]));
+                    assert_eq!(body["vote"], json!(90));
+                    Resp::html(204, "")
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }));
+        *BASE.lock().unwrap() = Some(server);
+        let _reset = Reset;
+        let http = reqwest::Client::new();
+        let a = Ask {
+            words: "lamp".into(),
+            ..Default::default()
+        };
+        let (found, more) = rt.block_on(find(&http, &a, 1)).unwrap();
+        assert!(!more);
+        assert_eq!(found.len(), 1, "the explicit cover's left out");
+        let v = &found[0];
+        assert_eq!(
+            (v.id, v.url().as_str(), v.year()),
+            (17, "https://vndb.org/v17", Some("2012"))
+        );
+        assert_eq!(v.tags, ["Romance", "Mystery"], "no spoilers, best first");
+        assert_eq!(v.length_label().as_deref(), Some("30 h"));
+        let with_adult = Ask { adult: true, ..a };
+        assert_eq!(rt.block_on(find(&http, &with_adult, 1)).unwrap().0.len(), 2);
+
+        let (vn, releases) = rt.block_on(details(&http, 17)).unwrap();
+        assert_eq!(vn.description.as_deref(), Some("A long night."));
+        assert_eq!(releases[0].steam, Some(412830));
+        assert_eq!(releases[0].gog.as_deref(), Some("lamp_street"));
+        assert_eq!(releases[0].gog_id, Some(1207));
+
+        let me = rt.block_on(account(&http, "tok")).unwrap();
+        assert_eq!((me.user.as_str(), me.can_write), ("u7", true));
+        let l = rt.block_on(list(&http, "tok", "u7")).unwrap();
+        assert_eq!(
+            l,
+            [(
+                17,
+                ListEntry {
+                    label: Some(Label::Finished),
+                    vote: Some(80)
+                }
+            )]
+        );
+        rt.block_on(set(&http, "tok", 17, Some(Label::Playing), Some(90)))
+            .unwrap();
+    }
+
+    /// The real VNDB: a search, and a visual novel's releases (counts only).
+    #[test]
+    #[ignore = "network"]
+    fn live_vndb() {
+        let Ok(q) = std::env::var("ONLINE_QUERY") else {
+            return;
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let http = reqwest::Client::new();
+        let a = Ask {
+            words: q,
+            ..Default::default()
+        };
+        let (found, _) = rt.block_on(find(&http, &a, 1)).unwrap();
+        println!("{} found; first v{}", found.len(), found[0].id);
+        let (vn, releases) = rt.block_on(details(&http, found[0].id)).unwrap();
+        println!(
+            "{} releases, {} on Steam, {} on GOG; {} tags",
+            releases.len(),
+            releases.iter().filter(|r| r.steam.is_some()).count(),
+            releases.iter().filter(|r| r.gog.is_some()).count(),
+            vn.tags.len()
+        );
+        assert!(!releases.is_empty());
+        let (popular, more) = rt.block_on(find(&http, &Ask::default(), 1)).unwrap();
+        println!("popular: {} ({more})", popular.len());
+        assert!(popular.len() >= 20);
+    }
+}

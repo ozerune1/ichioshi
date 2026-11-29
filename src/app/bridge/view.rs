@@ -93,7 +93,7 @@ pub(super) fn command(app: &mut App, core: &mut Core, command: Command) -> Value
             }
             match &app.page {
                 Page::Home => return json!({"exit": true}),
-                Page::Anime(_) | Page::Manga(_) | Page::Files(_) | Page::Remux(_) => {
+                Page::Anime(_) | Page::Manga(_) | Page::Vn(_) | Page::Files(_) | Page::Remux(_) => {
                     app.perform(Action::Back)
                 }
                 Page::Playlist(_) => app.page = Page::Settings,
@@ -145,6 +145,13 @@ fn act(app: &mut App, core: &mut Core, action: Action) {
                 );
             }
         }
+        // The phone's own runtime starts a Windows game.
+        Action::Vn(crate::app::vn_ui::VnAction::Play(id)) => {
+            app.perform(Action::Vn(crate::app::vn_ui::VnAction::Play(id)));
+            if let Some(launch) = app.vn.launch.take() {
+                (core.emit)("run_game", json!(launch));
+            }
+        }
         other => app.perform(other),
     }
 }
@@ -179,6 +186,13 @@ fn tab(app: &App) -> Tab {
                 Tab::Library
             }
         }
+        Page::Vn(p) => {
+            if p.origin != Origin::Library && app.vn.library.find(p.vn.id).is_none() {
+                Tab::Discover
+            } else {
+                Tab::Library
+            }
+        }
         Page::Downloads => Tab::Downloads,
         Page::Playlist(_) | Page::Settings | Page::Party => Tab::More,
     }
@@ -194,6 +208,7 @@ pub(super) fn view(app: &App, handles: &mut Handles) -> Value {
         Page::Calendar => browse::calendar(&mut ui),
         Page::Anime(ap) => series::page(&mut ui, ap),
         Page::Manga(mp) => manga::page(&mut ui, mp),
+        Page::Vn(p) => super::vn::page(&mut ui, p),
         Page::Results => browse::search(&mut ui),
         Page::Files(fp) => browse::files(&mut ui, fp),
         Page::Remux(rp) => pages::remux(&mut ui, rp),

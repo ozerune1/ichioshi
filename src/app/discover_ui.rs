@@ -254,6 +254,10 @@ impl App {
     /// Fetch what Discover or the calendar shows, if it isn't here (or is
     /// old).
     pub(super) fn request_browse(&mut self) {
+        // (Visual novels' Discover is VNDB's: see `vn_tick`.)
+        if self.vns_shown() {
+            return;
+        }
         match self.page {
             Page::Discover if self.nhentai_shown() => self.request_nhentai(),
             Page::Discover => {
@@ -314,6 +318,10 @@ impl App {
     /// The shown shelf's next page, as you scroll to its end (if there's
     /// one, and it isn't being fetched already).
     pub(super) fn discover_more(&mut self) {
+        if self.vns_shown() {
+            self.vn_more();
+            return;
+        }
         if self.nhentai_shown() {
             self.nhentai_more();
             return;

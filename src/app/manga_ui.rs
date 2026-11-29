@@ -258,7 +258,11 @@ impl App {
                 .manga_dir
                 .parent()
                 .map_or_else(|| PathBuf::from("Novels"), |p| p.join("Novels")),
-            _ => self.settings.manga_dir.clone(),
+            MediaKind::VisualNovel => self.settings.manga_dir.parent().map_or_else(
+                || PathBuf::from("Visual novels"),
+                |p| p.join("Visual novels"),
+            ),
+            MediaKind::Manga | MediaKind::Anime => self.settings.manga_dir.clone(),
         }
     }
 
