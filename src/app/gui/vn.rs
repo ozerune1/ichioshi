@@ -422,13 +422,7 @@ impl Gui {
             c = c.push(
                 row![
                     primary("↓  Download from GOG", Some(vn(VnAction::Download(id)))),
-                    weak(
-                        if play::playable_here("linux") || play::os_here() == "windows" {
-                            "You own it on GOG."
-                        } else {
-                            "You own it on GOG (a Windows game needs Wine here)."
-                        }
-                    ),
+                    weak("You own it on GOG."),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),

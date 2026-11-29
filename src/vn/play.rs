@@ -40,16 +40,6 @@ pub fn wine() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Whether a build for `os` can be started here (a Windows one elsewhere
-/// needs Wine).
-pub fn playable_here(os: &str) -> bool {
-    match (os_here(), os) {
-        (here, os) if here == os => true,
-        ("linux" | "osx", "windows") => cfg!(target_os = "android") || wine().is_some(),
-        _ => false,
-    }
-}
-
 /// How a game starts here: the command (not yet run).
 pub fn command(game: &Installed, prefixes: &Path) -> Result<std::process::Command> {
     let exe = game.dir.join(&game.exe);

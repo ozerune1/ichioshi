@@ -7601,6 +7601,10 @@ fn visual_novels_from_vndb_and_gog() {
     );
     let asked: Arc<Mutex<Vec<String>>> = Arc::default();
     let seen = asked.clone();
+    let builds_here = format!(
+        "/gog/content-system.gog.com/products/1207/os/{}/builds",
+        crate::vn::play::builds_wanted()[0]
+    );
     let rt = tokio::runtime::Runtime::new().unwrap();
     let server = rt.block_on(mock(move |req| {
         let path = req.target.split('?').next().unwrap().to_owned();
@@ -7631,7 +7635,8 @@ fn visual_novels_from_vndb_and_gog() {
             (_, "/gog/auth.gog.com/token") => Resp::html(200, r#"{"access_token":"acc","refresh_token":"ref","expires_in":3600,"user_id":"48"}"#),
             (_, "/gog/embed.gog.com/userData.json") => Resp::html(200, r#"{"username":"reader"}"#),
             (_, "/gog/embed.gog.com/account/getFilteredProducts") => Resp::html(200, r#"{"totalPages":1,"products":[{"id":1207,"title":"Lamp Street","slug":"lamp_street"}]}"#),
-            (_, "/gog/content-system.gog.com/products/1207/os/linux/builds") => Resp::html(200,
+            // (This computer's own build: GOG's for Linux, macOS or Windows.)
+            (_, p) if p == builds_here => Resp::html(200,
                 r#"{"items":[{"build_id":"55","generation":2,"public":true,"branch":null,"version_name":"1.2","link":"https://cdn.gog.com/content-system/v2/meta/ab/cd/abcd"}]}"#),
             (_, "/gog/content-system.gog.com/products/1207/secure_link") => Resp::html(200,
                 r#"{"urls":[{"url_format":"{base_url}{path}","priority":1,"parameters":{"base_url":"https://cdn.gog.com/store","path":"/1207"}}]}"#),
