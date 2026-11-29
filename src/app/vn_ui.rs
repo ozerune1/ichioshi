@@ -102,13 +102,13 @@ pub(super) struct Launch {
     pub(super) working_dir: PathBuf,
     /// Where its Wine prefix is.
     pub(super) prefix: PathBuf,
-    /// The locale it runs in: its own language's (a Japanese game's
-    /// text is in Japan's code page).
+    /// The locale it runs in: its files' language's (a game picks its
+    /// language by it, and its text's code page).
     pub(super) locale: String,
 }
 
-/// The locale a visual novel's game runs in, by the language it was made
-/// in.
+/// The locale a game runs in, by a language ("en", "ja"; its files')
+/// (Japanese: Japan's code page, for its text).
 pub(super) fn wine_locale(olang: Option<&str>) -> &'static str {
     match olang.unwrap_or("") {
         "ja" => "ja_JP.UTF-8",
@@ -1140,7 +1140,10 @@ impl App {
                 args: game.args.clone(),
                 working_dir: game.working_dir.clone(),
                 prefix: prefixes.join(game.gog.to_string()),
-                locale: wine_locale(e.vn.olang.as_deref()).to_owned(),
+                // (The language of its files, GOG's English ones, not the
+                // visual novel's own: a game picks its language by the
+                // locale, and a Japanese one ran in Japanese.)
+                locale: wine_locale(Some("en")).to_owned(),
             });
             self.vn.playing = Some(id);
             return;
