@@ -125,6 +125,32 @@ static char **with_self(char *const envp[], const char *self) {
 typedef int (*execve_t)(const char *, char *const[], char *const[]);
 typedef int (*spawn_t)(pid_t *, const char *, const posix_spawn_file_actions_t *,
                        const posix_spawnattr_t *, char *const[], char *const[]);
+typedef ssize_t (*readlink_t)(const char *, char *, size_t);
+typedef ssize_t (*readlinkat_t)(int, const char *, char *, size_t);
+typedef char *(*realpath_t)(const char *, char *);
+typedef char *(*setlocale_t)(int, const char *);
+
+/* The C library's own functions, found once, when this is loaded. Not at
+ * their first use: that's often in a process just forked (Wine forks, then
+ * execs), where dlsym() takes the dynamic linker's lock, and a lock another
+ * thread held at the fork (the controller shim's threads run in every
+ * process) is held there forever: the process hangs. */
+static execve_t real_execve;
+static spawn_t real_posix_spawn, real_posix_spawnp;
+static readlink_t real_readlink;
+static readlinkat_t real_readlinkat;
+static realpath_t real_realpath;
+static setlocale_t real_setlocale;
+
+__attribute__((constructor)) static void find_real(void) {
+    real_execve = (execve_t)dlsym(RTLD_NEXT, "execve");
+    real_posix_spawn = (spawn_t)dlsym(RTLD_NEXT, "posix_spawn");
+    real_posix_spawnp = (spawn_t)dlsym(RTLD_NEXT, "posix_spawnp");
+    real_readlink = (readlink_t)dlsym(RTLD_NEXT, "readlink");
+    real_readlinkat = (readlinkat_t)dlsym(RTLD_NEXT, "readlinkat");
+    real_realpath = (realpath_t)dlsym(RTLD_NEXT, "realpath");
+    real_setlocale = (setlocale_t)dlsym(RTLD_NEXT, "setlocale");
+}
 
 /* A program started through the linker explicitly ("linker64 <program>
  * …", as Wine starts wineserver): the program, for /proc/self/exe. */
@@ -135,8 +161,7 @@ static const char *linked_program(const char *path, char *const argv[], char *re
 }
 
 static int run(const char *path, char *const argv[], char *const envp[]) {
-    static execve_t real;
-    if (!real) real = (execve_t)dlsym(RTLD_NEXT, "execve");
+    execve_t real = real_execve ? real_execve : (execve_t)dlsym(RTLD_NEXT, "execve");
     char linked[PATH_MAX];
     const char *program = linked_program(path, argv, linked);
     if (program) {
@@ -223,7 +248,9 @@ int execlp(const char *file, const char *arg, ...) {
 static int spawn(const char *sym, pid_t *pid, const char *path,
                  const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *attr,
                  char *const argv[], char *const envp[]) {
-    spawn_t real = (spawn_t)dlsym(RTLD_NEXT, sym);
+    int plain_spawn = strcmp(sym, "posix_spawn") == 0;
+    spawn_t real = plain_spawn ? real_posix_spawn : real_posix_spawnp;
+    if (!real) real = (spawn_t)dlsym(RTLD_NEXT, sym);
     if (!real) return ENOSYS;
     char buf[PATH_MAX];
     const char *found = strcmp(sym, "posix_spawnp") == 0 ? find_in_path(path, buf, sizeof buf) : path;
@@ -232,7 +259,7 @@ static int spawn(const char *sym, pid_t *pid, const char *path,
         const char *self = realpath(found, resolved) ? resolved : found;
         char **a = linker_argv(self, argv);
         char **e = with_self(envp ? envp : environ, self);
-        spawn_t plain = (spawn_t)dlsym(RTLD_NEXT, "posix_spawn");
+        spawn_t plain = real_posix_spawn ? real_posix_spawn : (spawn_t)dlsym(RTLD_NEXT, "posix_spawn");
         if (a && e && plain) return plain(pid, LINKER, fa, attr, a, e);
     }
     char linked[PATH_MAX];
@@ -267,8 +294,7 @@ static ssize_t self_exe(char *buf, size_t size) {
 }
 
 ssize_t readlink(const char *path, char *buf, size_t size) {
-    static ssize_t (*real)(const char *, char *, size_t);
-    if (!real) real = dlsym(RTLD_NEXT, "readlink");
+    readlink_t real = real_readlink ? real_readlink : (readlink_t)dlsym(RTLD_NEXT, "readlink");
     if (is_self_exe(path)) {
         ssize_t n = self_exe(buf, size);
         if (n >= 0) return n;
@@ -277,8 +303,7 @@ ssize_t readlink(const char *path, char *buf, size_t size) {
 }
 
 ssize_t readlinkat(int dirfd, const char *path, char *buf, size_t size) {
-    static ssize_t (*real)(int, const char *, char *, size_t);
-    if (!real) real = dlsym(RTLD_NEXT, "readlinkat");
+    readlinkat_t real = real_readlinkat ? real_readlinkat : (readlinkat_t)dlsym(RTLD_NEXT, "readlinkat");
     if (is_self_exe(path)) {
         ssize_t n = self_exe(buf, size);
         if (n >= 0) return n;
@@ -287,8 +312,7 @@ ssize_t readlinkat(int dirfd, const char *path, char *buf, size_t size) {
 }
 
 char *realpath(const char *path, char *resolved) {
-    static char *(*real)(const char *, char *);
-    if (!real) real = dlsym(RTLD_NEXT, "realpath");
+    realpath_t real = real_realpath ? real_realpath : (realpath_t)dlsym(RTLD_NEXT, "realpath");
     if (is_self_exe(path) && getenv(SELF) && *getenv(SELF)) {
         return real(getenv(SELF), resolved);
     }
@@ -306,14 +330,6 @@ char *realpath(const char *path, char *resolved) {
 #define CATEGORIES 16
 static char locale_names[CATEGORIES][64];
 
-typedef char *(*setlocale_t)(int, const char *);
-static setlocale_t real_setlocale;
-
-/* (The C library's own, found when this is loaded, not at the first call,
- * which can come from anywhere.) */
-__attribute__((constructor)) static void find_setlocale(void) {
-    real_setlocale = (setlocale_t)dlsym(RTLD_NEXT, "setlocale");
-}
 
 /* The locale "" means for a category: LC_ALL, its own variable, LANG. */
 static const char *locale_env(int category) {

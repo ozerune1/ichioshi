@@ -574,6 +574,8 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
             FileUtils.chmod(box64File, 0755);
         }
 
+        startWineServer(imageFs, imageFs.getWinePath() + "/bin", envVars, rootDir);
+
         return ProcessHelper.exec(command, envVars.toStringArray(), workingDir != null ? workingDir : rootDir, (status) -> {
             synchronized (lock) {
                 pid = -1;
@@ -584,6 +586,42 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
                     terminationCallback.call(status);
             }
         });
+    }
+
+    /**
+     * Ichioshi: Wine's server, started here in the foreground ("-f"; "-p": it
+     * stays until stop()'s "wineserver -k") before Wine, with Wine's own
+     * environment. Started by Wine, the server splits off a background copy
+     * of itself with fork(); every process here has other threads (the
+     * controller shim's), and a copy made while one of them held a lock
+     * waits on that lock forever: Wine waited on the server, the game's
+     * screen stayed black. Wine finds this one by its socket in the prefix
+     * (".wineserver/server-…/socket"), waited for here; a stale one, left by a
+     * server that was killed, is removed first (none runs now).
+     */
+    private void startWineServer(ImageFs imageFs, String winePath, EnvVars envVars, File rootDir) {
+        File servers = new File(imageFs.getRootDir(), ImageFs.WINEPREFIX + "/.wineserver");
+        File[] old = servers.listFiles();
+        if (old != null) for (File dir : old) new File(dir, "socket").delete();
+        long started = System.currentTimeMillis();
+        int serverPid = ProcessHelper.exec(winePath + "/wineserver -f -p", envVars.toStringArray(), rootDir, null);
+        Log.i("BionicProgramLauncherComponent", "Wine's server started: " + serverPid);
+        if (serverPid == -1) return;
+        while (System.currentTimeMillis() - started < 5000) {
+            File[] dirs = servers.listFiles();
+            if (dirs != null) for (File dir : dirs) {
+                if (new File(dir, "socket").exists()) {
+                    Log.i("BionicProgramLauncherComponent", "Wine's server ready after " + (System.currentTimeMillis() - started) + " ms");
+                    return;
+                }
+            }
+            try {
+                Thread.sleep(25);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
+        Log.w("BionicProgramLauncherComponent", "Wine's server made no socket in 5 seconds");
     }
 
     // Gamescope payload paths: everything is payload-relative (build-host prefixes don't exist on device).
