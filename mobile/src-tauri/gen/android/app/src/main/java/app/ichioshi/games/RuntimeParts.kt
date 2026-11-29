@@ -256,14 +256,22 @@ object RuntimeParts {
         val manager = ContentsManager(context)
         manager.syncContents()
         fun component(repo: String, what: String, fits: (String) -> Boolean): ContentProfile? {
+            // Installed already: GitHub isn't asked again (it allows a phone
+            // only 60 questions an hour).
+            val installed = File(root(context), ".repo-" + repo.replace('/', '_'))
+            if (installed.exists()) return null
             val (url, name) = githubAsset(repo, fits)
             val file = File(downloads(context), name)
             val stamp = File(root(context), ".installed-$name")
-            if (stamp.exists()) return null
+            if (stamp.exists()) {
+                installed.writeText(name)
+                return null
+            }
             download(url, file) { say.say("Downloading $what…", it) }
             say.say("Installing $what…", null)
             val profile = install(context, manager, file)
             stamp.writeText(profile?.verName ?: "")
+            installed.writeText(name)
             file.delete()
             return profile
         }
@@ -273,13 +281,9 @@ object RuntimeParts {
         // (32-bit games' x86 emulator, alongside FEX.)
         component("Arihany/WinlatorWCPHub", "WOWBox64") { it == "wowbox64-0.4.2.wcp" }
 
-        // The graphics driver (Turnip, for Adreno GPUs), as an Adrenotools package.
-        val (turnipUrl, turnipName) = githubAsset("K11MCH1/AdrenoToolsDrivers") {
-            it.startsWith("Turnip_") && it.endsWith(".zip") && !it.contains("Gmem") && !it.contains("Sysmem")
-        }
-        val turnipZip = File(downloads(context), turnipName)
-        download(turnipUrl, turnipZip) { say.say("Downloading the graphics driver…", it) }
-        val turnip = GameSetup.installTurnip(context, turnipZip)
+        // (No Turnip driver: the phone's own Vulkan driver is used, as
+        // GameNative does by default; GameSetup.installTurnip can add it.)
+        val turnip: String? = null
 
         manager.syncContents()
         val fex = manager.getProfiles(ContentProfile.ContentType.CONTENT_TYPE_FEXCORE).firstOrNull()?.verName
