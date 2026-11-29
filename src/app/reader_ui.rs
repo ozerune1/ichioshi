@@ -681,7 +681,7 @@ impl App {
             if novel {
                 use crate::manga::webnovel;
                 let result = async {
-                    match webnovel::find(&http, &names).await? {
+                    match webnovel::find(&http, &names, total).await? {
                         Some(slug) => webnovel::chapters(&http, &slug).await,
                         None => Ok(Vec::new()),
                     }

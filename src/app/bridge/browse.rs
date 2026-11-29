@@ -456,7 +456,7 @@ fn media_search(ui: &mut Ui) -> Value {
     let note = if nh {
         "nhentai's galleries: what's found shows in Discover.".to_owned()
     } else if app.last_query.is_empty() {
-        "Manga, manhwa and manhua from AniList.".to_owned()
+        app.book_search_words().1.to_owned()
     } else {
         format!(
             "{} results for “{}”",
@@ -493,7 +493,7 @@ fn media_search(ui: &mut Ui) -> Value {
     json!({
         "kind": "search",
         "sources": sources,
-        "hint": if nh { "Search nhentai: words, tags, artist:name, -word" } else { "Search manga, manhwa and manhua" },
+        "hint": if nh { "Search nhentai: words, tags, artist:name, -word" } else { app.book_search_words().0 },
         "query": ui.field(&app.query, |app, q| app.query = q),
         "go": ui.button(
             if app.searching { "Searching…" } else { "Search" },

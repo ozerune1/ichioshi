@@ -33,7 +33,7 @@ impl Gui {
                 } else if a.nhentai_shown() {
                     "Search nhentai: words, tags, artist:name, -word"
                 } else {
-                    "Search manga, manhwa and manhua"
+                    a.book_search_words().0
                 },
                 &a.query
             )
@@ -95,7 +95,7 @@ impl Gui {
         let note = if a.nhentai_shown() {
             "nhentai's galleries: what's found shows in Discover.".to_owned()
         } else if a.last_query.is_empty() {
-            "Manga, manhwa and manhua from AniList.".to_owned()
+            a.book_search_words().1.to_owned()
         } else {
             format!("{} results for “{}”", a.media_results.len(), a.last_query)
         };

@@ -275,6 +275,21 @@ impl App {
         (rows, (!said.is_empty()).then(|| said.join(" ")))
     }
 
+    /// What searching books says: the field's hint, and what it finds.
+    pub(super) fn book_search_words(&self) -> (&'static str, &'static str) {
+        if self.kind() == MediaKind::Novel {
+            (
+                "Search light novels and web novels",
+                "Light novels and web novels from AniList.",
+            )
+        } else {
+            (
+                "Search manga, manhwa and manhua",
+                "Manga, manhwa and manhua from AniList.",
+            )
+        }
+    }
+
     /// What a book's list is called: a novel's, its saved volumes (with
     /// its chapters online too, both).
     pub(super) fn book_list_title(&self, id: u64) -> &'static str {

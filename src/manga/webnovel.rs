@@ -134,38 +134,75 @@ fn text_of(html: &str) -> String {
 }
 
 /// The novel there: the first its search finds (by each of its names in
-/// Latin letters, in turn) whose title is one of its names.
-pub async fn find(http: &reqwest::Client, names: &[String]) -> Result<Option<String>> {
-    let wanted: Vec<String> = names.iter().map(|n| plainly(n)).collect();
+/// Latin letters, then their shortened forms) whose title is one of its
+/// names; else one titled as a name shortened ("Ink Road" for "Ink Road:
+/// The Long Way"), when its chapters are about as many as AniList counts
+/// (`chapters`): not a side story of the same short name.
+pub async fn find(
+    http: &reqwest::Client,
+    names: &[String],
+    chapters: Option<u32>,
+) -> Result<Option<String>> {
     let latin = |n: &&String| {
         n.chars()
             .filter(|c| c.is_alphabetic())
             .all(|c| c.is_ascii() || ('\u{c0}'..='\u{24f}').contains(&c))
     };
-    let mut asked: Vec<String> = Vec::new();
-    for name in names.iter().filter(latin) {
-        let q = plainly(name);
-        if q.len() < 3 || asked.contains(&q) {
-            continue;
+    let names: Vec<&String> = names.iter().filter(latin).collect();
+    let wanted: Vec<String> = names.iter().map(|n| plainly(n)).collect();
+    // A name's head: before its colon, dash or " - ".
+    let head = |n: &str| -> Option<String> {
+        let cut = n
+            .find([':', '–', '—'])
+            .into_iter()
+            .chain(n.find(" - "))
+            .min()?;
+        Some(plainly(&n[..cut]))
+    };
+    let mut short: Vec<String> = Vec::new();
+    for h in names.iter().filter_map(|n| head(n)) {
+        if h.len() >= 3 && !wanted.contains(&h) && !short.contains(&h) {
+            short.push(h);
         }
-        if asked.len() == 3 {
-            break;
+    }
+    let near = |count: Option<u64>| match (chapters.filter(|n| *n > 0), count) {
+        (Some(want), Some(have)) if have > 0 => {
+            let r = have as f64 / f64::from(want);
+            (0.6..=1.5).contains(&r)
+        }
+        _ => false,
+    };
+    let mut asked: Vec<String> = Vec::new();
+    let mut by_short: Option<String> = None;
+    for q in wanted.iter().take(3).chain(short.iter().take(2)) {
+        if q.len() < 3 || asked.contains(q) {
+            continue;
         }
         asked.push(q.clone());
         let query: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
         let body = get(http, &format!("/ajax/searchLive?keyword={query}")).await?;
         let found: serde_json::Value = serde_json::from_str(&body)
             .with_context(|| format!("{NAME}'s answer wasn't readable"))?;
-        let hit = (found["data"].as_array().into_iter().flatten()).find(|n| {
-            n["title"]
-                .as_str()
-                .is_some_and(|t| wanted.contains(&plainly(&unescape(t))))
-        });
-        if let Some(slug) = hit.and_then(|n| n["slug"].as_str()) {
+        let items: Vec<&serde_json::Value> =
+            found["data"].as_array().into_iter().flatten().collect();
+        let title = |n: &serde_json::Value| n["title"].as_str().map(|t| plainly(&unescape(t)));
+        if let Some(slug) = (items.iter())
+            .find(|n| title(n).is_some_and(|t| wanted.contains(&t)))
+            .and_then(|n| n["slug"].as_str())
+        {
             return Ok(Some(slug.to_owned()));
         }
+        if by_short.is_none() {
+            by_short = (items.iter())
+                .find(|n| {
+                    title(n).is_some_and(|t| short.contains(&t))
+                        && near(n["total_chapter"].as_u64())
+                })
+                .and_then(|n| n["slug"].as_str())
+                .map(str::to_owned);
+        }
     }
-    Ok(None)
+    Ok(by_short)
 }
 
 /// A page of a novel's chapter list: its chapters, and how many pages the
@@ -433,6 +470,43 @@ mod tests {
         assert_eq!(text, t.paragraphs);
     }
 
+    /// Found by its name; by its name shortened only when its chapters
+    /// are about as many as AniList counts (not a side story's).
+    #[test]
+    fn finds_a_novel_by_its_names() {
+        let _net = crate::mock_http::mocked();
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *BASE.lock().unwrap() = None;
+            }
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(crate::mock_http::mock(|req| {
+            let q = req.query()["keyword"].clone();
+            let body = if q.starts_with("ink road") {
+                r#"{"data":[{"title":"Ink Road (WN)","slug":"ink-road-wn","total_chapter":30},{"title":"Ink Road","slug":"ink-road","total_chapter":280}]}"#
+            } else {
+                r#"{"data":[]}"#
+            };
+            crate::mock_http::Resp::html(200, body)
+        }));
+        *BASE.lock().unwrap() = Some(server);
+        let _reset = Reset;
+        let http = reqwest::Client::new();
+        let find = |names: &[&str], chapters: Option<u32>| {
+            let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+            rt.block_on(find(&http, &names, chapters)).unwrap()
+        };
+        assert_eq!(find(&["Ink Road"], None).as_deref(), Some("ink-road"));
+        let long = ["Ink Road: The Long Way", "Sumi no Michi: Nagai Michi"];
+        assert_eq!(find(&long, Some(300)).as_deref(), Some("ink-road"));
+        // A side story of 50 chapters: not the 280 there.
+        assert_eq!(find(&long, Some(50)), None);
+        // Not counted: not guessed.
+        assert_eq!(find(&long, None), None);
+    }
+
     /// The real site (`ONLINE_QUERY`: a web novel's name): found, its
     /// chapters listed, the first one's text read (counts only).
     #[test]
@@ -444,7 +518,13 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let http = reqwest::Client::new();
         let slug = rt
-            .block_on(find(&http, std::slice::from_ref(&query)))
+            .block_on(find(
+                &http,
+                std::slice::from_ref(&query),
+                std::env::var("ONLINE_CHAPTERS")
+                    .ok()
+                    .and_then(|n| n.parse().ok()),
+            ))
             .unwrap()
             .expect("found");
         let list = rt.block_on(chapters(&http, &slug)).unwrap();
