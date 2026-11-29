@@ -299,11 +299,10 @@ class GameActivity : Activity() {
             // No pointer drawn: it's a touch screen.
             view.renderer.setCursorVisible(false)
             // Only the game: Wine's desktop (explorer's, with its taskbar)
-            // isn't drawn, and the game's window fills the screen (drawn
-            // stretched, its title bar not; touch is mapped back), as
-            // GameNative shows games.
+            // isn't drawn, and the view is a camera on the game's window's
+            // inside (its title bar cut off; touch is mapped back).
             view.renderer.setUnviewableWMClasses("explorer.exe")
-            view.renderer.forceFullscreenWMClass = exeName()
+            view.renderer.setFillWMClass(exeName())
             // Its window handler (window focus, processes; Wine's side talks
             // to it), as GameNative's screen makes it.
             xServer.winHandler = com.winlator.winhandler.WinHandler(xServer, view)
@@ -484,7 +483,11 @@ class GameActivity : Activity() {
         val name = exeName()
         lateinit var listener: com.winlator.xserver.WindowManager.OnWindowModificationListener
         fun uncover() = runOnUiThread {
-            if (cover.parent != null) frame.removeView(cover)
+            if (cover.parent != null) {
+                frame.removeView(cover)
+                // (What the game's windows are, in the log, once it's shown.)
+                frame.postDelayed({ logWindows(xServer) }, 3_000)
+            }
             xServer.windowManager.removeOnWindowModificationListener(listener)
         }
         listener = object : com.winlator.xserver.WindowManager.OnWindowModificationListener {
@@ -497,6 +500,26 @@ class GameActivity : Activity() {
         xServer.windowManager.addOnWindowModificationListener(listener)
         // (A game that never makes a window of its own: shown anyway.)
         frame.postDelayed({ uncover() }, 90_000)
+    }
+
+    /** The X screen's windows (two levels), in the log: what a game's
+     * shown from, when it shows wrong. */
+    private fun logWindows(xServer: XServer) {
+        fun said(w: com.winlator.xserver.Window) =
+            "${w.id} \"${w.className}\" at ${w.rootX},${w.rootY} ${w.width}x${w.height}" +
+                (if (w.attributes.isMapped) "" else " (unmapped)") + " children ${w.childCount}"
+        val lines = mutableListOf("ichioshi: the X screen's windows (${xServer.screenInfo.width}x${xServer.screenInfo.height}), " +
+            "shown: ${display?.renderer?.fullscreenWindow?.joinToString(",") ?: "all"}")
+        xServer.lock(XServer.Lockable.WINDOW_MANAGER).use {
+            for (w in xServer.windowManager.rootWindow.children) {
+                lines += "  " + said(w)
+                for (c in w.children) lines += "    " + said(c)
+            }
+        }
+        for (line in lines) {
+            Log.i(TAG, line)
+            listen.call(line)
+        }
     }
 
     /**

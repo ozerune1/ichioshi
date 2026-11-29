@@ -48,10 +48,19 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
     private final Drawable rootCursorDrawable;
     private final ArrayList<RenderableWindow> renderableWindows = new ArrayList<>();
     private String forceFullscreenWMClass = null;
-    /** Ichioshi: the window drawn filling the screen, {x, y, width, height}
-     * on the X screen (where it really is), or null; for touch, mapped back. */
+    /** Ichioshi: what's shown filling the screen, {x, y, width, height} on
+     * the X screen (the game's window's inside), or null; for touch, mapped
+     * back. */
     private volatile short[] fullscreenWindow = null;
     private short[] sceneFullscreenWindow = null;
+    /** Ichioshi: the game's program ("Game.exe"): the view is a camera on
+     * its window's inside (see findGameWindow), or null. */
+    private String fillWMClass = null;
+    /** A client window of the game's apart from its frame (Wine's, for its
+     * Vulkan surface): not drawn (the frame shows what it does). */
+    private Window detachedClient = null;
+    private final float[] tmpXForm3 = XForm.getInstance();
+    private final float[] cameraXForm = XForm.getInstance();
     private boolean fullscreen = false;
     private boolean toggleFullscreen = false;
     private boolean viewportNeedsUpdate = true;
@@ -247,13 +256,34 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
                 float fy = (float) xServer.screenInfo.height / effectiveScreen.height;
                 XForm.makeTransform(tmpXForm2, viewTransformation.sceneOffsetX * fx, (viewTransformation.sceneOffsetY - pointerY) * fy, viewTransformation.sceneScaleX * fx, viewTransformation.sceneScaleY * fy, 0);
 
-                GLES20.glEnable(GLES20.GL_SCISSOR_TEST);
-                GLES20.glScissor(
-                    Math.round(viewTransformation.viewOffsetX * viewportScaleX),
-                    Math.round(viewTransformation.viewOffsetY * viewportScaleY),
-                    Math.round(viewTransformation.viewWidth * viewportScaleX),
-                    Math.round(viewTransformation.viewHeight * viewportScaleY)
-                );
+                short[] camera = fillWMClass != null ? fullscreenWindow : null;
+                if (camera != null && camera[2] > 0 && camera[3] > 0) {
+                    // Ichioshi: the game's window's inside fills the view
+                    // (aspect kept, centered), all else cut off.
+                    float sw = xServer.screenInfo.width, sh = xServer.screenInfo.height;
+                    float scale = Math.min(sw / camera[2], sh / camera[3]);
+                    float fitX = (sw - camera[2] * scale) / 2, fitY = (sh - camera[3] * scale) / 2;
+                    XForm.makeTransform(cameraXForm, fitX - camera[0] * scale, fitY - camera[1] * scale, scale, scale, 0);
+                    XForm.multiply(tmpXForm3, cameraXForm, tmpXForm2);
+                    System.arraycopy(tmpXForm3, 0, tmpXForm2, 0, tmpXForm2.length);
+                    float px = viewTransformation.viewWidth / sw, py = viewTransformation.viewHeight / sh;
+                    GLES20.glEnable(GLES20.GL_SCISSOR_TEST);
+                    GLES20.glScissor(
+                        Math.round((viewTransformation.viewOffsetX + fitX * px) * viewportScaleX),
+                        Math.round((viewTransformation.viewOffsetY + fitY * py) * viewportScaleY),
+                        Math.round(camera[2] * scale * px * viewportScaleX),
+                        Math.round(camera[3] * scale * py * viewportScaleY)
+                    );
+                }
+                else {
+                    GLES20.glEnable(GLES20.GL_SCISSOR_TEST);
+                    GLES20.glScissor(
+                        Math.round(viewTransformation.viewOffsetX * viewportScaleX),
+                        Math.round(viewTransformation.viewOffsetY * viewportScaleY),
+                        Math.round(viewTransformation.viewWidth * viewportScaleX),
+                        Math.round(viewTransformation.viewHeight * viewportScaleY)
+                    );
+                }
             }
             else XForm.makeTransform(tmpXForm2, 0, 0, (float) xServer.screenInfo.width / effectiveScreen.width, (float) xServer.screenInfo.height / effectiveScreen.height, 0);
         }
@@ -419,13 +449,64 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
         try (XLock lock = xServer.lock(XServer.Lockable.WINDOW_MANAGER, XServer.Lockable.DRAWABLE_MANAGER)) {
             renderableWindows.clear();
             sceneFullscreenWindow = null;
+            detachedClient = null;
+            if (fillWMClass != null) findGameWindow();
             collectRenderableWindows(xServer.windowManager.rootWindow, xServer.windowManager.rootWindow.getX(), xServer.windowManager.rootWindow.getY());
             fullscreenWindow = sceneFullscreenWindow;
         }
     }
 
+    /**
+     * Ichioshi: the game's window (the largest of its program's top-level
+     * ones) and its inside, its client area, which the view then fills: its
+     * client window when that's its child; else, when Wine keeps it apart
+     * (a window without a class, its size, on the root), the frame's inside
+     * by its borders (and that window isn't drawn: in it only part of a
+     * frame ever arrives, the frame having the whole); else the whole of it.
+     */
+    private void findGameWindow() {
+        Window root = xServer.windowManager.rootWindow;
+        Window game = null;
+        int best = 0;
+        for (Window w : root.getChildren()) {
+            if (!w.attributes.isMapped() || !containsIgnoreCase(w.getClassName(), fillWMClass)) continue;
+            int area = w.getWidth() * w.getHeight();
+            if (w.getWidth() >= 320 && w.getHeight() >= 200 && area > best) {
+                best = area;
+                game = w;
+            }
+        }
+        if (game == null) return;
+        int gx = game.getRootX(), gy = game.getRootY(), gw = game.getWidth(), gh = game.getHeight();
+        Window client = null;
+        for (Window c : game.getChildren()) {
+            if (!c.attributes.isMapped() || !c.getClassName().isEmpty()) continue;
+            if (client == null || c.getWidth() * c.getHeight() > client.getWidth() * client.getHeight()) client = c;
+        }
+        if (client != null && client.getWidth() >= 320 && client.getHeight() >= 200) {
+            sceneFullscreenWindow = new short[]{(short)client.getRootX(), (short)client.getRootY(), client.getWidth(), client.getHeight()};
+            return;
+        }
+        Window apart = null;
+        for (Window d : root.getChildren()) {
+            if (d == game || !d.attributes.isMapped() || !d.getClassName().isEmpty()) continue;
+            int bw = gw - d.getWidth(), bh = gh - d.getHeight();
+            if (bw < 0 || bh < 0 || bw > 32 || bh > 96 || d.getWidth() < 320) continue;
+            if (apart == null || d.getWidth() * d.getHeight() > apart.getWidth() * apart.getHeight()) apart = d;
+        }
+        if (apart != null) {
+            detachedClient = apart;
+            int border = (gw - apart.getWidth()) / 2;
+            int top = gh - apart.getHeight() - border;
+            sceneFullscreenWindow = new short[]{(short)(gx + border), (short)(gy + top), apart.getWidth(), apart.getHeight()};
+            return;
+        }
+        sceneFullscreenWindow = new short[]{(short)gx, (short)gy, (short)gw, (short)gh};
+    }
+
     private void collectRenderableWindows(Window window, int x, int y) {
         if (!window.attributes.isMapped()) return;
+        if (window == detachedClient) return;
         if (window != xServer.windowManager.rootWindow) {
             boolean viewable = true;
 
@@ -524,6 +605,12 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
     /** Ichioshi: see {@link #fullscreenWindow}. */
     public short[] getFullscreenWindow() {
         return fullscreenWindow;
+    }
+
+    /** Ichioshi: see {@link #fillWMClass}. */
+    public void setFillWMClass(String fillWMClass) {
+        this.fillWMClass = fillWMClass;
+        xServerView.requestRender();
     }
 
     public String getForceFullscreenWMClass() {
