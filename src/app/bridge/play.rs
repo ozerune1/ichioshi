@@ -82,8 +82,13 @@ fn open(
     let (skip_openings, skip_endings) = (p.skip_openings, p.skip_endings);
     let next = neighbour(app, id, episode, true);
     let prev = neighbour(app, id, episode, false);
+    // AniSkip's marks of where its opening and ending are (by its
+    // MyAnimeList ID), for the player to skip by when the file doesn't
+    // say: asked for first (a moment at most).
+    let mal = app.mal_id(id);
+    let (http, rt) = (app.http.clone(), core.rt.clone());
     let send = move |url: String, kind: &str| {
-        deliver(json!({
+        let mut request = json!({
                 "id": id,
                 "episode": episode,
                 "title": title,
@@ -100,7 +105,35 @@ fn open(
                 "party": role,
                 "paused": paused,
                 "speed": speed,
-        }));
+        });
+        let deliver = deliver.clone();
+        let http = http.clone();
+        rt.spawn(async move {
+            if let Some(mal) = mal {
+                let asked = crate::aniskip::times(&http, mal, episode);
+                if let Ok(Ok(marks)) =
+                    tokio::time::timeout(std::time::Duration::from_millis(2500), asked).await
+                {
+                    let marks: Vec<serde_json::Value> = marks
+                        .iter()
+                        .map(|m| {
+                            json!({
+                                "kind": match m.kind {
+                                    crate::aniskip::Kind::Opening => "op",
+                                    crate::aniskip::Kind::Ending => "ed",
+                                    crate::aniskip::Kind::Recap => "recap",
+                                },
+                                "start": m.start,
+                                "end": m.end,
+                                "length": m.length,
+                            })
+                        })
+                        .collect();
+                    request["skips"] = json!(serde_json::Value::Array(marks).to_string());
+                }
+            }
+            deliver(request);
+        });
     };
     // On the servers: its offline copy, else Jellyfin's stream.
     if app.on_servers(id) {

@@ -621,6 +621,19 @@ impl Gui {
         {
             tasks.push(self.player_message(player::Msg::Ended));
         }
+        // AniSkip's marks, once they and the video's length are here: its
+        // opening and ending as chapters.
+        if let Some(p) = &mut self.player
+            && !p.aniskip
+            && p.duration() > 0.0
+            && let Some(marks) = self.app.skip_marks(p.series, p.episode)
+        {
+            p.aniskip = true;
+            let fit = crate::aniskip::fitting(marks, p.duration());
+            if !fit.is_empty() {
+                p.chapters = crate::aniskip::chapters(&fit, p.duration());
+            }
+        }
         if let Some(p) = &mut self.player {
             // Skip openings and endings, if that's the setting (once each).
             let s = &self.app.settings.player;
@@ -953,6 +966,16 @@ impl Gui {
         match opened {
             Ok(mut p) => {
                 p.set_speed(speed);
+                // Its chapters don't say where the opening and ending are:
+                // AniSkip's marks might.
+                if !p.chapters.iter().any(|c| {
+                    matches!(
+                        c.part,
+                        crate::player::Part::Opening | crate::player::Part::Ending
+                    )
+                }) {
+                    self.app.want_skip_marks(id, episode);
+                }
                 self.player = Some(p);
                 self.size_player();
                 if let Some(at) = start {

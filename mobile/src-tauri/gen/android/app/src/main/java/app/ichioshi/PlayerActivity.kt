@@ -128,6 +128,11 @@ class PlayerActivity : AppCompatActivity(), MPVLib.EventObserver, SurfaceHolder.
   private var hasNext = false
   private var hasPrev = false
   private var skipOpenings = false
+  /** AniSkip's marks (JSON), for when the file's chapters don't say. */
+  private var skipMarks: String? = null
+  /** The chapters are AniSkip's (mpv doesn't know them: the chapter is
+   *  told by where playback is). */
+  private var markedChapters = false
   private var skipEndings = false
   private var url = ""
   /** It's streamed (http or https), not a file on the phone. */
@@ -246,6 +251,7 @@ class PlayerActivity : AppCompatActivity(), MPVLib.EventObserver, SurfaceHolder.
     // The party's speed, else yours.
     speed = if (intent.hasExtra("speed")) intent.getDoubleExtra("speed", 1.0) else lastSpeed
     skipOpenings = intent.getBooleanExtra("skipOpenings", false) && !member
+    skipMarks = intent.getStringExtra("skips")
     skipEndings = intent.getBooleanExtra("skipEndings", false) && !member
     hasNext = intent.getBooleanExtra("hasNext", false)
     hasPrev = intent.getBooleanExtra("hasPrev", false)
@@ -912,9 +918,27 @@ class PlayerActivity : AppCompatActivity(), MPVLib.EventObserver, SurfaceHolder.
 
   /** mpv's chapters, read on its event thread. */
   private fun gotChapters(list: Chapters) {
+    // (AniSkip's in use: mpv's own, none worth having, stay out.)
+    if (markedChapters && list.list.none { it.part == Part.OPENING || it.part == Part.ENDING }) return
+    markedChapters = false
     chapters = Chapters(list.list, duration)
+    useMarks()
     ui.timeline.setChapters(chapters)
     ui.setChapterTitle(chapters.title(curChapter))
+    updateMoment()
+  }
+
+  /**
+   * The file's chapters don't say where the opening and ending are:
+   * AniSkip's marks (those for an episode this long) as its chapters.
+   */
+  private fun useMarks() {
+    if (markedChapters || chapters.named || duration <= 0) return
+    val marked = Chapters.fromSkips(skipMarks, duration) ?: return
+    markedChapters = true
+    chapters = marked
+    ui.timeline.setChapters(chapters)
+    chapterChanged(chapters.at(position), force = true)
     updateMoment()
   }
 
@@ -1280,7 +1304,7 @@ class PlayerActivity : AppCompatActivity(), MPVLib.EventObserver, SurfaceHolder.
       when (property) {
         // With the surface gone there's no video, and paused before the audio
         // began, mpv doesn't know where it is for a while: not a new chapter.
-        "chapter" -> if (value >= 0 || !surfaceGone) chapterChanged(value.toInt())
+        "chapter" -> if (!markedChapters && (value >= 0 || !surfaceGone)) chapterChanged(value.toInt())
         "cache-buffering-state" -> {
           bufferPct = value.toInt()
           updateBusy()
@@ -1301,6 +1325,7 @@ class PlayerActivity : AppCompatActivity(), MPVLib.EventObserver, SurfaceHolder.
     when (property) {
       "time-pos" -> if (loaded) {
         position = value
+        if (markedChapters) main.post { if (!closed) chapterChanged(chapters.at(value)) }
         scheduleRefresh()
       }
       "duration" -> {
@@ -1309,6 +1334,7 @@ class PlayerActivity : AppCompatActivity(), MPVLib.EventObserver, SurfaceHolder.
           if (closed) return@post
           ui.setDuration(value)
           chapters = Chapters(chapters.list, value)
+          useMarks()
           ui.timeline.setChapters(chapters)
         }
       }

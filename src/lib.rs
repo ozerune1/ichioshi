@@ -14,6 +14,7 @@
     allow(dead_code, unused_imports)
 )]
 
+mod aniskip;
 mod app;
 
 pub use app::bridge::{Bridge, Command};

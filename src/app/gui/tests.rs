@@ -470,6 +470,71 @@ fn skips_85_seconds_without_chapters() {
     assert!(!shows(&h, "Skip 85s"), "less than 85 seconds left");
 }
 
+/// A file whose chapters don't say where its opening is: AniSkip's mark
+/// for an episode as long says (by the series' MyAnimeList ID); "Skip
+/// opening" jumps past it.
+#[test]
+#[ignore = "needs GStreamer and ffmpeg"]
+fn skips_the_opening_aniskip_marks() {
+    if !crate::gst_video::available() {
+        eprintln!("skipping: no GStreamer");
+        return;
+    }
+    let _net = crate::mock_http::mocked();
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::aniskip::BASE.lock().unwrap() = None;
+        }
+    }
+    let base = tempfile::tempdir().unwrap();
+    let Some(sample) = crate::gst_video::tests::plain_sample(&base.path().join("sample"), 120)
+    else {
+        return;
+    };
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(crate::mock_http::mock(|req| {
+        assert!(req.target.starts_with("/v2/skip-times/5001/1?"), "{}", req.target);
+        crate::mock_http::reply(
+            200,
+            serde_json::json!({"found": true, "results": [
+                {"interval": {"startTime": 2.0, "endTime": 40.0}, "skipType": "op", "episodeLength": 120.0},
+                {"interval": {"startTime": 10.0, "endTime": 50.0}, "skipType": "op", "episodeLength": 140.0}]}),
+        )
+    }));
+    *crate::aniskip::BASE.lock().unwrap() = Some(server);
+    let _reset = Reset;
+    let state = one_series(base.path(), &[("Show - 01.mkv", &sample)]);
+    let mut h = harness(base.path(), &state);
+    h.app.library.find_mut(9).unwrap().details = Some(crate::library::Details {
+        id_mal: Some(5001),
+        ..Default::default()
+    });
+    send(&mut h, [play(9, 1)]);
+    wait(&mut h, "AniSkip's opening", |g| {
+        g.player
+            .as_ref()
+            .unwrap()
+            .chapters
+            .iter()
+            .any(|c| c.part == crate::player::Part::Opening)
+    });
+    let starts: Vec<f64> = (h.player.as_ref().unwrap().chapters.iter())
+        .map(|c| c.start)
+        .collect();
+    assert_eq!(
+        starts,
+        [0.0, 2.0, 40.0],
+        "the mark for an episode this long"
+    );
+    h.player.as_mut().unwrap().seek_to(3.0, true);
+    send(&mut h, [Message::Player(player::Msg::Moved)]);
+    click(&mut h, "Skip opening");
+    wait(&mut h, "past the opening", |g| {
+        g.player.as_ref().unwrap().position() >= 39.5
+    });
+}
+
 /// Speed: the ] key steps it up to 2×, and the video (subtitles with it)
 /// goes twice as fast; the next episode starts at it too.
 #[test]

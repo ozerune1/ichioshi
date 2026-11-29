@@ -50,6 +50,7 @@ mod reader_ui;
 mod removing;
 mod remux_page;
 mod servers_ui;
+mod skips_ui;
 mod tracking_ui;
 pub(crate) mod update_ui;
 mod usenet_ui;
@@ -365,6 +366,12 @@ enum Msg {
     MangaTorrents {
         id: u64,
         result: Result<Vec<NyaaItem>, String>,
+    },
+    /// AniSkip's marks for an episode.
+    SkipMarks {
+        id: u64,
+        episode: u32,
+        marks: Vec<crate::aniskip::Skip>,
     },
     /// A failed 18+ download's episode on another site (or nowhere).
     FoundElsewhere {
@@ -1001,6 +1008,8 @@ pub struct App {
     checks: novels_ui::Checks,
     /// 18+ episodes their site couldn't give, looked for on the others.
     elsewhere: elsewhere_ui::Elsewhere,
+    /// AniSkip's marks of episodes played.
+    skips: skips_ui::SkipMarks,
     /// Reading manga.
     reader: reader_ui::ReaderState,
     /// Jellyfin, Sonarr and Radarr, when the library is there.
@@ -1104,6 +1113,7 @@ impl App {
             manga,
             checks: Default::default(),
             elsewhere: Default::default(),
+            skips: Default::default(),
             reader: reader_ui::ReaderState::new(pages),
             servers,
             manage: None,
@@ -1484,6 +1494,7 @@ impl App {
                 Msg::MangaTorrents { id, result } => self.found_torrents(id, result),
                 Msg::TorrentHolds { hash, holds } => self.handle_torrent_holds(hash, holds),
                 Msg::FoundElsewhere { id, found } => self.handle_found_elsewhere(id, found),
+                Msg::SkipMarks { id, episode, marks } => self.handle_skip_marks(id, episode, marks),
                 Msg::OnlineChapters { id, result } => self.handle_online_chapters(id, result),
                 Msg::SeriesEntry { id, result } => self.handle_series_entry(id, result),
                 Msg::Discovered {

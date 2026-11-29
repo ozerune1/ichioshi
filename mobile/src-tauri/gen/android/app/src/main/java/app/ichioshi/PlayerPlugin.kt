@@ -23,6 +23,8 @@ class PlayArgs {
   var slang: String = ""
   var skipOpenings: Boolean = false
   var skipEndings: Boolean = false
+  /** AniSkip's marks (JSON: kind, start, end, and the length each is for). */
+  var skips: String = ""
   var hasNext: Boolean = false
   var hasPrev: Boolean = false
   /** The series and episode (for the watch party). */
@@ -102,6 +104,7 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       putExtra("slang", args.slang)
       putExtra("skipOpenings", args.skipOpenings)
       putExtra("skipEndings", args.skipEndings)
+      putExtra("skips", args.skips)
       putExtra("hasNext", args.hasNext)
       putExtra("hasPrev", args.hasPrev)
       putExtra("id", args.id)

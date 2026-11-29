@@ -42,6 +42,9 @@ pub struct Player {
     pub active: Instant,
     /// Chapters skipped automatically in this episode.
     pub skipped: HashSet<usize>,
+    /// AniSkip's marks looked at (the file's chapters didn't say where its
+    /// opening and ending are).
+    pub aniskip: bool,
     pub panel: Option<Panel>,
     /// Each subtitle track's number in the file and codec, by index.
     sub_tracks: Vec<(u64, String)>,
@@ -126,6 +129,7 @@ impl Player {
             last_saved: Instant::now(),
             active: Instant::now(),
             skipped: HashSet::new(),
+            aniskip: false,
             panel: None,
             sub_tracks,
             text_subs: None,

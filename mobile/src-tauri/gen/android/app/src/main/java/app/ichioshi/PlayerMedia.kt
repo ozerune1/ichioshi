@@ -55,6 +55,50 @@ class Chapters(val list: List<Chapter>, val duration: Double) {
   }
 
   companion object {
+    /**
+     * Chapters from AniSkip's marks (JSON: kind "op", "ed" or "recap",
+     * start, end, and the episode length each was marked for): each
+     * kind's mark for an episode nearest [duration] long (within a few
+     * seconds; none fits: none), the rest between them the episode's, what
+     * follows the ending its preview.
+     */
+    fun fromSkips(json: String?, duration: Double): Chapters? {
+      if (json.isNullOrEmpty() || duration <= 0) return null
+      class Mark(val kind: String, val start: Double, val end: Double, val length: Double)
+      val marks = mutableListOf<Mark>()
+      try {
+        val a = JSONArray(json)
+        for (i in 0 until a.length()) {
+          val o = a.getJSONObject(i)
+          marks += Mark(o.optString("kind"), o.optDouble("start"), o.optDouble("end"), o.optDouble("length"))
+        }
+      } catch (e: Exception) {
+        return null
+      }
+      val fit = listOf("recap", "op", "ed").mapNotNull { k ->
+        marks.filter { it.kind == k && abs(it.length - duration) <= 4.0 && it.end > it.start }
+          .minByOrNull { abs(it.length - duration) }
+      }.sortedBy { it.start }
+      val kept = mutableListOf<Mark>()
+      for (m in fit) if (kept.isEmpty() || m.start >= kept.last().end - 0.5) kept += m
+      if (kept.none { it.kind == "op" || it.kind == "ed" }) return null
+      val out = mutableListOf<Chapter>()
+      var at = 0.0
+      for (m in kept) {
+        if (m.start > at + 1.0) out += Chapter("Episode", at, Part.OTHER)
+        out += when (m.kind) {
+          "op" -> Chapter("Opening", maxOf(0.0, m.start), Part.OPENING)
+          "ed" -> Chapter("Ending", m.start, Part.ENDING)
+          else -> Chapter("Recap", m.start, Part.OTHER)
+        }
+        at = m.end
+      }
+      if (at < duration - 1.0) {
+        out += if (kept.last().kind == "ed") Chapter("Preview", at, Part.PREVIEW) else Chapter("Episode", at, Part.OTHER)
+      }
+      return Chapters(out, duration)
+    }
+
     /** mpv's chapter-list, as JSON. */
     fun parse(json: String?, duration: Double): Chapters {
       val out = mutableListOf<Chapter>()
