@@ -445,6 +445,10 @@ impl App {
         let Some(s) = self.manga.library.find_mut(id) else {
             return;
         };
+        // Read to its end after all: no longer marked not read.
+        if done_now && s.marks.get(&key) == Some(&false) {
+            s.marks.remove(&key);
+        }
         let mark = s.read.entry(key).or_insert_with(ReadMark::default);
         let newly = done_now && !mark.done;
         *mark = ReadMark {

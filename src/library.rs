@@ -175,6 +175,10 @@ pub struct Series {
     /// How far each episode has been watched, by episode number.
     #[serde(default)]
     pub watched: BTreeMap<u32, Watch>,
+    /// Episodes marked watched (true) or not (false) by hand: over what's
+    /// been watched here and what your lists say.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub marks: BTreeMap<u32, bool>,
     /// Where it is on your servers (when the library is there).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<Remote>,
@@ -322,6 +326,24 @@ pub struct Watch {
     pub done: bool,
     /// When (Unix time).
     pub at: i64,
+}
+
+impl Series {
+    /// How many episodes have been seen here: watched to the end or marked
+    /// watched, less those marked not.
+    pub fn seen_here(&self) -> usize {
+        let done = self
+            .watched
+            .iter()
+            .filter(|(e, w)| w.done && self.marks.get(e) != Some(&false))
+            .count();
+        let marked = self
+            .marks
+            .iter()
+            .filter(|(e, m)| **m && !self.watched.get(e).is_some_and(|w| w.done))
+            .count();
+        done + marked
+    }
 }
 
 impl Watch {
@@ -592,6 +614,7 @@ impl Library {
             details: None,
             applied: BTreeMap::new(),
             watched: BTreeMap::new(),
+            marks: BTreeMap::new(),
             remote: None,
             releases: BTreeMap::new(),
             offline: BTreeMap::new(),

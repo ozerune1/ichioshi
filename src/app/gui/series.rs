@@ -603,8 +603,26 @@ impl Gui {
         let n = e.n;
         let series = self.app.library.find(id);
         let watch = series.and_then(|s| s.watched.get(&n));
-        let done = watch.is_some_and(|w| w.done);
+        // Seen: as you marked it, else as watched here or on your lists.
+        let done = self.app.episode_seen(id, n);
         let present = e.file.is_some();
+        let seen: Element<'_, Message> = if e.out || present {
+            seen_toggle(
+                done,
+                act(Action::MarkWatched {
+                    id,
+                    episode: n,
+                    watched: !done,
+                }),
+                if done {
+                    "Watched: tap to mark it not watched"
+                } else {
+                    "Mark it watched"
+                },
+            )
+        } else {
+            space().width(20).into()
+        };
         let number = container(text(format!("{n:02}")).size(13).font(SEMI).color(if done {
             GREEN
         } else {
@@ -820,7 +838,7 @@ impl Gui {
         // A phone's: two lines, the episode, then when and what to do.
         let line: Element<'_, Message> = if compact() {
             column![
-                row![watch, number, middle, score]
+                row![watch, seen, number, middle, score]
                     .spacing(10)
                     .align_y(Alignment::Center),
                 row![airs, discuss, releases, right]
@@ -832,10 +850,12 @@ impl Gui {
             .spacing(6)
             .into()
         } else {
-            row![watch, number, middle, score, airs, discuss, releases, right]
-                .spacing(16)
-                .align_y(Alignment::Center)
-                .into()
+            row![
+                watch, seen, number, middle, score, airs, discuss, releases, right
+            ]
+            .spacing(16)
+            .align_y(Alignment::Center)
+            .into()
         };
         let row = container(line)
             .padding([8, 12])

@@ -81,6 +81,7 @@
   {#if page.chapters.text}<p class="small" class:error={page.chapters.error} class:muted={!page.chapters.error}>{page.chapters.text}</p>{/if}
   <div class="actions">
     {#if page.chapters.continue}<Button b={page.chapters.continue} kind="primary" />{/if}
+    {#if page.chapters.save_all}<Button b={page.chapters.save_all} kind="secondary" small />{/if}
     {#if page.chapters.save_unread}<Button b={page.chapters.save_unread} kind="secondary" small />{/if}
     {#if page.chapters.refresh}<Button b={page.chapters.refresh} kind="link" small />{/if}
   </div>
@@ -88,6 +89,8 @@
     <div class="chapters">
       {#each page.chapters.list as c}
         <div class="chapter" class:read={c.read} class:child={c.child}>
+          <button class="seen" class:on={c.read} onclick={() => press(c.mark)}
+            aria-label={c.read ? "Read: tap to mark it not read" : "Mark it read"}>✓</button>
           {#if c.toggle}<button class="toggle" onclick={() => press(c.toggle)} aria-label={c.expanded ? "Hide its chapters" : "Show its chapters"}>{c.expanded ? "▾" : "▸"}</button>{/if}
           <button class="copen" onclick={() => press(c.open)}>
             <span class="cw"><span class="cl">{c.label}</span>{#if c.by}<span class="cb">{c.by}</span>{/if}</span>
@@ -169,6 +172,9 @@
   .save { flex: none; width: 44px; align-self: stretch; border: none; border-left: 1px solid var(--line); background: none; color: var(--accent); font-size: 18px; }
   .toggle { flex: none; width: 40px; align-self: stretch; border: none; border-right: 1px solid var(--line); background: none; color: var(--accent); font-size: 16px; }
   .chapter.child { margin-left: 24px; }
+  /* Read or not: tapped, marked the other way. */
+  .seen { flex: none; width: 26px; height: 26px; margin-left: 10px; border-radius: 13px; border: 1px solid var(--line); background: var(--surface); color: var(--faint); font-size: 13px; font-weight: 700; padding: 0; }
+  .seen.on { background: var(--green); border-color: var(--green); color: var(--bg); }
   .cs.saved { color: var(--green); }
   .vsearch { display: flex; gap: 10px; align-items: flex-end; }
   .cl.wrap { white-space: normal; font-size: 13px; }

@@ -123,7 +123,12 @@
               {e.monitor.on ? "✓" : ""}
             </button>
           {/if}
-          <span class="num" class:done={e.done}>{String(e.n).padStart(2, "0")}</span>
+          {#if e.mark}
+            <button class="num" class:done={e.done} onclick={() => press(e.mark)}
+              aria-label={e.done ? "Watched: tap to mark it not watched" : "Mark it watched"}>{String(e.n).padStart(2, "0")}</button>
+          {:else}
+            <span class="num" class:done={e.done}>{String(e.n).padStart(2, "0")}</span>
+          {/if}
           <span class="what">
             <span class="title">{e.title}
               {#if e.filler}<span class="badge gold">Filler</span>{/if}
@@ -259,6 +264,9 @@
   .monitor.on { background: var(--accent); border-color: var(--accent); }
   .num { flex: none; width: 34px; height: 34px; border-radius: 9px; background: var(--surface2); display: grid; place-items: center; font-size: 13px; font-weight: 600; color: var(--muted); }
   .num.done { color: var(--green); background: rgba(52, 211, 153, 0.12); }
+  /* Tapped: marked watched or not. */
+  button.num { border: 1px solid var(--line); padding: 0; font: inherit; font-size: 13px; font-weight: 600; }
+  button.num.done { border-color: rgba(52, 211, 153, 0.5); }
   .what { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
   .title { font-size: 14px; font-weight: 500; }
   .ep:not(.here) .title { color: var(--faint); }

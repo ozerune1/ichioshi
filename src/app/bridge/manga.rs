@@ -230,10 +230,11 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
             let key = c.key();
             let mark = app.read_mark(id, &key);
             let here = app.manga.local_book(id, &key).is_some();
-            let read_there = child && mark.is_none() && app.read_in_volume(id, c);
+            // Read: as you marked it; else read here (a chapter of a
+            // volume: once the volume's read past it), or on your lists.
+            let read = app.chapter_read(id, c, &all);
             let state = match mark {
-                _ if read_there => Some("✓ Read".to_owned()),
-                Some(m) if m.done => Some("✓ Read".to_owned()),
+                _ if read => Some("✓ Read".to_owned()),
                 Some(m) if m.page > 0 => Some(format!("Page {} of {}", m.page + 1, m.pages)),
                 _ if c.external.is_some() && !here && !app.in_saved_volume(id, c) => {
                     Some("On its publisher's site ↗".to_owned())
@@ -279,7 +280,7 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
                 label,
                 by: by.join(" · "),
                 state,
-                read: mark.is_some_and(|m| m.done) || read_there,
+                read,
                 external: c.external.is_some() && !here && !app.in_saved_volume(id, c),
                 saved,
                 save: saveable(c),
@@ -296,6 +297,8 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
                 "label": r.label, "by": r.by, "state": r.state, "read": r.read,
                 "external": r.external, "saved": r.saved, "child": r.child, "expanded": r.open,
                 "toggle": r.open.map(|_| ui.act(Action::Manga(MangaAction::ToggleVolume { id, key: r.key.clone() }))),
+                // A tap marks it read or not.
+                "mark": ui.act(Action::Manga(MangaAction::MarkRead { id, key: r.key.clone(), read: !r.read })),
                 "save": r.save.then(|| ui.act(Action::Manga(MangaAction::Save { id, key: r.key.clone() }))),
                 "open": ui.act(Action::Reader(ReaderAction::Open { id, key: r.key })),
             })
@@ -306,7 +309,8 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
         "text": text,
         "error": error,
         "continue": carry_on.map(|(label, key)| ui.button(label, Some(Action::Reader(ReaderAction::Open { id, key })))),
-        "save_unread": any_saveable.then(|| ui.button("↓  Save all unread", Some(Action::Manga(MangaAction::SaveUnread(id))))),
+        "save_all": any_saveable.then(|| ui.button("↓  Save all", Some(Action::Manga(MangaAction::SaveAll(id))))),
+        "save_unread": (any_saveable && app.anything_read(id)).then(|| ui.button("↓  Save unread", Some(Action::Manga(MangaAction::SaveUnread(id))))),
         "refresh": ui.button("Look again", Some(Action::Reader(ReaderAction::Refresh(id)))),
         "folder": in_library.map(|s| format!(
             "Saved chapters go in {}. Put .cbz or .zip files there to read them here too.",

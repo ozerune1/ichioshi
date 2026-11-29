@@ -600,6 +600,7 @@ fn remote_series(
         details: None,
         applied: Default::default(),
         watched,
+        marks: Default::default(),
         remote: Some(remote),
         releases: Default::default(),
         offline: Default::default(),
@@ -651,6 +652,13 @@ pub fn merge(
                     && p.exists()
             })
             .map(|(n, p)| (*n, p.clone()))
+            .collect();
+        // Marks by hand (of episodes it still has).
+        s.marks = o
+            .marks
+            .iter()
+            .filter(|(n, _)| s.remote.as_ref().is_none_or(|r| r.episodes.contains_key(n)))
+            .map(|(n, m)| (*n, *m))
             .collect();
         for (n, w) in &o.watched {
             // Episodes it no longer has (they turned out to be another

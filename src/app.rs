@@ -530,6 +530,12 @@ enum Action {
         id: u64,
         episode: u32,
     },
+    /// An episode marked watched or not, by hand.
+    MarkWatched {
+        id: u64,
+        episode: u32,
+        watched: bool,
+    },
     DiscussionMore,
     /// Post the comment being written (AniList).
     DiscussionPost,
@@ -1681,6 +1687,11 @@ impl App {
             Action::OpenMedia(media, origin) => self.open_media(*media, origin),
             Action::OpenRecommended(media) => self.open_recommended(*media),
             Action::OpenDiscussion { id, episode } => self.open_discussion(id, episode),
+            Action::MarkWatched {
+                id,
+                episode,
+                watched,
+            } => self.mark_watched(id, episode, watched),
             Action::DiscussionMore => self.discussion_more(),
             Action::DiscussionPost => self.discussion_post(),
             Action::OpenSeries(id) => self.open_series(id),

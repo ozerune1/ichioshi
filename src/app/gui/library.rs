@@ -655,7 +655,7 @@ impl Gui {
         let entry = a.tracking.shown(id);
         let have = stats.map_or(0, |s| s.files.len());
         let total = s.episodes.or(details.and_then(|d| d.episodes));
-        let done = s.watched.values().filter(|w| w.done).count();
+        let done = s.seen_here();
         let watched = match total {
             Some(t) if t > 0 => done as f32 / t as f32,
             _ if have > 0 => done as f32 / have as f32,

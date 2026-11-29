@@ -738,6 +738,14 @@ impl App {
         Some(progress)
     }
 
+    /// Whether any of your lists' episodes (or chapters) watched reach `n`.
+    pub(super) fn listed_reaches(&self, id: u64, n: u32) -> bool {
+        self.tracking
+            .services()
+            .into_iter()
+            .any(|s| self.tracking.entry(s, id).is_some_and(|e| e.progress >= n))
+    }
+
     /// Episode `n` watched, as your lists say (their episodes watched reach
     /// it): its mark ("✓ AniList · MAL") and what that means. None when no
     /// list says so.

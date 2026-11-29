@@ -363,11 +363,18 @@ impl Gui {
                 })),
             ));
         }
+        // Read or not, it can be saved; or just what's not read yet.
         if chapters.iter().any(saveable) || torrents {
             top = top.push(secondary(
-                "↓  Save all unread",
-                Some(manga(MangaAction::SaveUnread(id))),
+                "↓  Save all",
+                Some(manga(MangaAction::SaveAll(id))),
             ));
+            if a.anything_read(id) {
+                top = top.push(secondary(
+                    "↓  Save unread",
+                    Some(manga(MangaAction::SaveUnread(id))),
+                ));
+            }
         }
         if DESKTOP && in_library.is_some() {
             top = top.push(secondary(
@@ -386,14 +393,12 @@ impl Gui {
             let key = c.key();
             let mark = a.read_mark(id, &key);
             let here = saved_here(&key);
-            // A chapter of a volume: read once the volume's read past it.
-            let read_there = child && mark.is_none() && a.read_in_volume(id, c);
+            // Read: as you marked it; else read here (a chapter of a
+            // volume: once the volume's read past it), or on your lists.
+            let read = a.chapter_read(id, c, &chapters);
             let mut right = Row::new().spacing(10).align_y(Alignment::Center);
-            if read_there {
-                right = right.push(text("✓ Read").size(12).color(GREEN));
-            }
             match mark {
-                Some(m) if m.done => right = right.push(text("✓ Read").size(12).color(GREEN)),
+                _ if read => right = right.push(text("✓ Read").size(12).color(GREEN)),
                 Some(m) if m.page > 0 => {
                     right = right.push(
                         text(format!("Page {} of {}", m.page + 1, m.pages))
@@ -460,7 +465,6 @@ impl Gui {
             if let Some(d) = &c.published {
                 by.push(d.chars().take(10).collect());
             }
-            let read = mark.is_some_and(|m| m.done) || read_there;
             // A volume opens out to its chapters.
             if let ListedKind::Volume { open, holds } = item.kind
                 && holds > 0
@@ -479,7 +483,21 @@ impl Gui {
                     })),
                 ));
             }
+            let seen = seen_toggle(
+                read,
+                manga(MangaAction::MarkRead {
+                    id,
+                    key: key.clone(),
+                    read: !read,
+                }),
+                if read {
+                    "Read: tap to mark it not read"
+                } else {
+                    "Mark it read"
+                },
+            );
             let line = row![
+                seen,
                 column![
                     text(clip(&what, 80)).size(14).font(MEDIUM).color(if read {
                         MUTED

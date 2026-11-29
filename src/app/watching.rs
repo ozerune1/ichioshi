@@ -49,31 +49,37 @@ pub(super) fn episode_files(series: &Series, busy: &HashSet<PathBuf>) -> BTreeMa
     out
 }
 
-/// The episode to watch next (of those on disk, in order): the first after
-/// the last one seen, or the first of all once everything's been seen.
-/// What's been seen is what your list says (`listed`, its episodes
+/// The episode to watch next (of those on disk, in order): the first not
+/// seen after the last one seen; else the first not seen; else the first
+/// of all, once everything's been seen. What's been seen is what you
+/// marked by hand; else what your list says (`listed`, its episodes
 /// watched) when the anime's on one, else what was watched here.
 pub(super) fn up_next(
     series: &Series,
     mut on_disk: impl Iterator<Item = u32> + Clone,
     listed: Option<u32>,
 ) -> Option<u32> {
-    if let Some(progress) = listed {
-        return on_disk
-            .clone()
-            .find(|e| *e > progress)
-            .or_else(|| on_disk.next());
-    }
-    let last_done = series
-        .watched
-        .iter()
-        .filter(|(_, w)| w.done)
-        .map(|(e, _)| *e)
-        .max();
-    let unseen = |e: &u32| {
-        last_done.is_none_or(|d| *e > d) && !series.watched.get(e).is_some_and(|w| w.done)
+    let seen = |e: u32| match series.marks.get(&e) {
+        Some(m) => *m,
+        None => match listed {
+            Some(progress) => e <= progress,
+            None => series.watched.get(&e).is_some_and(|w| w.done),
+        },
     };
-    on_disk.clone().find(unseen).or_else(|| on_disk.next())
+    let known = [
+        listed.unwrap_or(0),
+        series.marks.keys().max().copied().unwrap_or(0),
+        series.watched.keys().max().copied().unwrap_or(0),
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(0);
+    let last = (1..=known).rev().find(|e| seen(*e));
+    on_disk
+        .clone()
+        .find(|e| last.is_none_or(|l| *e > l) && !seen(*e))
+        .or_else(|| on_disk.clone().find(|e| !seen(*e)))
+        .or_else(|| on_disk.next())
 }
 
 impl super::App {
@@ -100,11 +106,58 @@ impl super::App {
                 at: chrono::Utc::now().timestamp(),
             },
         );
+        // Watched to the end after all: no longer marked not watched.
+        if done && series.marks.get(&episode) == Some(&false) {
+            series.marks.remove(&episode);
+        }
         self.library.save_or_warn();
         if self.on_servers(id) {
             self.report_watched(id, episode, position, done || before);
         }
         if done && !before {
+            self.sync_watched(id, episode);
+        }
+    }
+
+    /// Whether an episode's been seen: as you marked it by hand; else
+    /// watched here to the end, or within your lists' episodes watched.
+    pub(super) fn episode_seen(&self, id: u64, episode: u32) -> bool {
+        let series = self.library.find(id);
+        if let Some(m) = series.and_then(|s| s.marks.get(&episode)) {
+            return *m;
+        }
+        series
+            .and_then(|s| s.watched.get(&episode))
+            .is_some_and(|w| w.done)
+            || self.listed_reaches(id, episode)
+    }
+
+    /// Mark an episode watched or not, by hand (its series into the
+    /// library first, from its page, as a download puts it). Watched:
+    /// your lists' progress goes up to it (never down); Jellyfin's told.
+    pub(super) fn mark_watched(&mut self, id: u64, episode: u32, watched: bool) {
+        if self.library.find(id).is_none() {
+            let super::Page::Anime(ap) = &self.page else {
+                return;
+            };
+            if ap.anime.anilist_id != id {
+                return;
+            }
+            let new = super::new_series(&ap.anime);
+            let root = self.library_dir();
+            self.library.add(&new, &root);
+        }
+        let Some(series) = self.library.find_mut(id) else {
+            return;
+        };
+        series.marks.insert(episode, watched);
+        let position = series.watched.get(&episode).map_or(0.0, |w| w.position);
+        self.library.save_or_warn();
+        self.pages.last_stats = None;
+        if self.on_servers(id) {
+            self.report_watched(id, episode, if watched { position } else { 0.0 }, watched);
+        }
+        if watched {
             self.sync_watched(id, episode);
         }
     }
@@ -154,5 +207,38 @@ mod tests {
         // The next one there is, past a gap.
         assert_eq!(up_next(&seen(&[]), [1, 2, 6].into_iter(), Some(3)), Some(6));
         assert_eq!(up_next(&seen(&[]), std::iter::empty(), Some(3)), None);
+    }
+
+    /// Marked by hand: over what's been seen here and what the list says.
+    #[test]
+    fn up_next_goes_by_your_marks() {
+        let disk = || [1, 2, 3, 4, 5].into_iter();
+        let marked = |done: &[u32], marks: &[(u32, bool)]| {
+            let mut s = seen(done);
+            s.marks.extend(marks.iter().copied());
+            s
+        };
+        // Marked watched without playing them: the 3rd next.
+        assert_eq!(
+            up_next(&marked(&[], &[(1, true), (2, true)]), disk(), None),
+            Some(3)
+        );
+        // The list says 4, but you marked the 3rd not watched: the 5th
+        // comes after the last one seen; with that one marked too, the 3rd.
+        assert_eq!(
+            up_next(&marked(&[], &[(3, false)]), disk(), Some(4)),
+            Some(5)
+        );
+        assert_eq!(
+            up_next(&marked(&[], &[(3, false), (5, true)]), disk(), Some(4)),
+            Some(3)
+        );
+        // Watched here, then marked not: it comes up again.
+        assert_eq!(
+            up_next(&marked(&[1, 2], &[(2, false)]), disk(), None),
+            Some(2)
+        );
+        // How many count as seen here.
+        assert_eq!(marked(&[1, 2], &[(2, false), (4, true)]).seen_here(), 2);
     }
 }

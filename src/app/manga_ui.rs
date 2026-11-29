@@ -35,12 +35,13 @@ pub(super) struct MangaState {
     fetching: Option<(u64, AutoTorrent)>,
     /// A save asked for while the manga's torrents were being searched:
     /// done once they're in (a chapter's key, or all unread).
-    save_after_search: Option<(u64, Option<String>)>,
+    save_after_search: Option<(u64, SaveWhat)>,
     /// What torrents are getting for each manga (its AniList ID, the
     /// torrent's info hash, what of it), until they're done.
     coming: Vec<(u64, String, crate::manga::volumes::Want)>,
     /// Manga whose chapters are saved once their volumes coming are here.
-    after_volumes: std::collections::BTreeSet<u64>,
+    /// (And whether read ones are saved too.)
+    after_volumes: std::collections::BTreeMap<u64, bool>,
     /// Volumes opened out in their manga's list (its ID, the volume's key).
     open_volumes: std::collections::HashSet<(u64, String)>,
     /// Each manga's own torrents, as last looked for (none: the search
@@ -159,6 +160,24 @@ pub(super) struct VolumeSearch {
     seq: u64,
 }
 
+/// What a chapter's (or volume's) mark by hand is kept by: a volume's
+/// number ("v3", wherever its row is from), else its key.
+pub(super) fn mark_key(c: &crate::mangadex::Chapter) -> String {
+    match (&c.number, c.volume_number()) {
+        (None, Some(v)) => format!("v{v}"),
+        _ => c.key(),
+    }
+}
+
+/// What's saved: one chapter (by its key), every one not read, or every
+/// one not saved yet.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum SaveWhat {
+    One(String),
+    Unread,
+    All,
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum MangaAction {
     /// A manga in the library: its page.
@@ -183,6 +202,14 @@ pub(super) enum MangaAction {
     },
     /// Every chapter not read or saved yet.
     SaveUnread(u64),
+    /// Every chapter not saved yet, read or not.
+    SaveAll(u64),
+    /// A chapter or volume (by its key) marked read or not, by hand.
+    MarkRead {
+        id: u64,
+        key: String,
+        read: bool,
+    },
     JobPause(u64),
     JobResume(u64),
     JobRemove {
@@ -360,8 +387,10 @@ impl App {
                 self.manga.library.save_or_warn();
                 self.set_info(format!("{title} is in your manga library"));
             }
-            MangaAction::Save { id, key } => self.save(id, Some(key)),
-            MangaAction::SaveUnread(id) => self.save(id, None),
+            MangaAction::Save { id, key } => self.save(id, SaveWhat::One(key)),
+            MangaAction::SaveUnread(id) => self.save(id, SaveWhat::Unread),
+            MangaAction::SaveAll(id) => self.save(id, SaveWhat::All),
+            MangaAction::MarkRead { id, key, read } => self.mark_chapter(id, &key, read),
             MangaAction::JobPause(job) => self.manga.jobs.pause(job),
             MangaAction::JobResume(job) => self.manga.jobs.resume(job),
             MangaAction::JobRemove { job, delete_files } => {
@@ -495,39 +524,40 @@ impl App {
 
     /// Save one chapter (by its key).
     pub(super) fn save_chapter(&mut self, id: u64, key: String) {
-        self.save(id, Some(key));
+        self.save(id, SaveWhat::One(key));
     }
 
-    /// Save a chapter (or every one not read): from torrents first, the
-    /// rest from MangaDex. Asked while the manga's torrents are still being
-    /// searched for, it's done once they're in.
-    fn save(&mut self, id: u64, key: Option<String>) {
-        self.save_planned(id, key, true);
+    /// Save a chapter (or every one not read, or not saved): from torrents
+    /// first, the rest from MangaDex. Asked while the manga's torrents are
+    /// still being searched for, it's done once they're in.
+    fn save(&mut self, id: u64, what: SaveWhat) {
+        self.save_planned(id, what, true);
     }
 
     /// [`Self::save`]; `later_ok`: chapters may wait for the volumes coming.
-    fn save_planned(&mut self, id: u64, key: Option<String>, later_ok: bool) {
+    fn save_planned(&mut self, id: u64, what: SaveWhat, later_ok: bool) {
         if let Page::Manga(mp) = &self.page
             && mp.media.id == id
             && (mp.volumes.loading || !mp.volumes.searched)
         {
-            self.manga.save_after_search = Some((id, key));
+            self.manga.save_after_search = Some((id, what));
             self.set_info("Looking for its torrents first…");
             return;
         }
-        let one = match &key {
-            Some(k) => match self.chapters_of(id).into_iter().find(|c| c.key() == *k) {
+        let one = match &what {
+            SaveWhat::One(k) => match self.chapters_of(id).into_iter().find(|c| c.key() == *k) {
                 Some(c) => Some(c),
                 None => return,
             },
-            None => None,
+            SaveWhat::Unread | SaveWhat::All => None,
         };
+        let read_too = what == SaveWhat::All;
         // Torrents that can't be downloaded now: nothing to wait for, the
         // sites instead.
         let blocked = (!self.usenet.active())
             .then(|| self.download_ready().err())
             .flatten();
-        let mut plan = self.plan_saving(id, one.as_ref(), later_ok && blocked.is_none());
+        let mut plan = self.plan_saving(id, one.as_ref(), later_ok && blocked.is_none(), read_too);
         if !plan.torrents.is_empty()
             && let Some(why) = blocked
         {
@@ -554,7 +584,8 @@ impl App {
         // Waiting for the volumes: none of its chapters yet (they may be
         // in them).
         if plan.later {
-            self.manga.after_volumes.insert(id);
+            let all = self.manga.after_volumes.entry(id).or_insert(false);
+            *all |= read_too;
         }
         // Those a volume saved here holds aren't wanted either.
         let held: std::collections::HashSet<String> = (self.chapters_of(id).iter())
@@ -656,6 +687,7 @@ impl App {
         id: u64,
         one: Option<&crate::mangadex::Chapter>,
         later_ok: bool,
+        read_too: bool,
     ) -> SavePlan {
         use crate::manga::volumes::Pick;
         use crate::mangadex::Chapter;
@@ -678,7 +710,7 @@ impl App {
             Some(c) => vec![c.clone()],
             None => chapters
                 .iter()
-                .filter(|c| !self.chapter_done(id, c, &chapters))
+                .filter(|c| read_too || !self.chapter_done(id, c, &chapters))
                 .cloned()
                 .collect(),
         }
@@ -718,7 +750,7 @@ impl App {
                 (1..=total)
                     .filter(|v| {
                         !saved(&format!("v{v}"))
-                            && !self.volume_read(id, *v, &chapters)
+                            && (read_too || !self.volume_read(id, *v, &chapters))
                             && !coming_v(*v)
                     })
                     .collect()
@@ -860,14 +892,93 @@ impl App {
         }
     }
 
-    /// Whether a chapter (or volume) has been read: marked read here, in a
-    /// volume read here, or within your list's chapters read.
+    /// Whether anything of a manga has been read (then "Save unread" saves
+    /// less than "Save all").
+    pub(super) fn anything_read(&self, id: u64) -> bool {
+        let chapters = self.chapters_of(id);
+        self.manga
+            .library
+            .find(id)
+            .is_some_and(|s| s.read.values().any(|m| m.done))
+            || chapters.iter().any(|c| self.chapter_done(id, c, &chapters))
+    }
+
+    /// How a chapter (or volume) was marked read or not by hand: its own
+    /// mark, else (a chapter) its volume's.
+    pub(super) fn chapter_mark(&self, id: u64, c: &crate::mangadex::Chapter) -> Option<bool> {
+        let marks = &self.manga.library.find(id)?.marks;
+        if let Some(m) = marks.get(&mark_key(c)) {
+            return Some(*m);
+        }
+        let v = c.volume_number().filter(|_| c.number.is_some())?;
+        marks.get(&format!("v{v}")).copied()
+    }
+
+    /// Whether a chapter's row shows it read: as you marked it; else read
+    /// here (or in its volume, past it), or within your lists' chapters.
+    pub(super) fn chapter_read(
+        &self,
+        id: u64,
+        c: &crate::mangadex::Chapter,
+        all: &[crate::mangadex::Chapter],
+    ) -> bool {
+        if let Some(m) = self.chapter_mark(id, c) {
+            return m;
+        }
+        self.chapter_done(id, c, all)
+            || (self.read_mark(id, &c.key()).is_none() && self.read_in_volume(id, c))
+    }
+
+    /// Mark a chapter or volume (by its key) read or not, by hand (the
+    /// manga into the library first, from its page, as reading puts it).
+    /// Read: your lists' chapters (or volumes) go up to it, never down.
+    pub(super) fn mark_chapter(&mut self, id: u64, key: &str, read: bool) {
+        let Some(c) = self.chapters_of(id).into_iter().find(|c| c.key() == key) else {
+            return;
+        };
+        if self.manga.library.find(id).is_none()
+            && matches!(&self.page, Page::Manga(mp) if mp.media.id == id)
+        {
+            self.manga_action(MangaAction::Add);
+        }
+        let Some(s) = self.manga.library.find_mut(id) else {
+            return;
+        };
+        s.marks.insert(mark_key(&c), read);
+        self.manga.library.save_or_warn();
+        if !read {
+            return;
+        }
+        match (c.number.as_ref(), c.volume_number()) {
+            (None, Some(v)) => {
+                if self.tracking.config.sync_watched
+                    && self.tracking.any()
+                    && self.may_list(id)
+                    && !self.tracking.pending_of(MediaKind::Manga, id)
+                {
+                    self.change_list_entry(id, crate::tracking::Change::Volumes(v));
+                }
+            }
+            _ => {
+                if let Some(n) = c.whole() {
+                    self.sync_watched(id, n);
+                }
+            }
+        }
+    }
+
+    /// Whether a chapter (or volume) has been read: marked so by hand, or
+    /// marked read here, in a volume read here, or within your list's
+    /// chapters read.
     pub(super) fn chapter_done(
         &self,
         id: u64,
         c: &crate::mangadex::Chapter,
         all: &[crate::mangadex::Chapter],
     ) -> bool {
+        if let Some(m) = self.chapter_mark(id, c) {
+            return m;
+        }
         let mark_done = |key: &str| self.read_mark(id, key).is_some_and(|m| m.done);
         if mark_done(&c.key()) {
             return true;
@@ -895,6 +1006,9 @@ impl App {
     /// Whether a volume's been read: read here, or every chapter known to
     /// be in it read (none known: one in a later volume read).
     fn volume_read(&self, id: u64, v: u32, all: &[crate::mangadex::Chapter]) -> bool {
+        if let Some(m) = (self.manga.library.find(id)).and_then(|s| s.marks.get(&format!("v{v}"))) {
+            return *m;
+        }
         if self.read_mark(id, &format!("v{v}")).is_some_and(|m| m.done) {
             return true;
         }
@@ -1137,11 +1251,11 @@ impl App {
             self.found_torrents(id, Ok(items));
         }
         // A save asked for meanwhile.
-        if let Some((saving, key)) = self.manga.save_after_search.take() {
+        if let Some((saving, what)) = self.manga.save_after_search.take() {
             if saving == id {
-                self.save(id, key);
+                self.save(id, what);
             } else {
-                self.manga.save_after_search = Some((saving, key));
+                self.manga.save_after_search = Some((saving, what));
             }
         }
     }
@@ -1184,13 +1298,14 @@ impl App {
         self.tidy_manga_torrents();
         self.next_torrent();
         // Volumes in (or not to be had): the chapters past them now.
-        let ready: Vec<u64> = (self.manga.after_volumes.iter().copied())
+        let ready: Vec<u64> = (self.manga.after_volumes.keys().copied())
             .filter(|id| !self.manga_torrents_coming(*id) && self.coming_wants(*id).is_empty())
             .collect();
         for id in ready {
-            self.manga.after_volumes.remove(&id);
+            let all = self.manga.after_volumes.remove(&id).unwrap_or(false);
             self.manga.rescan(id, true);
-            self.save_planned(id, None, false);
+            let what = if all { SaveWhat::All } else { SaveWhat::Unread };
+            self.save_planned(id, what, false);
         }
         self.look_for_torrents();
         self.awaiting_tick();

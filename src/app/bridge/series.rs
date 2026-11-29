@@ -434,7 +434,8 @@ fn episode(ui: &mut Ui, id: u64, e: &EpisodeRow, coverage: &Coverage<'_>) -> Val
     let n = e.n;
     let series = app.library.find(id);
     let watch = series.and_then(|s| s.watched.get(&n));
-    let done = watch.is_some_and(|w| w.done);
+    // Seen: as you marked it, else as watched here or on your lists.
+    let done = app.episode_seen(id, n);
     let mal = app.episode_scores.episode(id, n);
     let mut tags = Vec::new();
     if e.file.is_some()
@@ -559,6 +560,8 @@ fn episode(ui: &mut Ui, id: u64, e: &EpisodeRow, coverage: &Coverage<'_>) -> Val
         "title": e.title,
         "present": e.file.is_some() || e.downloading.is_some(),
         "done": done,
+        // A tap marks it the other way.
+        "mark": (e.out || e.file.is_some()).then(|| ui.act(Action::MarkWatched { id, episode: n, watched: !done })),
         "filler": mal.is_some_and(|m| m.filler),
         "recap": mal.is_some_and(|m| m.recap),
         // Watched, as your lists say ("✓ AniList · MAL").

@@ -4310,7 +4310,7 @@ fn saves_manga_from_torrents_first() {
 
     // Volumes 1 and 2 from the digital torrent; chapter 4 (in no volume
     // yet) from MangaDex.
-    click(&mut h, "↓  Save all unread");
+    click(&mut h, "↓  Save all");
     let jobs = h.app.manga.jobs.views();
     let ids: Vec<&str> = jobs.iter().map(|v| v.job.chapter.id.as_str()).collect();
     assert_eq!(ids, ["c4"], "only what no torrent has");
@@ -6671,4 +6671,236 @@ fn torrents_off_takes_direct_downloads() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(std::fs::read(&file).unwrap(), b"episode one mkv");
+}
+
+/// AniList saving a list entry: what was sent, as it's kept.
+fn saved_entry(req: &crate::mock_http::Req) -> crate::mock_http::Resp {
+    let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+    let v = &body["variables"];
+    crate::mock_http::reply(
+        200,
+        serde_json::json!({"data": {"SaveMediaListEntry": {"mediaId": v["media"],
+            "status": v["status"], "progress": v["progress"],
+            "progressVolumes": v["volumes"], "score": 0}}}),
+    )
+}
+
+/// Episodes marked watched or not by hand: over what your list says (and
+/// what was watched here); marking one watched takes the lists' progress up
+/// to it, never down.
+#[test]
+fn episodes_marked_watched_by_hand() {
+    let _net = crate::mock_http::mocked();
+    use crate::mock_http::mock;
+    use crate::tracking::{Entry, Status};
+    const TIDE: u64 = 990_601;
+    let (base, out) = dir("marks-episodes");
+    let mut h = app_harness(base.path());
+    let server = h._rt_handle().block_on(mock(|req| {
+        if let Some(r) = details_reply(req) {
+            return r;
+        }
+        assert_eq!(req.target, "/al", "only its details and your list");
+        saved_entry(req)
+    }));
+    let _details = DetailsMocked::at(&server);
+    // Your list: the first episode watched.
+    h.app
+        .tracking
+        .pretend_lists(std::collections::HashMap::from([(
+            TIDE,
+            Entry {
+                status: Status::Watching,
+                score: 0.0,
+                progress: 1,
+                volumes: 0,
+            },
+        )]));
+    h.app.tracking.endpoints.anilist_api = format!("{server}/al");
+    h.app.page = anime_page(TIDE, 3, None);
+    wait_until(&mut h, "its episodes", |g| {
+        g.app.pages.details.contains_key(&TIDE)
+    });
+    assert!(h.app.episode_seen(TIDE, 1), "as the list says");
+    assert!(!h.app.episode_seen(TIDE, 2));
+    assert_eq!(count(&h, "✓"), 3, "each episode's mark");
+    assert!(h.app.library.find(TIDE).is_none());
+
+    // The third, watched somewhere else: marked so; the list goes up to it,
+    // and the show into the library.
+    send(
+        &mut h,
+        [act(Action::MarkWatched {
+            id: TIDE,
+            episode: 3,
+            watched: true,
+        })],
+    );
+    let listed = |h: &Gui| h.app.tracking.shown(TIDE).map(|e| e.progress);
+    assert!(h.app.episode_seen(TIDE, 3));
+    assert_eq!(listed(&h), Some(3));
+    assert!(
+        h.app.episode_seen(TIDE, 2),
+        "the list's episodes watched count up to it"
+    );
+    assert!(h.app.library.find(TIDE).is_some(), "in the library now");
+
+    // The first, not watched after all: though the list says so. The list
+    // isn't taken back.
+    send(
+        &mut h,
+        [act(Action::MarkWatched {
+            id: TIDE,
+            episode: 1,
+            watched: false,
+        })],
+    );
+    assert!(!h.app.episode_seen(TIDE, 1));
+    assert!(h.app.episode_seen(TIDE, 2));
+    assert_eq!(listed(&h), Some(3));
+    let s = h.app.library.find(TIDE).unwrap();
+    assert_eq!(s.marks.get(&1), Some(&false));
+    save(&h, &out, "episodes-marked");
+    // Kept.
+    let saved = std::fs::read_to_string(base.path().join("state").join("library.json")).unwrap();
+    assert!(saved.contains("\"marks\""), "{saved}");
+}
+
+/// Chapters and volumes marked read or not by hand, over your list; and
+/// saving all of them, read or not, or only what's not read.
+#[test]
+fn chapters_marked_and_saved_whether_read_or_not() {
+    let _net = crate::mock_http::mocked();
+    use crate::mock_http::{Resp, mock, reply};
+    use crate::tracking::{Entry, Service, Status};
+    use serde_json::{Value, json};
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+            *crate::mangadex::BASE.lock().unwrap() = None;
+        }
+    }
+    const ROAD: u64 = 30001;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(mock(|req| {
+        let path = req.target.split('?').next().unwrap().to_owned();
+        if path.starts_with("/nyaa") {
+            // Nothing of it.
+            return Resp::html(200, r#"<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel>
+                <item><title>Something Else v01</title><guid>https://nyaa.si/view/5</guid>
+                <nyaa:seeders>1</nyaa:seeders><nyaa:infoHash>0000000000000000000000000000000000000005</nyaa:infoHash>
+                <nyaa:size>1 MiB</nyaa:size><nyaa:trusted>No</nyaa:trusted><nyaa:remake>No</nyaa:remake></item>
+                </channel></rss>"#);
+        }
+        match path.as_str() {
+            "/md/manga" => {
+                return reply(200, json!({"result": "ok", "data": [{"id": "md-1",
+                    "attributes": {"title": {"en": "Ink Road"}, "links": {"al": "30001"}}}]}));
+            }
+            "/md/manga/md-1/feed" => {
+                let chapter = |id: &str, n: &str| json!({"id": id, "attributes": {
+                    "chapter": n, "volume": null, "translatedLanguage": "en", "pages": 2},
+                    "relationships": []});
+                return reply(200, json!({"result": "ok", "total": 3, "data": [
+                    chapter("c1", "1"), chapter("c2", "2"), chapter("c3", "3")]}));
+            }
+            p if p.starts_with("/md/") => return reply(200, json!({"result": "ok", "data": []})),
+            _ => {}
+        }
+        if path == "/al" {
+            return saved_entry(req);
+        }
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let q = body["query"].as_str().unwrap_or_default();
+        let manga = json!({"id": 30001, "type": "MANGA", "title": {"english": "Ink Road"},
+            "format": "MANGA", "countryOfOrigin": "JP", "chapters": 3});
+        if q.contains("Media(id: $id)") {
+            return reply(200, json!({"data": {"Media": manga}}));
+        }
+        if q.contains("type: $type") {
+            return reply(200, json!({"data": {"Page": {"pageInfo": {"hasNextPage": false, "lastPage": 1},
+                "media": [manga]}}}));
+        }
+        reply(200, json!({"data": {}}))
+    }));
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server.clone());
+    *crate::mangadex::BASE.lock().unwrap() = Some(format!("{server}/md"));
+    let _reset = Reset;
+    let _nyaa = NyaaAt::new(&server);
+    let (base, out) = dir("marks-chapters");
+    let mut h = app_harness(base.path());
+    set_size(1440.0, 1400.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+    // Your list: the first chapter read.
+    h.app.tracking.pretend_lists(Default::default());
+    h.app.tracking.endpoints.anilist_api = format!("{server}/al");
+    h.app.tracking.manga_lists.insert(
+        Service::AniList,
+        std::collections::HashMap::from([(
+            ROAD,
+            Entry {
+                status: Status::Watching,
+                score: 0.0,
+                progress: 1,
+                volumes: 0,
+            },
+        )]),
+    );
+
+    click(&mut h, "Manga");
+    click(&mut h, "Discover");
+    wait_for(&mut h, "Ink Road");
+    click(&mut h, "Ink Road");
+    wait_for(&mut h, "Chapter 3");
+    wait_until(
+        &mut h,
+        "its torrents looked for",
+        |g| matches!(&g.app.page, Page::Manga(mp) if mp.volumes.searched && !mp.volumes.loading),
+    );
+    let chapter = |h: &Gui, key: &str| {
+        let all = h.app.chapters_of(ROAD);
+        let c = all.iter().find(|c| c.key() == key).unwrap().clone();
+        h.app.chapter_read(ROAD, &c, &all)
+    };
+    assert!(chapter(&h, "1"), "as the list says");
+    assert!(!chapter(&h, "2"));
+    assert!(shows(&h, "↓  Save all") && shows(&h, "↓  Save unread"));
+    let mark = |key: &str, read: bool| {
+        act(Action::Manga(crate::app::manga_ui::MangaAction::MarkRead {
+            id: ROAD,
+            key: key.into(),
+            read,
+        }))
+    };
+
+    // Read somewhere else: the second, marked; the list goes up to it.
+    let listed = |h: &Gui| {
+        h.app
+            .tracking
+            .shown_of(crate::media::MediaKind::Manga, ROAD)
+            .map(|e| e.progress)
+    };
+    send(&mut h, [mark("2", true)]);
+    assert!(chapter(&h, "2"));
+    assert_eq!(listed(&h), Some(2));
+    // The first, not read after all (the list isn't taken back).
+    send(&mut h, [mark("1", false)]);
+    assert!(!chapter(&h, "1"));
+    assert_eq!(listed(&h), Some(2));
+    save(&h, &out, "chapters-marked");
+
+    // What's not read: the first and third.
+    click(&mut h, "↓  Save unread");
+    let saving = |h: &Gui| -> Vec<String> {
+        let mut ids: Vec<String> = (h.app.manga.jobs.views().into_iter())
+            .map(|v| v.job.chapter.id)
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(saving(&h), ["c1", "c3"]);
+    // Everything: the second too, read or not.
+    click(&mut h, "↓  Save all");
+    assert_eq!(saving(&h), ["c1", "c2", "c3"]);
 }

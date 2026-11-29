@@ -293,6 +293,47 @@ fn outlined<'a>(
     .into()
 }
 
+/// Seen or not (an episode watched, a chapter read), and a tap to mark it
+/// the other way: a round tick, green when it's seen.
+pub(super) fn seen_toggle<'a>(seen: bool, on_press: Message, tip: &str) -> Element<'a, Message> {
+    let mark = button(
+        container(
+            text("✓")
+                .size(12)
+                .font(BOLD)
+                .color(if seen { BG } else { FAINT }),
+        )
+        .center(20),
+    )
+    .padding(0)
+    .on_press(on_press)
+    .style(move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(fill_color(match (seen, hovered) {
+                (true, false) => GREEN,
+                (true, true) => GREEN.scale_alpha(0.75),
+                (false, false) => SURFACE,
+                (false, true) => SURFACE2,
+            })),
+            border: Border {
+                color: if seen { GREEN } else { LINE },
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..button::Style::default()
+        }
+    });
+    iced::widget::tooltip(
+        mark,
+        container(text(tip.to_owned()).size(12).color(TEXT))
+            .padding([6, 10])
+            .style(|_| card_style(SURFACE2)),
+        iced::widget::tooltip::Position::Top,
+    )
+    .into()
+}
+
 /// A text-only button (links, "Back").
 pub(super) fn link<'a>(
     label: impl text::IntoFragment<'a>,

@@ -37,6 +37,10 @@ pub struct MangaSeries {
     pub mangadex: Option<String>,
     /// How far each chapter's read (by its number).
     pub read: BTreeMap<String, ReadMark>,
+    /// Chapters (by key) and volumes ("v3") marked read (true) or not
+    /// (false) by hand: over what's been read here and your lists.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub marks: BTreeMap<String, bool>,
     /// How it's read here, once chosen (else as its kind is: manhwa down
     /// the page, manga right to left).
     pub mode: Option<ReadMode>,
