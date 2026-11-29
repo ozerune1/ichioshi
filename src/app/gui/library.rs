@@ -268,9 +268,12 @@ impl Gui {
                 .height(30),
             column![
                 text("Ichioshi").size(16).font(BOLD).color(TEXT),
-                text(format!("{} library", self.app.kind().key()))
-                    .size(11)
-                    .color(FAINT)
+                text(match self.app.kind() {
+                    MediaKind::VisualNovel => "visual novel library".to_owned(),
+                    k => format!("{} library", k.key()),
+                })
+                .size(11)
+                .color(FAINT)
             ],
         ]
         .spacing(10)

@@ -362,12 +362,12 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
                 |app, v| app.vn.typed_token = v,
             ));
             let go = ui.button(
-                if s.signing_in {
+                if s.signing_in_vndb {
                     "Checking…"
                 } else {
                     "Sign in"
                 },
-                (!s.signing_in).then_some(vn(VnAction::VndbSignIn)),
+                (!s.signing_in_vndb).then_some(vn(VnAction::VndbSignIn)),
             );
             vndb.push(buttons(vec![go], true));
         }
@@ -444,12 +444,12 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
                 |app, v| app.vn.typed_gog = v,
             ));
             let go = ui.button(
-                if s.signing_in {
+                if s.signing_in_gog {
                     "Signing in…"
                 } else {
                     "Sign in"
                 },
-                (!s.signing_in && gog::code_of(&typed).is_some())
+                (!s.signing_in_gog && gog::code_of(&typed).is_some())
                     .then_some(vn(VnAction::GogSignIn)),
             );
             gog_items.push(buttons(vec![go], true));

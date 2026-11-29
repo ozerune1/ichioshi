@@ -592,12 +592,12 @@ impl Gui {
                         ),
                         row![
                             secondary(
-                                if s.signing_in {
+                                if s.signing_in_vndb {
                                     "Checking…"
                                 } else {
                                     "Sign in"
                                 },
-                                (!s.signing_in && !s.typed_token.trim().is_empty())
+                                (!s.signing_in_vndb && !s.typed_token.trim().is_empty())
                                     .then(|| vn(VnAction::VndbSignIn))
                             ),
                             link(
@@ -715,12 +715,12 @@ impl Gui {
                             set,
                         ),
                         secondary(
-                            if s.signing_in {
+                            if s.signing_in_gog {
                                 "Signing in…"
                             } else {
                                 "Sign in"
                             },
-                            (!s.signing_in && gog::code_of(&s.typed_gog).is_some())
+                            (!s.signing_in_gog && gog::code_of(&s.typed_gog).is_some())
                                 .then(|| vn(VnAction::GogSignIn)),
                         ),
                     ]));

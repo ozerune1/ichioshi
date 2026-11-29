@@ -7559,3 +7559,163 @@ fn reads_a_novels_volume() {
     let v1 = all.iter().find(|c| c.key() == "v1").unwrap();
     assert!(h.app.chapter_read(40001, v1, &all));
 }
+
+/// Visual novels: Discover asks VNDB (not AniList); one's page says where
+/// its game is; signed in to VNDB and GOG, it goes on your list, the game's
+/// downloaded from GOG's content system into its folder, and Play's there;
+/// the library shows it, and Settings › Lists the accounts.
+#[test]
+fn visual_novels_from_vndb_and_gog() {
+    let _net = crate::mock_http::mocked();
+    use crate::mock_http::{Resp, mock};
+    use serde_json::{Value, json};
+    use std::io::Write;
+    use std::sync::Mutex;
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::vn::vndb::BASE.lock().unwrap() = None;
+            *crate::vn::gog::BASE.lock().unwrap() = None;
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+        }
+    }
+    fn zlib(b: &[u8]) -> Vec<u8> {
+        let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(b).unwrap();
+        e.finish().unwrap()
+    }
+    let script = b"#!/bin/sh\necho started\n".to_vec();
+    let chunk = zlib(&script);
+    let manifest = zlib(
+        json!({"baseProductId": "1207", "installDirectory": "Lamp Street",
+            "depots": [{"productId": "1207", "languages": ["*"], "manifest": "aabbccdd"}]})
+        .to_string()
+        .as_bytes(),
+    );
+    let depot = zlib(
+        json!({"depot": {"items": [{"type": "DepotFile", "path": "start.sh", "flags": ["executable"],
+            "chunks": [{"compressedMd5": "11aa", "size": script.len(), "compressedSize": chunk.len()}]}]}})
+        .to_string()
+        .as_bytes(),
+    );
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = asked.clone();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(mock(move |req| {
+        let path = req.target.split('?').next().unwrap().to_owned();
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        seen.lock().unwrap().push(format!("{} {path}", req.method));
+        let lamp = json!({"id": "v17", "title": "Lamp Street", "alttitle": "ランプ通り",
+            "image": {"url": "https://t.vndb.org/cv/1.jpg", "sexual": 0.0, "violence": 0.0},
+            "rating": 81.5, "votecount": 900, "length_minutes": 1800, "released": "2012-03-01",
+            "developers": [{"name": "Lantern Works"}], "description": "A [b]long[/b] night on Lamp Street.",
+            "tags": [{"name": "Mystery", "rating": 2.5, "spoiler": 0, "category": "cont"}],
+            "languages": ["en", "ja"], "platforms": ["win", "lin"], "olang": "ja"});
+        let tide = json!({"id": "v18", "title": "Night Tide",
+            "image": {"url": "https://t.vndb.org/cv/2.jpg", "sexual": 0.0}, "rating": 74.0,
+            "votecount": 300, "released": "2019-07-01", "developers": [{"name": "Harbor"}]});
+        match (req.method.as_str(), path.as_str()) {
+            ("POST", "/vndb/vn") => Resp::html(200, &json!({"more": false, "results": [lamp, tide]}).to_string()),
+            ("POST", "/vndb/release") if body["fields"] == "vns.id" => Resp::html(
+                200,
+                &json!({"more": false, "results": [{"vns": [{"id": "v17"}]}]}).to_string(),
+            ),
+            ("POST", "/vndb/release") => Resp::html(200, &json!({"results": [
+                {"id": "r5", "title": "Lamp Street", "platforms": ["win", "lin"], "languages": [{"lang": "en"}],
+                 "minage": 12, "official": true, "extlinks": [{"name": "gog", "id": "lamp_street"},
+                 {"name": "gogdb", "id": "1207"}, {"name": "steam", "id": "412830"}]}]}).to_string()),
+            ("GET", "/vndb/authinfo") => Resp::html(200, r#"{"id":"u7","username":"reader","permissions":["listread","listwrite"]}"#),
+            ("POST", "/vndb/ulist") => Resp::html(200, r#"{"more":false,"results":[{"id":"v18","labels":[{"id":2}],"vote":70}]}"#),
+            ("PATCH", "/vndb/ulist/v17") => Resp::html(204, ""),
+            (_, "/gog/auth.gog.com/token") => Resp::html(200, r#"{"access_token":"acc","refresh_token":"ref","expires_in":3600,"user_id":"48"}"#),
+            (_, "/gog/embed.gog.com/userData.json") => Resp::html(200, r#"{"username":"reader"}"#),
+            (_, "/gog/embed.gog.com/account/getFilteredProducts") => Resp::html(200, r#"{"totalPages":1,"products":[{"id":1207,"title":"Lamp Street","slug":"lamp_street"}]}"#),
+            (_, "/gog/content-system.gog.com/products/1207/os/linux/builds") => Resp::html(200,
+                r#"{"items":[{"build_id":"55","generation":2,"public":true,"branch":null,"version_name":"1.2","link":"https://cdn.gog.com/content-system/v2/meta/ab/cd/abcd"}]}"#),
+            (_, "/gog/content-system.gog.com/products/1207/secure_link") => Resp::html(200,
+                r#"{"urls":[{"url_format":"{base_url}{path}","priority":1,"parameters":{"base_url":"https://cdn.gog.com/store","path":"/1207"}}]}"#),
+            (_, "/gog/cdn.gog.com/content-system/v2/meta/ab/cd/abcd") => Resp::binary(200, manifest.clone()),
+            (_, "/gog/cdn.gog.com/content-system/v2/meta/aa/bb/aabbccdd") => Resp::binary(200, depot.clone()),
+            (_, "/gog/cdn.gog.com/store/1207/11/aa/11aa") => Resp::binary(200, chunk.clone()),
+            _ => Resp::html(404, ""),
+        }
+    }));
+    *crate::vn::vndb::BASE.lock().unwrap() = Some(format!("{server}/vndb"));
+    *crate::vn::gog::BASE.lock().unwrap() = Some(format!("{server}/gog"));
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(format!("{server}/anilist"));
+    let _reset = Reset;
+
+    let (base, out) = dir("visual-novels");
+    let mut h = app_harness(base.path());
+    set_size(1440.0, 1100.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+    click(&mut h, "VNs");
+    assert_eq!(h.app.kind(), crate::media::MediaKind::VisualNovel);
+    click(&mut h, "Discover");
+    wait_for(&mut h, "Night Tide");
+    assert!(
+        !asked.lock().unwrap().iter().any(|r| r.contains("/anilist")),
+        "AniList asked for visual novels"
+    );
+    save(&h, &out, "1-discover");
+
+    click(&mut h, "Lamp Street");
+    assert!(matches!(&h.app.page, Page::Vn(p) if p.vn.id == 17));
+    wait_for(&mut h, "On GOG ↗");
+    assert!(shows_containing(&h, "A long night on Lamp Street."));
+    save(&h, &out, "2-page");
+
+    // Signed in: your VNDB list (another of yours is in the library's
+    // Finished), and GOG's games (this one).
+    h.app.vn.typed_token = "tok".into();
+    h.app
+        .perform(Action::Vn(crate::app::vn_ui::VnAction::VndbSignIn));
+    h.app.vn.typed_gog =
+        "https://embed.gog.com/on_login_success?origin=client&code=thecode1234".into();
+    h.app
+        .perform(Action::Vn(crate::app::vn_ui::VnAction::GogSignIn));
+    wait_for(&mut h, "↓  Download from GOG");
+    assert!(shows(&h, "You own it on GOG."));
+    click(&mut h, "Playing");
+    wait_until(&mut h, "on the list", |g| {
+        g.app.vn.list.get(&17).and_then(|e| e.label) == Some(crate::vn::vndb::Label::Playing)
+    });
+    click(&mut h, "↓  Download from GOG");
+    wait_for(&mut h, "▶  Play");
+    let kept = h.app.vn.library.find(17).expect("kept");
+    let game = kept.installed.as_ref().expect("installed");
+    assert!(
+        game.dir.starts_with(base.path().join("Visual novels")),
+        "{}",
+        game.dir.display()
+    );
+    assert_eq!(std::fs::read(game.dir.join("start.sh")).unwrap(), script);
+    assert_eq!(game.exe, PathBuf::from("start.sh"));
+    save(&h, &out, "3-installed");
+
+    // The library: it, and your list's other one.
+    click(&mut h, "Library");
+    wait_for(&mut h, "Night Tide");
+    assert!(shows(&h, "Lamp Street") && shows(&h, "Finished"));
+    save(&h, &out, "4-library");
+    click(&mut h, "Finished");
+    assert!(!shows(&h, "Lamp Street") && shows(&h, "Night Tide"));
+
+    h.app.page = Page::Settings;
+    let _ = h.update(Message::Tick);
+    assert!(shows_containing(&h, "Signed in as reader"));
+    save(&h, &out, "5-settings");
+
+    // Out of the library: its game's files with it (asked first).
+    h.app
+        .perform(Action::Vn(crate::app::vn_ui::VnAction::AskRemove(17)));
+    assert!(matches!(
+        h.app.confirm_delete,
+        Some((crate::app::DeleteTarget::Vn(17), _))
+    ));
+    h.app
+        .perform(Action::Vn(crate::app::vn_ui::VnAction::Remove(17)));
+    assert!(h.app.vn.library.find(17).is_none());
+    assert!(!base.path().join("Visual novels/Lamp Street").exists());
+}

@@ -135,7 +135,8 @@ pub(super) struct VnState {
     steam_scanned: Option<Instant>,
     /// Signing in to Steam (cancelled by setting it).
     pub(super) signing_in_steam: Option<Arc<AtomicBool>>,
-    pub(super) signing_in: bool,
+    pub(super) signing_in_vndb: bool,
+    pub(super) signing_in_gog: bool,
     pub(super) typed_token: String,
     pub(super) typed_gog: String,
     pub(super) typed_steam_key: String,
@@ -622,7 +623,7 @@ impl App {
                 Err(e) => tracing::warn!("couldn't read visual novels from VNDB: {e}"),
             },
             VnMsg::VndbSignedIn(result) => {
-                self.vn.signing_in = false;
+                self.vn.signing_in_vndb = false;
                 match result {
                     Ok(a) => {
                         self.set_info(format!("Signed in to VNDB as {}", a.name));
@@ -674,7 +675,7 @@ impl App {
                 }
             }
             VnMsg::GogSignedIn(result) => {
-                self.vn.signing_in = false;
+                self.vn.signing_in_gog = false;
                 match result {
                     Ok(a) => {
                         self.set_info(format!("Signed in to GOG as {}", a.name));
@@ -801,10 +802,10 @@ impl App {
             VnAction::SetFilter(f) => self.vn.filter = f,
             VnAction::VndbSignIn => {
                 let token = self.vn.typed_token.trim().to_owned();
-                if token.is_empty() || self.vn.signing_in {
+                if token.is_empty() || self.vn.signing_in_vndb {
                     return;
                 }
-                self.vn.signing_in = true;
+                self.vn.signing_in_vndb = true;
                 let http = self.http.clone();
                 self.spawn(async move {
                     let result = vndb::account(&http, &token)
@@ -875,10 +876,10 @@ impl App {
                     );
                     return;
                 };
-                if self.vn.signing_in {
+                if self.vn.signing_in_gog {
                     return;
                 }
-                self.vn.signing_in = true;
+                self.vn.signing_in_gog = true;
                 let http = self.http.clone();
                 self.spawn(async move {
                     let result = async {
