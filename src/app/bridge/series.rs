@@ -642,15 +642,8 @@ fn release(ui: &mut Ui, ap: &AnimePage) -> Value {
     let mut cards = Vec::new();
     let mut search = Value::Null;
     if let Some(s) = &ap.nyaa {
-        notes.push(json!({
-            "text": if ap.anime.entry.is_some() {
-                "SeaDex has no Nyaa release for this, so Nyaa's releases are ranked by TRaSH \
-                 Guides release-group tiers."
-            } else {
-                "Not on SeaDex, so Nyaa's releases are ranked by TRaSH Guides release-group tiers."
-            },
-            "tone": "muted",
-        }));
+        let (note, button) = app.release_search_words(ap.anime.entry.is_some(), s.loading);
+        notes.push(json!({"text": note, "tone": "muted"}));
         search = json!({
             "query": ui.field(&s.query, |app, q| {
                 if let Page::Anime(ap) = &mut app.page && let Some(s) = &mut ap.nyaa {
@@ -658,7 +651,7 @@ fn release(ui: &mut Ui, ap: &AnimePage) -> Value {
                 }
             }),
             "go": ui.button(
-                if s.loading { "Searching…" } else { "Search Nyaa" },
+                button,
                 (!s.loading && !s.query.trim().is_empty()).then_some(Action::SearchNyaa),
             ),
         });
@@ -671,7 +664,11 @@ fn release(ui: &mut Ui, ap: &AnimePage) -> Value {
             notes.push(json!({"text": e, "tone": "error"}));
         }
         if s.searched && !s.loading && s.releases.is_empty() && s.error.is_none() {
-            notes.push(json!({"text": "Nothing found on Nyaa. Try another name for the show, e.g. its English title.", "tone": "plain"}));
+            notes.push(json!({"text": if app.settings.torrents {
+                "Nothing found on Nyaa. Try another name for the show, e.g. its English title."
+            } else {
+                "No direct downloads of it found."
+            }, "tone": "plain"}));
         }
         for (i, r) in s.releases.iter().enumerate().take(MAX_NYAA_ROWS) {
             let problem = r.problem();
@@ -680,7 +677,11 @@ fn release(ui: &mut Ui, ap: &AnimePage) -> Value {
                 facts.push("Dual audio".into());
             }
             facts.push(fmt_bytes(r.size));
-            facts.push(format!("{} seeders", r.seeders_label()));
+            facts.push(match r.stream_site() {
+                // "Direct", "Streamed": no seeders.
+                Some(_) => r.seeders_label(),
+                None => format!("{} seeders", r.seeders_label()),
+            });
             let mut card = json!({
                 "group": r.group,
                 "title": r.title(),

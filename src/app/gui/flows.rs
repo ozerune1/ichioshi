@@ -6561,3 +6561,114 @@ fn adult_anime_stay_on_this_computer() {
     assert!(!h.app.servers_mode());
     assert!(h.app.library.find(OVERFLOW).is_some_and(|s| s.adult));
 }
+
+/// Torrents off (Settings): an anime SeaDex has a torrent for is searched
+/// for direct downloads instead (Nyaa never asked), and an episode comes
+/// from ReAnime: the release's own file, into the series' folder.
+#[test]
+fn torrents_off_takes_direct_downloads() {
+    let _net = crate::mock_http::mocked();
+    use crate::mock_http::{Resp, mock, reply};
+    use serde_json::json;
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::reanime::BASE.lock().unwrap() = None;
+        }
+    }
+    const ROAD: u64 = 990_501;
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path();
+    let mut h = app_harness(base);
+    let server = h._rt_handle().block_on(mock(|req| {
+        if let Some(r) = details_reply(req) {
+            return r;
+        }
+        let path = req.target.split('?').next().unwrap();
+        match (req.method.as_str(), path) {
+            ("GET", "/ra/api/v1/downloads") => reply(
+                200,
+                json!({"success": true, "page": 1, "total_pages": 1, "downloads": [
+                    {"download_id": "e1", "anilist_id": ROAD, "episode_number": 1,
+                     "status": "COMPLETED", "size": 15u64,
+                     "title": "Show.S01E01.1080p.CR.WEB-DL.AAC2.0.H.264-VARYG.mkv"},
+                ]}),
+            ),
+            ("POST", "/ra/api/v1/downloads/e1/prepare") => reply(200, json!({"status": "READY"})),
+            ("GET", "/ra/api/v1/downloads/e1/link") => reply(
+                200,
+                json!({"download_url": format!("{}/file/e1",
+                    crate::reanime::BASE.lock().unwrap().clone().unwrap())}),
+            ),
+            (_, "/ra/file/e1") => Resp::binary(200, b"episode one mkv".to_vec()),
+            other => panic!("unexpected {other:?} (no torrents wanted)"),
+        }
+    }));
+    *crate::reanime::BASE.lock().unwrap() = Some(format!("{server}/ra"));
+    let _reset = Reset;
+    let _details = DetailsMocked::at(&server);
+    // Nyaa's searches go nowhere: they mustn't be made.
+    let _nyaa = NyaaAt::new("http://127.0.0.1:9");
+
+    // The setting, on the Settings page.
+    h.app.page = Page::Settings;
+    assert!(shows(&h, "Use torrents"));
+    click(&mut h, "Use torrents");
+    assert!(!h.app.settings.torrents, "off");
+
+    // SeaDex's pick is a torrent: not taken.
+    let Page::Anime(mut ap) = anime_page(
+        ROAD,
+        3,
+        Some(crate::seadex::Release {
+            group: "Group".into(),
+            is_best: true,
+            dual_audio: false,
+            tracker: "Nyaa".into(),
+            url: "https://nyaa.si/view/777".into(),
+            info_hash: "0".repeat(40),
+            tags: vec![],
+            files: vec![],
+        }),
+    ) else {
+        unreachable!()
+    };
+    ap.anime.anilist_id = ROAD;
+    h.app.results = vec![ap.anime.clone()];
+    send(&mut h, [act(Action::OpenAnime(0))]);
+    wait_until(&mut h, "direct downloads", |g| {
+        matches!(&g.app.page, Page::Anime(AnimePage { nyaa: Some(s), chosen: None, .. })
+            if s.searched && !s.loading)
+    });
+    assert!(shows_containing(&h, "Downloads come from VARYG"));
+    click(&mut h, "Change");
+    assert!(shows_containing(&h, "Torrents are off"));
+    assert!(
+        shows(&h, "Direct"),
+        "ReAnime's release, as a direct download"
+    );
+    assert!(!shows(&h, "Search Nyaa"));
+    click(&mut h, "Done");
+    let Page::Anime(AnimePage { nyaa: Some(s), .. }) = &h.app.page else {
+        unreachable!()
+    };
+    assert_eq!(s.releases.len(), 1);
+    assert_eq!(s.releases[0].group, "VARYG");
+
+    click_nth(&mut h, "↓ Download", 0);
+    let folder = h
+        .app
+        .library
+        .find(ROAD)
+        .expect("in the library")
+        .folder
+        .clone();
+    let file = folder.join("Show - 01.mkv");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !file.exists() {
+        assert!(Instant::now() < deadline, "episode 1 never came");
+        let _ = h.update(Message::Tick);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), b"episode one mkv");
+}

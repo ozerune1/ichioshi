@@ -428,23 +428,35 @@ fn languages(ui: &mut Ui) -> Vec<Value> {
 }
 
 fn downloading(ui: &mut Ui) -> Vec<Value> {
+    let torrents = ui.app.settings.torrents;
+    let use_torrents = check(ui, "Use torrents", torrents, |app, on| {
+        app.settings.torrents = on
+    });
     let d = &ui.app.debrid;
     let enabled = d.config.enabled;
-    let mut items = vec![chips(
-        ui,
-        vec![
-            (
-                "BitTorrent, on this phone".into(),
-                !enabled,
-                Box::new(|app: &mut App| app.perform(Action::DebridSetEnabled(false))),
-            ),
-            (
-                "A debrid service".into(),
-                enabled,
-                Box::new(|app: &mut App| app.perform(Action::DebridSetEnabled(true))),
-            ),
-        ],
-    )];
+    let mut items = vec![
+        use_torrents,
+        said(
+            "Off: episodes come from direct downloads only (original release files first), \
+             never torrents. On: torrents first, direct downloads after them.",
+            "muted",
+        ),
+        chips(
+            ui,
+            vec![
+                (
+                    "BitTorrent, on this phone".into(),
+                    !enabled,
+                    Box::new(|app: &mut App| app.perform(Action::DebridSetEnabled(false))),
+                ),
+                (
+                    "A debrid service".into(),
+                    enabled,
+                    Box::new(|app: &mut App| app.perform(Action::DebridSetEnabled(true))),
+                ),
+            ],
+        ),
+    ];
     if !enabled {
         items.push(said(
             "Uploading is turned off: nothing is seeded, and each torrent stops as soon as the \

@@ -188,6 +188,14 @@ impl Gui {
         let d = &self.app.debrid;
         let enabled = d.config.enabled;
         let mut c = column![
+            with_tip(
+                check("Use torrents", self.app.settings.torrents, |on| edit(
+                    move |g| g.app.settings.torrents = on
+                )),
+                "Off: episodes come from direct downloads only (original release files \
+                 first), never torrents. On: torrents first, direct downloads after them."
+                    .into()
+            ),
             row![
                 chip(
                     if DESKTOP {

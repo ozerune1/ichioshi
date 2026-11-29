@@ -97,6 +97,9 @@ struct Settings {
     kind: crate::media::MediaKind,
     /// The manga library: a folder per manga.
     manga_dir: PathBuf,
+    /// Torrents wanted (here, or through the debrid service): off, episodes
+    /// come from direct downloads only.
+    torrents: bool,
 }
 
 impl Default for Settings {
@@ -119,6 +122,7 @@ impl Default for Settings {
             adult_lists: false,
             kind: Default::default(),
             manga_dir: manga_ui::default_manga_dir(),
+            torrents: true,
         }
     }
 }
@@ -728,6 +732,7 @@ impl NyaaSearch {
         } else {
             SearchPlan {
                 adult: self.default_plan.adult,
+                anilist: self.default_plan.anilist,
                 ..SearchPlan::custom(&self.query)
             }
         }
@@ -1757,7 +1762,10 @@ impl App {
     /// Show an anime's page, with its best release picked.
     fn show_anime(&mut self, anime: Anime, origin: Origin) {
         let dual = self.prefer_dual_audio(anime.anilist_id);
-        let chosen = anime.entry.as_ref().and_then(|e| e.best_nyaa(dual));
+        // (SeaDex's picks are torrents: none wanted, direct downloads.)
+        let chosen = (anime.entry.as_ref())
+            .filter(|_| self.settings.torrents)
+            .and_then(|e| e.best_nyaa(dual));
         // Nothing on SeaDex to download: find the best release on Nyaa instead.
         let nyaa = chosen
             .is_none()
@@ -1983,6 +1991,29 @@ impl App {
     }
 
     /// Search Nyaa for the anime on the current page and rank what it finds.
+    /// What a series page says of its search for releases, and its button.
+    pub(super) fn release_search_words(
+        &self,
+        has_entry: bool,
+        loading: bool,
+    ) -> (&'static str, &'static str) {
+        let note = if !self.settings.torrents {
+            "Torrents are off: only direct downloads, the best quality first."
+        } else if has_entry {
+            "SeaDex has no Nyaa release for this, so Nyaa's releases are ranked by TRaSH \
+             Guides release-group tiers. Direct downloads come after them."
+        } else {
+            "Not on SeaDex, so Nyaa's releases are ranked by TRaSH Guides release-group tiers. \
+             Direct downloads come after them."
+        };
+        let button = match (loading, self.settings.torrents) {
+            (true, _) => "Searching…",
+            (false, true) => "Search Nyaa",
+            (false, false) => "Search",
+        };
+        (note, button)
+    }
+
     fn search_nyaa(&mut self) {
         let Page::Anime(ap) = &self.page else { return };
         let prefer_dual_audio = self.prefer_dual_audio(ap.anime.anilist_id);
@@ -1995,7 +2026,8 @@ impl App {
         if search.query.trim().is_empty() {
             return;
         }
-        let plan = search.plan();
+        let mut plan = search.plan();
+        plan.torrents = self.settings.torrents;
         self.nyaa_seq += 1;
         let seq = self.nyaa_seq;
         search.seq = seq;

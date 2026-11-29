@@ -1004,13 +1004,9 @@ impl Gui {
 
     /// The fallback for anime with nothing on SeaDex to download.
     fn nyaa_section<'a>(&'a self, has_entry: bool, search: &'a NyaaSearch) -> Element<'a, Message> {
+        let (note, button) = self.app.release_search_words(has_entry, search.loading);
         let mut c = column![
-            weak(if has_entry {
-                "SeaDex has no Nyaa release for this, so Nyaa's releases are ranked by TRaSH \
-                 Guides release-group tiers."
-            } else {
-                "Not on SeaDex, so Nyaa's releases are ranked by TRaSH Guides release-group tiers."
-            }),
+            weak(note),
             row![
                 field("Search Nyaa", &search.query)
                     .id("nyaa-search")
@@ -1022,11 +1018,7 @@ impl Gui {
                     .on_submit(act(Action::SearchNyaa))
                     .width(360),
                 secondary(
-                    if search.loading {
-                        "Searching…"
-                    } else {
-                        "Search Nyaa"
-                    },
+                    button,
                     (!search.loading && !search.query.trim().is_empty())
                         .then(|| act(Action::SearchNyaa))
                 ),
@@ -1050,9 +1042,11 @@ impl Gui {
             && search.releases.is_empty()
             && search.error.is_none()
         {
-            c = c.push(body(
-                "Nothing found on Nyaa. Try another name for the show, e.g. its English title.",
-            ));
+            c = c.push(body(if self.app.settings.torrents {
+                "Nothing found on Nyaa. Try another name for the show, e.g. its English title."
+            } else {
+                "No direct downloads of it found."
+            }));
         }
         if search.releases.is_empty() {
             return c.into();
@@ -1113,7 +1107,7 @@ impl Gui {
             Some(p) => with_tip(rank, p.to_string()),
             None => rank,
         };
-        let seeders = if r.max_seeders == 0 {
+        let seeders = if r.max_seeders == 0 && r.stream_site().is_none() {
             text("0").size(12).color(RED).into()
         } else {
             cell(r.seeders_label())
@@ -1147,7 +1141,7 @@ impl Gui {
                 ReleaseKind::Episodes(_) => text("Per episode").size(12).color(FAINT).into(),
                 ReleaseKind::Stream { site, episodes } => link(
                     format!("{} ↗", site.name()),
-                    Some(open_url(episodes[0].url.clone())),
+                    Some(open_url(site.page(&episodes[0]))),
                 ),
             },
         ];

@@ -53,6 +53,7 @@ mod pick;
 mod player;
 mod playlist;
 mod prefs;
+mod reanime;
 mod remux;
 mod seadex;
 mod servers;

@@ -132,7 +132,9 @@ impl NyaaRelease {
     }
 
     pub fn seeders_label(&self) -> String {
-        if self.stream_site().is_some() {
+        if self.stream_site() == Some(StreamSite::ReAnime) {
+            "Direct".to_owned()
+        } else if self.stream_site().is_some() {
             "Streamed".to_owned()
         } else if self.min_seeders == self.max_seeders {
             self.max_seeders.to_string()
@@ -179,6 +181,11 @@ pub struct SearchPlan {
     pub adult: bool,
     /// Its names as they are (streaming sites match them their own way).
     pub titles: Vec<String>,
+    /// Its AniList ID (0: none, a typed search): direct downloads are found
+    /// by it.
+    pub anilist: u64,
+    /// Torrents wanted: off, direct downloads only.
+    pub torrents: bool,
 }
 
 impl SearchPlan {
@@ -211,6 +218,8 @@ impl SearchPlan {
             season: is_series.then_some(season.unwrap_or(1)),
             adult: anime.adult,
             titles,
+            anilist: anime.anilist_id,
+            torrents: true,
         }
     }
 
@@ -222,6 +231,8 @@ impl SearchPlan {
             season: None,
             adult: false,
             titles: vec![query.trim().to_owned()],
+            anilist: 0,
+            torrents: true,
         }
     }
 
@@ -255,6 +266,23 @@ pub async fn find_releases(
         .cloned()
         .collect();
     let site = plan.site();
+    // Torrents off: direct downloads only (the best of them first).
+    if !plan.torrents {
+        let mut streams = if plan.adult {
+            stream_releases(client, plan).await
+        } else {
+            Vec::new()
+        };
+        let (direct, why) = direct_releases(client, plan).await;
+        streams.extend(direct);
+        if streams.is_empty() {
+            match why {
+                Some(why) => bail!("No direct downloads of it can be had: {why}"),
+                None => bail!("No direct downloads of it found (torrents are off)"),
+            }
+        }
+        return Ok(rank_with(Vec::new(), streams, plan, prefer_dual_audio));
+    }
     let mut items = Vec::new();
     let mut seen = HashSet::new();
     let mut last_error = None;
@@ -278,6 +306,8 @@ pub async fn find_releases(
         items.extend(more.into_iter().filter(|i| seen.insert(i.torrent())));
         streams = found;
     }
+    // Direct downloads too (below torrents).
+    streams.extend(direct_releases(client, plan).await.0);
     let releases = rank_with(items.clone(), streams.clone(), plan, prefer_dual_audio);
 
     // Nyaa returns at most 75 results per search, most-seeded first, which
@@ -603,9 +633,12 @@ fn rank_with(
         });
         return releases;
     }
+    // Torrents first (when they're wanted, there are any); direct
+    // downloads after them, their best quality first.
     releases.sort_by_key(|r| {
         std::cmp::Reverse((
             r.usable(),
+            r.stream_site().is_none(),
             !r.incomplete,
             r.rank.score,
             prefer_dual_audio && r.dual_audio,
@@ -616,6 +649,94 @@ fn rank_with(
         ))
     });
     releases
+}
+
+/// A show's direct downloads: ReAnime's original release files, one release
+/// a group and resolution, its episodes (none, when its file server is
+/// down: and why).
+async fn direct_releases(
+    client: &reqwest::Client,
+    plan: &SearchPlan,
+) -> (Vec<NyaaRelease>, Option<String>) {
+    if plan.anilist == 0 || plan.adult {
+        return (Vec::new(), None);
+    }
+    let files = match crate::reanime::files_for(client, plan.anilist).await {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::info!("ReAnime: {e:#}");
+            return (Vec::new(), Some(format!("{e:#}")));
+        }
+    };
+    if let Some(first) = files.first()
+        && let Err(e) = crate::reanime::reachable(client, first).await
+    {
+        tracing::info!("ReAnime: {e:#}");
+        return (Vec::new(), Some(format!("{e:#}")));
+    }
+    let mut groups: BTreeMap<(String, Option<u32>), Vec<crate::reanime::File>> = BTreeMap::new();
+    for f in files {
+        let parsed = title::parse(bare(&f.title));
+        let group = parsed
+            .group
+            .clone()
+            .unwrap_or_else(|| scene_group(bare(&f.title)));
+        groups
+            .entry((group, parsed.resolution))
+            .or_default()
+            .push(f);
+    }
+    let releases = groups
+        .into_iter()
+        .map(|((group, resolution), mut files)| {
+            files.sort_by_key(|f| f.episode);
+            files.dedup_by_key(|f| f.episode);
+            let first = title::parse(bare(&files[0].title));
+            let rank = tiers().rank(bare(&files[0].title), first.source);
+            NyaaRelease {
+                group,
+                rank,
+                resolution,
+                source: first.source,
+                dual_audio: first.dual_audio,
+                size: files.iter().map(|f| f.size).sum(),
+                min_seeders: 0,
+                max_seeders: 0,
+                remake: false,
+                trusted: false,
+                incomplete: false,
+                kind: ReleaseKind::Stream {
+                    site: StreamSite::ReAnime,
+                    episodes: files
+                        .into_iter()
+                        .map(|f| StreamEpisode {
+                            site: StreamSite::ReAnime,
+                            episode: f.episode,
+                            url: f.id,
+                            title: f.title,
+                        })
+                        .collect(),
+                },
+            }
+        })
+        .collect();
+    (releases, None)
+}
+
+/// A file's name without its extension (".mkv", ".mp4"), as torrents'
+/// titles are.
+fn bare(name: &str) -> &str {
+    name.strip_suffix(".mkv")
+        .or_else(|| name.strip_suffix(".mp4"))
+        .unwrap_or(name)
+}
+
+/// A scene-style name's group: after its last "-" ("…WEB-DL…-VARYG.mkv").
+fn scene_group(name: &str) -> String {
+    name.rsplit_once('-')
+        .map(|(_, g)| g.trim().to_owned())
+        .filter(|g| !g.is_empty() && !g.contains(' ') && g.len() <= 20)
+        .unwrap_or_else(|| "ReAnime".to_owned())
 }
 
 /// 1080p first, then unknown (usually 1080p), 2160p, 720p, anything else.
@@ -931,5 +1052,131 @@ mod tests {
     fn compresses_episode_lists() {
         assert_eq!(compress_ranges([1, 2, 3, 5, 7, 8]), "01–03, 05, 07–08");
         assert_eq!(compress_ranges([4]), "04");
+    }
+
+    /// Direct downloads (ReAnime's original release files, found by the
+    /// show's AniList ID) come after torrents when torrents are wanted, and
+    /// alone when they're not.
+    #[test]
+    fn direct_downloads_after_torrents_or_alone() {
+        let _net = crate::mock_http::mocked();
+        use crate::mock_http::{Resp, mock, reply};
+        use serde_json::json;
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *crate::reanime::BASE.lock().unwrap() = None;
+                *crate::nyaa::SEARCH_BASE.lock().unwrap() = None;
+            }
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(mock(|req| {
+            let path = req.target.split('?').next().unwrap();
+            if path.starts_with("/nyaa") {
+                return Resp::html(200, r#"<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel>
+                    <item><title>[SubsPlease] Ink Road - 02 (1080p) [ABCD1234].mkv</title><guid>https://nyaa.si/view/7</guid>
+                    <nyaa:seeders>40</nyaa:seeders><nyaa:infoHash>0000000000000000000000000000000000000007</nyaa:infoHash>
+                    <nyaa:size>1.4 GiB</nyaa:size><nyaa:trusted>Yes</nyaa:trusted><nyaa:remake>No</nyaa:remake></item>
+                    </channel></rss>"#);
+            }
+            match path {
+                "/ra/api/v1/downloads" => reply(200, json!({"success": true, "page": 1, "total_pages": 1,
+                    "downloads": [
+                        {"download_id": "d2", "anilist_id": 501, "episode_number": 2, "status": "COMPLETED",
+                         "title": "Ink.Road.S01E02.1080p.CR.WEB-DL.AAC2.0.H.264-VARYG.mkv", "size": 1_500_000_000u64},
+                        {"download_id": "x9", "anilist_id": 777, "episode_number": 1, "status": "COMPLETED",
+                         "title": "Other.Tale.S01E01.1080p.WEB-DL-GRP.mkv", "size": 1u64},
+                    ]})),
+                other => panic!("unexpected {other}"),
+            }
+        }));
+        *crate::reanime::BASE.lock().unwrap() = Some(format!("{server}/ra"));
+        *crate::nyaa::SEARCH_BASE.lock().unwrap() = Some(format!("{server}/nyaa"));
+        let _reset = Reset;
+        let client = reqwest::Client::new();
+        let mut plan = SearchPlan::custom("Ink Road");
+        plan.anilist = 501;
+        let found = rt.block_on(find_releases(&client, &plan, false)).unwrap();
+        let kinds: Vec<(Option<StreamSite>, String)> = found
+            .iter()
+            .map(|r| (r.stream_site(), r.group.clone()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (None, "SubsPlease".to_owned()),
+                (Some(StreamSite::ReAnime), "VARYG".to_owned()),
+            ],
+            "the torrent, then the direct download"
+        );
+        let ReleaseKind::Stream { episodes, .. } = &found[1].kind else {
+            panic!("a direct download")
+        };
+        assert_eq!(
+            (
+                episodes.len(),
+                episodes[0].url.as_str(),
+                episodes[0].episode
+            ),
+            (1, "d2", 2)
+        );
+        assert_eq!(found[1].resolution, Some(1080));
+
+        // No torrents wanted: the direct download alone.
+        plan.torrents = false;
+        let found = rt.block_on(find_releases(&client, &plan, false)).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].stream_site(), Some(StreamSite::ReAnime));
+    }
+
+    /// ReAnime's file server down (as its own pages see it): its files
+    /// aren't offered, and with torrents off, the search says why.
+    #[test]
+    fn direct_downloads_left_out_while_their_server_is_down() {
+        let _net = crate::mock_http::mocked();
+        use crate::mock_http::{Resp, mock, reply};
+        use serde_json::json;
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *crate::reanime::BASE.lock().unwrap() = None;
+            }
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(mock(|req| {
+            let path = req.target.split('?').next().unwrap();
+            match path {
+                "/ra/api/v1/downloads" => {
+                    let fs = format!(
+                        "{}/fs",
+                        crate::reanime::BASE.lock().unwrap().clone().unwrap()
+                    );
+                    reply(
+                        200,
+                        json!({"success": true, "page": 1, "total_pages": 1,
+                        "downloads": [
+                            {"download_id": "d3", "anilist_id": 502, "episode_number": 1,
+                             "status": "COMPLETED", "tus_server_id": fs, "download_url": "k3",
+                             "title": "Plum.Lantern.S01E01.1080p.WEB-DL-GRP.mkv", "size": 9u64},
+                        ]}),
+                    )
+                }
+                "/ra/fs/api/files/k3/cache-status" => Resp::html(522, "error code: 522"),
+                other => panic!("unexpected {other}"),
+            }
+        }));
+        *crate::reanime::BASE.lock().unwrap() = Some(format!("{server}/ra"));
+        let _reset = Reset;
+        let client = reqwest::Client::new();
+        let mut plan = SearchPlan::custom("Plum Lantern");
+        plan.anilist = 502;
+        plan.torrents = false;
+        let err = rt
+            .block_on(find_releases(&client, &plan, false))
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("ReAnime's file server is down right now"),
+            "{err:#}"
+        );
     }
 }

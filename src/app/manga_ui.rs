@@ -663,7 +663,12 @@ impl App {
         let chapters = self.chapters_of(id);
         // Its own torrents.
         let details = self.details(id);
-        let items = self.manga.found(id).unwrap_or_default();
+        // (No torrents wanted: none.)
+        let items = if self.settings.torrents {
+            self.manga.found(id).unwrap_or_default()
+        } else {
+            &[]
+        };
         // What torrents are getting already isn't asked for again.
         let coming = self.coming_wants(id);
         let saved = |key: &str| self.manga.local_book(id, key).is_some();

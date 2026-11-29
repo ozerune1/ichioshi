@@ -830,7 +830,7 @@ impl App {
                 || number(c).is_none_or(|n| !spans.iter().any(|(a, b)| n > *a && n <= *b))
         });
         let mut missing = Vec::new();
-        if let Some(items) = self.manga.found(id) {
+        if let Some(items) = self.manga.found(id).filter(|_| self.settings.torrents) {
             // Every chapter up to the last anyone counts: those MangaDex
             // and this computer haven't got (or MangaDex only links to)
             // from the best torrent that has each.

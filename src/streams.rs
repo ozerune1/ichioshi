@@ -26,6 +26,9 @@ pub enum StreamSite {
     HentaiHaven,
     Hentaimama,
     HanimeRed,
+    /// ReAnime's downloads: original release files (any anime, not 18+;
+    /// not among [`StreamSite::ALL`], those searched for 18+ anime).
+    ReAnime,
 }
 
 impl StreamSite {
@@ -48,6 +51,16 @@ impl StreamSite {
             StreamSite::HentaiHaven => "hentaihaven.com",
             StreamSite::Hentaimama => "hentaimama.io",
             StreamSite::HanimeRed => "hanime.red",
+            StreamSite::ReAnime => "ReAnime",
+        }
+    }
+
+    /// Where an episode of it is seen (ReAnime's episodes are known by
+    /// their file there: its list of them).
+    pub fn page(self, episode: &StreamEpisode) -> String {
+        match self {
+            StreamSite::ReAnime => "https://reanime.cz/download".to_owned(),
+            _ => episode.url.clone(),
         }
     }
 
@@ -85,6 +98,8 @@ pub async fn find(
     names: &[String],
 ) -> Result<Option<Found>> {
     let (episodes, mut resolution) = match site {
+        // Found by its AniList ID, not names (see `fallback`).
+        StreamSite::ReAnime => return Ok(None),
         StreamSite::HanimeTv
         | StreamSite::OppaiStream
         | StreamSite::HentaiHaven
@@ -553,6 +568,19 @@ impl Manager {
             (self.notify)();
         };
         match job.episode.site {
+            StreamSite::ReAnime => {
+                // The release's own file (its subtitles in it), under the
+                // episode's name.
+                let url = crate::reanime::link(&self.http, &job.episode.url, cancel).await?;
+                let ext = crate::reanime::extension(&job.episode.title);
+                let dest = job.folder.join(format!("{stem}.{ext}"));
+                let len = crate::reanime::size_of(&self.http, &url, &job.episode.url).await?;
+                crate::debrid::jobs::fetch(&self.http, &url, &dest, len, cancel, |have, speed| {
+                    progress(have, Some(len), speed)
+                })
+                .await?;
+                Ok(dest)
+            }
             StreamSite::Ohentai => {
                 let v = crate::ohentai::video(&self.http, &job.episode.url).await?;
                 let len = v
@@ -706,5 +734,77 @@ mod tests {
         prefs.dedup();
         assert_eq!(prefs.len(), StreamSite::ALL.len());
         assert!(StreamSite::ALL.iter().all(|s| s.preference() > 0));
+    }
+
+    /// A ReAnime episode: readied there, then its file fetched by the link
+    /// it gives, kept as the release made it (an .mkv) under the episode's
+    /// name.
+    #[test]
+    fn downloads_reanime_files() {
+        let _net = crate::mock_http::mocked();
+        use crate::mock_http::{Resp, mock, reply};
+        use serde_json::json;
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *crate::reanime::BASE.lock().unwrap() = None;
+            }
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let prepared = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let asks = prepared.clone();
+        let server = rt.block_on(mock(move |req| {
+            let path = req.target.split('?').next().unwrap();
+            match (req.method.as_str(), path) {
+                ("POST", "/api/v1/downloads/d2/prepare") => {
+                    // Ready the second time it's asked.
+                    let n = asks.fetch_add(1, Ordering::Relaxed);
+                    reply(200, json!({"status": if n == 0 { "PREPARING" } else { "READY" }}))
+                }
+                ("GET", "/api/v1/downloads/d2/link") => reply(
+                    200,
+                    json!({"download_url": format!("{}/files/d2", crate::reanime::BASE.lock().unwrap().clone().unwrap())}),
+                ),
+                (_, "/files/d2") => Resp::binary(200, b"matroska episode".to_vec()),
+                other => panic!("unexpected {other:?}"),
+            }
+        }));
+        *crate::reanime::BASE.lock().unwrap() = Some(server);
+        let _reset = Reset;
+        let state = tempfile::tempdir().unwrap();
+        let lib = tempfile::tempdir().unwrap();
+        let folder = lib.path().join("Ink Road");
+        let manager = Manager::load_with(
+            state.path(),
+            rt.handle().clone(),
+            || {},
+            reqwest::Client::new(),
+        );
+        manager.add(
+            StreamEpisode {
+                site: StreamSite::ReAnime,
+                episode: 2,
+                url: "d2".into(),
+                title: "Ink.Road.S01E02.1080p.CR.WEB-DL.AAC2.0.H.264-VARYG.mkv".into(),
+            },
+            "Ink Road",
+            folder.clone(),
+        );
+        let file = folder.join("Ink Road - 02.mkv");
+        let started = std::time::Instant::now();
+        while !file.exists() {
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "it never came: {:?}",
+                manager
+                    .views()
+                    .iter()
+                    .map(|v| format!("{v:?}"))
+                    .collect::<Vec<_>>()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), b"matroska episode");
+        assert!(prepared.load(Ordering::Relaxed) >= 2, "readied first");
     }
 }
