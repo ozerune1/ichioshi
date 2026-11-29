@@ -251,12 +251,11 @@ class GameActivity : Activity() {
     private fun screenSize(): String {
         val m = resources.displayMetrics
         val (w, h) = maxOf(m.widthPixels, m.heightPixels) to minOf(m.widthPixels, m.heightPixels)
-        // A visual novel's own size is small, 1280×720 (or less), and some
-        // won't start unless their window, title bar and all, fits above the
-        // desktop's taskbar: 1080 high (and at least 1280 wide), the phone's
-        // shape. (Not the phone's own resolution: a game then opened a
-        // 1920×1080 window, which showed in pieces.)
-        val scale = maxOf(1280f / w, 1080f / h)
+        // The phone's own resolution (a game then opens its window at
+        // 1080p, or full screen at the phone's; see askFullScreen), and at
+        // least 1080 high and 1280 wide: some games won't start unless their
+        // window, title bar and all, fits above the desktop's taskbar.
+        val scale = maxOf(1280f / w, 1080f / h, 1f)
         return "${(w * scale).toInt() / 2 * 2}x${(h * scale).toInt() / 2 * 2}"
     }
 
@@ -494,7 +493,12 @@ class GameActivity : Activity() {
         }
         listener = object : com.winlator.xserver.WindowManager.OnWindowModificationListener {
             fun check(window: com.winlator.xserver.Window) {
-                if (name.isNotEmpty() && window.className.contains(name, ignoreCase = true)) uncover()
+                if (name.isNotEmpty() && window.className.contains(name, ignoreCase = true)) {
+                    if (fullScreenWatched.compareAndSet(false, true)) {
+                        runOnUiThread { frame.postDelayed({ askFullScreen(xServer) }, 1_500) }
+                    }
+                    uncover()
+                }
             }
             override fun onMapWindow(window: com.winlator.xserver.Window) = check(window)
             override fun onUpdateWindowContent(window: com.winlator.xserver.Window) = check(window)
@@ -502,6 +506,65 @@ class GameActivity : Activity() {
         xServer.windowManager.addOnWindowModificationListener(listener)
         // (A game that never makes a window of its own: shown anyway.)
         frame.postDelayed({ uncover() }, 90_000)
+    }
+
+    /** Alt+Enter sent (or not needed): once a launch. */
+    @Volatile private var fullScreenAsked = false
+    private val fullScreenWatched = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * The game's main window (its program's outermost one, the largest), once
+     * it shows (looked for each second, for half a minute): when it's a window
+     * smaller than Wine's desktop, Alt+Enter, which most engines take for full
+     * screen: the game then draws at the desktop's size, the phone's. A game
+     * that remembers it starts full screen next time, covering the desktop
+     * (as big as the game asked for, if it changed the resolution), and isn't
+     * sent it again: it would go back to a window.
+     */
+    private fun askFullScreen(xServer: XServer, tries: Int = 30) {
+        if (fullScreenAsked || closing || isFinishing) return
+        val name = exeName()
+        if (name.isEmpty()) return
+        var game: com.winlator.xserver.Window? = null
+        var desktop: com.winlator.xserver.Window? = null
+        fun area(w: com.winlator.xserver.Window?) = w?.let { it.width.toInt() * it.height.toInt() } ?: 0
+        fun look(w: com.winlator.xserver.Window, parentIsGame: Boolean) {
+            val isGame = w.className.contains(name, ignoreCase = true)
+            if (w.attributes.isMapped) {
+                if (isGame && !parentIsGame && area(w) > area(game)) game = w
+                if (w.className.contains("explorer.exe", ignoreCase = true) && area(w) > area(desktop)) desktop = w
+            }
+            for (c in w.children) look(c, isGame)
+        }
+        val (gw, gh, dw, dh) = xServer.lock(XServer.Lockable.WINDOW_MANAGER).use {
+            look(xServer.windowManager.rootWindow, false)
+            val d = desktop
+            listOf(
+                game?.width?.toInt() ?: 0, game?.height?.toInt() ?: 0,
+                d?.width?.toInt() ?: xServer.screenInfo.width.toInt(),
+                d?.height?.toInt() ?: xServer.screenInfo.height.toInt(),
+            )
+        }
+        // (Not yet its main window: none, a dialog, or a splash.)
+        if (gw < 800 || gh < 450) {
+            if (tries > 1) frame.postDelayed({ askFullScreen(xServer, tries - 1) }, 1_000)
+            return
+        }
+        fullScreenAsked = true
+        if (gw >= dw && gh >= dh) {
+            Log.i(TAG, "the game's window is ${gw}x$gh, the desktop ${dw}x$dh: full screen already")
+            return
+        }
+        Log.i(TAG, "the game's window is ${gw}x$gh, the desktop ${dw}x$dh: Alt+Enter (full screen)")
+        thread(name = "ichioshi-full-screen", isDaemon = true) {
+            xServer.injectKeyPress(com.winlator.xserver.XKeycode.KEY_ALT_L)
+            Thread.sleep(60)
+            xServer.injectKeyPress(com.winlator.xserver.XKeycode.KEY_ENTER)
+            Thread.sleep(60)
+            xServer.injectKeyRelease(com.winlator.xserver.XKeycode.KEY_ENTER)
+            Thread.sleep(60)
+            xServer.injectKeyRelease(com.winlator.xserver.XKeycode.KEY_ALT_L)
+        }
     }
 
     /** The X screen's windows (two levels), in the log: what a game's
