@@ -60,6 +60,10 @@ pub(crate) struct HostSide {
     pub(crate) starting: bool,
     sent: Option<Playback>,
     sent_at: Instant,
+    /// Your place in what you're reading, as last sent; and its chapter
+    /// (series, key), as last found.
+    pub(super) reading_sent: Option<party::Reading>,
+    pub(super) reading_chapter: Option<(u64, String, crate::mangadex::Chapter)>,
 }
 
 pub(crate) struct MemberSide {
@@ -80,6 +84,17 @@ pub(crate) struct MemberSide {
     shown: bool,
     told: Option<Instant>,
     opened: Option<Instant>,
+    /// The host's place in what's read; whether you have it (as last
+    /// told); your reader following it (until you close it), and the
+    /// place it was last put at.
+    pub(crate) reading: Option<party::Reading>,
+    pub(crate) reads: Have,
+    pub(super) reads_sent: Option<(u64, String, Have)>,
+    pub(crate) read_following: bool,
+    pub(super) read_applied: Option<party::Reading>,
+    pub(super) read_shown: bool,
+    /// The chapter being opened for the party, and when.
+    pub(super) read_opening: Option<(String, Instant)>,
 }
 
 impl HostSide {
@@ -289,7 +304,11 @@ impl App {
                     m.following = true;
                     m.told = None;
                     m.opened = None;
+                    m.read_following = true;
+                    m.read_applied = None;
+                    m.read_opening = None;
                 }
+                self.follow_reading();
             }
         }
     }
@@ -365,6 +384,8 @@ impl App {
                             starting: false,
                             sent: None,
                             sent_at: Instant::now(),
+                            reading_sent: None,
+                            reading_chapter: None,
                         }));
                         self.party.looked = None;
                         self.set_info("Your party's on: send your friends its code");
@@ -395,6 +416,13 @@ impl App {
                             shown: false,
                             told: None,
                             opened: None,
+                            reading: None,
+                            reads: Have::Missing,
+                            reads_sent: None,
+                            read_following: true,
+                            read_applied: None,
+                            read_shown: false,
+                            read_opening: None,
                         }));
                         self.party.code.clear();
                         self.party.looked = None;
@@ -439,11 +467,13 @@ impl App {
                         id,
                         name,
                         have: Have::Missing,
+                        reads: Have::Missing,
                     },
                 );
                 if let Some(hosting) = &h.hosting {
                     hosting.send(id, ToMember::Episode(h.episode.clone()));
                     hosting.send(id, ToMember::Playback(h.sent));
+                    hosting.send(id, ToMember::Reading(h.reading_sent.clone().map(Box::new)));
                 }
                 Some(note)
             }
@@ -464,6 +494,21 @@ impl App {
                     && current
                 {
                     m.have = have;
+                }
+                None
+            }
+            HostEvent::Said {
+                id,
+                msg: ToHost::Reads { series, key, have },
+            } => {
+                let current = h
+                    .reading_sent
+                    .as_ref()
+                    .is_some_and(|r| r.series == series && r.chapter.key() == key);
+                if let Some(m) = h.members.get_mut(&id)
+                    && current
+                {
+                    m.reads = have;
                 }
                 None
             }
@@ -514,6 +559,21 @@ impl App {
                 }
             }
             MemberEvent::Said(ToMember::Playback(playback)) => m.playback = playback,
+            MemberEvent::Said(ToMember::Reading(reading)) => {
+                let reading = reading.map(|r| *r);
+                let other = |a: &Option<party::Reading>, b: &Option<party::Reading>| {
+                    a.as_ref().map(|r| (r.series, r.chapter.key()))
+                        != b.as_ref().map(|r| (r.series, r.chapter.key()))
+                };
+                // Something else read: followed again, and whether you
+                // have it asked anew.
+                if other(&m.reading, &reading) {
+                    m.read_following = true;
+                    m.reads_sent = None;
+                }
+                m.reading = reading;
+                self.follow_reading();
+            }
             MemberEvent::Said(_) => {}
             MemberEvent::Clock(offset) => m.offset = offset,
             MemberEvent::Lost(why) => {
@@ -526,7 +586,7 @@ impl App {
     }
 
     /// The host: tell everyone who's there, and who has the episode.
-    fn send_members(&self) {
+    pub(super) fn send_members(&self) {
         let Some(Role::Host(h)) = &self.party.role else {
             return;
         };
@@ -535,6 +595,11 @@ impl App {
             id: HOST,
             name: self.party_name(),
             have: h.me,
+            reads: if h.reading_sent.is_some() {
+                Have::Ready
+            } else {
+                Have::Missing
+            },
         }];
         all.extend(h.members.values().cloned());
         hosting.send_all(ToMember::Members(all));

@@ -41,6 +41,8 @@ pub(super) struct NovelReading {
     /// Their bytes (the desktop draws them from these).
     pub(super) bytes: HashMap<String, Arc<Vec<u8>>>,
     pub(super) error: Option<String>,
+    /// Times a watch party moved it: the phone's view goes there.
+    pub(super) moves: u64,
     /// A web novel's chapter (not a volume): the chapters before and after
     /// it (their keys), to go on to.
     pub(super) chapter: Option<(Option<String>, Option<String>)>,
@@ -183,13 +185,14 @@ impl App {
             bytes: HashMap::new(),
             error: None,
             chapter,
+            moves: 0,
         });
         self.show_part(part, spot);
     }
 
     /// A part drawn: its blocks read, its pictures served, where you were
     /// in it.
-    fn show_part(&mut self, part: usize, spot: f32) {
+    pub(super) fn show_part(&mut self, part: usize, spot: f32) {
         let store = self.reader.store.clone();
         let Some(r) = &mut self.reader.novel else {
             return;

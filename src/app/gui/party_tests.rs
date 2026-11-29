@@ -39,6 +39,213 @@ fn play(id: u64, episode: u32) -> Message {
     act(Action::Player(PlayerAction::Play { id, episode }))
 }
 
+/// A host and a member in a party (named Ren and Mai), on the party page.
+fn party_of_two(host: &mut Gui, member: &mut Gui) {
+    send(host, [edit(|g| g.app.page = Page::Party)]);
+    type_into(host, "party-name", "Ren", false);
+    click(host, "Start a party");
+    wait(host, "the party to start", |g| g.app.party_size().is_some());
+    wait_for(host, "Your party's code");
+    let code = match &host.app.party.role {
+        Some(Role::Host(h)) => h.code.clone(),
+        _ => unreachable!(),
+    };
+    send(member, [edit(|g| g.app.page = Page::Party)]);
+    type_into(member, "party-name", "Mai", false);
+    type_into(member, "party-code", &code, false);
+    click(member, "Join");
+    both(host, member, "the member to join", |h, m| {
+        h.app.party_size() == Some(2) && m.app.party_host_name().as_deref() == Some("Ren")
+    });
+}
+
+/// Reading together: the member's reader goes where the host is (a
+/// novel's chapter and how far down it; a manga's page) whenever the host
+/// moves; closed, it stays closed until they read along again; a volume
+/// only the host has is said to be missing for the member.
+#[test]
+fn a_member_reads_along() {
+    use crate::app::novel_reader_ui::NovelAction;
+    use crate::app::reader_ui::ReaderAction;
+    use crate::media::MediaKind;
+    let base = tempfile::tempdir().unwrap();
+    let (hb, mb) = (base.path().join("host"), base.path().join("member"));
+    let mut host = harness(&hb, &one_series(&hb, &[]));
+    let mut member = harness(&mb, &one_series(&mb, &[]));
+    let png = crate::manga::epub::tests::png(40, 60, |_, _| false);
+    for (g, only_host) in [(&mut host, true), (&mut member, false)] {
+        let novel = crate::browse::Media {
+            id: 40001,
+            english: Some("Lamp Street Tales".into()),
+            format: Some("NOVEL".into()),
+            kind: MediaKind::Novel,
+            ..Default::default()
+        };
+        let root = g.app.book_root(MediaKind::Novel);
+        let folder = g.app.manga.library.add(&novel, &root).folder.clone();
+        std::fs::create_dir_all(&folder).unwrap();
+        crate::manga::epub::tests::make_book(&folder.join("Lamp Street Tales Vol. 1.epub"));
+        if only_host {
+            crate::manga::epub::tests::make_book(&folder.join("Lamp Street Tales Vol. 2.epub"));
+        }
+        let manga = crate::browse::Media {
+            id: 30001,
+            english: Some("Ink Road".into()),
+            format: Some("MANGA".into()),
+            ..Default::default()
+        };
+        let root = g.app.book_root(MediaKind::Manga);
+        let folder = g.app.manga.library.add(&manga, &root).folder.clone();
+        crate::manga::files::write_cbz(
+            &folder.join("Ink Road - Ch. 001.cbz"),
+            &[
+                (png.clone(), "png"),
+                (png.clone(), "png"),
+                (png.clone(), "png"),
+            ],
+            &Default::default(),
+        )
+        .unwrap();
+        g.app.manga.rescan(40001, true);
+        g.app.manga.rescan(30001, true);
+    }
+    party_of_two(&mut host, &mut member);
+    let reader = |a: ReaderAction| act(Action::Reader(a));
+    let novel = |a: NovelAction| reader(ReaderAction::Novel(a));
+    let novel_at = |g: &Gui| {
+        g.app
+            .reader
+            .novel
+            .as_ref()
+            .map(|n| (n.key.clone(), n.part, n.spot))
+    };
+
+    // The host opens the volume: the member's opens too, where the host is.
+    send(
+        &mut host,
+        [reader(ReaderAction::Open {
+            id: 40001,
+            key: "v1".into(),
+        })],
+    );
+    both(
+        &mut host,
+        &mut member,
+        "the member's reader to open",
+        |_, m| novel_at(m).is_some_and(|(k, _, _)| k == "v1"),
+    );
+    wait_for(&mut host, "Lamp Street Tales · Volume 1");
+    // On to chapter 1, and down it.
+    send(
+        &mut host,
+        [novel(NovelAction::Next), novel(NovelAction::Spot(0.5))],
+    );
+    both(
+        &mut host,
+        &mut member,
+        "the member at chapter 1, halfway",
+        |_, m| novel_at(m).is_some_and(|(_, part, spot)| part == 1 && (spot - 0.5).abs() < 0.01),
+    );
+    // Looking around is the member's own, until the host moves.
+    send(&mut member, [novel(NovelAction::Spot(0.1))]);
+    for _ in 0..10 {
+        let _ = host.update(Message::Tick);
+        let _ = member.update(Message::Tick);
+    }
+    assert!(
+        (novel_at(&member).unwrap().2 - 0.1).abs() < 0.01,
+        "left where they looked"
+    );
+    send(&mut host, [novel(NovelAction::Spot(0.8))]);
+    both(
+        &mut host,
+        &mut member,
+        "the member moved with the host",
+        |_, m| novel_at(m).is_some_and(|(_, _, spot)| (spot - 0.8).abs() < 0.01),
+    );
+
+    // The member closes theirs: it stays closed as the host reads on…
+    send(&mut member, [reader(ReaderAction::Close)]);
+    send(&mut host, [novel(NovelAction::Next)]);
+    for _ in 0..20 {
+        let _ = host.update(Message::Tick);
+        let _ = member.update(Message::Tick);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(member.app.reader.novel.is_none(), "closed");
+    wait_for(&mut member, "Read along");
+    // …until they read along again: where the host is now.
+    click(&mut member, "Read along");
+    both(
+        &mut host,
+        &mut member,
+        "the member back with the host",
+        |_, m| novel_at(m).is_some_and(|(_, part, _)| part == 3),
+    );
+
+    // A volume only the host has: said to be missing for the member.
+    send(
+        &mut host,
+        [reader(ReaderAction::Open {
+            id: 40001,
+            key: "v2".into(),
+        })],
+    );
+    both(
+        &mut host,
+        &mut member,
+        "the host to hear Mai hasn't it",
+        |h, _| h.app.party_reading_without() == ["Mai"],
+    );
+    // (What the party page says; the reader's over it.)
+    assert_eq!(host.app.party_reading_without(), ["Mai"]);
+    assert!(
+        novel_at(&member).is_some_and(|(k, _, _)| k == "v1"),
+        "theirs stays"
+    );
+
+    // A manga's chapter: the member's page follows the host's.
+    send(
+        &mut host,
+        [reader(ReaderAction::Open {
+            id: 30001,
+            key: "1".into(),
+        })],
+    );
+    both(
+        &mut host,
+        &mut member,
+        "the member's chapter to open",
+        |_, m| {
+            m.app
+                .reader
+                .reading
+                .as_ref()
+                .is_some_and(|r| r.chapter.key() == "1")
+        },
+    );
+    send(&mut host, [reader(ReaderAction::Turn(1))]);
+    both(
+        &mut host,
+        &mut member,
+        "the member's page to turn",
+        |_, m| m.app.reader.reading.as_ref().is_some_and(|r| r.at == 1),
+    );
+    assert_eq!(
+        member.app.party_reading_label().as_deref(),
+        Some("Ink Road · Chapter 1 · page 2")
+    );
+    // The member's party page, their reader closed.
+    send(&mut member, [reader(ReaderAction::Close)]);
+    for _ in 0..3 {
+        let _ = member.update(Message::Tick);
+    }
+    snapshot(
+        &member,
+        &screens_dir(base.path(), "party-reading").join("member"),
+    );
+}
+
 #[test]
 #[ignore = "needs GStreamer and ffmpeg"]
 fn a_member_follows_the_hosts_player() {

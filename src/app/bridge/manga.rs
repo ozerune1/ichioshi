@@ -414,6 +414,7 @@ pub(super) fn reader(ui: &mut Ui) -> Value {
         "count": count,
         "state": state,
         "at": r.at,
+        "moves": r.moves,
         "end": r.at_end(),
         "mode": match r.mode {
             ReadMode::Single => "single",
@@ -477,7 +478,8 @@ pub(super) fn novel(ui: &mut Ui) -> Value {
         r.token.clone(),
         r.spot,
     );
-    let place = format!("{token}@{size}");
+    // (Another part, another size, or the watch party's move: put there.)
+    let place = format!("{token}@{size}@{}", r.moves);
     let shown = r.contents;
     let here = (r.book.contents().iter().rev())
         .find(|(i, _)| *i <= r.part)

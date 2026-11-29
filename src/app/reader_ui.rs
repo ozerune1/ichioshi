@@ -131,6 +131,8 @@ pub(super) struct Reading {
     /// What's said while its pages are coming (from a torrent, say).
     pub(super) note: Option<String>,
     seq: u64,
+    /// Times a watch party moved it (its page): the view goes there.
+    pub(super) moves: u64,
 }
 
 impl Reading {
@@ -320,7 +322,7 @@ impl App {
     }
 
     /// Open a chapter by itself (not in a volume holding it).
-    fn open_chapter_itself(&mut self, id: u64, chapter: Chapter) {
+    pub(super) fn open_chapter_itself(&mut self, id: u64, chapter: Chapter) {
         let key = chapter.key();
         let key = key.as_str();
         // A web novel's chapter not saved here: its text, made an EPUB of
@@ -412,6 +414,7 @@ impl App {
                 rtl,
                 note: None,
                 seq,
+                moves: 0,
             });
             if ready {
                 self.mark_read();
@@ -433,6 +436,7 @@ impl App {
             rtl,
             note,
             seq,
+            moves: 0,
         });
         let store = self.reader.store.clone();
         self.spawn(async move {
@@ -593,6 +597,8 @@ impl App {
     /// Every tick: the manga page's chapters asked for, read marks saved
     /// a moment after they change.
     pub(super) fn reader_tick(&mut self) {
+        // A watch party reading together: your place, or the host's.
+        self.party_reading();
         if self
             .reader
             .dirty
@@ -1273,6 +1279,7 @@ impl App {
             rtl,
             note: Some("Getting it from a torrent: it opens once it's here…".into()),
             seq: self.reader.seq,
+            moves: 0,
         });
         if !waiting {
             return;
@@ -1487,6 +1494,7 @@ mod tests {
             rtl: true,
             note: None,
             seq: 0,
+            moves: 0,
         };
         assert_eq!(r.step(), 1);
         r.mode = ReadMode::Double;

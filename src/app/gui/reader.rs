@@ -64,6 +64,8 @@ pub(super) struct ReaderImages {
     pub(super) offset: f32,
     /// The chapter they're for (another: down the page starts again).
     last: Option<String>,
+    /// The watch party's moves of it, as last followed.
+    moves: u64,
 }
 
 impl Default for ReaderImages {
@@ -76,6 +78,7 @@ impl Default for ReaderImages {
             rx,
             offset: 0.0,
             last: None,
+            moves: 0,
         }
     }
 }
@@ -165,11 +168,13 @@ impl Gui {
         let token = r.token().to_owned();
         let mut tasks = Vec::new();
         // Another chapter: from its top, or (down the page) the page it was
-        // left on.
-        if self.reader_images.last.as_deref() != Some(token.as_str()) {
+        // left on; or a watch party moved it.
+        let moved = self.reader_images.moves != r.moves;
+        if self.reader_images.last.as_deref() != Some(token.as_str()) || moved {
             self.reader_images.last = Some(token.clone());
+            self.reader_images.moves = r.moves;
             self.reader_images.offset = 0.0;
-            if r.mode == ReadMode::Vertical && r.at > 0 {
+            if r.mode == ReadMode::Vertical && (r.at > 0 || moved) {
                 let y: f32 = self.column_heights(r, n).iter().take(r.at).sum();
                 self.reader_images.offset = y;
                 tasks.push(iced::widget::operation::scroll_to(

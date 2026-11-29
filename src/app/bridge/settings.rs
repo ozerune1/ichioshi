@@ -81,7 +81,7 @@ pub(super) fn page(ui: &mut Ui) -> Value {
                 (Some(n), Some(host)) => format!("In {host}'s party · {n} people"),
                 (Some(1), None) => "Hosting · waiting for friends".to_owned(),
                 (Some(n), None) => format!("Hosting · {n} people"),
-                (None, _) => "Watch an episode together".to_owned(),
+                (None, _) => "Watch or read together".to_owned(),
             },
             party(ui),
         ),
@@ -951,11 +951,44 @@ fn party(ui: &mut Ui) -> Vec<Value> {
         }
         boxed(box_items)
     };
+    // What's read together: the host's place; who hasn't got it.
+    let reading = |ui: &mut Ui| -> Value {
+        let app = ui.app;
+        let host = matches!(app.party.role, Some(Role::Host(_)));
+        let mut box_items = vec![heading("Reading", None)];
+        match app.party_reading_label() {
+            None => box_items.push(said(
+                if host {
+                    "Nothing yet: open a manga's chapter or a novel, and everyone's reader goes \
+                     where you are as you read."
+                } else {
+                    "Nothing yet: when the host reads, your reader goes where they are."
+                },
+                "muted",
+            )),
+            Some(label) => {
+                box_items.push(text(label));
+                let without = app.party_reading_without();
+                if !without.is_empty() {
+                    box_items.push(said(
+                        format!(
+                            "Not here for {}: it's a saved chapter or a volume, and each needs \
+                             their own copy",
+                            without.join(", ")
+                        ),
+                        "warn",
+                    ));
+                }
+            }
+        }
+        let _ = ui;
+        boxed(box_items)
+    };
     match &app.party.role {
         None => {
             items.push(said(
-                "Watch an episode together, each from your own copy. The host's player \
-                 leads; it starts once everyone has the episode.",
+                "Watch an episode together, each from your own copy, or read a manga or novel \
+                 together. The host leads: their player, or their place in what they're reading.",
                 "muted",
             ));
             items.push(field(
@@ -1021,6 +1054,7 @@ fn party(ui: &mut Ui) -> Vec<Value> {
                 ),
             ]));
             items.push(watching(ui));
+            items.push(reading(ui));
             items.push(people(ui));
             items.push(buttons(
                 vec![ui.button("End the party", go(P::Leave))],
@@ -1032,15 +1066,20 @@ fn party(ui: &mut Ui) -> Vec<Value> {
             let follow = !m.following && m.host_playing();
             items.push(said(
                 format!(
-                    "You're in {host}'s party. {host}'s player leads: yours opens, pauses and \
-                     moves with it, and pausing asks {host} to pause."
+                    "You're in {host}'s party. {host} leads: your player opens, pauses and \
+                     moves with theirs (pausing asks {host} to pause), and your reader goes \
+                     where they're reading."
                 ),
                 "muted",
             ));
             if follow {
                 items.push(buttons(vec![ui.button("Watch along", go(P::Follow))], true));
             }
+            if !m.read_following && m.reading.is_some() {
+                items.push(buttons(vec![ui.button("Read along", go(P::Follow))], true));
+            }
             items.push(watching(ui));
+            items.push(reading(ui));
             items.push(people(ui));
             items.push(buttons(
                 vec![ui.button("Leave the party", go(P::Leave))],

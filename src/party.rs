@@ -153,6 +153,26 @@ pub struct Member {
     pub id: MemberId,
     pub name: String,
     pub have: Have,
+    /// Whether they have what the party's reading.
+    #[serde(default)]
+    pub reads: Have,
+}
+
+/// What the party's reading: the host's place in a manga's chapter (its
+/// page) or a novel's (its section, and how far down it).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reading {
+    /// The manga or novel (its AniList ID), and its title.
+    pub series: u64,
+    pub title: String,
+    pub novel: bool,
+    /// The chapter (or volume), as the host's app has it: enough to open
+    /// it (where its pages or text come from).
+    pub chapter: crate::mangadex::Chapter,
+    /// A manga's page (from 0); a novel's section (its first part).
+    pub at: usize,
+    /// How far down a novel's section (0 to 1).
+    pub spot: f32,
 }
 
 /// Where the host's player is: `position` seconds in at `at` (on the
@@ -217,6 +237,8 @@ pub enum ToMember {
     Episode(Option<Episode>),
     /// The host's player (none: not playing).
     Playback(Option<Playback>),
+    /// The host's place in what's read (none: not reading).
+    Reading(Option<Box<Reading>>),
     /// A member asked the host's player to do something.
     Asked {
         name: String,
@@ -251,6 +273,12 @@ pub enum ToHost {
         have: Have,
     },
     Ask(Ask),
+    /// Whether you have what's read (its chapter, by its key).
+    Reads {
+        series: u64,
+        key: String,
+        have: Have,
+    },
     Ping {
         nonce: u64,
     },

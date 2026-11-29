@@ -65,11 +65,13 @@
   // A chapter opened part-read, down the page: where it was left.
   let placed = "";
   $effect(() => {
-    if (r.mode !== "vertical" || !column || r.count == null || placed === r.token) return;
-    placed = r.token;
+    // (Or a watch party moved it.)
+    const place = `${r.token}@${r.moves}`;
+    if (r.mode !== "vertical" || !column || r.count == null || placed === place) return;
+    placed = place;
     told = r.at;
     const img = column.querySelectorAll("img.page")[r.at] as HTMLElement | undefined;
-    if (img && r.at > 0) requestAnimationFrame(() => column && (column.scrollTop = img.offsetTop));
+    if (img && (r.at > 0 || r.moves > 0)) requestAnimationFrame(() => column && (column.scrollTop = img.offsetTop));
   });
 </script>
 

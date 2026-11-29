@@ -1,5 +1,5 @@
 //! The watch party page: host one or join one; who's there, whether they
-//! have the episode, and starting it.
+//! have the episode, and starting it; what's being read together.
 
 use iced::widget::{Column, column, row, space, text};
 use iced::{Alignment, Element, Fill};
@@ -19,8 +19,8 @@ impl Gui {
         let p = &self.app.party;
         let mut c = column![page_title(
             "Watch party",
-            "Watch an episode together, each from your own copy. The host's player leads; \
-             it starts once everyone has the episode."
+            "Watch an episode together, each from your own copy, or read a manga or novel \
+             together. The host leads: their player, or their place in what they're reading."
                 .into()
         )]
         .spacing(18)
@@ -93,6 +93,7 @@ impl Gui {
                     .spacing(10),
                 ));
                 c = c.push(self.party_episode_card());
+                c = c.push(self.party_reading_card());
                 c = c.push(self.party_people_card());
             }
             Some(Role::Member(m)) => {
@@ -103,13 +104,16 @@ impl Gui {
                         .font(SEMI)
                         .color(TEXT),
                     weak(format!(
-                        "{host}'s player leads: yours opens, pauses and moves with it. Pausing \
-                         asks {host} to pause."
+                        "{host} leads: your player opens, pauses and moves with theirs (pausing \
+                         asks {host} to pause), and your reader goes where they're reading."
                     )),
                 ]
                 .spacing(10);
                 if !m.following && m.host_playing() {
                     top = top.push(primary("Watch along", Some(party(PartyAction::Follow))));
+                }
+                if !m.read_following && m.reading.is_some() {
+                    top = top.push(primary("Read along", Some(party(PartyAction::Follow))));
                 }
                 top = top.push(secondary(
                     "Leave the party",
@@ -117,10 +121,37 @@ impl Gui {
                 ));
                 c = c.push(card(top));
                 c = c.push(self.party_episode_card());
+                c = c.push(self.party_reading_card());
                 c = c.push(self.party_people_card());
             }
         }
         page(c)
+    }
+
+    /// What's read together: the host's place; who hasn't got it.
+    fn party_reading_card(&self) -> Element<'_, Message> {
+        let app = &self.app;
+        let host = matches!(app.party.role, Some(Role::Host(_)));
+        let mut c = column![text("Reading").size(17).font(SEMI).color(TEXT)].spacing(10);
+        let Some(label) = app.party_reading_label() else {
+            c = c.push(weak(if host {
+                "Nothing yet: open a manga's chapter or a novel, and everyone's reader goes \
+                 where you are as you read."
+            } else {
+                "Nothing yet: when the host reads, your reader goes where they are."
+            }));
+            return card(c);
+        };
+        c = c.push(body(label));
+        let without = app.party_reading_without();
+        if !without.is_empty() {
+            c = c.push(weak(format!(
+                "Not here for {}: it's a saved chapter or a volume, and each needs their own \
+                 copy",
+                without.join(", ")
+            )));
+        }
+        card(c)
     }
 
     /// The episode chosen, and (the host) starting it.

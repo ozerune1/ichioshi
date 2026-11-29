@@ -43,6 +43,7 @@ mod nhentai_ui;
 mod novel_reader_ui;
 mod novels_ui;
 mod offline_ui;
+mod party_read;
 mod party_share;
 mod party_ui;
 mod playlist_page;
@@ -1996,7 +1997,8 @@ impl App {
         self.results.clear();
         self.media_results.clear();
         match &self.page {
-            Page::Home | Page::Discover | Page::Downloads | Page::Settings => {}
+            // (A watch party reads manga and novels too.)
+            Page::Home | Page::Discover | Page::Downloads | Page::Settings | Page::Party => {}
             Page::Calendar if kind.airs() => {}
             Page::Calendar => self.page = Page::Discover,
             Page::Results if !self.last_query.is_empty() => {

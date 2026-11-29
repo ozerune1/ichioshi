@@ -160,9 +160,10 @@ impl Gui {
                 }),
             ),
         ];
-        // The calendar, watch parties and the playlist are anime's.
+        // The calendar and the playlist are anime's (a watch party reads
+        // manga and novels too).
         if !anime {
-            places.retain(|p| !matches!(p.1, "Calendar" | "Watch party" | "Playlist"));
+            places.retain(|p| !matches!(p.1, "Calendar" | "Playlist"));
         }
         places
     }

@@ -3503,7 +3503,8 @@ fn switches_between_anime_and_manga() {
     click(&mut h, "Manga");
     assert_eq!(h.app.kind(), crate::media::MediaKind::Manga);
     assert!(shows(&h, "manga library"));
-    assert!(!shows(&h, "Calendar") && !shows(&h, "Watch party"));
+    assert!(!shows(&h, "Calendar"));
+    assert!(shows(&h, "Watch party"), "it reads manga too");
     wait_for(&mut h, "Ink Road");
     assert!(shows_containing(&h, "120 ch"), "chapters, not episodes");
     assert!(shows(&h, "Plan to read"), "manga's lists, in their words");
