@@ -59,7 +59,21 @@ class GameActivity : Activity() {
     private lateinit var frame: FrameLayout
     private lateinit var box: LinearLayout
     private var environment: XEnvironment? = null
+    /** Wine's output: the last lines (shown if it stops), all of it in a log. */
+    private val lastLines = ArrayDeque<String>()
+    private var log: java.io.PrintWriter? = null
+    private val listen = com.winlator.core.Callback<String> { line ->
+        synchronized(lastLines) {
+            if (line.isNotBlank()) {
+                lastLines.addLast(line.take(300))
+                while (lastLines.size > 12) lastLines.removeFirst()
+            }
+            log?.println(line)
+            log?.flush()
+        }
+    }
     @Volatile private var closing = false
+    private var logFile: File? = null
 
     @SuppressLint("SetTextI18n")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -110,6 +124,7 @@ class GameActivity : Activity() {
 
     private fun fail(what: String, e: Throwable?) {
         Log.e(TAG, what, e)
+        val tail = synchronized(lastLines) { lastLines.joinToString("\n") }
         runOnUiThread {
             // (Over the display, if it's up.)
             if (box.parent == null) {
@@ -117,7 +132,11 @@ class GameActivity : Activity() {
                 frame.addView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             }
             status.text = what + (e?.message?.let { "\n\n$it" } ?: "") +
+                (if (tail.isNotEmpty()) "\n\nWine said:\n$tail" else "") +
+                (logFile?.let { "\n\nAll of it: ${it.path}" } ?: "") +
                 "\n\nIchioshi's runtime for Windows games is new and doesn't run every game (or phone) yet."
+            status.textSize = if (tail.isNotEmpty()) 12f else 15f
+            status.gravity = if (tail.isNotEmpty()) Gravity.START else Gravity.CENTER
             bar.visibility = View.GONE
         }
     }
@@ -222,6 +241,7 @@ class GameActivity : Activity() {
                 vars.put("MESA_DEBUG", "silent")
                 vars.put("MESA_NO_ERROR", "1")
                 vars.put("WINEESYNC", "1")
+                vars.put("WINEDEBUG", "fixme-all")
                 vars.put("ANDROID_ALSA_SERVER", rootPath + UnixSocketConfig.ALSA_SERVER_PATH)
                 vars.put("ANDROID_ASERVER_USE_SHM", "true")
                 env.addComponent(ALSAServerComponent(UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.ALSA_SERVER_PATH), ALSAClient.Options.fromKeyValueSet(null)))
@@ -248,6 +268,15 @@ class GameActivity : Activity() {
                 }
                 env.addComponent(launcher)
                 environment = env
+                // Wine's output: beside the game (ichioshi-wine.log).
+                try {
+                    val f = File(File(intent.getStringExtra(EXTRA_DIR) ?: filesDir.path).parentFile ?: filesDir, "ichioshi-wine.log")
+                    log = java.io.PrintWriter(java.io.FileWriter(f, false))
+                    logFile = f
+                } catch (e: Exception) {
+                    Log.w(TAG, "no log", e)
+                }
+                com.winlator.core.ProcessHelper.addDebugCallback(listen)
                 env.startEnvironmentComponents()
             } catch (e: Throwable) {
                 fail("Couldn't start the game.", e)
@@ -291,6 +320,8 @@ class GameActivity : Activity() {
 
     override fun onDestroy() {
         closing = true
+        com.winlator.core.ProcessHelper.removeDebugCallback(listen)
+        synchronized(lastLines) { log?.close(); log = null }
         try {
             environment?.stopEnvironmentComponents()
         } catch (e: Throwable) {

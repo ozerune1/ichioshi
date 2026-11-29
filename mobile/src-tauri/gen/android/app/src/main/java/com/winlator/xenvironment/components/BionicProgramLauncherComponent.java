@@ -108,10 +108,13 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
     // back to the W^X-only minimal shim (still required to run Wine on a strict
     // W^X kernel) and legacy preloads nothing. Returns null to preload nothing.
     private String resolveLibredirectPreload(ImageFs imageFs) {
-        // Ichioshi: GameNative's libredirect is its own closed-source shim,
-        // not downloaded here; nothing that isn't there is preloaded.
-        String chosen = chooseLibredirectPreload(imageFs);
-        return chosen != null && new File(chosen).isFile() ? chosen : null;
+        // Ichioshi: GameNative's libredirect is its own closed-source shim
+        // (not used here); Ichioshi's open exec shim takes its W^X part:
+        // programs in the app's data started through the system's linker,
+        // and "/proc/self/exe" answered with the program (see
+        // mobile/android-native/exec_shim.c).
+        File shim = new File(environment.getContext().getApplicationInfo().nativeLibraryDir, "libichioshi_exec.so");
+        return shim.isFile() ? shim.getPath() : null;
     }
 
     private String chooseLibredirectPreload(ImageFs imageFs) {

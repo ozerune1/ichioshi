@@ -25,6 +25,12 @@ if [ ! -f "$KEY" ]; then
         -keyalg RSA -keysize 2048 -validity 10000 -storepass "$PASS" -keypass "$PASS" \
         -dname "CN=Ichioshi" >/dev/null)
 fi
+# Ichioshi's exec shim for the game runtime (programs in the app's data
+# started through the system's linker): built for ARM phones.
+mkdir -p src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a
+"$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang" -shared -fPIC -O2 \
+    -Wl,-z,max-page-size=16384 -o src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libichioshi_exec.so \
+    android-native/exec_shim.c -ldl
 # shellcheck disable=SC2086
 npx tauri android build --apk --target ${TARGETS:-aarch64}
 cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk \
