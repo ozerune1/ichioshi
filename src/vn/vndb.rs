@@ -413,13 +413,15 @@ pub async fn details(http: &reqwest::Client, id: u32) -> Result<(Vn, Vec<Release
     Ok((vn, releases))
 }
 
-/// The visual novels of JAST's games you own, by their product codes (see
-/// of_store).
-pub async fn of_jast(
-    http: &reqwest::Client,
-    products: &[(String, String)],
-) -> Result<std::collections::HashMap<String, u32>> {
-    of_store(http, "jastusa", products).await
+/// Titles looked for on VNDB before (so not again each time): the codes
+/// looked for, and what each was found to be.
+#[derive(Clone, Debug, Default)]
+pub struct Searched {
+    pub codes: std::collections::HashSet<String>,
+    pub found: std::collections::HashMap<String, u32>,
+    /// Only a patch's name looked for (a store of all sorts of games:
+    /// itch.io's).
+    pub patches_only: bool,
 }
 
 /// The visual novels of a store's games you own, by their codes there (as
@@ -431,7 +433,9 @@ pub async fn of_store(
     http: &reqwest::Client,
     link: &str,
     products: &[(String, String)],
-) -> Result<std::collections::HashMap<String, u32>> {
+    before: &Searched,
+) -> Result<(std::collections::HashMap<String, u32>, Vec<String>)> {
+    let mut searched_now = Vec::new();
     let mut out = std::collections::HashMap::new();
     for chunk in products.chunks(50) {
         let links: Vec<Value> = (chunk.iter())
@@ -473,6 +477,17 @@ pub async fn of_store(
         if out.contains_key(code) {
             continue;
         }
+        // (Looked for before: what it was found to be, not again.)
+        if before.codes.contains(code) {
+            if let Some(id) = before.found.get(code) {
+                out.insert(code.clone(), *id);
+            }
+            continue;
+        }
+        if before.patches_only && !name.to_lowercase().contains("patch") {
+            continue;
+        }
+        searched_now.push(code.clone());
         let words = bare_title(name);
         if words.is_empty() {
             continue;
@@ -497,7 +512,7 @@ pub async fn of_store(
             out.insert(code.clone(), id);
         }
     }
-    Ok(out)
+    Ok((out, searched_now))
 }
 
 /// A store's name for a game without its patch and edition words ("Lamp
@@ -827,19 +842,44 @@ mod tests {
         *BASE.lock().unwrap() = Some(server);
         let _reset = Reset;
         let http = reqwest::Client::new();
-        let found = rt
-            .block_on(of_jast(
-                &http,
-                &[
-                    ("lamp001".into(), "Lamp Street".into()),
-                    ("lampn_patch".into(), "Lamp Street Night 18+ Patch".into()),
-                    ("tide002".into(), "Night Tide (Steam)".into()),
-                ],
-            ))
+        let products = [
+            ("lamp001".to_owned(), "Lamp Street".to_owned()),
+            (
+                "lampn_patch".to_owned(),
+                "Lamp Street Night 18+ Patch".to_owned(),
+            ),
+            ("tide002".to_owned(), "Night Tide (Steam)".to_owned()),
+        ];
+        let (found, searched) = rt
+            .block_on(of_store(&http, "jastusa", &products, &Searched::default()))
             .unwrap();
         assert_eq!(found.get("lamp001"), Some(&17));
         assert_eq!(found.get("lampn_patch"), Some(&18));
         assert_eq!(found.get("tide002"), None, "not the same title: not taken");
+        assert_eq!(searched, ["lampn_patch", "tide002"]);
+        // Looked for before: not again (the stand-in would panic), what was
+        // found kept; a store of all sorts' (itch.io's): only patches.
+        let before = Searched {
+            codes: searched.into_iter().collect(),
+            found: [("lampn_patch".to_owned(), 18)].into(),
+            patches_only: false,
+        };
+        let (again, none) = rt
+            .block_on(of_store(&http, "jastusa", &products, &before))
+            .unwrap();
+        assert_eq!(
+            (again.get("lampn_patch"), again.get("tide002")),
+            (Some(&18), None)
+        );
+        assert!(none.is_empty());
+        let patches = Searched {
+            patches_only: true,
+            ..Default::default()
+        };
+        let (_, looked) = rt
+            .block_on(of_store(&http, "jastusa", &products[2..], &patches))
+            .unwrap();
+        assert!(looked.is_empty(), "not a patch: not looked for");
     }
 
     /// Found, its details (its releases' stores), your list read and

@@ -7730,7 +7730,7 @@ fn visual_novels_from_vndb_and_gog() {
             ("GET", "/files/lamp-patch.zip") => Resp::binary(200, patch_zip.clone()),
             ("GET", "/itch/profile") => Resp::html(200, r#"{"user":{"username":"reader"}}"#),
             ("GET", "/itch/profile/owned-keys") => Resp::html(200, r#"{"per_page":50,"owned_keys":[
-                {"id":501,"game":{"id":77,"title":"Lamp Street","url":"https://lantern-works.itch.io/lamp-street","classification":"game"}}]}"#),
+                {"id":501,"game":{"id":77,"title":"Lamp Street Patch","url":"https://lantern-works.itch.io/lamp-street-patch","classification":"game"}}]}"#),
             ("GET", "/itch/games/77/uploads") => Resp::html(200, r#"{"uploads":[
                 {"id":9001,"filename":"LampStreet-win.zip","type":"default","p_windows":true},
                 {"id":9003,"filename":"lamp-voices-patch.zip","type":"default","p_windows":true}]}"#),
@@ -7936,8 +7936,9 @@ fn visual_novels_from_vndb_and_gog() {
         b"voice"
     );
     assert!(own.exists(), "your own file is left as it was");
-    // itch.io: signed in with a key; the game found by its name, its
-    // patch put in (its build not over the game from GOG).
+    // itch.io: signed in with a key; a patch's page there found by its
+    // name (itch.io's other games only by VNDB's links), its patch put in
+    // (its game's build not over the game from GOG).
     h.app.vn.typed_itch_key = "key1".into();
     h.app
         .perform(Action::Vn(crate::app::vn_ui::VnAction::ItchSignIn));
@@ -8013,6 +8014,13 @@ fn visual_novels_from_vndb_and_gog() {
     let _ = h.update(Message::Tick);
     assert!(shows_containing(&h, "Signed in as reader"));
     save(&h, &out, "5-settings");
+
+    // What you own: kept, shown at once on the next run (before the
+    // stores are read again).
+    let again = crate::app::vn_ui::VnState::load(&h.app.state_dir);
+    assert!(again.owned_vns.contains(&17));
+    assert!(!again.gog_owned.is_empty() && !again.jast_owned.is_empty());
+    assert!(!again.itch_owned.is_empty());
 
     // The other one's game from a file you downloaded (its archive): set
     // up in its folder, its program found; its own prefix.

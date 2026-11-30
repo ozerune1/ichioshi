@@ -353,6 +353,23 @@ pub(super) fn jast_key(f: &jast::File) -> String {
     format!("jast:{}:{}", f.game_id, f.link_id)
 }
 
+/// What you own, kept between runs (see VnState::save_owned).
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct OwnedKept {
+    steam: Vec<u32>,
+    gog: Vec<gog::Owned>,
+    jast: Vec<jast::Product>,
+    jast_vns: HashMap<String, u32>,
+    itch: Vec<itch::Game>,
+    itch_vns: HashMap<String, u32>,
+    shops: HashMap<Shop, Vec<shop::Item>>,
+    shop_vns: HashMap<Shop, HashMap<String, u32>>,
+    base: Vec<u32>,
+    more: Vec<u32>,
+    searched: HashMap<String, (HashSet<String>, HashMap<String, u32>)>,
+}
+
 /// A Steam download for the phone to start: the visual novel's, its app,
 /// the folder.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -521,11 +538,22 @@ pub(super) struct VnState {
     pub(super) shop_items: HashMap<Shop, Vec<shop::Item>>,
     pub(super) shop_vns: HashMap<Shop, HashMap<String, u32>>,
     pub(super) signing_in_shop: Option<Shop>,
-    /// The visual novels of games you own.
+    /// The visual novels of games you own: Steam's and GOG's, and the
+    /// other stores' (each read apart: those are slower).
     pub(super) owned_vns: HashSet<u32>,
+    owned_base: HashSet<u32>,
+    owned_more: HashSet<u32>,
+    /// Titles looked for on VNDB before (by VNDB's name for the store):
+    /// the codes, and what each was found to be.
+    title_searched: HashMap<String, (HashSet<String>, HashMap<String, u32>)>,
     stores_at: Option<Instant>,
-    stores_loading: bool,
+    /// How many store reads are under way.
+    stores_loading: usize,
     pub(super) store_error: Option<String>,
+    store_errors_base: Vec<String>,
+    store_errors_more: Vec<String>,
+    /// What you own, kept between runs (shown at once, read again after).
+    owned_path: PathBuf,
     pub(super) steam_installed: HashSet<u32>,
     steam_scanned: Option<Instant>,
     /// Signing in to Steam (cancelled by setting it).
@@ -599,18 +627,21 @@ impl VnState {
         {
             settings.locale = l;
         }
-        VnState {
+        let mut s = VnState {
             library: VnLibrary::load(state_dir.join("vn-library.json")),
             path,
             accounts,
             settings,
             settings_path,
+            owned_path: state_dir.join("vn-owned.json"),
             ask: Ask {
                 language: Some("en".into()),
                 ..Default::default()
             },
             ..Default::default()
-        }
+        };
+        s.load_owned();
+        s
     }
 
     pub(super) fn save_accounts(&self) {
@@ -622,6 +653,80 @@ impl VnState {
             }
             Err(e) => tracing::warn!("couldn't save the accounts: {e}"),
         }
+    }
+
+    /// What stores said went wrong, said together.
+    fn say_store_errors(&mut self) {
+        let all: Vec<String> = (self.store_errors_base.iter())
+            .chain(&self.store_errors_more)
+            .cloned()
+            .collect();
+        self.store_error = (!all.is_empty()).then(|| all.join(" · "));
+    }
+
+    /// What you own, kept (shown at once on the next run).
+    pub(super) fn save_owned(&self) {
+        let kept = OwnedKept {
+            steam: self.steam_owned.iter().copied().collect(),
+            gog: self.gog_owned.clone(),
+            jast: self.jast_owned.clone(),
+            jast_vns: self.jast_vns.clone(),
+            itch: self.itch_owned.clone(),
+            itch_vns: self.itch_vns.clone(),
+            shops: self.shop_items.clone(),
+            shop_vns: self.shop_vns.clone(),
+            base: self.owned_base.iter().copied().collect(),
+            more: self.owned_more.iter().copied().collect(),
+            searched: self.title_searched.clone(),
+        };
+        match serde_json::to_vec(&kept) {
+            Ok(json) => {
+                if let Err(e) = std::fs::write(&self.owned_path, json) {
+                    tracing::warn!("couldn't save {}: {e}", self.owned_path.display());
+                }
+            }
+            Err(e) => tracing::warn!("couldn't save what you own: {e}"),
+        }
+    }
+
+    /// What was kept of what you own (the stores you're still signed in
+    /// to's), and the phone's Steam account's games.
+    fn load_owned(&mut self) {
+        self.add_phone_apps();
+        let Some(k) = std::fs::read(&self.owned_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<OwnedKept>(&b).ok())
+        else {
+            return;
+        };
+        if self.accounts.steam.is_some() {
+            self.steam_owned.extend(k.steam);
+        }
+        if self.accounts.gog.is_some() {
+            self.gog_owned = k.gog;
+        }
+        if self.accounts.jast.is_some() {
+            self.jast_owned = k.jast;
+            self.jast_vns = k.jast_vns;
+        }
+        if self.accounts.itch.is_some() {
+            self.itch_owned = k.itch;
+            self.itch_vns = k.itch_vns;
+        }
+        for (s, items) in k.shops {
+            if self.accounts.shops.contains_key(&s) {
+                self.shop_items.insert(s, items);
+            }
+        }
+        for (s, found) in k.shop_vns {
+            if self.accounts.shops.contains_key(&s) {
+                self.shop_vns.insert(s, found);
+            }
+        }
+        self.owned_base = k.base.into_iter().collect();
+        self.owned_more = k.more.into_iter().collect();
+        self.owned_vns = (self.owned_base.union(&self.owned_more)).copied().collect();
+        self.title_searched = k.searched;
     }
 
     pub(super) fn save_settings(&self) {
@@ -955,11 +1060,16 @@ pub(super) enum VnMsg {
         shop: Shop,
         result: Result<crate::web_sign_in::Session, String>,
     },
+    /// What you own on Steam and GOG.
     Owned {
         steam: Option<Result<Vec<u32>, String>>,
         gog: Option<Result<Vec<gog::Owned>, String>>,
         /// New GOG tokens (refreshed on the way).
         tokens: Option<gog::Tokens>,
+        vns: Vec<u32>,
+    },
+    /// What you own at the other stores (read apart: slower).
+    OwnedMore {
         /// Your games at JAST, and the visual novel each is of.
         jast: Option<Result<(Vec<jast::Product>, HashMap<String, u32>), String>>,
         jast_tokens: Option<jast::Tokens>,
@@ -970,6 +1080,8 @@ pub(super) enum VnMsg {
             Shop,
             Result<(Vec<shop::Item>, HashMap<String, u32>), String>,
         )>,
+        /// Titles looked for on VNDB this time (by store: their codes).
+        searched: Vec<(String, Vec<String>)>,
         vns: Vec<u32>,
     },
     /// An itch.io game's uploads (by game).
@@ -1336,7 +1448,7 @@ impl App {
 
     fn request_owned(&mut self) {
         if !self.vn.stores_signed_in()
-            || self.vn.stores_loading
+            || self.vn.stores_loading > 0
             || self
                 .vn
                 .stores_at
@@ -1344,17 +1456,15 @@ impl App {
         {
             return;
         }
-        self.vn.stores_loading = true;
         self.vn.stores_at = Some(Instant::now());
         let http = self.http.clone();
         let steam = self.vn.accounts.steam.clone();
         let gog = self.vn.accounts.gog.clone();
-        let jast_account = self.vn.accounts.jast.clone();
-        let itch_account = self.vn.accounts.itch.clone();
-        let shop_sessions = self.vn.accounts.shops.clone();
         let phone_apps: Vec<u32> = (self.vn.accounts.steam_phone.iter())
             .flat_map(|p| p.apps.iter().copied())
             .collect();
+        // Steam's and GOG's (quick).
+        self.vn.stores_loading += 1;
         self.spawn(async move {
             let steam = match steam {
                 Some(s) => Some(
@@ -1390,9 +1500,47 @@ impl App {
                 .flat_map(|r| r.iter().flatten().map(|o| o.slug.clone()))
                 .filter(|s| !s.is_empty())
                 .collect();
-            let mut vns = vndb::of_games(&http, &apps, &slugs)
+            let vns = vndb::of_games(&http, &apps, &slugs)
                 .await
                 .unwrap_or_default();
+            Msg::Vn(VnMsg::Owned {
+                steam,
+                gog,
+                tokens,
+                vns,
+            })
+        });
+        // The other stores' (slower: their titles looked for on VNDB, those
+        // looked for before not again).
+        let jast_account = self.vn.accounts.jast.clone();
+        let itch_account = self.vn.accounts.itch.clone();
+        let shop_sessions = self.vn.accounts.shops.clone();
+        if jast_account.is_none() && itch_account.is_none() && shop_sessions.is_empty() {
+            return;
+        }
+        let before = |link: &str, patches_only: bool| {
+            let (codes, found) = self
+                .vn
+                .title_searched
+                .get(link)
+                .cloned()
+                .unwrap_or_default();
+            vndb::Searched {
+                codes,
+                found,
+                patches_only,
+            }
+        };
+        let jast_before = before("jastusa", false);
+        let itch_before = before("itch", true);
+        let shop_before: HashMap<String, vndb::Searched> = (["mg", "johren", "dlsite"].iter())
+            .map(|l| ((*l).to_owned(), before(l, false)))
+            .collect();
+        let http = self.http.clone();
+        self.vn.stores_loading += 1;
+        self.spawn(async move {
+            let mut vns = Vec::new();
+            let mut searched = Vec::new();
             let mut jast_tokens = None;
             let jast = match jast_account {
                 Some(a) => Some(
@@ -1405,7 +1553,10 @@ impl App {
                         let named: Vec<(String, String)> = (owned.iter())
                             .map(|p| (p.code.clone(), p.name.clone()))
                             .collect();
-                        let found = vndb::of_jast(&http, &named).await.unwrap_or_default();
+                        let (found, now) = vndb::of_store(&http, "jastusa", &named, &jast_before)
+                            .await
+                            .unwrap_or_default();
+                        searched.push(("jastusa".to_owned(), now));
                         anyhow::Ok((owned, found))
                     }
                     .await
@@ -1423,9 +1574,10 @@ impl App {
                         let named: Vec<(String, String)> = (owned.iter())
                             .filter_map(|g| Some((g.code()?, g.title.clone())))
                             .collect();
-                        let found = vndb::of_store(&http, "itch", &named)
+                        let (found, now) = vndb::of_store(&http, "itch", &named, &itch_before)
                             .await
                             .unwrap_or_default();
+                        searched.push(("itch".to_owned(), now));
                         anyhow::Ok((owned, found))
                     }
                     .await
@@ -1449,9 +1601,13 @@ impl App {
                     let named: Vec<(String, String)> = (items.iter())
                         .map(|i| (i.code.clone(), i.title.clone()))
                         .collect();
-                    let found = vndb::of_store(&http, s.vndb_link(), &named)
+                    let link = s.vndb_link();
+                    let empty = vndb::Searched::default();
+                    let before = shop_before.get(link).unwrap_or(&empty);
+                    let (found, now) = vndb::of_store(&http, link, &named, before)
                         .await
                         .unwrap_or_default();
+                    searched.push((link.to_owned(), now));
                     anyhow::Ok((items, found))
                 }
                 .await
@@ -1463,14 +1619,12 @@ impl App {
             }
             vns.sort_unstable();
             vns.dedup();
-            Msg::Vn(VnMsg::Owned {
-                steam,
-                gog,
-                tokens,
+            Msg::Vn(VnMsg::OwnedMore {
                 jast,
                 jast_tokens,
                 itch,
                 shops,
+                searched,
                 vns,
             })
         });
@@ -1712,13 +1866,9 @@ impl App {
                 steam,
                 gog,
                 tokens,
-                jast,
-                jast_tokens,
-                itch,
-                shops,
                 vns,
             } => {
-                self.vn.stores_loading = false;
+                self.vn.stores_loading = self.vn.stores_loading.saturating_sub(1);
                 let mut errors = Vec::new();
                 match steam {
                     Some(Ok(apps)) => self.vn.steam_owned = apps.into_iter().collect(),
@@ -1735,6 +1885,24 @@ impl App {
                     g.tokens = t;
                     self.vn.save_accounts();
                 }
+                self.vn.owned_base = vns.into_iter().collect();
+                self.vn.owned_vns = (self.vn.owned_base.union(&self.vn.owned_more))
+                    .copied()
+                    .collect();
+                self.vn.store_errors_base = errors;
+                self.vn.say_store_errors();
+                self.vn.save_owned();
+            }
+            VnMsg::OwnedMore {
+                jast,
+                jast_tokens,
+                itch,
+                shops,
+                searched,
+                vns,
+            } => {
+                self.vn.stores_loading = self.vn.stores_loading.saturating_sub(1);
+                let mut errors = Vec::new();
                 match jast {
                     Some(Ok((owned, found))) => {
                         self.vn.jast_owned = owned;
@@ -1772,8 +1940,30 @@ impl App {
                         Err(e) => errors.push(format!("{}: {e}", s.name())),
                     }
                 }
-                self.vn.owned_vns = vns.into_iter().collect();
-                self.vn.store_error = (!errors.is_empty()).then(|| errors.join(" · "));
+                // (Titles looked for: kept, with what each was found to be.)
+                for (link, codes) in searched {
+                    let found: HashMap<String, u32> = match link.as_str() {
+                        "jastusa" => self.vn.jast_vns.clone(),
+                        "itch" => self.vn.itch_vns.clone(),
+                        _ => (self.vn.shop_vns.values())
+                            .flat_map(|m| m.iter().map(|(k, v)| (k.clone(), *v)))
+                            .collect(),
+                    };
+                    let entry = self.vn.title_searched.entry(link).or_default();
+                    for c in codes {
+                        if let Some(id) = found.get(&c) {
+                            entry.1.insert(c.clone(), *id);
+                        }
+                        entry.0.insert(c);
+                    }
+                }
+                self.vn.owned_more = vns.into_iter().collect();
+                self.vn.owned_vns = (self.vn.owned_base.union(&self.vn.owned_more))
+                    .copied()
+                    .collect();
+                self.vn.store_errors_more = errors;
+                self.vn.say_store_errors();
+                self.vn.save_owned();
             }
             VnMsg::Saves {
                 id,

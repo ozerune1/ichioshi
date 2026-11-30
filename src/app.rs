@@ -1166,6 +1166,12 @@ impl App {
         app.update_at_start();
         // Discover shows the kind last shown.
         app.discover.set_kind(app.settings.kind);
+        // On the phone, the core's own crashes (a panic: the app stops
+        // answering) written where you can reach them: ichioshi-crash.log,
+        // beside the visual novels' folders.
+        if cfg!(target_os = "android") {
+            log_panics_to(app.vn_root().join("ichioshi-crash.log"));
+        }
         app
     }
 
@@ -2703,6 +2709,32 @@ fn is_video(path: &str) -> bool {
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| VIDEO_EXTENSIONS.iter().any(|v| v.eq_ignore_ascii_case(ext)))
+}
+
+/// Panics written to `file` too (what, where, its backtrace), then as
+/// before.
+fn log_panics_to(file: PathBuf) {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let said = format!(
+            "{}: Ichioshi {} panicked: {info}\n{}\n",
+            chrono::Utc::now().to_rfc3339(),
+            env!("CARGO_PKG_VERSION"),
+            std::backtrace::Backtrace::force_capture()
+        );
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&file)
+        {
+            use std::io::Write;
+            let _ = f.write_all(said.as_bytes());
+        }
+        before(info);
+    }));
 }
 
 pub(crate) fn fmt_bytes(bytes: u64) -> String {

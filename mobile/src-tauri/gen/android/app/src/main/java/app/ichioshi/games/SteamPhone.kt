@@ -250,11 +250,13 @@ object SteamPhone {
         }
         d.status = "Setting it up…"
         goldberg(ctx, appId, dir)
+        Log.i(TAG, "set up app $appId (Goldberg's Steam library in place)")
     }
 
     /** Goldberg's steam_api(64).dll in place of the game's (theirs kept beside). */
     private fun goldberg(ctx: Context, appId: Int, dir: File) {
         val apis = dir.walkTopDown().filter { it.isFile && (it.name.equals("steam_api.dll", true) || it.name.equals("steam_api64.dll", true)) }.toList()
+        Log.i(TAG, "Goldberg: ${apis.size} of Steam's libraries in app $appId")
         if (apis.isEmpty()) return
         // (Goldberg's DLLs come with the app: see scripts/android/build.sh.)
         fun asset(name: String): java.io.InputStream = ctx.assets.open("goldberg/$name")
