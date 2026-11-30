@@ -199,6 +199,20 @@ pub(super) struct VnState {
     pub(super) runner_error: Option<String>,
     /// The POSIX locales this computer has (Wine can use only those).
     pub(super) locales_here: Vec<String>,
+    /// Games' DLC on GOG (by the game's product), and all you own there,
+    /// DLC included.
+    pub(super) dlcs: HashMap<u64, (Loaded<Vec<gog::Dlc>>, Instant)>,
+    pub(super) gog_owned_ids: HashSet<u64>,
+}
+
+/// A game's DLC, as its page shows it.
+pub(super) struct DlcRow {
+    pub(super) dlc: gog::Dlc,
+    pub(super) owned: bool,
+    /// Wanted (with the game, or in it).
+    pub(super) on: bool,
+    /// In the game's folder (none: the game isn't downloaded).
+    pub(super) installed: Option<bool>,
 }
 
 impl VnState {
@@ -429,6 +443,9 @@ pub(super) enum VnAction {
     /// Windows' system locale and display language: Settings' (none) or a
     /// visual novel's game's (each none: the default, or Settings').
     SetLocale(Option<u32>, windows_locale::Locale),
+    /// A visual novel's game's DLC (its product) wanted or not: downloaded
+    /// into it, or taken out, when it's downloaded.
+    SetDlc(u32, u64, bool),
     /// The Wine and Proton builds to download, asked of GitHub.
     FindRunners,
     PickRunner(runners::Release),
@@ -482,6 +499,20 @@ pub(super) enum VnMsg {
     /// A game (started on a computer) closed.
     Closed(u32),
     RunnerReleases(Result<Vec<runners::Release>, String>),
+    /// A game's DLC on GOG, and all you own there.
+    Dlcs {
+        product: u64,
+        tokens: Option<gog::Tokens>,
+        result: Result<(Vec<gog::Dlc>, HashSet<u64>), String>,
+    },
+    /// A DLC put in or taken out of a downloaded game (its size now).
+    DlcChanged {
+        id: u32,
+        dlc: u64,
+        on: bool,
+        tokens: Option<gog::Tokens>,
+        result: Result<u64, String>,
+    },
     /// Locale Remulator got (on Windows, for a game's locale), to start it.
     RemulatorReady {
         id: u32,
@@ -508,6 +539,63 @@ impl App {
             adult: self.adult_on(),
             ..self.vn.ask.clone()
         }
+    }
+
+    /// A visual novel's patches (VNDB's patch releases: translations, 18+
+    /// restorations, fixes), each said in a line, with its links: 18+ ones
+    /// only with 18+ on; Discover's language's first, then the newest.
+    pub(super) fn vn_patches(&self, id: u32) -> Vec<(String, Vec<(String, String)>)> {
+        let mine = self.vn.ask.language.clone().unwrap_or_else(|| "en".into());
+        let mut patches: Vec<&Release> = (self.vn.releases(id).iter())
+            .filter(|r| r.patch)
+            .filter(|r| self.adult_on() || r.minage.is_none_or(|m| m < 18))
+            .collect();
+        patches.sort_by(|a, b| {
+            let mine_first = |r: &Release| {
+                !r.languages
+                    .iter()
+                    .any(|l| l.split('-').next() == Some(&mine))
+            };
+            mine_first(a)
+                .cmp(&mine_first(b))
+                .then_with(|| b.released.cmp(&a.released))
+        });
+        let language = |code: &str| {
+            (LANGUAGES.iter())
+                .find(|(_, c)| {
+                    *c == Some(code)
+                        || c.is_some_and(|c| c.split('-').next() == code.split('-').next())
+                })
+                .map_or(code.to_owned(), |(n, _)| (*n).to_owned())
+        };
+        patches
+            .into_iter()
+            .map(|r| {
+                let mut said: Vec<String> = vec![
+                    r.languages
+                        .iter()
+                        .map(|l| language(l))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ];
+                said.push(if r.official {
+                    "official".into()
+                } else {
+                    "fan-made".into()
+                });
+                if let Some(d) = r.released.as_deref().filter(|d| *d != "TBA") {
+                    said.push(d.to_owned());
+                } else {
+                    said.push("not out yet".into());
+                }
+                if r.minage.is_some_and(|m| m >= 18) {
+                    said.push("18+".into());
+                }
+                let mut links = r.links.clone();
+                links.push(("VNDB".into(), format!("https://vndb.org/r{}", r.id)));
+                (format!("{} · {}", said.join(" · "), r.title), links)
+            })
+            .collect()
     }
 
     /// Whether visual novels are shown.
@@ -551,6 +639,7 @@ impl App {
         if let Page::Vn(p) = &self.page {
             let id = p.vn.id;
             self.request_vn_details(id);
+            self.request_dlcs(id);
         }
         self.request_vn_list();
         self.request_owned();
@@ -871,6 +960,64 @@ impl App {
                 self.saves_done(id, job, *state, result);
             }
             VnMsg::Closed(id) => self.game_closed(id),
+            VnMsg::Dlcs {
+                product,
+                tokens,
+                result,
+            } => {
+                if let (Some(t), Some(g)) = (tokens, &mut self.vn.accounts.gog) {
+                    g.tokens = t;
+                    self.vn.save_accounts();
+                }
+                let loaded = match result {
+                    Ok((dlcs, owned)) => {
+                        self.vn.gog_owned_ids = owned;
+                        Loaded::Ready(dlcs)
+                    }
+                    Err(e) => Loaded::Failed(e),
+                };
+                self.vn.dlcs.insert(product, (loaded, Instant::now()));
+            }
+            VnMsg::DlcChanged {
+                id,
+                dlc,
+                on,
+                tokens,
+                result,
+            } => {
+                self.vn.downloads.remove(&id);
+                if let (Some(t), Some(g)) = (tokens, &mut self.vn.accounts.gog) {
+                    g.tokens = t;
+                    self.vn.save_accounts();
+                }
+                match result {
+                    Ok(bytes) => {
+                        if let Some(g) = self
+                            .vn
+                            .library
+                            .find_mut(id)
+                            .and_then(|e| e.installed.as_mut())
+                        {
+                            g.dlc.retain(|d| *d != dlc);
+                            if on {
+                                g.dlc.push(dlc);
+                            }
+                            g.bytes = bytes;
+                        }
+                        self.vn.save_library();
+                        self.set_info(if on {
+                            "The DLC's in the game"
+                        } else {
+                            "The DLC's out of the game"
+                        });
+                    }
+                    Err(e) if e.contains("cancelled") => {}
+                    Err(e) => {
+                        self.vn.errors.insert(id, e.clone());
+                        self.set_error(format!("Couldn't change the DLC: {e}"));
+                    }
+                }
+            }
             VnMsg::RemulatorReady { id, result } => match result {
                 Ok(()) => self.start_game(id),
                 Err(e) => {
@@ -1125,6 +1272,7 @@ impl App {
                     self.vn.save_library();
                 }
             }
+            VnAction::SetDlc(id, dlc, on) => self.set_dlc(id, dlc, on),
             VnAction::SetGameRunner(id, path) => {
                 if let Some(e) = self.vn.library.find_mut(id) {
                     e.runner = path;
@@ -1311,6 +1459,9 @@ impl App {
             .find(id)
             .map(|e| e.folder.clone())
             .unwrap_or_default();
+        let dlc_off = (self.vn.library.find(id))
+            .map(|e| e.dlc_off.clone())
+            .unwrap_or_default();
         let progress = Arc::new(gog::Progress::default());
         self.vn.downloads.insert(
             id,
@@ -1328,7 +1479,7 @@ impl App {
                 if refreshed {
                     tokens = Some(t.clone());
                 }
-                get_game(&http, &t.access, product, &folder, progress).await
+                get_game(&http, &t.access, product, &folder, &dlc_off, progress).await
             }
             .await
             .map_err(|e| format!("{e:#}"));
@@ -1434,6 +1585,147 @@ impl App {
         }
     }
 
+    /// The GOG product of a visual novel's game: the one downloaded, or
+    /// the one you own.
+    pub(super) fn vn_gog_product(&self, id: u32) -> Option<u64> {
+        (self.vn.library.find(id).and_then(|e| e.installed.as_ref()))
+            .map(|g| g.gog)
+            .filter(|p| *p != 0)
+            .or_else(|| self.vn.gog_owned_product(id))
+    }
+
+    /// A game's DLC on GOG, and what you own there, asked for (again ten
+    /// minutes on; a minute on, if it failed).
+    fn request_dlcs(&mut self, id: u32) {
+        let Some(product) = self.vn_gog_product(id) else {
+            return;
+        };
+        let Some(account) = self.vn.accounts.gog.clone() else {
+            return;
+        };
+        let fresh_enough = |(l, at): &(Loaded<Vec<gog::Dlc>>, Instant)| match l {
+            Loaded::Loading => true,
+            Loaded::Ready(_) => at.elapsed() < Duration::from_secs(600),
+            Loaded::Failed(_) => at.elapsed() < Duration::from_secs(60),
+        };
+        if self.vn.dlcs.get(&product).is_some_and(fresh_enough) {
+            return;
+        }
+        self.vn
+            .dlcs
+            .insert(product, (Loaded::Loading, Instant::now()));
+        let http = self.http.clone();
+        self.spawn(async move {
+            let mut tokens = None;
+            let result = async {
+                let (t, refreshed) = fresh(&http, account.tokens).await?;
+                if refreshed {
+                    tokens = Some(t.clone());
+                }
+                let dlcs = gog::dlcs(&http, product).await?;
+                let owned = gog::owned_ids(&http, &t.access).await?;
+                anyhow::Ok((dlcs, owned))
+            }
+            .await
+            .map_err(|e| format!("{e:#}"));
+            Msg::Vn(VnMsg::Dlcs {
+                product,
+                tokens,
+                result,
+            })
+        });
+    }
+
+    /// A visual novel's game's DLC, as its page shows it (none known yet:
+    /// empty).
+    pub(super) fn vn_dlcs(&self, id: u32) -> Vec<DlcRow> {
+        let Some(product) = self.vn_gog_product(id) else {
+            return Vec::new();
+        };
+        let Some((Loaded::Ready(dlcs), _)) = self.vn.dlcs.get(&product) else {
+            return Vec::new();
+        };
+        let entry = self.vn.library.find(id);
+        let off = entry.map(|e| e.dlc_off.as_slice()).unwrap_or_default();
+        let installed = entry.and_then(|e| e.installed.as_ref());
+        dlcs.iter()
+            .map(|d| {
+                let owned = self.vn.gog_owned_ids.contains(&d.id);
+                DlcRow {
+                    dlc: d.clone(),
+                    owned,
+                    on: owned && !off.contains(&d.id),
+                    installed: installed.map(|g| g.dlc.contains(&d.id)),
+                }
+            })
+            .collect()
+    }
+
+    /// A DLC wanted or not: kept as wanted, and, the game downloaded, put
+    /// into it or taken out.
+    fn set_dlc(&mut self, id: u32, dlc: u64, on: bool) {
+        if self.vn.library.find(id).is_none() {
+            let Some(vn) = self.vn.vn(id).cloned() else {
+                return;
+            };
+            let releases = self.vn.releases(id).to_vec();
+            let root = self.vn_root();
+            self.vn.library.add(&vn, releases, &root);
+        }
+        let Some(e) = self.vn.library.find_mut(id) else {
+            return;
+        };
+        e.dlc_off.retain(|d| *d != dlc);
+        if !on {
+            e.dlc_off.push(dlc);
+        }
+        let installed = e.installed.clone();
+        self.vn.save_library();
+        let Some(game) = installed else {
+            return;
+        };
+        if game.dlc.contains(&dlc) == on || self.vn.downloads.contains_key(&id) {
+            return;
+        }
+        let Some(account) = self.vn.accounts.gog.clone() else {
+            self.set_error("Sign in to GOG first (Settings › Lists)");
+            return;
+        };
+        let progress = Arc::new(gog::Progress::default());
+        self.vn.downloads.insert(
+            id,
+            Download {
+                progress: progress.clone(),
+                what: if on {
+                    "Adding the DLC…".into()
+                } else {
+                    "Taking the DLC out…".into()
+                },
+            },
+        );
+        self.vn.errors.remove(&id);
+        let http = self.http.clone();
+        self.spawn(async move {
+            let mut tokens = None;
+            let result = async {
+                let (t, refreshed) = fresh(&http, account.tokens).await?;
+                if refreshed {
+                    tokens = Some(t.clone());
+                }
+                change_dlc(&http, &t.access, &game, dlc, on, progress).await
+            }
+            .await
+            .map_err(|e| format!("{e:#}"));
+            Msg::Vn(VnMsg::DlcChanged {
+                id,
+                dlc,
+                on,
+                tokens,
+                result,
+            })
+        });
+    }
+
     /// Where Ichioshi's downloaded Wine and Proton builds are.
     pub(super) fn runners_dir(&self) -> PathBuf {
         self.state_dir.join("runners")
@@ -1471,9 +1763,16 @@ async fn get_game(
     access: &str,
     product: u64,
     folder: &Path,
+    dlc_off: &[u64],
     progress: Arc<gog::Progress>,
 ) -> anyhow::Result<Installed> {
     use anyhow::Context;
+    // Its DLC: the ones you own and want (none known: just the game).
+    let owned = gog::owned_ids(http, access).await.unwrap_or_default();
+    let wanted: Vec<u64> = (gog::dlcs(http, product).await.unwrap_or_default().iter())
+        .map(|d| d.id)
+        .filter(|d| owned.contains(d) && !dlc_off.contains(d))
+        .collect();
     for os in play::builds_wanted() {
         let builds = gog::builds(http, Some(access), product, os)
             .await
@@ -1481,7 +1780,12 @@ async fn get_game(
         let Some(build) = builds.first() else {
             continue;
         };
-        let contents = gog::contents(http, build, "en").await?;
+        let mut contents = gog::contents(http, build, "en").await?;
+        let base = contents.base_product;
+        contents.only(|p| p == product || p == base || wanted.contains(&p));
+        let dlc: Vec<u64> = (contents.products().into_iter())
+            .filter(|p| wanted.contains(p))
+            .collect();
         let name = crate::engine::sanitize_folder_name(&contents.install_dir);
         let dir = folder.join(if name.is_empty() { "Game".into() } else { name });
         std::fs::create_dir_all(&dir)?;
@@ -1504,12 +1808,47 @@ async fn get_game(
             args,
             working_dir,
             sync_anyway: false,
+            dlc,
         });
     }
     if cfg!(target_os = "android") {
         anyhow::bail!("GOG has only installers for this game, which the phone can't set up yet");
     }
     install_from_installer(http, access, product, folder, progress).await
+}
+
+/// A DLC put into a downloaded game (its files downloaded into it), or
+/// taken out (its files deleted, the game's own ones it had replaced
+/// downloaded again): the game's size after.
+async fn change_dlc(
+    http: &reqwest::Client,
+    access: &str,
+    game: &Installed,
+    dlc: u64,
+    on: bool,
+    progress: Arc<gog::Progress>,
+) -> anyhow::Result<u64> {
+    use anyhow::Context;
+    let builds = gog::builds(http, Some(access), game.gog, &game.os).await?;
+    let build = builds
+        .first()
+        .context("GOG has no build of it to take the DLC from")?;
+    let mut contents = gog::contents(http, build, "en").await?;
+    if on {
+        contents.only(|p| p == dlc);
+        if contents.files.is_empty() {
+            anyhow::bail!("GOG's build of it has none of the DLC's files");
+        }
+        gog::download(http, access, &contents, &game.dir, progress).await?;
+    } else {
+        let mut kept: Vec<u64> = vec![game.gog, contents.base_product];
+        kept.extend(game.dlc.iter().filter(|d| **d != dlc));
+        let back = contents.take_out(dlc, &kept, &game.dir)?;
+        if !back.files.is_empty() {
+            gog::download(http, access, &back, &game.dir, progress).await?;
+        }
+    }
+    Ok(play::size_of(&game.dir))
 }
 
 /// A Linux game's own start script.
@@ -1654,6 +1993,8 @@ async fn install_from_installer(
         args,
         working_dir,
         sync_anyway: false,
+        // (An installer's game: without its DLC, their installers apart.)
+        dlc: Vec::new(),
     })
 }
 

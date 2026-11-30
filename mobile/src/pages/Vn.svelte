@@ -65,6 +65,11 @@
     </div>
   {/each}
 
+  {#if page.patches?.length}
+    <h2>Patches</h2>
+    <Form items={page.patches} />
+  {/if}
+
   {#if page.description}
     <div class="desc" class:more role="button" tabindex="0" onclick={() => (more = !more)} onkeydown={() => (more = !more)}>{page.description}</div>
   {/if}

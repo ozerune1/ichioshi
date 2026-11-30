@@ -460,8 +460,52 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
             _ => "VNDB knows of no release on Steam or GOG.",
         }}));
     }
+    // Its DLC on GOG: yours, wanted or not (put in or taken out of the game
+    // once it's downloaded); the rest, on GOG.
+    let dlcs = ui.app.vn_dlcs(id);
+    if !dlcs.is_empty() {
+        let busy = ui.app.vn.downloads.contains_key(&id);
+        let mut items = vec![heading("DLC", None)];
+        for d in dlcs {
+            let title = d.dlc.title.clone();
+            if !d.owned {
+                items.push(said(format!("{title} · not yours"), "muted"));
+                items.push(link(ui, "On GOG ↗", d.dlc.store_url()));
+                continue;
+            }
+            let (on, label) = match d.installed {
+                Some(inside) => (inside, format!("{title} (in the game)")),
+                None => (d.on, format!("{title} (downloaded with the game)")),
+            };
+            if busy {
+                items.push(said(label, "muted"));
+            } else {
+                let dlc = d.dlc.id;
+                items.push(check(ui, &label, on, move |app, on| {
+                    app.perform(Action::Vn(VnAction::SetDlc(id, dlc, on)))
+                }));
+            }
+        }
+        game.push(json!({"items": items}));
+    }
+    let s = &ui.app.vn;
     if let Some(e) = s.errors.get(&id) {
         game.push(json!({"text": e, "error": true}));
+    }
+    // Its patches (VNDB's): each said, with its pages.
+    let mut patches: Vec<Value> = Vec::new();
+    let found = ui.app.vn_patches(id);
+    if !found.is_empty() {
+        patches.push(said(
+            "From VNDB. Each is made and hosted by its makers, and applied its own way: get one from its page, then put it in the game's folder as it says.",
+            "muted",
+        ));
+    }
+    for (line, links) in found {
+        patches.push(said(line, ""));
+        for (label, url) in links {
+            patches.push(link(ui, &format!("{label} ↗"), url));
+        }
     }
     json!({
         "kind": "vn",
@@ -476,6 +520,7 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
         "library": library,
         "list": list,
         "game": game,
+        "patches": patches,
     })
 }
 

@@ -305,6 +305,96 @@ impl Contents {
     pub fn size(&self) -> u64 {
         self.files.iter().map(DepotFile::size).sum()
     }
+
+    /// Only the files of the products `keep` keeps (the game's, its DLC
+    /// wanted).
+    pub fn only(&mut self, keep: impl Fn(u64) -> bool) {
+        self.files.retain(|f| keep(f.product));
+        self.containers.retain(|(p, _)| keep(*p));
+    }
+
+    /// The products it has files of (the game's, and its DLC's).
+    pub fn products(&self) -> Vec<u64> {
+        let mut p: Vec<u64> = self.files.iter().map(|f| f.product).collect();
+        p.sort_unstable();
+        p.dedup();
+        p
+    }
+
+    /// A DLC taken out of a game in `dir`: its files deleted, but for those
+    /// a product kept (`kept`) has too (the DLC's had replaced them): those
+    /// are what's to be downloaded again, the kept product's.
+    pub fn take_out(&self, dlc: u64, kept: &[u64], dir: &Path) -> Result<Contents> {
+        let theirs: std::collections::HashSet<&str> = (self.files.iter())
+            .filter(|f| kept.contains(&f.product))
+            .map(|f| f.path.as_str())
+            .collect();
+        let mut again: Vec<String> = Vec::new();
+        for f in self.files.iter().filter(|f| f.product == dlc) {
+            if theirs.contains(f.path.as_str()) {
+                again.push(f.path.clone());
+            } else {
+                match std::fs::remove_file(dir.join(&f.path)) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => {}
+                }
+            }
+        }
+        let mut back = self.clone();
+        back.files
+            .retain(|f| kept.contains(&f.product) && again.contains(&f.path));
+        back.containers.retain(|(p, _)| kept.contains(p));
+        Ok(back)
+    }
+}
+
+/// Everything you own on GOG: games and DLC (their products).
+pub async fn owned_ids(
+    http: &reqwest::Client,
+    access: &str,
+) -> Result<std::collections::HashSet<u64>> {
+    let v = json(
+        http,
+        &format!("{}/user/data/games", host("embed.gog.com")),
+        Some(access),
+    )
+    .await?;
+    Ok((v["owned"].as_array().into_iter().flatten())
+        .filter_map(Value::as_u64)
+        .collect())
+}
+
+/// A game's DLC on GOG.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Dlc {
+    pub id: u64,
+    pub title: String,
+    /// Its store page's name ("lamp_street_unrated").
+    pub slug: String,
+}
+
+impl Dlc {
+    pub fn store_url(&self) -> String {
+        format!("https://www.gog.com/en/game/{}", self.slug)
+    }
+}
+
+/// A game's DLC (GOG's store's list of it).
+pub async fn dlcs(http: &reqwest::Client, product: u64) -> Result<Vec<Dlc>> {
+    let url = format!(
+        "{}/products/{product}?expand=expanded_dlcs",
+        host("api.gog.com")
+    );
+    let v = json(http, &url, None).await?;
+    Ok((v["expanded_dlcs"].as_array().into_iter().flatten())
+        .filter_map(|d| {
+            Some(Dlc {
+                id: d["id"].as_u64()?,
+                title: d["title"].as_str().unwrap_or("DLC").to_owned(),
+                slug: d["slug"].as_str().unwrap_or_default().to_owned(),
+            })
+        })
+        .collect())
 }
 
 /// Galaxy's manifests are zlib'd JSON (or, some, plain).
@@ -748,6 +838,40 @@ pub fn play_task(dir: &Path, product: u64) -> Option<(PathBuf, String, PathBuf)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A DLC taken out: its own files deleted; one it had replaced (the
+    /// game's too) left, to be downloaded again as the game's; the game's
+    /// own untouched. And a build narrowed to the products wanted.
+    #[test]
+    fn a_dlc_taken_out() {
+        let dir = tempfile::tempdir().unwrap();
+        for f in ["data.xp3", "patch.xp3", "script.txt"] {
+            std::fs::write(dir.path().join(f), f).unwrap();
+        }
+        let file = |path: &str, product: u64| DepotFile {
+            path: path.into(),
+            product,
+            ..Default::default()
+        };
+        let mut c = Contents {
+            files: vec![
+                file("data.xp3", 1207),
+                file("script.txt", 1207),
+                file("patch.xp3", 1300),
+                file("data.xp3", 1300),
+                file("other.txt", 1400),
+            ],
+            base_product: 1207,
+            ..Default::default()
+        };
+        let back = c.take_out(1300, &[1207], dir.path()).unwrap();
+        assert!(!dir.path().join("patch.xp3").exists());
+        assert!(dir.path().join("data.xp3").exists() && dir.path().join("script.txt").exists());
+        assert_eq!(back.files, [file("data.xp3", 1207)]);
+        assert_eq!(c.products(), [1207, 1300, 1400]);
+        c.only(|p| p != 1400);
+        assert_eq!(c.products(), [1207, 1300]);
+    }
     use crate::mock_http::{Resp, mock};
     use std::io::Write;
 

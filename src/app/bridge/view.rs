@@ -615,6 +615,80 @@ mod tests {
         .unwrap();
         assert_eq!(saved["phone"]["dxvk"], "2.7.1");
 
+        // Its DLC (one yours, in the game; one not) and patches.
+        app.vn.dlcs.insert(
+            1207,
+            (
+                Loaded::Ready(vec![
+                    crate::vn::gog::Dlc {
+                        id: 1300,
+                        title: "Lamp Street Extra".into(),
+                        slug: "lamp_street_extra".into(),
+                    },
+                    crate::vn::gog::Dlc {
+                        id: 1400,
+                        title: "Lamp Street Other".into(),
+                        slug: "lamp_street_other".into(),
+                    },
+                ]),
+                std::time::Instant::now(),
+            ),
+        );
+        app.vn.gog_owned_ids = [1207, 1300].into();
+        if let Some(g) = app
+            .vn
+            .library
+            .find_mut(17)
+            .and_then(|e| e.installed.as_mut())
+        {
+            g.dlc = vec![1300];
+        }
+        if let Some(e) = app.vn.library.find_mut(17) {
+            e.releases.push(crate::vn::vndb::Release {
+                id: 9,
+                title: "Lamp Street Fixes".into(),
+                patch: true,
+                languages: vec!["en".into()],
+                links: vec![(
+                    "Official website".into(),
+                    "https://fixes.example/lamp".into(),
+                )],
+                ..Default::default()
+            });
+        }
+        app.page = game_page();
+        let v = view(&app, &mut handles);
+        let text = v["page"].to_string();
+        assert!(text.contains("Lamp Street Other · not yours"), "{text}");
+        assert!(
+            v["page"]["patches"]
+                .to_string()
+                .contains("Lamp Street Fixes")
+        );
+        fn check_of(v: &Value, label: &str) -> Option<Value> {
+            match v {
+                Value::Object(m)
+                    if m.get("t") == Some(&json!("check"))
+                        && m.get("label") == Some(&json!(label)) =>
+                {
+                    Some(v.clone())
+                }
+                Value::Object(m) => m.values().find_map(|x| check_of(x, label)),
+                Value::Array(a) => a.iter().find_map(|x| check_of(x, label)),
+                _ => None,
+            }
+        }
+        let extra =
+            check_of(&v["page"], "Lamp Street Extra (in the game)").expect("its DLC's switch");
+        assert_eq!(extra["on"], true);
+        core.handles = std::mem::take(&mut handles);
+        command(
+            &mut app,
+            &mut core,
+            serde_json::from_value(json!({"do": "press", "id": extra["id"]})).unwrap(),
+        );
+        assert_eq!(app.vn.library.find(17).unwrap().dlc_off, [1300]);
+
         // The game's screen closed: the game it was isn't playing any more.
         let closed: Command = serde_json::from_value(json!({"do": "game_closed"})).unwrap();
         assert!(matches!(closed, Command::GameClosed));

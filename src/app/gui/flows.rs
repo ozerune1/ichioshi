@@ -7587,12 +7587,27 @@ fn visual_novels_from_vndb_and_gog() {
     }
     let script = b"#!/bin/sh\necho started\n".to_vec();
     let chunk = zlib(&script);
+    // Its DLC: one yours ("Extra"), one not ("Other").
     let manifest = zlib(
         json!({"baseProductId": "1207", "installDirectory": "Lamp Street",
-            "depots": [{"productId": "1207", "languages": ["*"], "manifest": "aabbccdd"}]})
+            "depots": [{"productId": "1207", "languages": ["*"], "manifest": "aabbccdd"},
+                       {"productId": "1300", "languages": ["*"], "manifest": "ddee0013"},
+                       {"productId": "1400", "languages": ["*"], "manifest": "ddee0014"}]})
         .to_string()
         .as_bytes(),
     );
+    let extra = b"an extra scene".to_vec();
+    let extra_chunk = zlib(&extra);
+    let dlc_depot = |path: &str, md5: &str, chunk: &[u8], size: usize| {
+        zlib(
+            json!({"depot": {"items": [{"type": "DepotFile", "path": path,
+                "chunks": [{"compressedMd5": md5, "size": size, "compressedSize": chunk.len()}]}]}})
+            .to_string()
+            .as_bytes(),
+        )
+    };
+    let extra_depot = dlc_depot("extra.txt", "22bb", &extra_chunk, extra.len());
+    let other_depot = dlc_depot("other.txt", "33cc", &extra_chunk, extra.len());
     let depot = zlib(
         json!({"depot": {"items": [{"type": "DepotFile", "path": "start.sh", "flags": ["executable"],
             "chunks": [{"compressedMd5": "11aa", "size": script.len(), "compressedSize": chunk.len()}]}]}})
@@ -7628,7 +7643,13 @@ fn visual_novels_from_vndb_and_gog() {
             ("POST", "/vndb/release") => Resp::html(200, &json!({"results": [
                 {"id": "r5", "title": "Lamp Street", "platforms": ["win", "lin"], "languages": [{"lang": "en"}],
                  "minage": 12, "official": true, "extlinks": [{"name": "gog", "id": "lamp_street"},
-                 {"name": "gogdb", "id": "1207"}, {"name": "steam", "id": "500140"}]}]}).to_string()),
+                 {"name": "gogdb", "id": "1207"}, {"name": "steam", "id": "500140"}]},
+                {"id": "r9", "title": "Lamp Street Spanish Patch", "released": "2024-02-01", "platforms": ["win"],
+                 "languages": [{"lang": "es"}], "minage": 12, "official": false, "patch": true,
+                 "extlinks": [{"name": "website", "label": "Official website", "url": "https://patches.example/lamp"}]},
+                {"id": "r8", "title": "Lamp Street Fixes", "released": "2023-05-01", "platforms": ["win"],
+                 "languages": [{"lang": "en"}], "minage": 12, "official": false, "patch": true,
+                 "extlinks": [{"name": "website", "label": "Official website", "url": "https://fixes.example/lamp"}]}]}).to_string()),
             ("GET", "/vndb/authinfo") => Resp::html(200, r#"{"id":"u7","username":"reader","permissions":["listread","listwrite"]}"#),
             ("POST", "/vndb/ulist") => Resp::html(200, r#"{"more":false,"results":[{"id":"v18","labels":[{"id":2}],"vote":70}]}"#),
             ("PATCH", "/vndb/ulist/v17") => Resp::html(204, ""),
@@ -7643,6 +7664,14 @@ fn visual_novels_from_vndb_and_gog() {
             (_, "/gog/cdn.gog.com/content-system/v2/meta/ab/cd/abcd") => Resp::binary(200, manifest.clone()),
             (_, "/gog/cdn.gog.com/content-system/v2/meta/aa/bb/aabbccdd") => Resp::binary(200, depot.clone()),
             (_, "/gog/cdn.gog.com/store/1207/11/aa/11aa") => Resp::binary(200, chunk.clone()),
+            (_, "/gog/embed.gog.com/user/data/games") => Resp::html(200, r#"{"owned":[1207,1300]}"#),
+            (_, "/gog/api.gog.com/products/1207") => Resp::html(200,
+                r#"{"id":1207,"expanded_dlcs":[{"id":1300,"title":"Lamp Street Extra","slug":"lamp_street_extra"},{"id":1400,"title":"Lamp Street Other","slug":"lamp_street_other"}]}"#),
+            (_, "/gog/content-system.gog.com/products/1300/secure_link") => Resp::html(200,
+                r#"{"urls":[{"url_format":"{base_url}{path}","priority":1,"parameters":{"base_url":"https://cdn.gog.com/store","path":"/1300"}}]}"#),
+            (_, "/gog/cdn.gog.com/content-system/v2/meta/dd/ee/ddee0013") => Resp::binary(200, extra_depot.clone()),
+            (_, "/gog/cdn.gog.com/content-system/v2/meta/dd/ee/ddee0014") => Resp::binary(200, other_depot.clone()),
+            (_, "/gog/cdn.gog.com/store/1300/22/bb/22bb") => Resp::binary(200, extra_chunk.clone()),
             _ => Resp::html(404, ""),
         }
     }));
@@ -7682,6 +7711,28 @@ fn visual_novels_from_vndb_and_gog() {
         .perform(Action::Vn(crate::app::vn_ui::VnAction::GogSignIn));
     wait_for(&mut h, "↓  Download from GOG");
     assert!(shows(&h, "You own it on GOG."));
+    // Its DLC: yours to have with it, and the other on GOG.
+    wait_for(&mut h, "Lamp Street Extra (downloaded with the game)");
+    assert!(shows(&h, "Lamp Street Other · not yours"));
+    // Its patches, from VNDB: Discover's language's (English) first.
+    let patches = h.app.vn_patches(17);
+    assert_eq!(patches.len(), 2);
+    assert_eq!(
+        patches[0].0,
+        "English · fan-made · 2023-05-01 · Lamp Street Fixes"
+    );
+    assert_eq!(
+        patches[1].1[0],
+        (
+            "Official website".into(),
+            "https://patches.example/lamp".into()
+        )
+    );
+    assert_eq!(
+        patches[1].1[1],
+        ("VNDB".into(), "https://vndb.org/r9".into())
+    );
+    assert!(shows(&h, "Patches"));
     click(&mut h, "Playing");
     wait_until(&mut h, "on the list", |g| {
         g.app.vn.list.get(&17).and_then(|e| e.label) == Some(crate::vn::vndb::Label::Playing)
@@ -7697,7 +7748,48 @@ fn visual_novels_from_vndb_and_gog() {
     );
     assert_eq!(std::fs::read(game.dir.join("start.sh")).unwrap(), script);
     assert_eq!(game.exe, PathBuf::from("start.sh"));
+    // With your DLC; never the other's.
+    assert_eq!(std::fs::read(game.dir.join("extra.txt")).unwrap(), extra);
+    assert!(!game.dir.join("other.txt").exists());
+    assert_eq!(game.dlc, [1300]);
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.contains("/store/1400") || r.contains("1400/secure_link"))
+    );
+    let dir_of = game.dir.clone();
     save(&h, &out, "3-installed");
+
+    // The DLC taken out, then put back.
+    h.app
+        .perform(Action::Vn(crate::app::vn_ui::VnAction::SetDlc(
+            17, 1300, false,
+        )));
+    wait_until(&mut h, "the DLC out", |g| {
+        g.app
+            .vn
+            .library
+            .find(17)
+            .and_then(|e| e.installed.as_ref())
+            .is_some_and(|i| i.dlc.is_empty())
+    });
+    assert!(!dir_of.join("extra.txt").exists() && dir_of.join("start.sh").exists());
+    assert_eq!(h.app.vn.library.find(17).unwrap().dlc_off, [1300]);
+    h.app
+        .perform(Action::Vn(crate::app::vn_ui::VnAction::SetDlc(
+            17, 1300, true,
+        )));
+    wait_until(&mut h, "the DLC back", |g| {
+        g.app
+            .vn
+            .library
+            .find(17)
+            .and_then(|e| e.installed.as_ref())
+            .is_some_and(|i| i.dlc == [1300])
+    });
+    assert_eq!(std::fs::read(dir_of.join("extra.txt")).unwrap(), extra);
 
     // The library: it, and your list's other one.
     click(&mut h, "Library");

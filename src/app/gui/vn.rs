@@ -333,6 +333,25 @@ impl Gui {
         rest = rest.push(buttons.wrap().vertical_spacing(8));
         rest = rest.push(self.vn_list_box(id));
         rest = rest.push(self.vn_game_box(id));
+        let patches = self.app.vn_patches(id);
+        if !patches.is_empty() {
+            let mut c = column![
+                section("Patches", None),
+                weak(
+                    "From VNDB. Each is made and hosted by its makers, and applied its own way: \
+                     get one from its page, then put it in the game's folder as it says.",
+                ),
+            ]
+            .spacing(10);
+            for (said, links) in patches {
+                let mut r = Row::new().spacing(4).align_y(Alignment::Center);
+                for (label, url) in links {
+                    r = r.push(link(format!("{label} ↗"), Some(open_url(url))));
+                }
+                c = c.push(column![text(said).size(13).color(TEXT), r.wrap()].spacing(2));
+            }
+            rest = rest.push(c);
+        }
         if let Some(desc) = s
             .vn(id)
             .and_then(|v| v.description.clone())
@@ -550,6 +569,39 @@ impl Gui {
             c = c.push(weak(
                 "Sign in to Steam or GOG (Settings › Lists) to see what you own.",
             ));
+        }
+        // Its DLC on GOG: yours, wanted or not (put in or taken out of the
+        // game once it's downloaded); the rest, on GOG.
+        let dlcs = self.app.vn_dlcs(id);
+        if !dlcs.is_empty() {
+            let busy = s.downloads.contains_key(&id);
+            c = c.push(text("DLC").size(14).font(SEMI).color(TEXT));
+            for d in dlcs {
+                let title = d.dlc.title.clone();
+                if !d.owned {
+                    c = c.push(
+                        row![
+                            weak(format!("{title} · not yours")),
+                            link("On GOG ↗", Some(open_url(d.dlc.store_url()))),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    );
+                    continue;
+                }
+                let (on, label) = match d.installed {
+                    Some(inside) => (inside, format!("{title} (in the game)")),
+                    None => (d.on, format!("{title} (downloaded with the game)")),
+                };
+                if busy {
+                    c = c.push(weak(label));
+                } else {
+                    let dlc = d.dlc.id;
+                    c = c.push(check(label, on, move |on| {
+                        vn(VnAction::SetDlc(id, dlc, on))
+                    }));
+                }
+            }
         }
         if let Some(e) = s.errors.get(&id) {
             c = c.push(error_text(e.clone()));

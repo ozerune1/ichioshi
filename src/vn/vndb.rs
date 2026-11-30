@@ -118,6 +118,9 @@ pub struct Release {
     pub steam: Option<u32>,
     pub gog: Option<String>,
     pub gog_id: Option<u64>,
+    /// Its links (a patch's page, its stores): their labels ("Official
+    /// website") and addresses.
+    pub links: Vec<(String, String)>,
 }
 
 /// How a list of visual novels is ordered.
@@ -358,6 +361,18 @@ fn release_of(r: &Value) -> Option<Release> {
         steam: link("steam").and_then(|s| s.parse().ok()),
         gog: link("gog"),
         gog_id: link("gogdb").and_then(|s| s.parse().ok()),
+        links: (r["extlinks"].as_array().into_iter().flatten())
+            .filter_map(|e| {
+                let url = e["url"].as_str()?;
+                // (Its own pages only: ones that aren't web pages aren't kept.)
+                (url.starts_with("https://") || url.starts_with("http://")).then(|| {
+                    (
+                        e["label"].as_str().unwrap_or("Link").to_owned(),
+                        url.to_owned(),
+                    )
+                })
+            })
+            .collect(),
     })
 }
 
@@ -374,7 +389,7 @@ pub async fn details(http: &reqwest::Client, id: u32) -> Result<(Vn, Vec<Release
     let body = json!({
         "filters": ["vn", "=", ["id", "=", format!("v{id}")]],
         "fields": "id, title, released, platforms, languages.lang, minage, official, patch, \
-                   freeware, extlinks.name, extlinks.id",
+                   freeware, extlinks.name, extlinks.id, extlinks.label, extlinks.url",
         "sort": "released",
         "results": 100,
     });
@@ -660,7 +675,11 @@ mod tests {
                 ("POST", "/release") => Resp::html(200, &json!({"results": [
                     {"id": "r5", "title": "Lamp Street", "platforms": ["win"], "languages": [{"lang": "en"}],
                      "minage": 12, "official": true, "patch": false, "freeware": false,
-                     "extlinks": [{"name": "steam", "id": "500140"}, {"name": "gog", "id": "lamp_street"}, {"name": "gogdb", "id": "1207"}]}
+                     "extlinks": [{"name": "steam", "id": "500140"}, {"name": "gog", "id": "lamp_street"}, {"name": "gogdb", "id": "1207"}]},
+                    {"id": "r9", "title": "Lamp Street Spanish Patch", "released": "2024-02-01", "platforms": ["win"],
+                     "languages": [{"lang": "es"}], "minage": 18, "official": false, "patch": true, "freeware": true,
+                     "extlinks": [{"name": "website", "label": "Official website", "url": "https://patches.example/lamp"},
+                                  {"name": "x", "label": "Odd", "url": "mailto:someone@example.com"}]}
                 ]}).to_string()),
                 ("GET", "/authinfo") => {
                     assert_eq!(req.headers.get("authorization").map(String::as_str), Some("token tok"));
@@ -701,6 +720,15 @@ mod tests {
         assert_eq!(releases[0].steam, Some(500140));
         assert_eq!(releases[0].gog.as_deref(), Some("lamp_street"));
         assert_eq!(releases[0].gog_id, Some(1207));
+        // A patch: its page kept (what isn't a web page left out).
+        assert!(releases[1].patch && !releases[1].official);
+        assert_eq!(
+            releases[1].links,
+            [(
+                "Official website".to_owned(),
+                "https://patches.example/lamp".to_owned()
+            )]
+        );
 
         let me = rt.block_on(account(&http, "tok")).unwrap();
         assert_eq!((me.user.as_str(), me.can_write), ("u7", true));

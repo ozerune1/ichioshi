@@ -29,6 +29,8 @@ pub struct VnEntry {
     pub phone: super::phone_runtime::Options,
     /// Windows' locale for it (each not picked: Settings').
     pub locale: super::windows_locale::Locale,
+    /// Its GOG DLC you own but don't want (the rest come with it).
+    pub dlc_off: Vec<u64>,
 }
 
 /// A game downloaded (from GOG) into a visual novel's folder.
@@ -53,6 +55,8 @@ pub struct Installed {
     /// Its saves synced with GOG by Ichioshi, though GOG doesn't sync them
     /// (see vn::saves).
     pub sync_anyway: bool,
+    /// Its DLC downloaded with it (their GOG products).
+    pub dlc: Vec<u64>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -118,6 +122,7 @@ impl VnLibrary {
             runner: None,
             phone: Default::default(),
             locale: Default::default(),
+            dlc_off: Vec::new(),
         });
         self.items.last_mut().unwrap()
     }
