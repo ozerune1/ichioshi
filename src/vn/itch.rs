@@ -179,7 +179,7 @@ pub async fn uploads(http: &reqwest::Client, key: &str, game: &Game) -> Result<V
                 .to_owned();
             let kind_name = u["type"].as_str().unwrap_or("default");
             let lower = format!("{name} {filename}").to_lowercase();
-            let kind = if lower.contains("patch") || kind_name == "mod" {
+            let kind = if crate::vn::shop::is_patch_name(&lower) || kind_name == "mod" {
                 Kind::Patch
             } else if EXTRAS.contains(&kind_name) {
                 Kind::Extra

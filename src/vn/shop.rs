@@ -28,6 +28,10 @@ fn local(url: &str) -> String {
 /// The Cookie header for an address of a store's (MangaGamer's with its
 /// age check passed).
 fn cookie_for(s: &Session, shop: Shop, url: &str) -> Option<String> {
+    // (DLsite's session is on all of dlsite.com: its file server's too.)
+    if shop == Shop::Dlsite {
+        return s.header_merged();
+    }
     let c = s.header_for(url);
     if shop == Shop::MangaGamer {
         return Some(match c {
@@ -160,11 +164,20 @@ pub struct Item {
 }
 
 impl Item {
-    /// Whether it's a patch (by its name).
+    /// Whether it's a patch for a game (by its name: a patch, a DLC or
+    /// add-on, one "for Steam").
     pub fn is_patch(&self) -> bool {
-        let t = self.title.to_lowercase();
-        t.contains("patch")
+        is_patch_name(&self.title)
     }
+}
+
+/// Whether a store's name for something says it's a patch for a game (not
+/// the game): "patch", "DLC", "add-on", "for Steam".
+pub fn is_patch_name(name: &str) -> bool {
+    let t = name.to_lowercase();
+    ["patch", "dlc", "add-on", "addon", "for steam"]
+        .iter()
+        .any(|w| t.contains(w))
 }
 
 /// One of its files (a part of the game, or of the patch).
@@ -424,7 +437,7 @@ const GAMES: &[&str] = &[
 async fn play_get(http: &reqwest::Client, s: &Session, path: &str) -> Result<reqwest::Response> {
     let url = format!("{PLAY}{path}");
     let mut req = http.get(local(&url)).timeout(Duration::from_secs(60));
-    if let Some(c) = s.header_for(&url) {
+    if let Some(c) = cookie_for(s, Shop::Dlsite, &url) {
         req = req.header(reqwest::header::COOKIE, c);
     }
     let resp = req.send().await.context("couldn't reach DLsite")?;
@@ -451,7 +464,7 @@ pub async fn dlsite_owned(http: &reqwest::Client, s: &Session) -> Result<Vec<Ite
             .post(local(&url))
             .json(&json!(chunk))
             .timeout(Duration::from_secs(60));
-        if let Some(c) = s.header_for(&url) {
+        if let Some(c) = cookie_for(s, Shop::Dlsite, &url) {
             req = req.header(reqwest::header::COOKIE, c);
         }
         let v: Value = req
@@ -489,20 +502,55 @@ pub fn dlsite_works(v: &Value) -> Vec<Item> {
 }
 
 /// Where an address sends on to (its Location), with your session there.
-async fn sends_to(s: &Session, url: &str) -> Result<(reqwest::StatusCode, Option<String>)> {
+async fn sends_to(
+    s: &Session,
+    url: &str,
+    got: &mut Vec<(String, String)>,
+) -> Result<(reqwest::StatusCode, Option<String>)> {
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let mut req = http.get(local(url)).timeout(Duration::from_secs(60));
-    if let Some(c) = s.header_for(url) {
+    if let Some(c) = with_got(cookie_for(s, Shop::Dlsite, url), got) {
         req = req.header(reqwest::header::COOKIE, c);
     }
     let resp = req.send().await.context("couldn't reach DLsite")?;
+    // (Cookies it sets on the way kept, as a browser would: its file
+    // server, CloudFront, lets the file through with those it sets.)
+    for c in resp.headers().get_all(reqwest::header::SET_COOKIE) {
+        let Some((name, value)) = (c.to_str().ok())
+            .and_then(|c| c.split(';').next())
+            .and_then(|c| c.trim().split_once('='))
+        else {
+            continue;
+        };
+        got.retain(|(n, _)| n != name);
+        got.push((name.to_owned(), value.to_owned()));
+    }
     let location = (resp.headers().get(reqwest::header::LOCATION))
         .and_then(|l| l.to_str().ok())
         .and_then(|l| url::Url::parse(url).ok()?.join(l).ok())
         .map(String::from);
     Ok((resp.status(), location))
+}
+
+/// A Cookie header with those set on the way added (theirs in place of
+/// the session's of the same name).
+fn with_got(c: Option<String>, got: &[(String, String)]) -> Option<String> {
+    let mut all: Vec<String> = c
+        .into_iter()
+        .flat_map(|c| {
+            c.split(';')
+                .map(|p| p.trim().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .filter(|p| {
+            let name = p.split('=').next().unwrap_or_default();
+            !p.is_empty() && !got.iter().any(|(n, _)| n == name)
+        })
+        .collect();
+    all.extend(got.iter().map(|(n, v)| format!("{n}={v}")));
+    (!all.is_empty()).then(|| all.join("; "))
 }
 
 /// A DLsite work's files: one, or its parts (its split page's), and its
@@ -512,7 +560,12 @@ pub async fn dlsite_files(
     s: &Session,
     item: &Item,
 ) -> Result<(Vec<File>, Option<String>)> {
-    let (status, to) = sends_to(s, &format!("{PLAY}download?workno={}", item.code)).await?;
+    let (status, to) = sends_to(
+        s,
+        &format!("{PLAY}download?workno={}", item.code),
+        &mut Vec::new(),
+    )
+    .await?;
     if status == reqwest::StatusCode::UNAUTHORIZED {
         bail!("DLsite signed you out: sign in again (Settings › Lists)");
     }
@@ -589,6 +642,7 @@ pub async fn download_request(
     url: &str,
 ) -> Result<reqwest::RequestBuilder> {
     let mut at = url.to_owned();
+    let mut got = Vec::new();
     if shop == Shop::Dlsite {
         // (Through DLsite's own pages; not the file's host, whose answer is
         // the file.)
@@ -599,14 +653,14 @@ pub async fn download_request(
             if !matches!(host.as_deref(), Some("www.dlsite.com" | "play.dlsite.com")) {
                 break;
             }
-            match sends_to(s, &at).await? {
+            match sends_to(s, &at, &mut got).await? {
                 (status, Some(next)) if status.is_redirection() => at = next,
                 _ => break,
             }
         }
     }
     let mut req = http.get(local(&at));
-    if let Some(c) = cookie_for(s, shop, &at) {
+    if let Some(c) = with_got(cookie_for(s, shop, &at), &got) {
         req = req.header(reqwest::header::COOKIE, c);
     }
     Ok(req)
@@ -643,6 +697,8 @@ mod tests {
             }
         );
         assert!(items[1].is_patch() && !items[0].is_patch());
+        assert!(is_patch_name("Lamp Street vol.1 R18 DLC for Steam"));
+        assert!(is_patch_name("Lamp Street Add-on Scenes") && !is_patch_name("Lamp Street Deluxe"));
     }
 
     #[test]
@@ -708,7 +764,8 @@ mod tests {
             let path = req.target.split('?').next().unwrap().to_owned();
             match path.as_str() {
                 "/play.dlsite.com/api/v3/content/sales" => {
-                    assert_eq!(cookie, "play_session=p");
+                    // (DLsite's whole session, Cloudflare's left out.)
+                    assert_eq!(cookie, "dl=d; play_session=p; __DLsite_SID=w");
                     Resp::html(
                         200,
                         r#"[{"workno":"RJ01207","sales_date":"2024"},{"workno":"RJ01300"}]"#,
@@ -730,7 +787,7 @@ mod tests {
                     body: Vec::new(),
                 },
                 "/www.dlsite.com/home/download/split/=/product_id/RJ01207.html" => {
-                    assert_eq!(cookie, "__DLsite_SID=w");
+                    assert!(cookie.contains("__DLsite_SID=w"), "{cookie}");
                     Resp::html(
                         200,
                         r#"<a href="/home/download/=/number/1/product_id/RJ01207.html">1</a>
@@ -739,11 +796,21 @@ mod tests {
                 }
                 "/www.dlsite.com/home/download/=/number/1/product_id/RJ01207.html" => Resp {
                     status: 302,
-                    headers: vec![(
-                        "Location".into(),
-                        "https://download.dlsite.com/get/=/type/work/file/RJ01207.part1.exe/_/1"
-                            .into(),
-                    )],
+                    headers: vec![
+                        (
+                            "Location".into(),
+                            "https://download.dlsite.com/get/=/type/work/file/RJ01207.part1.exe/_/1"
+                                .into(),
+                        ),
+                        (
+                            "Set-Cookie".into(),
+                            "CloudFront-Signature=sig; Domain=.dlsite.com; Path=/; Secure".into(),
+                        ),
+                        (
+                            "Set-Cookie".into(),
+                            "CloudFront-Policy=pol; Domain=.dlsite.com; Path=/".into(),
+                        ),
+                    ],
                     body: Vec::new(),
                 },
                 other => panic!("unexpected {other}"),
@@ -776,7 +843,15 @@ mod tests {
             req.url().as_str(),
             format!("{server}/download.dlsite.com/get/=/type/work/file/RJ01207.part1.exe/_/1")
         );
-        assert_eq!(req.headers()["cookie"], "dl=d");
+        // (Its file server gets the session, and the cookies set on the
+        // way to it: CloudFront answered 403 without.)
+        let cookie = req.headers()["cookie"].to_str().unwrap();
+        assert!(cookie.contains("__DLsite_SID=w"), "{cookie}");
+        assert!(
+            cookie.contains("CloudFront-Signature=sig") && cookie.contains("CloudFront-Policy=pol"),
+            "{cookie}"
+        );
+        assert!(!cookie.contains("Domain="), "{cookie}");
     }
 
     #[test]

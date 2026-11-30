@@ -77,6 +77,19 @@ impl Session {
         Session { cookies }
     }
 
+    /// All its addresses' cookies together (a store whose session is on
+    /// its whole domain, its file servers' too: DLsite's), each name once.
+    pub fn header_merged(&self) -> Option<String> {
+        let mut seen = std::collections::HashSet::new();
+        let all: Vec<String> = (self.cookies.values())
+            .flat_map(|h| h.split(';'))
+            .map(|c| c.trim().to_owned())
+            .filter(|c| !c.is_empty())
+            .filter(|c| seen.insert(c.split('=').next().unwrap_or_default().to_owned()))
+            .collect();
+        (!all.is_empty()).then(|| all.join("; "))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.cookies.values().all(String::is_empty)
     }
