@@ -7895,7 +7895,7 @@ fn visual_novels_from_vndb_and_gog() {
         z.finish().unwrap();
     }
     h.app
-        .from_file(17, crate::app::vn_ui::FileUse::Patch, own.clone(), false);
+        .set_up_file(17, crate::app::vn_ui::FileUse::Patch, own.clone(), false);
     wait_for(&mut h, "Patches put in from files: own-patch.zip");
     assert_eq!(
         std::fs::read(dir_of.join("voices/extra.ogg")).unwrap(),
@@ -7942,7 +7942,7 @@ fn visual_novels_from_vndb_and_gog() {
         z.finish().unwrap();
     }
     h.app
-        .from_file(18, crate::app::vn_ui::FileUse::Game, game_zip, false);
+        .set_up_file(18, crate::app::vn_ui::FileUse::Game, game_zip, false);
     wait_until(&mut h, "its game set up", |g| {
         g.app
             .vn

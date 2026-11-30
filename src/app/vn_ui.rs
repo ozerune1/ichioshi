@@ -194,7 +194,7 @@ pub(super) struct JastRow {
 /// patch, put in (its key); an extra, saved (where).
 #[derive(Clone, Debug)]
 pub(super) enum Got {
-    Game(Installed),
+    Game(Box<Installed>),
     Patch(String),
     Extra(PathBuf),
 }
@@ -252,14 +252,14 @@ pub(super) fn set_up_got(s: SetUp, files: &[PathBuf], how: Use) -> anyhow::Resul
             let exe = install::guess_exe(&dir, &s.title)
                 .context("couldn't find the game's program in what it set up")?;
             let working_dir = exe.parent().map(Path::to_owned).unwrap_or_default();
-            Ok(Got::Game(Installed {
+            Ok(Got::Game(Box::new(Installed {
                 os: s.os,
                 bytes: play::size_of(&dir),
                 exe,
                 working_dir,
                 dir,
                 ..base
-            }))
+            })))
         }
         Use::Patch(key, game) => {
             install::patch(first, &game, &starts)?;
@@ -1408,7 +1408,7 @@ impl App {
             }
             VnMsg::FilePicked { id, what, path } => {
                 if let Some(path) = path {
-                    self.from_file(id, what, path, false);
+                    self.set_up_file(id, what, path, false);
                 }
             }
             VnMsg::Got {
@@ -1426,7 +1426,7 @@ impl App {
                 match result {
                     Ok(Got::Game(installed)) => {
                         if let Some(e) = self.vn.library.find_mut(id) {
-                            e.installed = Some(installed);
+                            e.installed = Some(*installed);
                             e.patches.clear();
                         }
                         self.vn.save_library();
@@ -2318,7 +2318,7 @@ impl App {
     /// A file you picked set up for a visual novel: as its game, or a
     /// patch put in its game (`remove`: the picked file is a copy, taken
     /// away after; the phone's).
-    pub(super) fn from_file(&mut self, id: u32, what: FileUse, path: PathBuf, remove: bool) {
+    pub(super) fn set_up_file(&mut self, id: u32, what: FileUse, path: PathBuf, remove: bool) {
         if self.vn.downloads.contains_key(&id) {
             return;
         }
@@ -2393,7 +2393,7 @@ impl App {
             .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
             .map(|e| e.path());
         if let Some(path) = newest {
-            self.from_file(id, what, path, true);
+            self.set_up_file(id, what, path, true);
         }
     }
 

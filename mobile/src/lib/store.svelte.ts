@@ -65,8 +65,10 @@ export function start() {
     try {
       const r: any = await invoke("pick_files", { request: p });
       if (r?.cancelled) return;
-      // (A series' files: "picked"; a visual novel's game or patch: "vn_picked".)
-      await command({ do: p.then ?? "picked", id: p.id, what: p.what, added: r?.added ?? 0, failed: r?.failed ?? [], other: r?.other ?? [] });
+      const said = { id: p.id, added: r?.added ?? 0, failed: r?.failed ?? [], other: r?.other ?? [] };
+      // (A series' files; or a visual novel's game or patch.)
+      if (p.then === "vn_picked") await command({ do: "vn_picked", what: p.what, ...said });
+      else await command({ do: "picked", ...said });
     } catch (err) {
       say(String(err));
     }
