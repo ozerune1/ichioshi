@@ -7832,6 +7832,28 @@ fn visual_novels_from_vndb_and_gog() {
         ("JAST Store", "English · 18+".to_owned())
     );
     h.app.settings.adult = false;
+    // Its price there: on sale, crossed out before, now, and how much off.
+    h.app.vn.prices.insert(
+        "https://store.example/mg/lamp".into(),
+        (
+            crate::app::discover_ui::Loaded::Ready(Some(crate::vn::prices::Price::of(
+                449,
+                Some(1499),
+                Some(70.0),
+            ))),
+            std::time::Instant::now(),
+        ),
+    );
+    // (Drawn as rich text, which the tests' finder doesn't read: its
+    // screenshot shows it.)
+    let _ = h.update(Message::Tick);
+    assert_eq!(
+        h.app
+            .store_price("https://store.example/mg/lamp")
+            .and_then(|p| p.sale_said()),
+        Some(("$14.99".into(), "-70%".into()))
+    );
+    save(&h, &out, "2b-prices");
     click(&mut h, "Playing");
     wait_until(&mut h, "on the list", |g| {
         g.app.vn.list.get(&17).and_then(|e| e.label) == Some(crate::vn::vndb::Label::Playing)

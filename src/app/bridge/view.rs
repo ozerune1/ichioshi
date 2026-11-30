@@ -907,6 +907,23 @@ mod tests {
         assert!(text.contains("Lamp Street Other · not yours"), "{text}");
         let stores = v["page"]["stores"].to_string();
         assert!(stores.contains("MangaGamer ↗ · English"), "{stores}");
+        // (Its price there, on sale.)
+        app.vn.prices.insert(
+            "https://store.example/mg/lamp".into(),
+            (
+                Loaded::Ready(Some(crate::vn::prices::Price::of(
+                    449,
+                    Some(1499),
+                    Some(70.0),
+                ))),
+                std::time::Instant::now(),
+            ),
+        );
+        let stores = view(&app, &mut handles)["page"]["stores"].to_string();
+        assert!(
+            stores.contains(r#""price":{"now":"$4.49","off":"-70%","was":"$14.99"}"#),
+            "{stores}"
+        );
         // Its patch at JAST (found by its name), to put in the game.
         app.vn.accounts.jast = Some(crate::app::vn_ui::JastAccount::default());
         app.vn.jast_owned = vec![crate::vn::jast::Product {

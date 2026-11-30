@@ -62,7 +62,16 @@
         {/each}
       </div>
     {:else if it.t === "link"}
-      <button class="link" onclick={() => press(it.id)}>{it.label}</button>
+      <div class="linkrow">
+        <button class="link" onclick={() => press(it.id)}>{it.label}</button>
+        {#if it.price}
+          <span class="price">
+            {#if it.price.was}<del>{it.price.was}</del>{/if}
+            <b class:sale={it.price.was}>{it.price.now}</b>
+            {#if it.price.off}<span class="off">{it.price.off}</span>{/if}
+          </span>
+        {/if}
+      </div>
     {:else if it.t === "bigcode"}
       <div class="bigcode">
         <span>{it.value}</span>
@@ -123,6 +132,12 @@
     background: var(--bg); color: var(--text); font-size: 15px;
   }
   .buttons { display: flex; flex-wrap: wrap; gap: 10px; }
+  .linkrow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+  .price { font-size: 13px; display: inline-flex; gap: 6px; align-items: baseline; }
+  .price del { color: var(--muted); }
+  .price b { font-weight: 600; }
+  .price b.sale, .price .off { color: var(--green); }
+  .price .off { font-weight: 600; }
   .link { align-self: flex-start; background: none; border: none; color: var(--accent); font: inherit; font-size: 14px; padding: 2px 0; text-align: left; }
   .copy { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .bigcode { display: flex; align-items: center; gap: 18px; }

@@ -12,6 +12,7 @@ pub mod locale_remulator;
 pub mod ludusavi;
 pub mod phone_runtime;
 pub mod play;
+pub mod prices;
 pub mod runners;
 pub mod saves;
 pub mod shop;

@@ -572,7 +572,18 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
         } else {
             format!("{} ↗ · {what}", store.name)
         };
-        stores.push(link(ui, &label, store.url));
+        // (Its price: now, and on sale before and how much off.)
+        let price = ui.app.store_price(&store.url).map(|p| {
+            let sale = p.sale_said();
+            json!({
+                "now": p.now_said(),
+                "was": sale.as_ref().map(|s| s.0.clone()),
+                "off": sale.map(|s| s.1),
+            })
+        });
+        let mut item = link(ui, &label, store.url);
+        item["price"] = price.unwrap_or(Value::Null);
+        stores.push(item);
     }
     if let Some(line) = ui.app.vn_stores_18_said(id, "More › Library") {
         stores.push(said(line, "muted"));

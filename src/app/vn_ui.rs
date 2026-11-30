@@ -19,8 +19,8 @@ use crate::vn::library::Installed;
 use crate::vn::shop::Shop;
 use crate::vn::vndb::{self, Ask, Label, ListEntry, Release, Sort, Vn};
 use crate::vn::{
-    VnLibrary, gog, install, itch, jast, locale_remulator, phone_runtime, play, runners, shop,
-    steam, windows_locale,
+    VnLibrary, gog, install, itch, jast, locale_remulator, phone_runtime, play, prices, runners,
+    shop, steam, windows_locale,
 };
 
 /// How long a page of visual novels is kept.
@@ -538,6 +538,8 @@ pub(super) struct VnState {
     pub(super) shop_items: HashMap<Shop, Vec<shop::Item>>,
     pub(super) shop_vns: HashMap<Shop, HashMap<String, u32>>,
     pub(super) signing_in_shop: Option<Shop>,
+    /// Stores' prices (by their page's address), as they said.
+    pub(super) prices: HashMap<String, (Loaded<Option<prices::Price>>, Instant)>,
     /// The visual novels of games you own: Steam's and GOG's, and the
     /// other stores' (each read apart: those are slower).
     pub(super) owned_vns: HashSet<u32>,
@@ -1172,6 +1174,8 @@ pub(super) enum VnMsg {
         what: FileUse,
         path: Option<PathBuf>,
     },
+    /// Stores' prices (by their page's address).
+    Prices(HashMap<String, Result<Option<prices::Price>, String>>),
     /// A JAST game's files (by its product code).
     JastFiles {
         code: String,
@@ -1424,6 +1428,7 @@ impl App {
             self.request_dlcs(id);
             self.request_jast_files(id);
             self.request_itch_files(id);
+            self.request_prices(id);
         }
         self.request_vn_list();
         self.request_owned();
@@ -1818,6 +1823,15 @@ impl App {
                 }
             }
             VnMsg::ShopSignedIn { shop, result } => self.shop_signed_in(shop, result),
+            VnMsg::Prices(found) => {
+                for (url, result) in found {
+                    let loaded = match result {
+                        Ok(p) => Loaded::Ready(p),
+                        Err(e) => Loaded::Failed(e),
+                    };
+                    self.vn.prices.insert(url, (loaded, Instant::now()));
+                }
+            }
             VnMsg::ItchSignedIn(result) => {
                 self.vn.signing_in_itch = false;
                 match result {
@@ -2820,6 +2834,52 @@ impl App {
                 result,
             })
         });
+    }
+
+    /// The prices of where it's sold (for its page), as needed: asked once
+    /// in six hours (a failure again after a minute).
+    fn request_prices(&mut self, id: u32) {
+        let (stores, _) = self.vn_stores(id);
+        let fresh_enough = |(l, at): &(Loaded<Option<prices::Price>>, Instant)| match l {
+            Loaded::Loading => true,
+            Loaded::Ready(_) => at.elapsed() < Duration::from_secs(6 * 3600),
+            Loaded::Failed(_) => at.elapsed() < Duration::from_secs(60),
+        };
+        let pages: Vec<prices::Page> = (stores.iter())
+            .filter(|s| prices::priced(&s.name, &s.url))
+            .filter(|s| !self.vn.prices.get(&s.url).is_some_and(fresh_enough))
+            .map(|s| prices::Page {
+                store: s.name.clone(),
+                url: s.url.clone(),
+            })
+            .collect();
+        if pages.is_empty() {
+            return;
+        }
+        // (GOG's prices are by its product's number: its releases'.)
+        let gog_ids: HashMap<String, u64> = (self.vn.releases(id).iter())
+            .filter_map(|r| {
+                let url = r.links.iter().find(|(l, _)| l == "GOG")?.1.clone();
+                Some((url, r.gog_id?))
+            })
+            .collect();
+        for p in &pages {
+            self.vn
+                .prices
+                .insert(p.url.clone(), (Loaded::Loading, Instant::now()));
+        }
+        let http = self.http.clone();
+        self.spawn(
+            async move { Msg::Vn(VnMsg::Prices(prices::prices(&http, &pages, &gog_ids).await)) },
+        );
+    }
+
+    /// A store's price, as known (none: not asked, none said, or failed).
+    pub(super) fn store_price(&self, url: &str) -> Option<&prices::Price> {
+        match self.vn.prices.get(url) {
+            Some((Loaded::Ready(Some(p)), _)) => Some(p),
+            _ => None,
+        }
     }
 
     /// Its itch.io games' uploads (for its page), as needed.

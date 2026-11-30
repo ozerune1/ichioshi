@@ -2,7 +2,9 @@
 //! your VNDB list; its game, on GOG or Steam), the library of them, and
 //! the accounts (VNDB, Steam, GOG) in Settings › Lists.
 
-use iced::widget::{Column, Row, column, container, mouse_area, row, space, stack, text};
+use iced::widget::{
+    Column, Row, column, container, mouse_area, rich_text, row, space, span, stack, text,
+};
 use iced::{Alignment, Color, Element, Fill};
 
 use super::library::rule;
@@ -369,17 +371,17 @@ impl Gui {
                 ));
             }
             for store in stores {
-                c = c.push(
-                    row![
-                        link(
-                            format!("{} ↗", store.name),
-                            Some(open_url(store.url.clone()))
-                        ),
-                        text(store.said()).size(13).color(MUTED),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                );
+                let mut r = row![link(
+                    format!("{} ↗", store.name),
+                    Some(open_url(store.url.clone()))
+                )]
+                .spacing(8)
+                .align_y(Alignment::Center);
+                if let Some(p) = self.app.store_price(&store.url) {
+                    r = r.push(price(p));
+                }
+                r = r.push(text(store.said()).size(13).color(MUTED));
+                c = c.push(r);
             }
             if let Some(said) = stores_18 {
                 c = c.push(weak(said));
@@ -1307,4 +1309,24 @@ impl Gui {
         }
         c.into()
     }
+}
+
+/// A store's price: on sale, its price before crossed out, its price now,
+/// and how much off.
+fn price<'a>(p: &crate::vn::prices::Price) -> Element<'a, Message> {
+    type Span<'s> = iced::advanced::text::Span<'s, ()>;
+    let now: Span = span(p.now_said())
+        .font(SEMI)
+        .color(if p.was.is_some() { GREEN } else { TEXT });
+    let spans: Vec<Span> = match p.sale_said() {
+        Some((was, off)) => vec![
+            span(was).color(MUTED).strikethrough(true),
+            span("  "),
+            now,
+            span("  "),
+            span(off).font(SEMI).color(GREEN),
+        ],
+        None => vec![now],
+    };
+    rich_text(spans).size(13).into()
 }
