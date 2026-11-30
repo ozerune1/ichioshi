@@ -9,7 +9,7 @@ use super::library::rule;
 use super::series::open_url;
 use super::{Gui, Message, act, edit};
 use crate::app::discover_ui::Loaded;
-use crate::app::vn_ui::{LANGUAGES, VnAction, VnFilter, VnPage};
+use crate::app::vn_ui::{LANGUAGES, STEAM_NOTE, VnAction, VnPage};
 use crate::app::{Action, Origin, fmt_bytes};
 use crate::vn::vndb::{Label, Sort, Vn};
 use crate::vn::{gog, play, runners, windows_locale};
@@ -329,6 +329,19 @@ impl Gui {
             }
             None => buttons = buttons.push(primary("+  Add to library", Some(vn(VnAction::Add)))),
         }
+        // Hidden from the library's lists (games you own but don't want to
+        // see), or shown again.
+        if s.library.is_hidden(id) {
+            buttons = buttons.push(badge("Hidden", MUTED)).push(link(
+                "Show in the library",
+                Some(vn(VnAction::Hide(id, false))),
+            ));
+        } else if s.library.find(id).is_some() || s.owned(id) || s.list.contains_key(&id) {
+            buttons = buttons.push(link(
+                "Hide from the library",
+                Some(vn(VnAction::Hide(id, true))),
+            ));
+        }
         let mut rest = Column::new().spacing(24);
         rest = rest.push(buttons.wrap().vertical_spacing(8));
         rest = rest.push(self.vn_list_box(id));
@@ -436,17 +449,7 @@ impl Gui {
         let mut c = column![section("Play", None)].spacing(10);
         let entry = s.library.find(id);
         if let Some(d) = s.downloads.get(&id) {
-            let total = d.progress.total.load(std::sync::atomic::Ordering::Relaxed);
-            let done = d.progress.done.load(std::sync::atomic::Ordering::Relaxed);
-            let what = if total == 0 {
-                d.what.clone()
-            } else {
-                format!(
-                    "Downloading from GOG · {} of {}",
-                    fmt_bytes(done),
-                    fmt_bytes(total)
-                )
-            };
+            let what = d.said();
             c = c.push(
                 column![
                     text(what).size(13).color(MUTED),
@@ -481,11 +484,12 @@ impl Gui {
                     .align_y(Alignment::Center),
                 )
                 .push(weak(format!(
-                    "From GOG{}{} · {}{how}",
-                    if game.version.is_empty() {
-                        ""
-                    } else {
-                        ", version "
+                    "From {}{}{} · {}{how}",
+                    game.store(),
+                    match (game.version.is_empty(), game.steam != 0) {
+                        (true, _) => "",
+                        (false, true) => ", build ",
+                        (false, false) => ", version ",
                     },
                     game.version,
                     fmt_bytes(game.bytes)
@@ -528,15 +532,41 @@ impl Gui {
                 }
                 c = c.push(line);
             }
-        } else if s.gog_owned_product(id).is_some() {
-            c = c.push(
-                row![
-                    primary("↓  Download from GOG", Some(vn(VnAction::Download(id)))),
-                    weak("You own it on GOG."),
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center),
-            );
+        } else {
+            if s.gog_owned_product(id).is_some() {
+                c = c.push(
+                    row![
+                        primary("↓  Download from GOG", Some(vn(VnAction::Download(id)))),
+                        weak("You own it on GOG."),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                );
+            }
+            // Steam's: downloaded here (signed in with your password).
+            if self.app.steam_downloadable(id) {
+                let signed_in = s.accounts.steam.as_ref().is_some_and(|a| a.login.is_some());
+                c = c.push(if signed_in {
+                    column![
+                        row![
+                            primary(
+                                "↓  Download from Steam",
+                                Some(vn(VnAction::SteamDownload(id)))
+                            ),
+                            weak("Into Ichioshi, played here without Steam."),
+                        ]
+                        .spacing(12)
+                        .align_y(Alignment::Center),
+                        weak(STEAM_NOTE),
+                    ]
+                    .spacing(6)
+                } else {
+                    column![weak(
+                        "To download it into Ichioshi: sign in to Steam with your password \
+                         (Settings › Lists)."
+                    )]
+                });
+            }
         }
         let apps = s.steam_apps(id);
         if let Some(app) = apps.first().copied() {
@@ -622,39 +652,13 @@ impl Gui {
     pub(super) fn vn_library_page(&self) -> Element<'_, Message> {
         let s = &self.app.vn;
         let mut tabs = Row::new().spacing(6);
-        tabs = tabs.push(chip(
-            "All",
-            s.filter == VnFilter::All,
-            Some(vn(VnAction::SetFilter(VnFilter::All))),
-        ));
-        if s.accounts.vndb.is_some() {
-            for l in Label::ALL {
-                tabs = tabs.push(chip(
-                    l.name(),
-                    s.filter == VnFilter::Label(l),
-                    Some(vn(VnAction::SetFilter(VnFilter::Label(l)))),
-                ));
-            }
-        }
-        if s.stores_signed_in() {
-            tabs = tabs.push(chip(
-                "Owned",
-                s.filter == VnFilter::Owned,
-                Some(vn(VnAction::SetFilter(VnFilter::Owned))),
-            ));
+        for (f, name) in s.filters() {
+            tabs = tabs.push(chip(name, s.filter == f, Some(vn(VnAction::SetFilter(f)))));
         }
         let shown = s.shown();
         let small = compact();
         let body: Element<'_, Message> = if shown.is_empty() {
-            weak(match s.filter {
-                VnFilter::All if s.accounts.vndb.is_none() && !s.stores_signed_in() => {
-                    "Nothing here yet: add visual novels from Discover, or sign in to VNDB, Steam or \
-                     GOG in Settings › Lists to see yours."
-                }
-                VnFilter::All => "Nothing here yet.",
-                _ => "None of these.",
-            })
-            .into()
+            weak(s.none_shown("Settings › Lists")).into()
         } else {
             Row::with_children(
                 shown
@@ -914,6 +918,97 @@ impl Gui {
         c.into()
     }
 
+    /// Steam, signed in with your password (to download its games here):
+    /// who, or Steam Guard's code asked for, or the account name and
+    /// password asked for.
+    fn steam_login_box(&self) -> Element<'_, Message> {
+        let s = &self.app.vn;
+        if let Some(login) = s.accounts.steam.as_ref().and_then(|a| a.login.as_ref()) {
+            return row![
+                weak(format!(
+                    "Signed in with your password as {}: Steam's games download into Ichioshi.",
+                    login.account
+                )),
+                link("Forget that sign-in", Some(vn(VnAction::SteamLogOut))),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into();
+        }
+        if let Some(p) = &s.steam_login {
+            let state = p.state.lock().unwrap().clone();
+            let cancel = secondary("Cancel", Some(vn(VnAction::SteamLogInCancel)));
+            let Some(guard) = state.guard else {
+                return row![weak("Signing in to Steam…"), cancel]
+                    .spacing(12)
+                    .align_y(Alignment::Center)
+                    .into();
+            };
+            let mut c = column![weak(crate::app::vn_ui::guard_said(&guard))].spacing(8);
+            if guard.app_code || guard.email_code.is_some() {
+                let set = |t: String| edit(move |g| g.app.vn.typed_steam_code = t.clone());
+                c = c.push(line(vec![
+                    pasteable(
+                        field("The code", &s.typed_steam_code)
+                            .on_input(set)
+                            .on_submit(vn(VnAction::SteamCode))
+                            .width(w(200.0)),
+                        set,
+                    ),
+                    row![
+                        secondary(
+                            if state.checking {
+                                "Checking…"
+                            } else {
+                                "Send"
+                            },
+                            (!state.checking && !s.typed_steam_code.trim().is_empty())
+                                .then(|| vn(VnAction::SteamCode)),
+                        ),
+                        cancel,
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center)
+                    .into(),
+                ]));
+            } else {
+                c = c.push(cancel);
+            }
+            if state.wrong_code {
+                c = c.push(error_text("That code is wrong: try again."));
+            }
+            return c.into();
+        }
+        let account = |t: String| edit(move |g| g.app.vn.typed_steam_account = t.clone());
+        let password = |t: String| edit(move |g| g.app.vn.typed_steam_password = t.clone());
+        let ready = !s.typed_steam_account.trim().is_empty() && !s.typed_steam_password.is_empty();
+        column![
+            weak(crate::app::vn_ui::STEAM_LOGIN_SAID),
+            line(vec![
+                pasteable(
+                    field("Account name", &s.typed_steam_account)
+                        .on_input(account)
+                        .width(w(220.0)),
+                    account,
+                ),
+                pasteable(
+                    field("Password", &s.typed_steam_password)
+                        .secure(true)
+                        .on_input(password)
+                        .on_submit(vn(VnAction::SteamLogIn))
+                        .width(w(220.0)),
+                    password,
+                ),
+                secondary(
+                    "Sign in with password",
+                    ready.then(|| vn(VnAction::SteamLogIn)),
+                ),
+            ]),
+        ]
+        .spacing(8)
+        .into()
+    }
+
     /// Settings › Lists: VNDB (your list), Steam and GOG (what you own).
     pub(super) fn vn_settings(&self) -> Element<'_, Message> {
         let s = &self.app.vn;
@@ -1018,7 +1113,7 @@ impl Gui {
             None if s.signing_in_steam.is_some() => {
                 steam = steam.push(
                     row![
-                        weak("Sign in on Steam's page in your browser…"),
+                        weak("Sign in on Steam's page in your browser (or with your password, below)…"),
                         secondary("Cancel", Some(vn(VnAction::SteamCancel))),
                     ]
                     .spacing(12)
@@ -1036,6 +1131,7 @@ impl Gui {
                 );
             }
         }
+        steam = steam.push(self.steam_login_box());
         let mut gog_box = column![text("GOG").size(15).font(SEMI).color(TEXT)].spacing(8);
         match &a.gog {
             Some(acc) => {

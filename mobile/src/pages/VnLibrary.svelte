@@ -1,6 +1,7 @@
 <script lang="ts">
-  // The visual novel library: yours, your VNDB list's and the games you
-  // own, by your list's label (or owned).
+  // The visual novel library: your active one (the ones you've added), or
+  // with your VNDB list's and the games you own, by your list's label, or
+  // by the store you own them on; the ones hidden apart.
   import Poster from "../lib/Poster.svelte";
   import { press } from "../lib/api";
 

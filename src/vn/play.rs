@@ -127,7 +127,7 @@ pub fn command(game: &Installed, ways: &Ways) -> Result<Start> {
             runner,
             ways.places,
             &exe,
-            &ways.prefixes.join(game.gog.to_string()),
+            &ways.prefixes.join(game.prefix_name()),
         )?;
         let locale = windows_locale::variables(ways.locale, ways.olang);
         if !locale.is_empty() {

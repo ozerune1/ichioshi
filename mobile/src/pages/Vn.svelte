@@ -36,6 +36,8 @@
     {:else}
       <Button b={page.library.add} kind="primary" />
     {/if}
+    {#if page.library.hidden}<span class="hidden">Hidden</span>{/if}
+    {#if page.library.hide}<Button b={page.library.hide} kind="secondary" small />{/if}
   </div>
 
   <div class="box">
@@ -89,6 +91,7 @@
   .link { background: none; border: none; color: var(--accent); font: inherit; font-size: 13px; padding: 2px 4px; }
   .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
   .in { font-size: 12px; font-weight: 600; color: white; background: var(--green); padding: 4px 10px; border-radius: 999px; }
+  .hidden { font-size: 12px; font-weight: 600; color: var(--muted); background: var(--surface2); padding: 4px 10px; border-radius: 999px; }
   .box { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
   .box p, .game p { margin: 0; }
   .row2 { display: grid; grid-template-columns: 3fr 2fr; gap: 8px; }

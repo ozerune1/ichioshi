@@ -18,7 +18,8 @@ use crate::media::MediaKind;
 use crate::vn::library::Installed;
 use crate::vn::vndb::{self, Ask, Label, ListEntry, Release, Sort, Vn};
 use crate::vn::{
-    VnLibrary, gog, locale_remulator, phone_runtime, play, runners, steam, windows_locale,
+    VnLibrary, gog, locale_remulator, phone_runtime, play, runners, steam, steam_cm, steam_depot,
+    windows_locale,
 };
 
 /// How long a page of visual novels is kept.
@@ -37,6 +38,42 @@ pub(super) const LANGUAGES: [(&str, Option<&str>); 7] = [
     ("Spanish", Some("es")),
     ("Russian", Some("ru")),
 ];
+
+/// What a Steam game downloaded into Ichioshi can't do.
+pub(super) const STEAM_NOTE: &str = "A game that needs Steam itself running (Steam's DRM, or \
+     Steamworks it can't start without) won't start this way: play it through Steam.";
+
+/// What Steam Guard asks for, said.
+pub(super) fn guard_said(g: &steam_cm::Guard) -> String {
+    let mut ways = Vec::new();
+    if g.app_code {
+        ways.push("type the code Steam's app shows (Steam Guard)".to_owned());
+    }
+    if let Some(domain) = &g.email_code {
+        ways.push(if domain.is_empty() {
+            "type the code Steam emailed you".to_owned()
+        } else {
+            format!("type the code Steam emailed you (at …@{domain})")
+        });
+    }
+    if g.app_approval {
+        ways.push("approve the sign-in in Steam's app".to_owned());
+    }
+    if g.email_approval {
+        ways.push("follow the link Steam emailed you".to_owned());
+    }
+    if ways.is_empty() {
+        return "Waiting for Steam…".into();
+    }
+    let mut said = format!("Steam Guard: {}", ways.join(", or "));
+    said.push('.');
+    said
+}
+
+/// What signing in to Steam with your password is for, said.
+pub(super) const STEAM_LOGIN_SAID: &str = "To download Steam's games into Ichioshi and play them \
+     here: sign in with your account name and password. They go to Steam alone; Ichioshi keeps \
+     the sign-in Steam gives back, never your password.";
 
 /// A visual novel's details, and its releases.
 pub(super) type Details = (Vn, Vec<Release>);
@@ -66,6 +103,9 @@ pub(super) struct SteamAccount {
     pub(super) name: String,
     /// A Web API key of yours (for when your profile's games are private).
     pub(super) key: Option<String>,
+    /// Signed in with your password too: what Steam gave back (its games
+    /// are downloaded with it, and your games read from your licenses).
+    pub(super) login: Option<steam_cm::Login>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -98,14 +138,25 @@ pub(super) struct RunnerDownload {
     pub(super) progress: Arc<gog::Progress>,
 }
 
-/// Which visual novels the library shows.
+/// Which visual novels the library shows. Each but Hidden leaves out the
+/// ones hidden.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum VnFilter {
+    /// Your active library: the ones you've added (or downloaded), not
+    /// your list's or your games' that you haven't.
     #[default]
+    Active,
+    /// Those, and your VNDB list's and your games'.
     All,
     Label(Label),
     /// Those whose game you own (on Steam or GOG).
     Owned,
+    /// Those whose game you own on Steam.
+    Steam,
+    /// Those whose game you own on GOG.
+    Gog,
+    /// The ones hidden.
+    Hidden,
 }
 
 /// A game being downloaded.
@@ -113,6 +164,26 @@ pub(super) struct Download {
     pub(super) progress: Arc<gog::Progress>,
     /// What it's doing ("Asking GOG…", "Downloading").
     pub(super) what: String,
+    /// Where from ("GOG", "Steam").
+    pub(super) store: &'static str,
+}
+
+impl Download {
+    /// What it's doing, said (how far it's got, once it's downloading).
+    pub(super) fn said(&self) -> String {
+        let total = self.progress.total.load(Ordering::Relaxed);
+        let done = self.progress.done.load(Ordering::Relaxed);
+        if total == 0 {
+            self.what.clone()
+        } else {
+            format!(
+                "Downloading from {} · {} of {}",
+                self.store,
+                super::fmt_bytes(done),
+                super::fmt_bytes(total)
+            )
+        }
+    }
 }
 
 /// A game for the phone's runtime to start.
@@ -160,8 +231,10 @@ pub(super) struct VnState {
     pub(super) saving: HashSet<u32>,
     pub(super) steam_owned: HashSet<u32>,
     pub(super) gog_owned: Vec<gog::Owned>,
-    /// The visual novels of games you own.
-    pub(super) owned_vns: HashSet<u32>,
+    /// The visual novels of games you own on Steam, and on GOG (as VNDB
+    /// links them).
+    pub(super) steam_vns: HashSet<u32>,
+    pub(super) gog_vns: HashSet<u32>,
     stores_at: Option<Instant>,
     stores_loading: bool,
     pub(super) store_error: Option<String>,
@@ -169,6 +242,12 @@ pub(super) struct VnState {
     steam_scanned: Option<Instant>,
     /// Signing in to Steam (cancelled by setting it).
     pub(super) signing_in_steam: Option<Arc<AtomicBool>>,
+    /// Signing in to Steam with your password (Steam Guard's code typed
+    /// into it).
+    pub(super) steam_login: Option<Arc<steam_cm::SignIn>>,
+    pub(super) typed_steam_account: String,
+    pub(super) typed_steam_password: String,
+    pub(super) typed_steam_code: String,
     pub(super) signing_in_vndb: bool,
     pub(super) signing_in_gog: bool,
     pub(super) typed_token: String,
@@ -347,12 +426,74 @@ impl VnState {
 
     /// Whether you own its game (on Steam or GOG).
     pub(super) fn owned(&self, id: u32) -> bool {
-        self.owned_vns.contains(&id)
-            || self.gog_owned_product(id).is_some()
+        self.owned_on_steam(id) || self.owned_on_gog(id)
+    }
+
+    /// Whether you own its game on Steam.
+    pub(super) fn owned_on_steam(&self, id: u32) -> bool {
+        self.steam_vns.contains(&id)
             || self
                 .steam_apps(id)
                 .iter()
                 .any(|a| self.steam_owned.contains(a))
+    }
+
+    /// Whether you own its game on GOG.
+    pub(super) fn owned_on_gog(&self, id: u32) -> bool {
+        self.gog_vns.contains(&id) || self.gog_owned_product(id).is_some()
+    }
+
+    /// The library's filters to pick from, and their names: Active and All;
+    /// your VNDB list's labels; what you own (on each store signed in, and
+    /// on either with both); the ones hidden, if any are.
+    pub(super) fn filters(&self) -> Vec<(VnFilter, &'static str)> {
+        let mut out = vec![(VnFilter::Active, "Active"), (VnFilter::All, "All")];
+        if self.accounts.vndb.is_some() {
+            out.extend(
+                Label::ALL
+                    .into_iter()
+                    .map(|l| (VnFilter::Label(l), l.name())),
+            );
+        }
+        let (steam, gog) = (self.accounts.steam.is_some(), self.accounts.gog.is_some());
+        if steam && gog {
+            out.push((VnFilter::Owned, "Owned"));
+        }
+        if steam {
+            out.push((VnFilter::Steam, "Owned on Steam"));
+        }
+        if gog {
+            out.push((VnFilter::Gog, "Owned on GOG"));
+        }
+        if !self.library.hidden.is_empty() || self.filter == VnFilter::Hidden {
+            out.push((VnFilter::Hidden, "Hidden"));
+        }
+        out
+    }
+
+    /// What the library says when its filter shows none.
+    pub(super) fn none_shown(&self, more: &str) -> String {
+        match self.filter {
+            VnFilter::Active | VnFilter::All
+                if self.library.items.is_empty()
+                    && self.accounts.vndb.is_none()
+                    && !self.stores_signed_in() =>
+            {
+                format!(
+                    "Nothing here yet: add visual novels from Discover, or sign in to VNDB, \
+                     Steam or GOG ({more}) to see yours."
+                )
+            }
+            VnFilter::Active if self.library.items.is_empty() => {
+                "Nothing in your active library yet: add a visual novel to it from its page \
+                 (All shows your list's and your games')."
+                    .into()
+            }
+            VnFilter::Active => "All of your active library is hidden.".into(),
+            VnFilter::All => "Nothing here yet.".into(),
+            VnFilter::Hidden => "None hidden.".into(),
+            _ => "None of these.".into(),
+        }
     }
 
     /// Whether any store's signed in.
@@ -360,8 +501,18 @@ impl VnState {
         self.accounts.steam.is_some() || self.accounts.gog.is_some()
     }
 
+    /// Visual novels on your list, or of games you own, that aren't in the
+    /// library.
+    fn outside(&self) -> impl Iterator<Item = &u32> {
+        (self.list.keys())
+            .chain(self.steam_vns.iter())
+            .chain(self.gog_vns.iter())
+            .filter(|id| self.library.find(**id).is_none())
+    }
+
     /// The visual novels the library page shows, as its filter says: the
-    /// library's, then your list's and your games' that aren't in it.
+    /// library's, then (but for Active) your list's and your games' that
+    /// aren't in it; the hidden ones only under Hidden.
     pub(super) fn shown(&self) -> Vec<(u32, &Vn)> {
         let mut out: Vec<(u32, &Vn)> = self
             .library
@@ -369,17 +520,26 @@ impl VnState {
             .iter()
             .map(|e| (e.vn.id, &e.vn))
             .collect();
-        let mut extra: Vec<(u32, &Vn)> = (self.list.keys().chain(self.owned_vns.iter()))
-            .filter(|id| self.library.find(**id).is_none())
-            .filter_map(|id| self.known.get(id).map(|v| (*id, v)))
-            .collect();
-        extra.sort_by(|a, b| a.1.title.cmp(&b.1.title));
-        extra.dedup_by_key(|e| e.0);
-        out.extend(extra);
-        out.retain(|(id, _)| match self.filter {
-            VnFilter::All => true,
-            VnFilter::Label(l) => self.list.get(id).and_then(|e| e.label) == Some(l),
-            VnFilter::Owned => self.owned(*id),
+        if self.filter != VnFilter::Active {
+            let mut extra: Vec<(u32, &Vn)> = self
+                .outside()
+                .filter_map(|id| self.known.get(id).map(|v| (*id, v)))
+                .collect();
+            extra.sort_by(|a, b| a.1.title.cmp(&b.1.title).then(a.0.cmp(&b.0)));
+            extra.dedup_by_key(|e| e.0);
+            out.extend(extra);
+        }
+        out.retain(|(id, _)| {
+            let hidden = self.library.is_hidden(*id);
+            match self.filter {
+                VnFilter::Hidden => hidden,
+                _ if hidden => false,
+                VnFilter::Active | VnFilter::All => true,
+                VnFilter::Label(l) => self.list.get(id).and_then(|e| e.label) == Some(l),
+                VnFilter::Owned => self.owned(*id),
+                VnFilter::Steam => self.owned_on_steam(*id),
+                VnFilter::Gog => self.owned_on_gog(*id),
+            }
         });
         out
     }
@@ -400,6 +560,8 @@ pub(super) enum VnAction {
     Add,
     Remove(u32),
     AskRemove(u32),
+    /// Hidden from the library's lists (or shown again).
+    Hide(u32, bool),
     /// On your VNDB list with this label (none: off it).
     SetLabel(u32, Option<Label>),
     /// Your vote (10 to 100; 0: none).
@@ -417,6 +579,15 @@ pub(super) enum VnAction {
     SteamCancel,
     SteamSignOut,
     SteamSetKey,
+    /// Signed in with your account name and password (to download
+    /// Steam's games here); Steam Guard's code sent; cancelled; the
+    /// password's sign-in forgotten.
+    SteamLogIn,
+    SteamCode,
+    SteamLogInCancel,
+    SteamLogOut,
+    /// The game downloaded from Steam (into its folder).
+    SteamDownload(u32),
     GogOpenSignIn,
     GogSignIn,
     GogSignOut,
@@ -475,13 +646,17 @@ pub(super) enum VnMsg {
         result: Result<(), String>,
     },
     SteamSignedIn(Result<(u64, String), String>),
+    /// Signed in with your password: what Steam gave back, and your
+    /// profile's name.
+    SteamLoggedIn(Result<(steam_cm::Login, String), String>),
     GogSignedIn(Result<GogAccount, String>),
     Owned {
         steam: Option<Result<Vec<u32>, String>>,
         gog: Option<Result<Vec<gog::Owned>, String>>,
         /// New GOG tokens (refreshed on the way).
         tokens: Option<gog::Tokens>,
-        vns: Vec<u32>,
+        /// The visual novels of your games on Steam, and on GOG.
+        vns: (Vec<u32>, Vec<u32>),
     },
     Downloaded {
         id: u32,
@@ -772,11 +947,20 @@ impl App {
         let steam = self.vn.accounts.steam.clone();
         let gog = self.vn.accounts.gog.clone();
         self.spawn(async move {
+            // Signed in with your password: your licenses' games (your
+            // profile's list, if that fails); else your profile's.
             let steam = match steam {
                 Some(s) => Some(
-                    steam::owned(&http, s.id, s.key.as_deref())
-                        .await
-                        .map_err(|e| format!("{e:#}")),
+                    match &s.login {
+                        Some(login) => match steam_cm::owned_apps(&http, login).await {
+                            Ok(apps) => Ok(apps),
+                            Err(e) => steam::owned(&http, s.id, s.key.as_deref())
+                                .await
+                                .map_err(|_| e),
+                        },
+                        None => steam::owned(&http, s.id, s.key.as_deref()).await,
+                    }
+                    .map_err(|e| format!("{e:#}")),
                 ),
                 None => None,
             };
@@ -803,9 +987,9 @@ impl App {
                 .flat_map(|r| r.iter().flatten().map(|o| o.slug.clone()))
                 .filter(|s| !s.is_empty())
                 .collect();
-            let vns = vndb::of_games(&http, &apps, &slugs)
-                .await
-                .unwrap_or_default();
+            let steam_vns = vndb::of_games(&http, &apps, &[]).await.unwrap_or_default();
+            let gog_vns = vndb::of_games(&http, &[], &slugs).await.unwrap_or_default();
+            let vns = (steam_vns, gog_vns);
             Msg::Vn(VnMsg::Owned {
                 steam,
                 gog,
@@ -818,8 +1002,7 @@ impl App {
     /// VNDB's details of visual novels shown that aren't in the library
     /// (your list's, your games').
     fn request_known(&mut self) {
-        let wanted: Vec<u32> = (self.vn.list.keys().chain(self.vn.owned_vns.iter()))
-            .filter(|id| self.vn.library.find(**id).is_none())
+        let wanted: Vec<u32> = (self.vn.outside())
             .filter(|id| !self.vn.known.contains_key(id) && !self.vn.known_asked.contains(id))
             .copied()
             .collect();
@@ -924,8 +1107,17 @@ impl App {
                 match result {
                     Ok((id, name)) => {
                         self.set_info(format!("Signed in to Steam as {name}"));
-                        let key = self.vn.accounts.steam.take().and_then(|s| s.key);
-                        self.vn.accounts.steam = Some(SteamAccount { id, name, key });
+                        let was = self.vn.accounts.steam.take();
+                        let key = was.as_ref().and_then(|s| s.key.clone());
+                        // (Signed in with your password as this account:
+                        // that kept.)
+                        let login = was.and_then(|s| s.login).filter(|l| l.steamid == id);
+                        self.vn.accounts.steam = Some(SteamAccount {
+                            id,
+                            name,
+                            key,
+                            login,
+                        });
                         self.vn.stores_at = None;
                         self.vn.save_accounts();
                     }
@@ -933,6 +1125,33 @@ impl App {
                     Err(e) => self.set_error(format!("Couldn't sign in to Steam: {e}")),
                 }
             }
+            VnMsg::SteamLoggedIn(result) => match result {
+                Ok((login, name)) => {
+                    self.vn.steam_login = None;
+                    self.set_info(format!(
+                        "Signed in to Steam as {name}: its games download here"
+                    ));
+                    let key = (self.vn.accounts.steam.as_ref())
+                        .filter(|s| s.id == login.steamid)
+                        .and_then(|s| s.key.clone());
+                    self.vn.accounts.steam = Some(SteamAccount {
+                        id: login.steamid,
+                        name,
+                        key,
+                        login: Some(login),
+                    });
+                    self.vn.typed_steam_password.clear();
+                    self.vn.typed_steam_code.clear();
+                    self.vn.stores_at = None;
+                    self.vn.save_accounts();
+                }
+                // (Cancelled: another sign-in may have started since.)
+                Err(e) if e.contains("cancelled") => {}
+                Err(e) => {
+                    self.vn.steam_login = None;
+                    self.set_error(format!("Couldn't sign in to Steam: {e}"));
+                }
+            },
             VnMsg::GogSignedIn(result) => {
                 self.vn.signing_in_gog = false;
                 match result {
@@ -954,21 +1173,33 @@ impl App {
             } => {
                 self.vn.stores_loading = false;
                 let mut errors = Vec::new();
+                // (A store that failed: what it said last time, kept.)
                 match steam {
-                    Some(Ok(apps)) => self.vn.steam_owned = apps.into_iter().collect(),
+                    Some(Ok(apps)) => {
+                        self.vn.steam_owned = apps.into_iter().collect();
+                        self.vn.steam_vns = vns.0.into_iter().collect();
+                    }
                     Some(Err(e)) => errors.push(format!("Steam: {e}")),
-                    None => self.vn.steam_owned.clear(),
+                    None => {
+                        self.vn.steam_owned.clear();
+                        self.vn.steam_vns.clear();
+                    }
                 }
                 match gog {
-                    Some(Ok(owned)) => self.vn.gog_owned = owned,
+                    Some(Ok(owned)) => {
+                        self.vn.gog_owned = owned;
+                        self.vn.gog_vns = vns.1.into_iter().collect();
+                    }
                     Some(Err(e)) => errors.push(format!("GOG: {e}")),
-                    None => self.vn.gog_owned.clear(),
+                    None => {
+                        self.vn.gog_owned.clear();
+                        self.vn.gog_vns.clear();
+                    }
                 }
                 if let (Some(t), Some(g)) = (tokens, &mut self.vn.accounts.gog) {
                     g.tokens = t;
                     self.vn.save_accounts();
                 }
-                self.vn.owned_vns = vns.into_iter().collect();
                 self.vn.store_error = (!errors.is_empty()).then(|| errors.join(" · "));
             }
             VnMsg::Saves {
@@ -1155,6 +1386,17 @@ impl App {
                     self.vn.save_library();
                 }
             }
+            VnAction::Hide(id, hidden) => {
+                self.vn.library.set_hidden(id, hidden);
+                self.vn.save_library();
+                if let Some(title) = self.vn.vn(id).map(|v| v.title.clone()) {
+                    self.set_info(if hidden {
+                        format!("{title} is hidden (the library's Hidden shows it)")
+                    } else {
+                        format!("{title} shows in the library again")
+                    });
+                }
+            }
             VnAction::SetLabel(id, label) => self.vn_list_change(id, label.map(Some), None),
             VnAction::Vote(id, vote) => self.vn_list_change(id, None, Some(vote)),
             VnAction::Search => self.vn.ask.words = self.vn.typed.trim().to_owned(),
@@ -1222,6 +1464,10 @@ impl App {
             VnAction::SteamSignOut => {
                 self.vn.accounts.steam = None;
                 self.vn.steam_owned.clear();
+                self.vn.steam_vns.clear();
+                if matches!(self.vn.filter, VnFilter::Steam | VnFilter::Owned) {
+                    self.vn.filter = VnFilter::Active;
+                }
                 self.vn.stores_at = None;
                 self.vn.save_accounts();
             }
@@ -1234,6 +1480,57 @@ impl App {
                     self.vn.save_accounts();
                 }
             }
+            VnAction::SteamLogIn => {
+                if self.vn.steam_login.is_some() {
+                    return;
+                }
+                let account = self.vn.typed_steam_account.trim().to_owned();
+                let password = self.vn.typed_steam_password.clone();
+                if account.is_empty() || password.is_empty() {
+                    self.set_error("Type your Steam account name and password");
+                    return;
+                }
+                let progress = Arc::new(steam_cm::SignIn::default());
+                self.vn.steam_login = Some(progress.clone());
+                let http = self.http.clone();
+                self.spawn(async move {
+                    let result = async {
+                        let login = steam_cm::sign_in(&http, &account, &password, progress).await?;
+                        let name = (steam::profile_name(&http, login.steamid).await.ok())
+                            .filter(|n| !n.is_empty() && n != "Steam")
+                            .unwrap_or_else(|| login.account.clone());
+                        anyhow::Ok((login, name))
+                    }
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+                    Msg::Vn(VnMsg::SteamLoggedIn(result))
+                });
+            }
+            VnAction::SteamCode => {
+                let code = self.vn.typed_steam_code.trim().to_owned();
+                if code.is_empty() {
+                    return;
+                }
+                if let Some(p) = &self.vn.steam_login {
+                    let mut st = p.state.lock().unwrap();
+                    st.code = Some(code);
+                    st.wrong_code = false;
+                }
+                self.vn.typed_steam_code.clear();
+            }
+            VnAction::SteamLogInCancel => {
+                if let Some(p) = self.vn.steam_login.take() {
+                    p.cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            VnAction::SteamLogOut => {
+                if let Some(s) = &mut self.vn.accounts.steam {
+                    s.login = None;
+                }
+                self.vn.stores_at = None;
+                self.vn.save_accounts();
+            }
+            VnAction::SteamDownload(id) => self.download_steam_game(id),
             VnAction::GogOpenSignIn => self.ctx.open_url(&gog::sign_in_url()),
             VnAction::GogSignIn => {
                 let Some(code) = gog::code_of(&self.vn.typed_gog) else {
@@ -1267,6 +1564,10 @@ impl App {
             VnAction::GogSignOut => {
                 self.vn.accounts.gog = None;
                 self.vn.gog_owned.clear();
+                self.vn.gog_vns.clear();
+                if matches!(self.vn.filter, VnFilter::Gog | VnFilter::Owned) {
+                    self.vn.filter = VnFilter::Active;
+                }
                 self.vn.stores_at = None;
                 self.vn.save_accounts();
             }
@@ -1493,6 +1794,7 @@ impl App {
             Download {
                 progress: progress.clone(),
                 what: "Asking GOG…".into(),
+                store: "GOG",
             },
         );
         self.vn.errors.remove(&id);
@@ -1509,6 +1811,91 @@ impl App {
             .await
             .map_err(|e| format!("{e:#}"));
             Msg::Vn(VnMsg::Downloaded { id, tokens, result })
+        });
+    }
+
+    /// Whether its game can be downloaded from Steam: you own it there,
+    /// and its app's known (its releases read).
+    pub(super) fn steam_downloadable(&self, id: u32) -> bool {
+        self.vn.owned_on_steam(id) && !self.vn.steam_apps(id).is_empty()
+    }
+
+    /// Its Steam app to download: the one you own (else the first).
+    pub(super) fn steam_app_to_get(&self, id: u32) -> Option<u32> {
+        let apps = self.vn.steam_apps(id);
+        (apps.iter().find(|a| self.vn.steam_owned.contains(a)))
+            .or(apps.first())
+            .copied()
+    }
+
+    /// The game of a visual novel, from Steam, into its folder (it's added
+    /// to the library if it isn't there): its depots for here, downloaded
+    /// as Steam's client downloads them.
+    fn download_steam_game(&mut self, id: u32) {
+        if self.vn.downloads.contains_key(&id) {
+            return;
+        }
+        let Some(login) = (self.vn.accounts.steam.as_ref()).and_then(|s| s.login.clone()) else {
+            self.set_error("Sign in to Steam with your password first (Settings › Lists)");
+            return;
+        };
+        let Some(app) = self.steam_app_to_get(id) else {
+            self.set_error("VNDB knows of no release of it on Steam");
+            return;
+        };
+        if self.vn.library.find(id).is_none() {
+            let Some(vn) = self.vn.vn(id).cloned() else {
+                return;
+            };
+            let releases = self.vn.releases(id).to_vec();
+            let root = self.vn_root();
+            self.vn.library.add(&vn, releases, &root);
+            self.vn.save_library();
+        }
+        let folder = (self.vn.library.find(id))
+            .map(|e| e.folder.clone())
+            .unwrap_or_default();
+        let progress = Arc::new(gog::Progress::default());
+        self.vn.downloads.insert(
+            id,
+            Download {
+                progress: progress.clone(),
+                what: "Asking Steam…".into(),
+                store: "Steam",
+            },
+        );
+        self.vn.errors.remove(&id);
+        let http = self.http.clone();
+        self.spawn(async move {
+            let result = async {
+                let got = steam_depot::download(
+                    &http,
+                    &login,
+                    app,
+                    &folder,
+                    play::builds_wanted(),
+                    progress,
+                )
+                .await?;
+                anyhow::Ok(Installed {
+                    steam: app,
+                    version: got.build,
+                    os: got.os,
+                    bytes: play::size_of(&got.dir),
+                    dir: got.dir,
+                    exe: got.exe,
+                    args: got.args,
+                    working_dir: got.working_dir,
+                    ..Default::default()
+                })
+            }
+            .await
+            .map_err(|e| format!("{e:#}"));
+            Msg::Vn(VnMsg::Downloaded {
+                id,
+                tokens: None,
+                result,
+            })
         });
     }
 
@@ -1529,7 +1916,7 @@ impl App {
                 exe: game.exe.clone(),
                 args: game.args.clone(),
                 working_dir: game.working_dir.clone(),
-                prefix: prefixes.join(game.gog.to_string()),
+                prefix: prefixes.join(game.prefix_name()),
                 locale: windows_locale::phone(
                     &e.locale.over(&self.vn.settings.locale),
                     e.vn.olang.as_deref(),
@@ -1726,6 +2113,7 @@ impl App {
                 } else {
                     "Taking the DLC out…".into()
                 },
+                store: "GOG",
             },
         );
         self.vn.errors.remove(&id);
@@ -1834,6 +2222,7 @@ async fn get_game(
             working_dir,
             sync_anyway: false,
             dlc,
+            steam: 0,
         });
     }
     if cfg!(target_os = "android") {
@@ -2020,6 +2409,7 @@ async fn install_from_installer(
         sync_anyway: false,
         // (An installer's game: without its DLC, their installers apart.)
         dlc: Vec::new(),
+        steam: 0,
     })
 }
 

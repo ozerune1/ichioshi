@@ -21,7 +21,7 @@ pub const PORT: u16 = 47343;
 #[cfg_attr(not(test), allow(dead_code))]
 pub static BASE: Mutex<Option<String>> = Mutex::new(None);
 
-fn host(name: &str) -> String {
+pub(crate) fn host(name: &str) -> String {
     #[cfg(test)]
     if let Some(b) = BASE.lock().unwrap().clone() {
         return format!("{b}/{name}");

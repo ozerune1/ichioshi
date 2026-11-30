@@ -7560,6 +7560,117 @@ fn reads_a_novels_volume() {
     assert!(h.app.chapter_read(40001, v1, &all));
 }
 
+/// Steam's games in Ichioshi: signed in with your password (Steam Guard's
+/// code typed), your games read from your licenses (shown under Owned on
+/// Steam, not in your active library), one downloaded from Steam's content
+/// servers into its folder, and Play's there; then it's in your active
+/// library.
+#[test]
+fn steam_games_downloaded_and_played() {
+    let _net = crate::mock_http::mocked();
+    use crate::app::vn_ui::VnAction;
+    use crate::mock_http::{Resp, mock};
+    use crate::vn::steam_fake::{ACCOUNT, APP, CODE, PASSWORD, files, start};
+    use serde_json::{Value, json};
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::vn::vndb::BASE.lock().unwrap() = None;
+            *crate::vn::steam::BASE.lock().unwrap() = None;
+        }
+    }
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let fake = rt.block_on(start());
+    let vndb = rt.block_on(mock(move |req| {
+        let path = req.target.split('?').next().unwrap().to_owned();
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let lamp = json!({"id": "v17", "title": "Lamp Street",
+            "image": {"url": "https://t.vndb.org/cv/1.jpg", "sexual": 0.0, "violence": 0.0},
+            "rating": 81.5, "votecount": 900, "released": "2012-03-01",
+            "developers": [{"name": "Lantern Works"}], "olang": "ja"});
+        match (req.method.as_str(), path.as_str()) {
+            ("POST", "/vndb/vn") => Resp::html(200, &json!({"more": false, "results": [lamp]}).to_string()),
+            ("POST", "/vndb/release") if body["fields"] == "vns.id" => {
+                assert!(body["filters"].to_string().contains("500140"), "{}", body["filters"]);
+                Resp::html(200, &json!({"more": false, "results": [{"vns": [{"id": "v17"}]}]}).to_string())
+            }
+            ("POST", "/vndb/release") => Resp::html(200, &json!({"results": [
+                {"id": "r5", "title": "Lamp Street", "platforms": ["win"], "languages": [{"lang": "en"}],
+                 "minage": 12, "official": true, "extlinks": [{"name": "steam", "id": "500140"}]}]}).to_string()),
+            _ => Resp::html(404, ""),
+        }
+    }));
+    *crate::vn::steam::BASE.lock().unwrap() = Some(fake.base.clone());
+    *crate::vn::vndb::BASE.lock().unwrap() = Some(format!("{vndb}/vndb"));
+    let _reset = Reset;
+
+    let (base, out) = dir("steam-games");
+    let mut h = app_harness(base.path());
+    set_size(1440.0, 1100.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+    click(&mut h, "VNs");
+
+    // Signed in with your password: Steam Guard asks for its code.
+    h.app.vn.typed_steam_account = ACCOUNT.into();
+    h.app.vn.typed_steam_password = PASSWORD.into();
+    h.app.perform(Action::Vn(VnAction::SteamLogIn));
+    wait_until(&mut h, "Steam Guard asks", |g| {
+        (g.app.vn.steam_login.as_ref()).is_some_and(|p| p.state.lock().unwrap().guard.is_some())
+    });
+    h.app.vn.typed_steam_code = CODE.into();
+    h.app.perform(Action::Vn(VnAction::SteamCode));
+    wait_until(&mut h, "signed in", |g| {
+        (g.app.vn.accounts.steam.as_ref()).is_some_and(|a| a.login.is_some())
+    });
+    assert!(
+        h.app.vn.typed_steam_password.is_empty(),
+        "the password's not kept"
+    );
+    let saved = std::fs::read_to_string(base.path().join("state/vn-accounts.json")).unwrap();
+    assert!(!saved.contains(PASSWORD) && saved.contains("refresh"));
+
+    // Your games, from your licenses: under Owned on Steam, not Active.
+    click(&mut h, "Library");
+    wait_until(&mut h, "your games read", |g| {
+        g.app.vn.steam_vns.contains(&17) && g.app.vn.known.contains_key(&17)
+    });
+    assert!(!shows(&h, "Lamp Street") && shows(&h, "Owned on Steam"));
+    assert!(!shows(&h, "Owned on GOG"));
+    click(&mut h, "Owned on Steam");
+    wait_for(&mut h, "Lamp Street");
+    save(&h, &out, "1-owned-on-steam");
+
+    click(&mut h, "Lamp Street");
+    wait_for(&mut h, "↓  Download from Steam");
+    save(&h, &out, "2-page");
+    click(&mut h, "↓  Download from Steam");
+    wait_until(&mut h, "the download", |g| {
+        !g.app.vn.downloads.contains_key(&17)
+    });
+    assert_eq!(h.app.vn.errors.get(&17), None);
+    wait_for(&mut h, "▶  Play");
+    let game = (h.app.vn.library.find(17))
+        .and_then(|e| e.installed.clone())
+        .expect("downloaded");
+    assert_eq!((game.steam, game.gog), (APP, 0));
+    assert_eq!(game.os, "windows", "its Linux depot isn't yours");
+    assert_eq!(game.exe, PathBuf::from("Lamp/Lamp.exe"));
+    assert!(game.dir.starts_with(base.path().join("Visual novels")));
+    for (name, data) in files() {
+        assert_eq!(std::fs::read(game.dir.join(name)).unwrap(), data);
+    }
+    assert!(shows_containing(&h, "From Steam, build 1234"));
+    assert_eq!(game.prefix_name(), "steam-500140");
+    save(&h, &out, "3-downloaded");
+
+    // Downloaded: in your active library.
+    click(&mut h, "←  Library");
+    click(&mut h, "Active");
+    wait_for(&mut h, "Lamp Street");
+    assert!(fake.seen.logons.load(std::sync::atomic::Ordering::Relaxed) >= 2);
+}
+
 /// Visual novels: Discover asks VNDB (not AniList); one's page says where
 /// its game is; signed in to VNDB and GOG, it goes on your list, the game's
 /// downloaded from GOG's content system into its folder, and Play's there;
@@ -7791,13 +7902,33 @@ fn visual_novels_from_vndb_and_gog() {
     });
     assert_eq!(std::fs::read(dir_of.join("extra.txt")).unwrap(), extra);
 
-    // The library: it, and your list's other one.
+    // The library: your active one (it alone), then All (your list's
+    // other one too).
     click(&mut h, "Library");
+    wait_for(&mut h, "Lamp Street");
+    assert!(!shows(&h, "Night Tide") && shows(&h, "Owned on GOG"));
+    assert!(!shows(&h, "Owned on Steam") && !shows(&h, "Hidden"));
+    click(&mut h, "All");
     wait_for(&mut h, "Night Tide");
     assert!(shows(&h, "Lamp Street") && shows(&h, "Finished"));
     save(&h, &out, "4-library");
     click(&mut h, "Finished");
     assert!(!shows(&h, "Lamp Street") && shows(&h, "Night Tide"));
+    click(&mut h, "Owned on GOG");
+    assert!(shows(&h, "Lamp Street") && !shows(&h, "Night Tide"));
+    // Hidden: under Hidden alone, then shown again.
+    h.app
+        .perform(Action::Vn(crate::app::vn_ui::VnAction::Hide(17, true)));
+    let _ = h.update(Message::Tick);
+    assert!(!shows(&h, "Lamp Street"));
+    click(&mut h, "All");
+    assert!(!shows(&h, "Lamp Street") && shows(&h, "Night Tide"));
+    click(&mut h, "Hidden");
+    assert!(shows(&h, "Lamp Street") && !shows(&h, "Night Tide"));
+    h.app
+        .perform(Action::Vn(crate::app::vn_ui::VnAction::Hide(17, false)));
+    click(&mut h, "Active");
+    assert!(shows(&h, "Lamp Street") && !shows(&h, "Hidden"));
 
     h.app.page = Page::Settings;
     let _ = h.update(Message::Tick);

@@ -33,12 +33,14 @@ pub struct VnEntry {
     pub dlc_off: Vec<u64>,
 }
 
-/// A game downloaded (from GOG) into a visual novel's folder.
+/// A game downloaded (from GOG or Steam) into a visual novel's folder.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Installed {
-    /// GOG's product.
+    /// GOG's product (0: it's from Steam).
     pub gog: u64,
+    /// Steam's app (0: it's from GOG).
+    pub steam: u32,
     /// The build's version ("1.0.4"), when GOG says.
     pub version: String,
     /// Whose it is: "windows", "linux" or "mac".
@@ -63,6 +65,24 @@ pub struct Installed {
 struct Saved {
     #[serde(default)]
     series: Vec<VnEntry>,
+    #[serde(default)]
+    hidden: Vec<u32>,
+}
+
+impl Installed {
+    /// The store it's from, said.
+    pub fn store(&self) -> &'static str {
+        if self.steam != 0 { "Steam" } else { "GOG" }
+    }
+
+    /// Its Wine prefix's folder's name (under the prefixes' folder).
+    pub fn prefix_name(&self) -> String {
+        if self.steam != 0 {
+            format!("steam-{}", self.steam)
+        } else {
+            self.gog.to_string()
+        }
+    }
 }
 
 /// The visual novels kept.
@@ -70,15 +90,18 @@ struct Saved {
 pub struct VnLibrary {
     path: PathBuf,
     pub items: Vec<VnEntry>,
+    /// Visual novels hidden from the library's lists (games you own but
+    /// don't want to see; ones kept but put away): shown only under Hidden.
+    pub hidden: Vec<u32>,
 }
 
 impl VnLibrary {
     pub fn load(path: PathBuf) -> Self {
-        let mut items: Vec<VnEntry> = std::fs::read(&path)
+        let saved: Saved = std::fs::read(&path)
             .ok()
             .and_then(|b| serde_json::from_slice::<Saved>(&b).ok())
-            .map(|s| s.series)
             .unwrap_or_default();
+        let (mut items, hidden) = (saved.series, saved.hidden);
         // (0.5.28's language for a game: its locale now.)
         for e in &mut items {
             if let Some(l) = e.phone.take_old_language()
@@ -87,11 +110,15 @@ impl VnLibrary {
                 e.locale = l;
             }
         }
-        Self { path, items }
+        Self {
+            path,
+            items,
+            hidden,
+        }
     }
 
     pub fn save(&self) -> Result<()> {
-        let saved = serde_json::json!({ "series": self.items });
+        let saved = serde_json::json!({ "series": self.items, "hidden": self.hidden });
         crate::fsutil::write_private(&self.path, serde_json::to_string_pretty(&saved)?.as_bytes())
     }
 
@@ -125,6 +152,19 @@ impl VnLibrary {
             dlc_off: Vec::new(),
         });
         self.items.last_mut().unwrap()
+    }
+
+    /// Whether it's hidden from the library's lists.
+    pub fn is_hidden(&self, id: u32) -> bool {
+        self.hidden.contains(&id)
+    }
+
+    /// Hidden from the library's lists, or shown again.
+    pub fn set_hidden(&mut self, id: u32, hidden: bool) {
+        self.hidden.retain(|h| *h != id);
+        if hidden {
+            self.hidden.push(id);
+        }
     }
 
     pub fn remove(&mut self, id: u32) -> Option<VnEntry> {
@@ -172,9 +212,16 @@ mod tests {
             lib.add(&other, vec![], &root).folder,
             root.join("Lamp Street (2012)")
         );
+        // Hidden (one not in the library too), and one shown again.
+        lib.set_hidden(18, true);
+        lib.set_hidden(99, true);
+        lib.set_hidden(18, true);
+        lib.set_hidden(99, false);
         lib.save().unwrap();
         let again = VnLibrary::load(path);
         assert_eq!(again.items.len(), 2);
         assert_eq!(again.find(17).unwrap().vn.title, "Lamp Street");
+        assert_eq!(again.hidden, [18]);
+        assert!(again.is_hidden(18) && !again.is_hidden(17));
     }
 }

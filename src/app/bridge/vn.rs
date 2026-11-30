@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::form::{Change, buttons, check, field, heading, link, said, select};
 use super::ui::Ui;
 use crate::app::discover_ui::Loaded;
-use crate::app::vn_ui::{LANGUAGES, VnAction, VnFilter, VnPage};
+use crate::app::vn_ui::{LANGUAGES, VnAction, VnPage};
 use crate::app::{Action, Origin, fmt_bytes};
 use crate::vn::vndb::{Label, Sort, Vn};
 use crate::vn::{gog, play};
@@ -347,7 +347,7 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
     }
     let url = v.url();
     let vndb_link = ui.edit(move |app| app.ctx.open_url(&url));
-    let library = match s.library.find(id) {
+    let mut library = match s.library.find(id) {
         Some(_) => {
             json!({"in": true, "remove": ui.button("Remove", Some(vn(VnAction::AskRemove(id))))})
         }
@@ -355,6 +355,15 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
             json!({"in": false, "add": ui.button("+  Add to library", Some(vn(VnAction::Add)))})
         }
     };
+    // Hidden from the library's lists, or shown again.
+    let s = &ui.app.vn;
+    if s.library.is_hidden(id) {
+        library["hidden"] = json!(true);
+        library["hide"] = ui.button("Show in the library", Some(vn(VnAction::Hide(id, false))));
+    } else if s.library.find(id).is_some() || s.owned(id) || s.list.contains_key(&id) {
+        library["hide"] = ui.button("Hide from the library", Some(vn(VnAction::Hide(id, true))));
+    }
+    let s = &ui.app.vn;
     // Your VNDB list.
     let list = match &s.accounts.vndb {
         None => json!({"note": "Sign in to VNDB (More › Lists) to keep it on your list."}),
@@ -397,11 +406,9 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
     let mut game: Vec<Value> = Vec::new();
     let entry = s.library.find(id);
     if let Some(d) = s.downloads.get(&id) {
-        let total = d.progress.total.load(std::sync::atomic::Ordering::Relaxed);
-        let done = d.progress.done.load(std::sync::atomic::Ordering::Relaxed);
         game.push(json!({
             "progress": d.progress.fraction(),
-            "text": if total == 0 { d.what.clone() } else { format!("Downloading from GOG · {} of {}", fmt_bytes(done), fmt_bytes(total)) },
+            "text": d.said(),
             "cancel": ui.button("Cancel", Some(vn(VnAction::CancelDownload(id)))),
         }));
     } else if let Some(g) = entry.and_then(|e| e.installed.as_ref()) {
@@ -411,7 +418,7 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
                 ui.button("▶  Play", Some(vn(VnAction::Play(id)))),
                 ui.button("Delete its files", Some(vn(VnAction::Uninstall(id)))),
             ],
-            "text": format!("From GOG · {}{}", fmt_bytes(g.bytes),
+            "text": format!("From {} · {}{}", g.store(), fmt_bytes(g.bytes),
                 if windows { " · run by Ichioshi's Windows runtime" } else { "" }),
         }));
         // How the runtime runs it (each not picked: Settings').
@@ -423,11 +430,27 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
             items.extend(runtime_options(ui, Some(id)));
             game.push(json!({"items": items}));
         }
-    } else if s.gog_owned_product(id).is_some() {
-        game.push(json!({
-            "buttons": [ui.button("↓  Download from GOG", Some(vn(VnAction::Download(id))))],
-            "text": "You own it on GOG.",
-        }));
+    } else {
+        if s.gog_owned_product(id).is_some() {
+            game.push(json!({
+                "buttons": [ui.button("↓  Download from GOG", Some(vn(VnAction::Download(id))))],
+                "text": "You own it on GOG.",
+            }));
+        }
+        // Steam's: downloaded here (signed in with your password).
+        let s = &ui.app.vn;
+        if ui.app.steam_downloadable(id) {
+            if s.accounts.steam.as_ref().is_some_and(|a| a.login.is_some()) {
+                game.push(json!({
+                    "buttons": [ui.button("↓  Download from Steam", Some(vn(VnAction::SteamDownload(id))))],
+                    "text": format!("You own it on Steam. {}", crate::app::vn_ui::STEAM_NOTE),
+                }));
+            } else {
+                game.push(json!({
+                    "text": "You own it on Steam: sign in to Steam with your password (More › Lists) to download it here.",
+                }));
+            }
+        }
     }
     // Its saves, synced with GOG (or how to have them synced).
     if let Some((text, button)) = ui.app.saves_line(id) {
@@ -440,12 +463,11 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
     let s = &ui.app.vn;
     let apps = s.steam_apps(id);
     if let Some(app_id) = apps.first().copied() {
-        let owned = s.steam_owned.contains(&app_id);
         let store = crate::vn::steam::store_url(app_id);
         let open = ui.edit(move |app| app.ctx.open_url(&store));
         game.push(json!({
             "buttons": [{"label": "On Steam ↗", "id": open}],
-            "text": if owned { "You own it on Steam (Steam's games play on a computer, through Steam)." } else { "" },
+            "text": "",
         }));
     }
     if s.gog_owned_product(id).is_none()
@@ -532,27 +554,17 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
 pub(super) fn library(ui: &mut Ui) -> Value {
     let app = ui.app;
     let s = &app.vn;
-    let mut filters = vec![json!({
-        "label": "All",
-        "on": s.filter == VnFilter::All,
-        "id": ui.act(vn(VnAction::SetFilter(VnFilter::All))),
-    })];
-    if s.accounts.vndb.is_some() {
-        for l in Label::ALL {
-            filters.push(json!({
-                "label": l.name(),
-                "on": s.filter == VnFilter::Label(l),
-                "id": ui.act(vn(VnAction::SetFilter(VnFilter::Label(l)))),
-            }));
-        }
-    }
-    if s.stores_signed_in() {
-        filters.push(json!({
-            "label": "Owned",
-            "on": s.filter == VnFilter::Owned,
-            "id": ui.act(vn(VnAction::SetFilter(VnFilter::Owned))),
-        }));
-    }
+    let filters: Vec<Value> = s
+        .filters()
+        .into_iter()
+        .map(|(f, name)| {
+            json!({
+                "label": name,
+                "on": s.filter == f,
+                "id": ui.act(vn(VnAction::SetFilter(f))),
+            })
+        })
+        .collect();
     let shown: Vec<(u32, Vn)> = s
         .shown()
         .into_iter()
@@ -562,13 +574,7 @@ pub(super) fn library(ui: &mut Ui) -> Value {
         .iter()
         .map(|(id, v)| poster(ui, v, vn(VnAction::OpenSaved(*id))))
         .collect();
-    let empty = match s.filter {
-        VnFilter::All if s.accounts.vndb.is_none() && !s.stores_signed_in() => {
-            "Nothing here yet: add visual novels from Discover, or sign in to VNDB, Steam or GOG (More › Lists)."
-        }
-        VnFilter::All => "Nothing here yet.",
-        _ => "None of these.",
-    };
+    let empty = s.none_shown("More › Lists");
     let errors: Vec<String> = (s
         .list_error
         .iter()
@@ -582,6 +588,87 @@ pub(super) fn library(ui: &mut Ui) -> Value {
         "empty": empty,
         "errors": errors,
     })
+}
+
+/// Steam, signed in with your password (to download its games here):
+/// who, or Steam Guard's code asked for, or the account name and password
+/// asked for.
+fn steam_login(ui: &mut Ui) -> Vec<Value> {
+    let s = &ui.app.vn;
+    let mut out = Vec::new();
+    if let Some(login) = s.accounts.steam.as_ref().and_then(|a| a.login.clone()) {
+        out.push(said(
+            format!(
+                "Signed in with your password as {}: Steam's games download here.",
+                login.account
+            ),
+            "muted",
+        ));
+        let forget = ui.button("Forget that sign-in", Some(vn(VnAction::SteamLogOut)));
+        out.push(buttons(vec![forget], false));
+        return out;
+    }
+    if let Some(p) = s.steam_login.clone() {
+        let state = p.state.lock().unwrap().clone();
+        let Some(guard) = state.guard else {
+            out.push(said("Signing in to Steam…", "muted"));
+            let cancel = ui.button("Cancel", Some(vn(VnAction::SteamLogInCancel)));
+            out.push(buttons(vec![cancel], false));
+            return out;
+        };
+        out.push(said(crate::app::vn_ui::guard_said(&guard), ""));
+        let mut row = Vec::new();
+        if guard.app_code || guard.email_code.is_some() {
+            let typed = s.typed_steam_code.clone();
+            out.push(field(
+                ui,
+                "The code",
+                "From Steam",
+                &typed,
+                false,
+                |app, v| app.vn.typed_steam_code = v,
+            ));
+            row.push(ui.button(
+                if state.checking {
+                    "Checking…"
+                } else {
+                    "Send"
+                },
+                (!state.checking && !typed.trim().is_empty()).then_some(vn(VnAction::SteamCode)),
+            ));
+        }
+        if state.wrong_code {
+            out.push(said("That code is wrong: try again.", "error"));
+        }
+        row.push(ui.button("Cancel", Some(vn(VnAction::SteamLogInCancel))));
+        out.push(buttons(row, true));
+        return out;
+    }
+    out.push(said(crate::app::vn_ui::STEAM_LOGIN_SAID, "muted"));
+    let account = s.typed_steam_account.clone();
+    let password = s.typed_steam_password.clone();
+    out.push(field(
+        ui,
+        "Account name",
+        "Your Steam account name",
+        &account,
+        false,
+        |app, v| app.vn.typed_steam_account = v,
+    ));
+    out.push(field(
+        ui,
+        "Password",
+        "Your Steam password",
+        &password,
+        true,
+        |app, v| app.vn.typed_steam_password = v,
+    ));
+    let go = ui.button(
+        "Sign in with password",
+        (!account.trim().is_empty() && !password.is_empty()).then_some(vn(VnAction::SteamLogIn)),
+    );
+    out.push(buttons(vec![go], true));
+    out
 }
 
 /// Settings › Lists: VNDB, Steam, GOG.
@@ -674,6 +761,8 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
             steam.push(buttons(vec![go], true));
         }
     }
+    steam.extend(steam_login(ui));
+    let s = &ui.app.vn;
     let mut gog_items = vec![heading(
         "GOG",
         Some("Its games are downloaded and played in Ichioshi".into()),
