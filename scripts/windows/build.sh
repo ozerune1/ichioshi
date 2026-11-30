@@ -14,7 +14,8 @@ cargo zigbuild --release --target x86_64-pc-windows-gnu
 # The sign-in window (a store's own sign-in page, in WebView2), and
 # WebView2's loader beside it.
 cargo zigbuild --release --target x86_64-pc-windows-gnu -p ichioshi-web
-loader=$(ls target/x86_64-pc-windows-gnu/release/build/webview2-com-sys-*/out/x64/WebView2Loader.dll | head -n1)
+loader=$(find target/x86_64-pc-windows-gnu/release/build -path '*webview2-com-sys*/out/x64/WebView2Loader.dll' | head -n1)
+[ -n "$loader" ] || { echo "no WebView2Loader.dll was built" >&2; exit 1; }
 python3 scripts/windows/package.py target/x86_64-pc-windows-gnu/release/ichioshi.exe \
     "$TOOLS/msys2/ucrt64" dist target/x86_64-pc-windows-gnu/release/ichioshi-web.exe "$loader"
 
