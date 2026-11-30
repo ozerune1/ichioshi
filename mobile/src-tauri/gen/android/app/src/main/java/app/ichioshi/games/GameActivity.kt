@@ -42,7 +42,8 @@ import kotlin.concurrent.thread
  * then an X server shown here, with Wine (Proton, for ARM; FEX emulating
  * x86) running the game on it. Built from GameNative's and Winlator's
  * runtime (GPL-3.0). Touch moves the mouse; a tap clicks; two fingers
- * right-click.
+ * right-click; a pinch zooms in (a slide then moves the view, only a tap
+ * clicks).
  */
 class GameActivity : Activity() {
     companion object {
@@ -862,8 +863,9 @@ class GameActivity : Activity() {
     private fun at(x: XServer, v: View, ex: Float, ey: Float): Pair<Int, Int> {
         val sw = x.screenInfo.width.toFloat()
         val sh = x.screenInfo.height.toFloat()
-        var px = ex * sw / v.width.coerceAtLeast(1)
-        var py = ey * sh / v.height.coerceAtLeast(1)
+        // (Zoomed: the part of the screen shown.)
+        var px = viewLeft + ex * sw / v.width.coerceAtLeast(1) / zoom
+        var py = viewTop + ey * sh / v.height.coerceAtLeast(1) / zoom
         val w = display?.renderer?.fullscreenWindow
         if (w != null && w[2] > 0 && w[3] > 0) {
             val drawnH = minOf(sh, sw / w[2] * w[3])
@@ -874,13 +876,42 @@ class GameActivity : Activity() {
         return px.toInt() to py.toInt()
     }
 
+    /** Pinch zoom: how far in (1: not), and the screen's point at the top left. */
+    private var zoom = 1f
+    private var viewLeft = 0f
+    private var viewTop = 0f
+    /** This touch zoomed or moved the view: no click from it. */
+    private var viewing = false
+    /** Where a pinch started: its fingers' distance and middle, and the view then. */
+    private var pinchDistance = 0f
+    private var pinchX = 0f
+    private var pinchY = 0f
+    private var pinchZoom = 1f
+    private var pinchLeft = 0f
+    private var pinchTop = 0f
+
+    /** The view zoomed this far (1 to 4; near 1 is 1), at this point, kept on the screen. */
+    private fun setView(x: XServer, z: Float, left: Float, top: Float) {
+        val sw = x.screenInfo.width.toFloat()
+        val sh = x.screenInfo.height.toFloat()
+        zoom = z.coerceIn(1f, 4f).let { if (it < 1.03f) 1f else it }
+        viewLeft = left.coerceIn(0f, sw - sw / zoom)
+        viewTop = top.coerceIn(0f, sh - sh / zoom)
+        display?.renderer?.setView(zoom, viewLeft, viewTop)
+    }
+
     private fun touch(x: XServer, v: View, e: MotionEvent): Boolean {
         val slop = 2 * android.view.ViewConfiguration.get(v.context).scaledTouchSlop
+        // (A point on the view, in the screen's pixels: unzoomed.)
+        val toSw = x.screenInfo.width.toFloat() / v.width.coerceAtLeast(1)
+        val toSh = x.screenInfo.height.toFloat() / v.height.coerceAtLeast(1)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 cancelPending(v)
-                lastX = e.x; lastY = e.y; moved = 0f; fingers = 1; down = true
+                lastX = e.x; lastY = e.y; moved = 0f; fingers = 1; down = true; viewing = false
                 downAt = e.eventTime
+                // Zoomed in: a slide moves the view; only a tap clicks.
+                if (zoom > 1f) return true
                 at(x, v, e.x, e.y).let { (px, py) -> x.injectPointerMove(px, py) }
                 // Held still: pressed there (a drag, if it then moves).
                 pending = later(v, maxOf(downAt + HOVER_MS, busyUntil + GAP_MS)) {
@@ -890,15 +921,40 @@ class GameActivity : Activity() {
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 fingers = maxOf(fingers, e.pointerCount)
-                // Two fingers: a right click, not a left press.
+                // Two fingers: a right click (tapped), or a pinch (moved): not a left press.
                 cancelPending(v)
                 if (pressed == Pointer.Button.BUTTON_LEFT) {
                     pressed = null
                     x.injectPointerButtonRelease(Pointer.Button.BUTTON_LEFT)
                 }
+                if (e.pointerCount == 2) {
+                    pinchDistance = Math.hypot((e.getX(1) - e.getX(0)).toDouble(), (e.getY(1) - e.getY(0)).toDouble()).toFloat()
+                    pinchX = (e.getX(0) + e.getX(1)) / 2
+                    pinchY = (e.getY(0) + e.getY(1)) / 2
+                    pinchZoom = zoom; pinchLeft = viewLeft; pinchTop = viewTop
+                }
             }
             MotionEvent.ACTION_MOVE -> {
-                if (fingers == 1) {
+                if (e.pointerCount >= 2 && fingers >= 2 && pinchDistance > 0f) {
+                    val d = Math.hypot((e.getX(1) - e.getX(0)).toDouble(), (e.getY(1) - e.getY(0)).toDouble()).toFloat()
+                    val mx = (e.getX(0) + e.getX(1)) / 2
+                    val my = (e.getY(0) + e.getY(1)) / 2
+                    if (!viewing && (Math.abs(d - pinchDistance) > slop || Math.abs(mx - pinchX) + Math.abs(my - pinchY) > slop)) viewing = true
+                    if (viewing) {
+                        // Zoomed by how far the fingers spread; what was
+                        // between them stays between them.
+                        val z = pinchZoom * d / pinchDistance
+                        val atX = pinchLeft + pinchX * toSw / pinchZoom
+                        val atY = pinchTop + pinchY * toSh / pinchZoom
+                        val shown = z.coerceIn(1f, 4f)
+                        setView(x, z, atX - mx * toSw / shown, atY - my * toSh / shown)
+                    }
+                } else if (fingers == 1 && zoom > 1f) {
+                    moved += Math.abs(e.x - lastX) + Math.abs(e.y - lastY)
+                    if (moved > slop) viewing = true
+                    if (viewing) setView(x, zoom, viewLeft - (e.x - lastX) * toSw / zoom, viewTop - (e.y - lastY) * toSh / zoom)
+                    lastX = e.x; lastY = e.y
+                } else if (fingers == 1) {
                     moved += Math.abs(e.x - lastX) + Math.abs(e.y - lastY)
                     lastX = e.x; lastY = e.y
                     at(x, v, e.x, e.y).let { (px, py) -> x.injectPointerMove(px, py) }
@@ -911,6 +967,8 @@ class GameActivity : Activity() {
                 cancelPending(v)
                 val now = android.os.SystemClock.uptimeMillis()
                 when {
+                    // (A pinch, or the view moved: not a click.)
+                    viewing -> {}
                     fingers >= 2 -> clickAt(x, v, Pointer.Button.BUTTON_RIGHT, now)
                     pressed != null -> releaseHeld(x, v)
                     moved <= slop -> {

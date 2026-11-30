@@ -59,6 +59,11 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
     private boolean screenOffsetYRelativeToCursor = false;
     private String[] unviewableWMClasses = null;
     private float magnifierZoom = 1.0f;
+    // Ichioshi: the player's pinch zoom (1: none), and the screen's point
+    // (in its own pixels) at the view's top left while zoomed.
+    private volatile float viewZoom = 1.0f;
+    private volatile float viewLeft = 0.0f;
+    private volatile float viewTop = 0.0f;
     private boolean magnifierEnabled = true;
     private int surfaceWidth;
     private int surfaceHeight;
@@ -223,11 +228,17 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
             float fx = (float) xServer.screenInfo.width / effectiveScreen.width;
             float fy = (float) xServer.screenInfo.height / effectiveScreen.height;
 
-            if (magnifierZoom != 1.0f) {
+            if (viewZoom > 1.0f) {
+                // (Ichioshi's pinch zoom: where it was moved to, not the pointer.)
+                magnifierZoom = viewZoom;
+                pointerX = Mathf.clamp(viewLeft * viewZoom, 0, effectiveScreen.width * (viewZoom - 1.0f));
+                pointerY = Mathf.clamp(viewTop * viewZoom, 0, effectiveScreen.height * (viewZoom - 1.0f));
+            }
+            else if (magnifierZoom != 1.0f) {
                 pointerX = Mathf.clamp(xServer.pointer.getX() * magnifierZoom - effectiveScreen.width * 0.5f, 0, effectiveScreen.width * Math.abs(1.0f - magnifierZoom));
             }
 
-            if (screenOffsetYRelativeToCursor || magnifierZoom != 1.0f) {
+            if (viewZoom <= 1.0f && (screenOffsetYRelativeToCursor || magnifierZoom != 1.0f)) {
                 float scaleY = magnifierZoom != 1.0f ? Math.abs(1.0f - magnifierZoom) : 0.5f;
                 float offsetY = effectiveScreen.height * (screenOffsetYRelativeToCursor ? 0.25f : 0.5f);
                 pointerY = Mathf.clamp(xServer.pointer.getY() * magnifierZoom - offsetY, 0, effectiveScreen.height * scaleY);
@@ -565,6 +576,14 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
     @Override
     public XServerRendererView getRendererView() {
         return xServerView;
+    }
+
+    /** Ichioshi: zoomed in this far (1: not), the screen's point at the top left. */
+    public void setView(float zoom, float left, float top) {
+        viewZoom = zoom;
+        viewLeft = left;
+        viewTop = top;
+        xServerView.requestRender();
     }
 
     public float getMagnifierZoom() {
