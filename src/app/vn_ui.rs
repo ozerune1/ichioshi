@@ -618,6 +618,11 @@ pub(super) struct VnState {
     pub(super) owned_vns: HashSet<u32>,
     owned_base: HashSet<u32>,
     owned_more: HashSet<u32>,
+    /// Of those, Steam's and GOG's (as matched against VNDB's lists: so
+    /// their filters find those not in the library, whose releases aren't
+    /// read).
+    owned_on_steam: HashSet<u32>,
+    owned_on_gog: HashSet<u32>,
     /// VNDB's lists of Steam's and GOG's games that are visual novels
     /// (read part by part, kept, read again after a month): your games
     /// matched against them. Being read; asked again when.
@@ -753,18 +758,21 @@ impl VnState {
 
     /// The visual novels of your Steam and GOG games, as matched so far.
     fn derive_owned(&mut self) {
-        let mut base: HashSet<u32> = HashSet::new();
+        let mut steam: HashSet<u32> = HashSet::new();
         for app in &self.steam_owned {
             if let Some(vns) = self.catalogue.steam.get(app) {
-                base.extend(vns);
+                steam.extend(vns);
             }
         }
+        let mut gog: HashSet<u32> = HashSet::new();
         for g in &self.gog_owned {
             if let Some(vns) = self.catalogue.gog.get(&g.slug) {
-                base.extend(vns);
+                gog.extend(vns);
             }
         }
-        self.owned_base = base;
+        self.owned_base = steam.union(&gog).copied().collect();
+        self.owned_on_steam = steam;
+        self.owned_on_gog = gog;
         self.owned_vns = (self.owned_base.union(&self.owned_more)).copied().collect();
     }
 
@@ -849,6 +857,14 @@ impl VnState {
         self.title_searched = k.searched;
         for v in k.known {
             self.known.insert(v.id, v);
+        }
+        // (Matched again against VNDB's lists, when they've been read: the
+        // stores' filters need them.)
+        if !self.catalogue.steam.is_empty() || !self.catalogue.gog.is_empty() {
+            let more = self.owned_more.clone();
+            self.derive_owned();
+            self.owned_more = more;
+            self.owned_vns = (self.owned_base.union(&self.owned_more)).copied().collect();
         }
     }
 
@@ -1058,11 +1074,16 @@ impl VnState {
         out.extend(beyond(&mut self.owned_vns.iter()));
         out.retain(|(id, _)| match self.filter {
             VnFilter::Library | VnFilter::All | VnFilter::Label(_) => true,
-            VnFilter::Steam => self
-                .steam_apps(*id)
-                .iter()
-                .any(|a| self.steam_owned.contains(a)),
-            VnFilter::Gog => self.gog_owned_product(*id).is_some(),
+            VnFilter::Steam => {
+                self.owned_on_steam.contains(id)
+                    || self
+                        .steam_apps(*id)
+                        .iter()
+                        .any(|a| self.steam_owned.contains(a))
+            }
+            VnFilter::Gog => {
+                self.owned_on_gog.contains(id) || self.gog_owned_product(*id).is_some()
+            }
             VnFilter::Jast => !self.jast_products(*id).is_empty(),
             VnFilter::Itch => !self.itch_games(*id).is_empty(),
             VnFilter::Shop(s) => self.shop_games(*id).iter().any(|(x, _)| *x == s),
@@ -4507,5 +4528,42 @@ mod tests {
         assert_eq!(s.runner_for(17).unwrap().name, "Cachy");
         s.runners.remove(0);
         assert_eq!(s.runner_for(17).unwrap().name, "Wine 11.0");
+    }
+}
+
+#[cfg(test)]
+mod store_filters {
+    use super::*;
+
+    /// A store's filter narrows All: those you own there found by VNDB's
+    /// lists, not only the library's (whose releases are read).
+    #[test]
+    fn a_stores_filter_narrows_all() {
+        let mut s = VnState::default();
+        let vn = |id: u32, title: &str| Vn {
+            id,
+            title: title.into(),
+            ..Default::default()
+        };
+        s.known.insert(18, vn(18, "Night Tide"));
+        s.known.insert(19, vn(19, "Plum Lantern"));
+        s.gog_owned = vec![gog::Owned {
+            id: 5,
+            title: "Night Tide".into(),
+            slug: "night_tide".into(),
+        }];
+        s.steam_owned = [700].into();
+        s.catalogue.gog.insert("night_tide".into(), vec![18]);
+        s.catalogue.steam.insert(700, vec![19]);
+        s.derive_owned();
+        let ids = |s: &VnState| s.shown().iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        s.filter = VnFilter::All;
+        assert_eq!(ids(&s), [18, 19]);
+        s.filter = VnFilter::Gog;
+        assert_eq!(ids(&s), [18]);
+        s.filter = VnFilter::Steam;
+        assert_eq!(ids(&s), [19]);
+        s.filter = VnFilter::Library;
+        assert!(ids(&s).is_empty());
     }
 }
