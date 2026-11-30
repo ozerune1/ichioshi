@@ -32,3 +32,16 @@
 -dontwarn org.brotli.dec.**
 -dontwarn org.objectweb.asm.**
 -dontwarn com.github.luben.zstd.util.**
+
+# Steam on the phone (JavaSteam): its messages are protobuf's (found by
+# reflection), its callbacks by class.
+-keep class in.dragonbra.javasteam.** { *; }
+-keep class com.google.protobuf.** { *; }
+-dontwarn in.dragonbra.javasteam.**
+-dontwarn org.slf4j.**
+-dontwarn io.ktor.**
+-dontwarn okhttp3.internal.**
+-dontwarn org.bouncycastle.**
+# (Bouncy Castle's provider is loaded by name, its algorithms by reflection.)
+-keep class org.bouncycastle.** { *; }
+-dontwarn java.lang.management.**

@@ -40,6 +40,7 @@ type Command =
   | { do: "dismiss_note" }
   | { do: "played"; id: number; episode: number; position: number; duration: number; then: string | null }
   | { do: "picked"; id: number; added: number; failed: string[]; other: string[] }
+  | { do: "steam_signed_in"; account: string; apps: number[] }
   | { do: "game_closed" };
 
 export function command(c: Command): Promise<any> {

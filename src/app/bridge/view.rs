@@ -52,6 +52,13 @@ pub enum Command {
         #[serde(default)]
         other: Vec<String>,
     },
+    /// Signed in to Steam on the phone (its sign-in screen): the account,
+    /// and the apps its licences give.
+    SteamSignedIn {
+        account: String,
+        #[serde(default)]
+        apps: Vec<u32>,
+    },
     /// The runtime's game screen closed (its game's saves are synced).
     GameClosed,
 }
@@ -117,6 +124,7 @@ pub(super) fn command(app: &mut App, core: &mut Core, command: Command) -> Value
             failed,
             other,
         } => app.files_added(id, added, failed, other),
+        Command::SteamSignedIn { account, apps } => app.steam_phone_signed_in(account, apps),
         Command::GameClosed => app.vn_game_closed(),
     }
     Value::Null
@@ -147,6 +155,14 @@ fn act(app: &mut App, core: &mut Core, action: Action) {
                     }),
                 );
             }
+        }
+        // Steam on the phone: its own sign-in screen; signing out there too.
+        Action::Vn(crate::app::vn_ui::VnAction::SteamPhoneSignIn) => {
+            (core.emit)("steam_sign_in", Value::Null);
+        }
+        Action::Vn(crate::app::vn_ui::VnAction::SteamPhoneSignOut) => {
+            app.perform(Action::Vn(crate::app::vn_ui::VnAction::SteamPhoneSignOut));
+            (core.emit)("steam_sign_out", Value::Null);
         }
         // The phone's own runtime starts a Windows game.
         Action::Vn(crate::app::vn_ui::VnAction::Play(id)) => {

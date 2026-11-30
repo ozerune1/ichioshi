@@ -80,6 +80,24 @@ export function start() {
       say(String(err));
     }
   });
+  // Steam on the phone: its sign-in screen (the account and its games go
+  // to the core), or signing out.
+  listen<any>("steam_sign_in", async () => {
+    try {
+      const r: any = await invoke("steam_sign_in");
+      if (r?.cancelled) return;
+      await command({ do: "steam_signed_in", account: r.account, apps: r.apps ?? [] });
+    } catch (err) {
+      say(String(err));
+    }
+  });
+  listen<any>("steam_sign_out", async () => {
+    try {
+      await invoke("steam_sign_out");
+    } catch (err) {
+      say(String(err));
+    }
+  });
   // A downloaded update: the phone's installer takes it from here.
   listen<any>("install", async (e) => {
     try {

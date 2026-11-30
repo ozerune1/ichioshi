@@ -22,7 +22,6 @@ import `in`.dragonbra.javasteam.steam.steamclient.callbackmgr.CallbackManager
 import `in`.dragonbra.javasteam.steam.steamclient.callbacks.ConnectedCallback
 import `in`.dragonbra.javasteam.steam.steamclient.callbacks.DisconnectedCallback
 import kotlinx.coroutines.Job
-import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.CompletableFuture
@@ -42,9 +41,6 @@ object SteamPhone {
     private const val TAG = "IchioshiSteam"
     private const val PREFS = "ichioshi-steam"
 
-    /** Goldberg's release (its Windows build: steam_api(64).dll). */
-    private const val GOLDBERG =
-        "https://github.com/Detanup01/gbe_fork/releases/download/release-2026_09_27/emu-win-release-vs22.7z"
 
     @Volatile private var client: SteamClient? = null
     @Volatile private var licenses: List<License> = emptyList()
@@ -248,31 +244,16 @@ object SteamPhone {
     private fun goldberg(ctx: Context, appId: Int, dir: File) {
         val apis = dir.walkTopDown().filter { it.isFile && (it.name.equals("steam_api.dll", true) || it.name.equals("steam_api64.dll", true)) }.toList()
         if (apis.isEmpty()) return
-        val store = File(RuntimeParts.root(ctx), "goldberg")
-        val x86 = File(store, "steam_api.dll")
-        val x64 = File(store, "steam_api64.dll")
-        if (!x86.isFile || !x64.isFile) {
-            val archive = File(RuntimeParts.root(ctx), "downloads/goldberg.7z")
-            RuntimeParts.download(GOLDBERG, archive) {}
-            store.mkdirs()
-            SevenZFile.builder().setFile(archive).get().use { z ->
-                var e = z.nextEntry
-                while (e != null) {
-                    val to = when {
-                        e.name.endsWith("regular/x86/steam_api.dll") -> x86
-                        e.name.endsWith("regular/x64/steam_api64.dll") -> x64
-                        else -> null
-                    }
-                    if (to != null) z.getInputStream(e).use { input -> to.outputStream().use { input.copyTo(it) } }
-                    e = z.nextEntry
-                }
-            }
-            archive.delete()
-        }
+        // (Goldberg's DLLs come with the app: see scripts/android/build.sh.)
+        fun asset(name: String): java.io.InputStream = ctx.assets.open("goldberg/$name")
+        val x86 = "steam_api.dll"
+        val x64 = "steam_api64.dll"
         for (api in apis) {
             val orig = File(api.parentFile, api.name + ".ichioshi-orig")
             if (!orig.exists()) api.renameTo(orig)
-            (if (api.name.equals("steam_api64.dll", true)) x64 else x86).copyTo(api, overwrite = true)
+            asset(if (api.name.equals("steam_api64.dll", true)) x64 else x86).use { input ->
+                api.outputStream().use { input.copyTo(it) }
+            }
             File(api.parentFile, "steam_appid.txt").writeText(appId.toString())
             File(api.parentFile, "steam_settings").mkdirs()
             File(api.parentFile, "steam_settings/steam_appid.txt").writeText(appId.toString())

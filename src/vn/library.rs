@@ -37,8 +37,10 @@ pub struct VnEntry {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Installed {
-    /// GOG's product.
+    /// GOG's product (0: it's a Steam game).
     pub gog: u64,
+    /// Steam's app, when it's from Steam (downloaded on the phone).
+    pub steam: Option<u32>,
     /// The build's version ("1.0.4"), when GOG says.
     pub version: String,
     /// Whose it is: "windows", "linux" or "mac".

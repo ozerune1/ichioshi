@@ -48,6 +48,25 @@ pub(super) struct Accounts {
     pub(super) vndb: Option<VndbAccount>,
     pub(super) steam: Option<SteamAccount>,
     pub(super) gog: Option<GogAccount>,
+    /// Steam signed in on this phone (to download its games here): the
+    /// account, and the apps its licences give (its token is the phone's).
+    pub(super) steam_phone: Option<PhoneSteam>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct PhoneSteam {
+    pub(super) account: String,
+    pub(super) apps: Vec<u32>,
+}
+
+/// A Steam download for the phone to start: the visual novel's, its app,
+/// the folder.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(super) struct SteamStart {
+    pub(super) id: u32,
+    pub(super) app: u32,
+    pub(super) dir: PathBuf,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -185,6 +204,11 @@ pub(super) struct VnState {
     pub(super) errors: HashMap<u32, String>,
     /// A game for the phone's runtime to start (the phone takes it).
     pub(super) launch: Option<Launch>,
+    /// Steam downloads for the phone to start, and to cancel; those under
+    /// way (by visual novel).
+    pub(super) steam_start: Vec<SteamStart>,
+    pub(super) steam_cancel: Vec<u32>,
+    pub(super) steam_downloads: HashSet<u32>,
     /// Games' saves syncing with GOG (by visual novel).
     pub(super) saves: super::vn_saves::Saves,
     /// The game the phone's runtime is playing (its saves synced when it
@@ -360,9 +384,25 @@ impl VnState {
                 .any(|a| self.steam_owned.contains(a))
     }
 
+    /// Its Steam app the phone's account owns (to download it here).
+    pub(super) fn phone_steam_app(&self, id: u32) -> Option<u32> {
+        let p = self.accounts.steam_phone.as_ref()?;
+        self.steam_apps(id).into_iter().find(|a| p.apps.contains(a))
+    }
+
     /// Whether any store's signed in.
     pub(super) fn stores_signed_in(&self) -> bool {
-        self.accounts.steam.is_some() || self.accounts.gog.is_some()
+        self.accounts.steam.is_some()
+            || self.accounts.gog.is_some()
+            || self.accounts.steam_phone.is_some()
+    }
+
+    /// The Steam apps you own: your profile's (or Web API key's) and the
+    /// phone's account's.
+    fn add_phone_apps(&mut self) {
+        if let Some(p) = &self.accounts.steam_phone {
+            self.steam_owned.extend(p.apps.iter().copied());
+        }
     }
 
     /// The visual novels the library page shows, as its filter says: the
@@ -427,6 +467,11 @@ pub(super) enum VnAction {
     VndbSignOut,
     SteamSignIn,
     SteamCancel,
+    /// Steam on this phone: its sign-in screen; signed out.
+    SteamPhoneSignIn,
+    SteamPhoneSignOut,
+    /// The game from Steam, downloaded on this phone.
+    SteamPhoneDownload(u32),
     SteamSignOut,
     SteamSetKey,
     GogOpenSignIn,
@@ -783,6 +828,9 @@ impl App {
         let http = self.http.clone();
         let steam = self.vn.accounts.steam.clone();
         let gog = self.vn.accounts.gog.clone();
+        let phone_apps: Vec<u32> = (self.vn.accounts.steam_phone.iter())
+            .flat_map(|p| p.apps.iter().copied())
+            .collect();
         self.spawn(async move {
             let steam = match steam {
                 Some(s) => Some(
@@ -807,10 +855,13 @@ impl App {
                 ),
                 None => None,
             };
-            let apps: Vec<u32> = steam
+            let mut apps: Vec<u32> = steam
                 .iter()
                 .flat_map(|r| r.iter().flatten().copied())
                 .collect();
+            apps.extend(phone_apps);
+            apps.sort_unstable();
+            apps.dedup();
             let slugs: Vec<String> = (gog.iter())
                 .flat_map(|r| r.iter().flatten().map(|o| o.slug.clone()))
                 .filter(|s| !s.is_empty())
@@ -971,6 +1022,7 @@ impl App {
                     Some(Err(e)) => errors.push(format!("Steam: {e}")),
                     None => self.vn.steam_owned.clear(),
                 }
+                self.vn.add_phone_apps();
                 match gog {
                     Some(Ok(owned)) => self.vn.gog_owned = owned,
                     Some(Err(e)) => errors.push(format!("GOG: {e}")),
@@ -1291,7 +1343,18 @@ impl App {
                 if let Some(d) = self.vn.downloads.get(&id) {
                     d.progress.cancel.store(true, Ordering::Relaxed);
                 }
+                if self.vn.steam_downloads.contains(&id) {
+                    self.vn.steam_cancel.push(id);
+                }
             }
+            // (The phone's sign-in screen is opened by the phone's side.)
+            VnAction::SteamPhoneSignIn => {}
+            VnAction::SteamPhoneSignOut => {
+                self.vn.accounts.steam_phone = None;
+                self.vn.stores_at = None;
+                self.vn.save_accounts();
+            }
+            VnAction::SteamPhoneDownload(id) => self.steam_phone_download(id),
             VnAction::Play(id) => self.play_with_saves(id),
             VnAction::SyncAnyway(id, on) => self.sync_anyway(id, on),
             VnAction::SyncSaves(on) => self.sync_saves_setting(on),
@@ -1524,6 +1587,125 @@ impl App {
         });
     }
 
+    /// Signed in to Steam on the phone: its account and games.
+    pub(crate) fn steam_phone_signed_in(&mut self, account: String, apps: Vec<u32>) {
+        self.set_info(format!("Signed in to Steam on this phone as {account}"));
+        self.vn.accounts.steam_phone = Some(PhoneSteam { account, apps });
+        self.vn.add_phone_apps();
+        self.vn.stores_at = None;
+        self.vn.save_accounts();
+    }
+
+    /// A visual novel's game from Steam, downloaded on the phone (the phone
+    /// does it; it's asked for by `steam_start`).
+    fn steam_phone_download(&mut self, id: u32) {
+        if self.vn.downloads.contains_key(&id) {
+            return;
+        }
+        let Some(app) = self.vn.phone_steam_app(id) else {
+            self.set_error("Your Steam account on this phone doesn't own it");
+            return;
+        };
+        if self.vn.library.find(id).is_none() {
+            let Some(vn) = self.vn.vn(id).cloned() else {
+                return;
+            };
+            let releases = self.vn.releases(id).to_vec();
+            let root = self.vn_root();
+            self.vn.library.add(&vn, releases, &root);
+            self.vn.save_library();
+        }
+        let folder = self
+            .vn
+            .library
+            .find(id)
+            .map(|e| e.folder.clone())
+            .unwrap_or_default();
+        self.vn.downloads.insert(
+            id,
+            Download {
+                progress: Arc::new(gog::Progress::default()),
+                what: "Asking Steam…".into(),
+            },
+        );
+        self.vn.errors.remove(&id);
+        self.vn.steam_downloads.insert(id);
+        self.vn.steam_start.push(SteamStart {
+            id,
+            app,
+            dir: folder.join("Steam"),
+        });
+    }
+
+    /// For the phone's poll: whether Steam downloads are under way, and
+    /// those to start and cancel (taken).
+    pub(crate) fn steam_phone_poll(&mut self) -> serde_json::Value {
+        serde_json::json!({
+            "active": !self.vn.steam_downloads.is_empty(),
+            "start": std::mem::take(&mut self.vn.steam_start),
+            "cancel": std::mem::take(&mut self.vn.steam_cancel),
+        })
+    }
+
+    /// How the phone's Steam downloads are going (what it said): their
+    /// progress, and those finished (the game, how it starts; or why not).
+    pub(crate) fn steam_phone_state(&mut self, state: &serde_json::Value) {
+        for job in state["jobs"].as_array().into_iter().flatten() {
+            let Some(id) = job["id"].as_u64().map(|i| i as u32) else {
+                continue;
+            };
+            if !self.vn.steam_downloads.contains(&id) {
+                continue;
+            }
+            if job["done"] != true {
+                if let Some(d) = self.vn.downloads.get_mut(&id) {
+                    let f = job["fraction"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0);
+                    d.progress.total.store(1000, Ordering::Relaxed);
+                    d.progress
+                        .done
+                        .store((f * 1000.0) as u64, Ordering::Relaxed);
+                    d.what = job["status"]
+                        .as_str()
+                        .unwrap_or("Downloading from Steam")
+                        .to_owned();
+                }
+                continue;
+            }
+            self.vn.downloads.remove(&id);
+            self.vn.steam_downloads.remove(&id);
+            match job["error"].as_str() {
+                Some("cancelled") => {}
+                Some(e) => {
+                    self.vn.errors.insert(id, e.to_owned());
+                    self.set_error(format!("Couldn't download it from Steam: {e}"));
+                }
+                None => {
+                    let dir = PathBuf::from(job["dir"].as_str().unwrap_or_default());
+                    let app = self.vn.phone_steam_app(id);
+                    let installed = Installed {
+                        gog: 0,
+                        steam: app,
+                        version: String::new(),
+                        os: "windows".into(),
+                        bytes: play::size_of(&dir),
+                        exe: PathBuf::from(job["exe"].as_str().unwrap_or_default()),
+                        args: job["args"].as_str().unwrap_or_default().to_owned(),
+                        working_dir: PathBuf::from(job["working_dir"].as_str().unwrap_or_default()),
+                        dir,
+                        sync_anyway: false,
+                        dlc: Vec::new(),
+                    };
+                    let title = self.vn.vn(id).map(|v| v.title.clone()).unwrap_or_default();
+                    if let Some(e) = self.vn.library.find_mut(id) {
+                        e.installed = Some(installed);
+                    }
+                    self.vn.save_library();
+                    self.set_info(format!("{title} is ready to play"));
+                }
+            }
+        }
+    }
+
     /// The game started (its saves already synced, if they're to be).
     pub(super) fn start_game(&mut self, id: u32) {
         let Some(e) = self.vn.library.find(id) else {
@@ -1541,7 +1723,10 @@ impl App {
                 exe: game.exe.clone(),
                 args: game.args.clone(),
                 working_dir: game.working_dir.clone(),
-                prefix: prefixes.join(game.gog.to_string()),
+                prefix: prefixes.join(match game.steam {
+                    Some(app) => format!("steam-{app}"),
+                    None => game.gog.to_string(),
+                }),
                 locale: windows_locale::phone(
                     &e.locale.over(&self.vn.settings.locale),
                     e.vn.olang.as_deref(),
@@ -1837,6 +2022,7 @@ async fn get_game(
             .context("the game doesn't say how it starts (no goggame-….info)")?;
         return Ok(Installed {
             gog: product,
+            steam: None,
             version: build.version.clone(),
             os: os.to_string(),
             bytes: play::size_of(&dir),
@@ -2022,6 +2208,7 @@ async fn install_from_installer(
         .context("the game doesn't say how it starts")?;
     Ok(Installed {
         gog: product,
+        steam: None,
         version: pick.version.clone(),
         os: here.to_owned(),
         bytes: play::size_of(&dir),

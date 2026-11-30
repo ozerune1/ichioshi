@@ -212,6 +212,22 @@ impl Bridge {
         rx.await.map_err(|_| "the app has stopped".to_owned())
     }
 
+    /// Steam on the phone: how its downloads are going (the phone's say,
+    /// when any are under way), and what to start or cancel. Polled by the
+    /// phone app's own thread, so it carries on with the screen off.
+    pub async fn steam(&self, state: Option<Value>) -> Result<Value, String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.jobs
+            .send(Job::Quiet(Box::new(move |app, _| {
+                if let Some(s) = &state {
+                    app.steam_phone_state(s);
+                }
+                let _ = tx.send(app.steam_phone_poll());
+            })))
+            .map_err(|_| "the app has stopped".to_owned())?;
+        rx.await.map_err(|_| "the app has stopped".to_owned())
+    }
+
     /// What's downloading, for the phone's notification while the app's
     /// in the background: whether anything is, what to say, and how far
     /// along it all is (a percentage; -1: not known).

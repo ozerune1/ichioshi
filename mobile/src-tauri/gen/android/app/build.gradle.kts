@@ -123,6 +123,9 @@ dependencies {
     // depots): JavaSteam (MIT).
     implementation("in.dragonbra:javasteam:1.8.0")
     implementation("in.dragonbra:javasteam-depotdownloader:1.8.0")
+    // (Its crypto: JavaSteam loads Bouncy Castle's provider by name, and
+    // doesn't bring it.)
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")

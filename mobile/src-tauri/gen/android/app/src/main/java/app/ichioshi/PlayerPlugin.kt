@@ -91,6 +91,13 @@ class GameArgs {
 }
 
 @InvokeArg
+class SteamArgs {
+  var id: Int = 0
+  var app: Int = 0
+  var dir: String = ""
+}
+
+@InvokeArg
 class InstallArgs {
   var path: String = ""
 }
@@ -238,6 +245,53 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
    * Hand a downloaded APK to the system's installer, which asks first (and,
    * the first time, has you allow Ichioshi to install apps).
    */
+  /** Steam on this phone: its sign-in screen; the account and its games. */
+  @Command
+  fun steamSignIn(invoke: Invoke) {
+    startActivityForResult(invoke, Intent(activity, app.ichioshi.games.SteamSignInActivity::class.java), "steamSignedIn")
+  }
+
+  @ActivityCallback
+  fun steamSignedIn(invoke: Invoke, result: ActivityResult) {
+    val data = result.data
+    if (result.resultCode != Activity.RESULT_OK || data == null) {
+      invoke.resolve(JSObject().apply { put("cancelled", true) })
+      return
+    }
+    val apps = JSArray()
+    data.getIntArrayExtra(app.ichioshi.games.SteamSignInActivity.EXTRA_APPS)?.forEach { apps.put(it) }
+    invoke.resolve(JSObject().apply {
+      put("account", data.getStringExtra(app.ichioshi.games.SteamSignInActivity.EXTRA_ACCOUNT) ?: "")
+      put("apps", apps)
+    })
+  }
+
+  @Command
+  fun steamSignOut(invoke: Invoke) {
+    app.ichioshi.games.SteamPhone.signOut(activity)
+    invoke.resolve()
+  }
+
+  /** A Steam game downloaded into a visual novel's folder. */
+  @Command
+  fun steamDownload(invoke: Invoke) {
+    val args = invoke.parseArgs(SteamArgs::class.java)
+    app.ichioshi.games.SteamJobs.start(activity, args.id, args.app, args.dir)
+    invoke.resolve()
+  }
+
+  @Command
+  fun steamCancel(invoke: Invoke) {
+    val args = invoke.parseArgs(SteamArgs::class.java)
+    app.ichioshi.games.SteamJobs.cancel(args.id)
+    invoke.resolve()
+  }
+
+  @Command
+  fun steamState(invoke: Invoke) {
+    invoke.resolve(JSObject(app.ichioshi.games.SteamJobs.state().toString()))
+  }
+
   /** A Windows game: the runtime's own screen runs it. */
   @Command
   fun runGame(invoke: Invoke) {

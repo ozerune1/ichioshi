@@ -58,6 +58,44 @@ async fn run_game(
     }
 }
 
+/// Steam on the phone: its sign-in screen (the account and its games), or
+/// signing out.
+#[tauri::command]
+async fn steam_sign_in(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let player = app.state::<Player>();
+        player
+            .0
+            .run_mobile_plugin_async("steamSignIn", ())
+            .await
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("Steam's own app runs Steam games here".into())
+    }
+}
+
+#[tauri::command]
+async fn steam_sign_out(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let player = app.state::<Player>();
+        player
+            .0
+            .run_mobile_plugin_async("steamSignOut", ())
+            .await
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(serde_json::Value::Null)
+    }
+}
+
 /// The phone's file picker, for a series' "Add files…": what's picked is
 /// copied into its folder (and said how many).
 #[tauri::command]
@@ -170,6 +208,54 @@ fn party_poll(app: tauri::AppHandle, bridge: Bridge) {
             }
         })
         .expect("failed to start the party's poll");
+}
+
+/// Steam's downloads on the phone (done by the phone app's side, with
+/// JavaSteam): those the core asks for started or cancelled, and how they're
+/// going told back to it. Not through the web UI, which sleeps.
+#[cfg(target_os = "android")]
+fn steam_watch(app: tauri::AppHandle, bridge: Bridge) {
+    use std::time::Duration;
+    std::thread::Builder::new()
+        .name("steam-watch".into())
+        .spawn(move || {
+            let mut active = false;
+            loop {
+                std::thread::sleep(Duration::from_millis(if active { 1000 } else { 2000 }));
+                let player = app.state::<Player>();
+                let state = if active {
+                    tauri::async_runtime::block_on(
+                        player
+                            .0
+                            .run_mobile_plugin_async::<serde_json::Value>("steamState", ()),
+                    )
+                    .ok()
+                } else {
+                    None
+                };
+                let Ok(said) = tauri::async_runtime::block_on(bridge.steam(state)) else {
+                    continue;
+                };
+                active = said["active"] == true;
+                for start in said["start"].as_array().into_iter().flatten() {
+                    let _ = tauri::async_runtime::block_on(
+                        player.0.run_mobile_plugin_async::<serde_json::Value>(
+                            "steamDownload",
+                            start.clone(),
+                        ),
+                    );
+                }
+                for id in said["cancel"].as_array().into_iter().flatten() {
+                    let _ = tauri::async_runtime::block_on(
+                        player.0.run_mobile_plugin_async::<serde_json::Value>(
+                            "steamCancel",
+                            serde_json::json!({ "id": id }),
+                        ),
+                    );
+                }
+            }
+        })
+        .expect("failed to start Steam's watch");
 }
 
 /// While anything downloads: the downloads' service, so Android doesn't
@@ -381,6 +467,8 @@ pub fn run() {
             party_poll(app.handle().clone(), bridge.clone());
             #[cfg(target_os = "android")]
             downloads_watch(app.handle().clone(), bridge.clone());
+            #[cfg(target_os = "android")]
+            steam_watch(app.handle().clone(), bridge.clone());
             app.manage(bridge);
             Ok(())
         })
@@ -389,6 +477,8 @@ pub fn run() {
             command,
             play,
             run_game,
+            steam_sign_in,
+            steam_sign_out,
             install_update,
             pick_files,
             to_background

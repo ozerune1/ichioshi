@@ -411,7 +411,7 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
                 ui.button("▶  Play", Some(vn(VnAction::Play(id)))),
                 ui.button("Delete its files", Some(vn(VnAction::Uninstall(id)))),
             ],
-            "text": format!("From GOG · {}{}", fmt_bytes(g.bytes),
+            "text": format!("From {} · {}{}", if g.steam.is_some() { "Steam" } else { "GOG" }, fmt_bytes(g.bytes),
                 if windows { " · run by Ichioshi's Windows runtime" } else { "" }),
         }));
         // How the runtime runs it (each not picked: Settings').
@@ -428,6 +428,11 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
             "buttons": [ui.button("↓  Download from GOG", Some(vn(VnAction::Download(id))))],
             "text": "You own it on GOG.",
         }));
+    } else if s.phone_steam_app(id).is_some() {
+        game.push(json!({
+            "buttons": [ui.button("↓  Download from Steam", Some(vn(VnAction::SteamPhoneDownload(id))))],
+            "text": "You own it on Steam.",
+        }));
     }
     // Its saves, synced with GOG (or how to have them synced).
     if let Some((text, button)) = ui.app.saves_line(id) {
@@ -438,14 +443,27 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
         game.push(json!({"buttons": buttons, "text": text}));
     }
     let s = &ui.app.vn;
+    let entry = s.library.find(id);
     let apps = s.steam_apps(id);
+    let installed = entry.is_some_and(|e| e.installed.is_some());
     if let Some(app_id) = apps.first().copied() {
         let owned = s.steam_owned.contains(&app_id);
         let store = crate::vn::steam::store_url(app_id);
         let open = ui.edit(move |app| app.ctx.open_url(&store));
+        let text = if s.phone_steam_app(id).is_some() || installed {
+            ""
+        } else if s.accounts.steam_phone.is_none() {
+            if owned {
+                "You own it on Steam: sign in to Steam on this phone (More › Lists) to download and play it here."
+            } else {
+                "Own it on Steam? Sign in to Steam on this phone (More › Lists) to download and play it here."
+            }
+        } else {
+            "Your Steam account on this phone doesn't own it."
+        };
         game.push(json!({
             "buttons": [{"label": "On Steam ↗", "id": open}],
-            "text": if owned { "You own it on Steam (Steam's games play on a computer, through Steam)." } else { "" },
+            "text": text,
         }));
     }
     if s.gog_owned_product(id).is_none()
@@ -745,7 +763,31 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
             gog_items.push(buttons(vec![go], true));
         }
     }
-    let mut out = vec![vndb, steam, gog_items];
+    // Steam on this phone: its own sign-in (to download its games here).
+    let mut phone = vec![heading(
+        "Steam on this phone",
+        Some("To download and play your Steam games here".into()),
+    )];
+    match &a.steam_phone {
+        Some(p) => {
+            phone.push(said(
+                format!("Signed in as {} · {} games", p.account, p.apps.len()),
+                "good",
+            ));
+            let out = ui.button("Sign out", Some(vn(VnAction::SteamPhoneSignOut)));
+            phone.push(buttons(vec![out], false));
+        }
+        None => {
+            phone.push(said(
+                "Signs in to your Steam account itself (your password, then Steam Guard): Ichioshi keeps \
+                 Steam's sign-in token, not your password.",
+                "muted",
+            ));
+            let go = ui.button("Sign in to Steam", Some(vn(VnAction::SteamPhoneSignIn)));
+            phone.push(buttons(vec![go], true));
+        }
+    }
+    let mut out = vec![vndb, steam, phone, gog_items];
     if let Some(e) = &s.store_error {
         out.push(vec![said(e.clone(), "error")]);
     }
