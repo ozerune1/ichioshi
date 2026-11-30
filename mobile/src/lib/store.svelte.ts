@@ -65,7 +65,8 @@ export function start() {
     try {
       const r: any = await invoke("pick_files", { request: p });
       if (r?.cancelled) return;
-      await command({ do: "picked", id: p.id, added: r?.added ?? 0, failed: r?.failed ?? [], other: r?.other ?? [] });
+      // (A series' files: "picked"; a visual novel's game or patch: "vn_picked".)
+      await command({ do: p.then ?? "picked", id: p.id, what: p.what, added: r?.added ?? 0, failed: r?.failed ?? [], other: r?.other ?? [] });
     } catch (err) {
       say(String(err));
     }

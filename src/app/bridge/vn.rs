@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::form::{Change, buttons, check, field, heading, link, said, select};
 use super::ui::Ui;
 use crate::app::discover_ui::Loaded;
-use crate::app::vn_ui::{LANGUAGES, VnAction, VnFilter, VnPage};
+use crate::app::vn_ui::{FileUse, LANGUAGES, VnAction, VnFilter, VnPage};
 use crate::app::{Action, Origin, fmt_bytes};
 use crate::vn::vndb::{Label, Sort, Vn};
 use crate::vn::{gog, play};
@@ -409,7 +409,7 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
                 ui.button("▶  Play", Some(vn(VnAction::Play(id)))),
                 ui.button("Delete its files", Some(vn(VnAction::Uninstall(id)))),
             ],
-            "text": format!("From {} · {}{}", if g.steam.is_some() { "Steam" } else { "GOG" }, fmt_bytes(g.bytes),
+            "text": format!("From {} · {}{}", g.source_name(), fmt_bytes(g.bytes),
                 if windows { " · run by Ichioshi's Windows runtime" } else { "" }),
         }));
         // How the runtime runs it (each not picked: Settings').
@@ -431,6 +431,36 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
             "buttons": [ui.button("↓  Download from Steam", Some(vn(VnAction::SteamPhoneDownload(id))))],
             "text": "You own it on Steam.",
         }));
+    }
+    // Files you downloaded yourself (from a store Ichioshi doesn't sign in
+    // to): the game set up from one, a patch put in from one.
+    {
+        let busy = ui.app.vn.downloads.contains_key(&id);
+        let installed = (ui.app.vn.library.find(id)).is_some_and(|e| e.installed.is_some());
+        let target = ui.app.patch_target(id).is_some();
+        let from_files: Vec<String> = (ui.app.vn.library.find(id).iter())
+            .flat_map(|e| e.patches.iter())
+            .filter_map(|k| k.strip_prefix("file:").map(str::to_owned))
+            .collect();
+        let mut own = Vec::new();
+        if !installed {
+            own.push(ui.button(
+                "Add the game from a file",
+                (!busy).then(|| vn(VnAction::FromFile(id, FileUse::Game))),
+            ));
+        }
+        if target {
+            own.push(ui.button(
+                "Put a patch in from a file",
+                (!busy).then(|| vn(VnAction::FromFile(id, FileUse::Patch))),
+            ));
+        }
+        let text = if from_files.is_empty() {
+            "A game or patch you downloaded from a store's site (zip or 7z).".to_owned()
+        } else {
+            format!("Patches put in from files: {}", from_files.join(", "))
+        };
+        game.push(json!({"buttons": own, "text": text}));
     }
     // Its saves, synced with GOG (or how to have them synced).
     if let Some((text, button)) = ui.app.saves_line(id) {

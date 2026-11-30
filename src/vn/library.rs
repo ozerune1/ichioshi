@@ -64,16 +64,46 @@ pub struct Installed {
     pub dlc: Vec<u64>,
     /// JAST's product, when it's from JAST (its code).
     pub jast: Option<String>,
+    /// Where else it's from: another store's ("itch:123", "johren:x",
+    /// "mangagamer:123", "dlsite:RJ01"), or "file" (a file you picked).
+    pub store: Option<String>,
 }
 
 impl Installed {
     /// The name of its Wine prefix (each game its own): Steam's app's,
     /// JAST's product's, GOG's product's.
     pub fn prefix_name(&self) -> String {
-        match (&self.steam, &self.jast) {
-            (Some(app), _) => format!("steam-{app}"),
-            (None, Some(code)) => format!("jast-{code}"),
-            (None, None) => self.gog.to_string(),
+        match (&self.steam, &self.jast, &self.store) {
+            (Some(app), _, _) => format!("steam-{app}"),
+            (None, Some(code), _) => format!("jast-{code}"),
+            // (A file's: its visual novel's folder's name.)
+            (None, None, Some(s)) if s == "file" => format!(
+                "file-{}",
+                (self.dir.parent().and_then(|p| p.file_name()))
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            ),
+            (None, None, Some(s)) => s.replace(':', "-"),
+            (None, None, None) => self.gog.to_string(),
+        }
+    }
+
+    /// Where it's from, said ("GOG", "a file").
+    pub fn source_name(&self) -> &'static str {
+        if self.steam.is_some() {
+            return "Steam";
+        }
+        if self.jast.is_some() {
+            return "JAST";
+        }
+        match self.store.as_deref().and_then(|s| s.split(':').next()) {
+            Some("itch") => "itch.io",
+            Some("johren") => "Johren",
+            Some("mangagamer") => "MangaGamer",
+            Some("dlsite") => "DLsite",
+            Some("file") => "a file",
+            Some(_) => "a store",
+            None => "GOG",
         }
     }
 }

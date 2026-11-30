@@ -338,9 +338,15 @@ pub fn patch(file: &Path, game: &Path, starts: &Starts) -> Result<()> {
 }
 
 /// Where an unpacked archive's files start: past folders it's wrapped in
-/// (a folder alone at its top), unless the game (`game`) has a folder of
-/// that name (then it's the game's own).
+/// (a folder alone at its top). For a patch (`game`: its game's folder),
+/// only one that's a wrapper: what's in it is the game's (a name its top
+/// has), or it's named as a package ("… Patch", "18+", "fix", "update",
+/// "dlc", "steam"); not one of the game's own folders, or a new folder of
+/// its (its "voices").
 fn wrapper_free(root: &Path, game: Option<&Path>) -> PathBuf {
+    const PACKAGE: &[&str] = &[
+        "patch", "18", "fix", "update", "dlc", "steam", "mod", "restor",
+    ];
     let mut at = root.to_owned();
     for _ in 0..4 {
         let entries: Vec<PathBuf> = std::fs::read_dir(&at)
@@ -353,8 +359,19 @@ fn wrapper_free(root: &Path, game: Option<&Path>) -> PathBuf {
             break;
         }
         let name = only.file_name().unwrap_or_default();
-        if game.is_some_and(|g| g.join(name).is_dir()) {
-            break;
+        if let Some(g) = game {
+            if g.join(name).is_dir() {
+                break;
+            }
+            let inside_is_games = std::fs::read_dir(only)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| g.join(e.file_name()).exists());
+            let lower = name.to_string_lossy().to_lowercase();
+            if !inside_is_games && !PACKAGE.iter().any(|w| lower.contains(w)) {
+                break;
+            }
         }
         at = only.clone();
     }
@@ -570,6 +587,19 @@ mod tests {
             std::fs::read_to_string(game.join("patch.xp3")).unwrap(),
             "restored"
         );
+        // (A new folder of the game's: kept as it is.)
+        let new_folder = dir.path().join("voices.zip");
+        zip_of(&new_folder, &[("voices/extra.ogg", b"voice".as_slice())]);
+        patch(&new_folder, &game, &Starts::Itself).unwrap();
+        assert!(game.join("voices/extra.ogg").is_file());
+        // (Wrapped, the game's files in it: left out.)
+        let wrapped_files = dir.path().join("wrapped.zip");
+        zip_of(
+            &wrapped_files,
+            &[("Release/Lamp.exe", b"MZ patched".as_slice())],
+        );
+        patch(&wrapped_files, &game, &Starts::Itself).unwrap();
+        assert_eq!(std::fs::read(game.join("Lamp.exe")).unwrap(), b"MZ patched");
         let in_place = dir.path().join("patch2.zip");
         zip_of(&in_place, &[("data/scene.xp3", b"restored".as_slice())]);
         patch(&in_place, &game, &Starts::Itself).unwrap();

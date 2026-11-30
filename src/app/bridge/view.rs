@@ -52,6 +52,18 @@ pub enum Command {
         #[serde(default)]
         other: Vec<String>,
     },
+    /// A visual novel's file the phone's picker copied into its folder's
+    /// .import (its game's or a patch's): set up from there.
+    VnPicked {
+        id: u32,
+        what: crate::app::vn_ui::FileUse,
+        #[serde(default)]
+        added: usize,
+        #[serde(default)]
+        failed: Vec<String>,
+        #[serde(default)]
+        other: Vec<String>,
+    },
     /// Signed in to Steam on the phone (its sign-in screen): the account,
     /// and the apps its licences give.
     SteamSignedIn {
@@ -124,6 +136,13 @@ pub(super) fn command(app: &mut App, core: &mut Core, command: Command) -> Value
             failed,
             other,
         } => app.files_added(id, added, failed, other),
+        Command::VnPicked {
+            id,
+            what,
+            added,
+            failed,
+            other,
+        } => app.vn_picked(id, what, added, failed, other),
         Command::SteamSignedIn { account, apps } => app.steam_phone_signed_in(account, apps),
         Command::GameClosed => app.vn_game_closed(),
     }
@@ -155,6 +174,38 @@ fn act(app: &mut App, core: &mut Core, action: Action) {
                     }),
                 );
             }
+        }
+        // A visual novel's game or patch from a file: the phone's own picker
+        // copies it into the visual novel's folder (then it's set up).
+        Action::Vn(crate::app::vn_ui::VnAction::FromFile(id, what)) => {
+            let folder = match app.vn.library.find(id) {
+                Some(e) => e.folder.clone(),
+                None => {
+                    // (Into the library first: it has its folder then.)
+                    let Some(v) = app.vn.vn(id).cloned() else {
+                        return;
+                    };
+                    let releases = app.vn.releases(id).to_vec();
+                    let root = app.vn_root();
+                    let folder = app.vn.library.add(&v, releases, &root).folder.clone();
+                    app.vn.save_library();
+                    folder
+                }
+            };
+            let _ = std::fs::remove_dir_all(folder.join(".import"));
+            (core.emit)(
+                "pick",
+                json!({
+                    "id": id,
+                    "folder": folder.join(".import"),
+                    "then": "vn_picked",
+                    "what": what,
+                    "mimes": ["application/zip", "application/x-7z-compressed",
+                              "application/vnd.rar", "application/x-rar-compressed",
+                              "application/x-msdownload", "application/vnd.microsoft.portable-executable"],
+                    "extensions": ["zip", "7z", "rar", "exe"],
+                }),
+            );
         }
         // Steam on the phone: its own sign-in screen; signing out there too.
         Action::Vn(crate::app::vn_ui::VnAction::SteamPhoneSignIn) => {
@@ -361,6 +412,81 @@ mod tests {
             .map(|l| l.chapter.key())
             .collect();
         assert_eq!(keys, ["v1"]);
+    }
+
+    /// A visual novel's game from a file on the phone: the phone's own
+    /// picker is asked (archives and installers, into its folder's
+    /// .import); what it copied there is set up.
+    #[test]
+    fn a_visual_novels_file_from_the_phones_picker() {
+        use crate::app::vn_ui::{FileUse, VnAction};
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        let vn = crate::vn::vndb::Vn {
+            id: 17,
+            title: "Lamp Street".into(),
+            ..Default::default()
+        };
+        let folder = (app.vn.library)
+            .add(&vn, vec![], &dir.path().join("Visual novels"))
+            .folder
+            .clone();
+        let sent: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let into = sent.clone();
+        let mut core = Core {
+            handles: Handles::default(),
+            emit: Arc::new(move |name, v| into.lock().unwrap().push((name.to_owned(), v))),
+            rt: rt.handle().clone(),
+        };
+        act(
+            &mut app,
+            &mut core,
+            Action::Vn(VnAction::FromFile(17, FileUse::Game)),
+        );
+        let sent = sent.lock().unwrap().clone();
+        let [(name, ask)] = &sent[..] else {
+            panic!("{sent:?}")
+        };
+        assert_eq!(name, "pick");
+        assert_eq!(ask["folder"], json!(folder.join(".import")));
+        assert_eq!(
+            (ask["then"].as_str(), ask["what"].as_str()),
+            (Some("vn_picked"), Some("game"))
+        );
+        assert!(ask["extensions"].as_array().unwrap().contains(&json!("7z")));
+        // The picker copied one in: it's being set up.
+        std::fs::create_dir_all(folder.join(".import")).unwrap();
+        std::fs::write(folder.join(".import/lamp.zip"), b"PK\x03\x04").unwrap();
+        command(
+            &mut app,
+            &mut core,
+            serde_json::from_value(
+                json!({"do": "vn_picked", "id": 17, "what": "game", "added": 1}),
+            )
+            .unwrap(),
+        );
+        assert!(app.vn.downloads.contains_key(&17));
+        // (Not one it takes: said.)
+        command(
+            &mut app,
+            &mut core,
+            serde_json::from_value(
+                json!({"do": "vn_picked", "id": 17, "what": "patch", "added": 0, "other": ["notes.txt"]}),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            app.status.as_ref().map(|s| s.text.clone()),
+            Some("notes.txt isn't a zip, 7z, RAR or installer".into())
+        );
     }
 
     /// Visual novels on the phone: Discover, the library and a page are

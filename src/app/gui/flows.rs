@@ -7883,6 +7883,25 @@ fn visual_novels_from_vndb_and_gog() {
     assert!(!dir_of.join("Lamp Patch").exists());
     wait_for(&mut h, "18+ Patch · Windows · 1.0 (patch · in the game)");
     assert!(shows(&h, "Put in again"));
+    // A patch from a file you downloaded yourself (a store Ichioshi doesn't
+    // sign in to): put in the same way, and said.
+    assert!(shows(&h, "Put a patch in from a file…"));
+    let own = base.path().join("own-patch.zip");
+    {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&own).unwrap());
+        z.start_file("voices/extra.ogg", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(b"voice").unwrap();
+        z.finish().unwrap();
+    }
+    h.app
+        .from_file(17, crate::app::vn_ui::FileUse::Patch, own.clone(), false);
+    wait_for(&mut h, "Patches put in from files: own-patch.zip");
+    assert_eq!(
+        std::fs::read(dir_of.join("voices/extra.ogg")).unwrap(),
+        b"voice"
+    );
+    assert!(own.exists(), "your own file is left as it was");
 
     // The library: yours (it), not your list's other one; that's in All.
     click(&mut h, "Library");
@@ -7905,6 +7924,43 @@ fn visual_novels_from_vndb_and_gog() {
     let _ = h.update(Message::Tick);
     assert!(shows_containing(&h, "Signed in as reader"));
     save(&h, &out, "5-settings");
+
+    // The other one's game from a file you downloaded (its archive): set
+    // up in its folder, its program found; its own prefix.
+    let game_zip = base.path().join("night-tide.zip");
+    {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&game_zip).unwrap());
+        for (name, body) in [
+            ("Night Tide/NightTide.exe", b"MZ game".as_slice()),
+            ("Night Tide/unins000.exe", b"MZ uninstaller"),
+            ("Night Tide/data.xp3", b"data"),
+        ] {
+            z.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(body).unwrap();
+        }
+        z.finish().unwrap();
+    }
+    h.app
+        .from_file(18, crate::app::vn_ui::FileUse::Game, game_zip, false);
+    wait_until(&mut h, "its game set up", |g| {
+        g.app
+            .vn
+            .library
+            .find(18)
+            .is_some_and(|e| e.installed.is_some())
+    });
+    let tide = h.app.vn.library.find(18).unwrap();
+    let game = tide.installed.clone().unwrap();
+    assert_eq!(game.exe, std::path::PathBuf::from("NightTide.exe"));
+    assert_eq!(game.store.as_deref(), Some("file"));
+    assert_eq!(game.source_name(), "a file");
+    assert!(game.dir.join("data.xp3").is_file());
+    assert!(
+        game.prefix_name().starts_with("file-Night Tide"),
+        "{}",
+        game.prefix_name()
+    );
 
     // Out of the library: its game's files with it (asked first).
     h.app

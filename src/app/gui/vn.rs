@@ -9,7 +9,7 @@ use super::library::rule;
 use super::series::open_url;
 use super::{Gui, Message, act, edit};
 use crate::app::discover_ui::Loaded;
-use crate::app::vn_ui::{LANGUAGES, VnAction, VnFilter, VnPage};
+use crate::app::vn_ui::{FileUse, LANGUAGES, VnAction, VnFilter, VnPage};
 use crate::app::{Action, Origin, fmt_bytes};
 use crate::vn::vndb::{Label, Sort, Vn};
 use crate::vn::{gog, play, runners, windows_locale};
@@ -523,7 +523,8 @@ impl Gui {
                     .align_y(Alignment::Center),
                 )
                 .push(weak(format!(
-                    "From GOG{}{} · {}{how}",
+                    "From {}{}{} · {}{how}",
+                    game.source_name(),
                     if game.version.is_empty() {
                         ""
                     } else {
@@ -653,6 +654,33 @@ impl Gui {
                     }));
                 }
             }
+        }
+        // Files you downloaded yourself (from a store Ichioshi doesn't sign
+        // in to): the game set up from one, a patch put in from one.
+        let busy = s.downloads.contains_key(&id);
+        let mut own = Row::new().spacing(14).align_y(Alignment::Center);
+        if entry.and_then(|e| e.installed.as_ref()).is_none() {
+            own = own.push(link(
+                "Add the game from a file…",
+                (!busy).then(|| vn(VnAction::FromFile(id, FileUse::Game))),
+            ));
+        }
+        if self.app.patch_target(id).is_some() {
+            own = own.push(link(
+                "Put a patch in from a file…",
+                (!busy).then(|| vn(VnAction::FromFile(id, FileUse::Patch))),
+            ));
+        }
+        c = c.push(own.wrap().vertical_spacing(6));
+        let from_files: Vec<&str> = (entry.iter())
+            .flat_map(|e| e.patches.iter())
+            .filter_map(|k| k.strip_prefix("file:"))
+            .collect();
+        if !from_files.is_empty() {
+            c = c.push(weak(format!(
+                "Patches put in from files: {}",
+                from_files.join(", ")
+            )));
         }
         if let Some(e) = s.errors.get(&id) {
             c = c.push(error_text(e.clone()));
