@@ -2,6 +2,7 @@
   // A visual novel: what it is (VNDB's), the library, your VNDB list, and
   // its game (downloaded from GOG and played here; on Steam).
   import Button from "../lib/Button.svelte";
+  import Form from "../lib/Form.svelte";
   import Poster from "../lib/Poster.svelte";
   import Select from "../lib/Select.svelte";
   import { press } from "../lib/api";
@@ -60,6 +61,7 @@
         </div>
       {/if}
       {#if g.text}<p class="small" class:error={g.error} class:muted={!g.error}>{g.text}</p>{/if}
+      {#if g.items?.length}<Form items={g.items} />{/if}
     </div>
   {/each}
 

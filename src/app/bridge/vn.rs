@@ -3,13 +3,157 @@
 
 use serde_json::{Value, json};
 
-use super::form::{buttons, check, field, heading, link, said};
+use super::form::{Change, buttons, check, field, heading, link, said, select};
 use super::ui::Ui;
 use crate::app::discover_ui::Loaded;
 use crate::app::vn_ui::{LANGUAGES, VnAction, VnFilter, VnPage};
 use crate::app::{Action, Origin, fmt_bytes};
 use crate::vn::vndb::{Label, Sort, Vn};
 use crate::vn::{gog, play};
+
+/// How the phone's runtime runs Windows games: Settings' choices (`game`
+/// none: each automatic unless picked), or a game's own (each not picked:
+/// Settings').
+pub(super) fn runtime_options(ui: &mut Ui, game: Option<u32>) -> Vec<Value> {
+    use crate::vn::phone_runtime::{self as pr, Options};
+    fn target(app: &mut crate::app::App, game: Option<u32>) -> Option<&mut Options> {
+        match game {
+            None => Some(&mut app.vn.settings.phone),
+            Some(id) => app.vn.library.find_mut(id).map(|e| &mut e.phone),
+        }
+    }
+    fn change(game: Option<u32>, f: impl Fn(&mut Options) + 'static) -> Change {
+        Box::new(move |app| {
+            if let Some(o) = target(app, game) {
+                f(o);
+            }
+            if game.is_some() {
+                app.vn.save_library();
+            } else {
+                app.vn.save_settings();
+            }
+        })
+    }
+    let settings = ui.app.vn.settings.phone.clone();
+    let own = match game {
+        None => settings.clone(),
+        Some(id) => (ui.app.vn.library.find(id))
+            .map(|e| e.phone.clone())
+            .unwrap_or_default(),
+    };
+    // The first choice: automatic (Settings), or Settings' (a game).
+    let first = |what: &str, settings_says: Option<String>| -> String {
+        let auto = pr::automatic_name(what);
+        match (game, settings_says) {
+            (None, _) => format!("Automatic ({auto})"),
+            (Some(_), Some(s)) => format!("Settings' choice ({s})"),
+            (Some(_), None) => format!("Settings' choice (automatic: {auto})"),
+        }
+    };
+    type Field = fn(&mut Options) -> &mut Option<String>;
+    let mut items = Vec::new();
+    let lists: [(
+        &str,
+        &str,
+        &[(&str, &str)],
+        Field,
+        Option<String>,
+        Option<String>,
+    ); 4] = [
+        (
+            "Proton",
+            "proton",
+            pr::PROTONS,
+            |o| &mut o.proton,
+            own.proton.clone(),
+            settings.proton.clone(),
+        ),
+        (
+            "Graphics driver",
+            "driver",
+            pr::DRIVERS,
+            |o| &mut o.driver,
+            own.driver.clone(),
+            settings.driver.clone(),
+        ),
+        (
+            "DXVK (Direct3D)",
+            "dxvk",
+            pr::DXVKS,
+            |o| &mut o.dxvk,
+            own.dxvk.clone(),
+            settings.dxvk.clone(),
+        ),
+        (
+            "Resolution",
+            "resolution",
+            pr::RESOLUTIONS,
+            |o| &mut o.resolution,
+            own.resolution.clone(),
+            settings.resolution.clone(),
+        ),
+    ];
+    for (label, what, list, field, now, settings_now) in lists {
+        let mut options: Vec<(String, bool, Change)> = vec![(
+            first(what, settings_now.map(|s| pr::name_of(list, &s))),
+            now.is_none(),
+            change(game, move |o| *field(o) = None),
+        )];
+        for (id, name) in list {
+            let id = (*id).to_owned();
+            let on = now.as_deref() == Some(id.as_str());
+            options.push((
+                (*name).to_owned(),
+                on,
+                change(game, move |o| *field(o) = Some(id.clone())),
+            ));
+        }
+        items.push(select(ui, label, options));
+    }
+    let on_off = |b: bool| if b { "On" } else { "Off" };
+    let mut full: Vec<(String, bool, Change)> = vec![(
+        first(
+            "fullscreen",
+            settings.fullscreen.map(|b| on_off(b).to_owned()),
+        ),
+        own.fullscreen.is_none(),
+        change(game, |o| o.fullscreen = None),
+    )];
+    for b in [true, false] {
+        full.push((
+            on_off(b).into(),
+            own.fullscreen == Some(b),
+            change(game, move |o| o.fullscreen = Some(b)),
+        ));
+    }
+    items.push(select(
+        ui,
+        "Full screen (Alt+Enter for a game in a window)",
+        full,
+    ));
+    let language_name = |l: pr::Language| {
+        pr::LANGUAGES
+            .iter()
+            .find(|(x, _)| *x == l)
+            .map_or("", |(_, n)| *n)
+            .to_owned()
+    };
+    let mut langs: Vec<(String, bool, Change)> = vec![(
+        first("language", settings.language.map(language_name)),
+        own.language.is_none(),
+        change(game, |o| o.language = None),
+    )];
+    for (l, name) in pr::LANGUAGES {
+        let l = *l;
+        langs.push((
+            (*name).to_owned(),
+            own.language == Some(l),
+            change(game, move |o| o.language = Some(l)),
+        ));
+    }
+    items.push(select(ui, "Windows' language", langs));
+    items
+}
 
 fn vn(a: VnAction) -> Action {
     Action::Vn(a)
@@ -213,14 +357,24 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
             "cancel": ui.button("Cancel", Some(vn(VnAction::CancelDownload(id)))),
         }));
     } else if let Some(g) = entry.and_then(|e| e.installed.as_ref()) {
+        let windows = g.os == "windows" && play::os_here() != "windows";
         game.push(json!({
             "buttons": [
                 ui.button("▶  Play", Some(vn(VnAction::Play(id)))),
                 ui.button("Delete its files", Some(vn(VnAction::Uninstall(id)))),
             ],
             "text": format!("From GOG · {}{}", fmt_bytes(g.bytes),
-                if g.os == "windows" && play::os_here() != "windows" { " · run by Ichioshi's Windows runtime" } else { "" }),
+                if windows { " · run by Ichioshi's Windows runtime" } else { "" }),
         }));
+        // How the runtime runs it (each not picked: Settings').
+        if windows {
+            let mut items = vec![heading(
+                "How it runs",
+                Some("Each one not picked here: Settings' choice".into()),
+            )];
+            items.extend(runtime_options(ui, Some(id)));
+            game.push(json!({"items": items}));
+        }
     } else if s.gog_owned_product(id).is_some() {
         game.push(json!({
             "buttons": [ui.button("↓  Download from GOG", Some(vn(VnAction::Download(id))))],

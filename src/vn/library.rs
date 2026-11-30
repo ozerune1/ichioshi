@@ -25,6 +25,8 @@ pub struct VnEntry {
     /// What runs its Windows game on Linux (Wine's program or Proton's
     /// folder); none: the one picked in Settings.
     pub runner: Option<PathBuf>,
+    /// How the phone's runtime runs it (each not picked: Settings').
+    pub phone: super::phone_runtime::Options,
 }
 
 /// A game downloaded (from GOG) into a visual novel's folder.
@@ -104,6 +106,7 @@ impl VnLibrary {
             releases,
             installed: None,
             runner: None,
+            phone: Default::default(),
         });
         self.items.last_mut().unwrap()
     }

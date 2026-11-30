@@ -16,6 +16,7 @@
     <string name="shooter_mode_off">Shooter mode off</string>
     <string-array name="bionic_wine_entries">
         <item>proton-11.0-arm64ec</item>
+        <item>proton-9.0-arm64ec</item>
     </string-array>
     <string-array name="fexcore_version_entries">
         <item>FEXCore</item>

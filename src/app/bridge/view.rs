@@ -412,7 +412,12 @@ mod tests {
             args: String::new(),
             working_dir: Default::default(),
             prefix: dir.path().join("wine-prefixes/1207"),
-            locale: crate::app::vn_ui::game_locale(Some("ja")),
+            locale: crate::vn::phone_runtime::locale(None, Some("ja")),
+            proton: "proton-9.0".into(),
+            driver: "system".into(),
+            dxvk: String::new(),
+            resolution: "1080".into(),
+            fullscreen: false,
         });
         act(&mut app, &mut core, Action::Vn(VnAction::Play(17)));
         let sent = sent.lock().unwrap().clone();
@@ -422,15 +427,14 @@ mod tests {
         assert_eq!(name, "run_game");
         assert_eq!(game["exe"], "Lamp.exe");
         assert!(game["prefix"].as_str().unwrap().ends_with("1207"));
-        // (A Japanese game: Japan's code page, in English, its files'.)
-        assert_eq!(
-            game["locale"],
-            "LC_CTYPE=ja_JP.UTF-8;LC_MESSAGES=en_US.UTF-8"
-        );
-        assert_eq!(
-            crate::app::vn_ui::wine_locale(Some("zh-Hant")),
-            "zh_TW.UTF-8"
-        );
+        // (A Japanese game: in English, unless picked otherwise.)
+        assert_eq!(game["locale"], "en_US.UTF-8");
+        // (What runs it: as picked; empty, automatic.)
+        assert_eq!(game["proton"], "proton-9.0");
+        assert_eq!(game["driver"], "system");
+        assert_eq!(game["dxvk"], "");
+        assert_eq!(game["resolution"], "1080");
+        assert_eq!(game["fullscreen"], false);
 
         // A GOG game: what its page says of its saves.
         app.vn.accounts.gog = Some(crate::app::vn_ui::GogAccount {
@@ -506,6 +510,93 @@ mod tests {
                 .0
                 .contains("turned off")
         );
+
+        // How the runtime runs it: picked on its page (Proton), and in
+        // Settings for all games (DXVK), as the phone presses them.
+        let select_on = |v: &Value, label: &str| -> Value {
+            fn find(v: &Value, label: &str) -> Option<Value> {
+                match v {
+                    Value::Object(m)
+                        if m.get("t") == Some(&json!("select"))
+                            && m.get("label") == Some(&json!(label)) =>
+                    {
+                        Some(v.clone())
+                    }
+                    Value::Object(m) => m.values().find_map(|x| find(x, label)),
+                    Value::Array(a) => a.iter().find_map(|x| find(x, label)),
+                    _ => None,
+                }
+            }
+            find(v, label).unwrap_or_else(|| panic!("no {label} in {v}"))
+        };
+        let pick = |app: &mut App,
+                    core: &mut Core,
+                    handles: &mut Handles,
+                    page: Page,
+                    label: &str,
+                    option: &str| {
+            app.page = page;
+            let v = view(app, handles);
+            let s = select_on(&v["page"], label);
+            let o = (s["options"].as_array().unwrap().iter())
+                .find(|o| o["label"] == option)
+                .unwrap_or_else(|| panic!("no {option} in {s}"))
+                .clone();
+            core.handles = std::mem::take(handles);
+            command(
+                app,
+                core,
+                serde_json::from_value(json!({"do": "press", "id": o["id"]})).unwrap(),
+            );
+            *handles = std::mem::take(&mut core.handles);
+            s
+        };
+        let game_page = || {
+            Page::Vn(crate::app::vn_ui::VnPage {
+                vn: vn.clone(),
+                origin: Origin::Library,
+            })
+        };
+        let first = pick(
+            &mut app,
+            &mut core,
+            &mut handles,
+            game_page(),
+            "Proton",
+            "Proton 9.0",
+        );
+        assert_eq!(
+            first["options"][0]["label"],
+            "Settings' choice (automatic: Proton 11.0-3)"
+        );
+        assert_eq!(
+            app.vn.library.find(17).unwrap().phone.proton.as_deref(),
+            Some("proton-9.0")
+        );
+        let first = pick(
+            &mut app,
+            &mut core,
+            &mut handles,
+            Page::Settings,
+            "DXVK (Direct3D)",
+            "DXVK 2.7.1",
+        );
+        assert_eq!(
+            first["options"][0]["label"],
+            "Automatic (by the phone's GPU)"
+        );
+        assert_eq!(app.vn.settings.phone.dxvk.as_deref(), Some("2.7.1"));
+        app.page = game_page();
+        let v = view(&app, &mut handles);
+        let dxvk = select_on(&v["page"], "DXVK (Direct3D)");
+        assert_eq!(dxvk["options"][0]["label"], "Settings' choice (DXVK 2.7.1)");
+        assert_eq!(dxvk["options"][0]["on"], true);
+        // (Kept.)
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join("state/vn-settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["phone"]["dxvk"], "2.7.1");
 
         // The game's screen closed: the game it was isn't playing any more.
         let closed: Command = serde_json::from_value(json!({"do": "game_closed"})).unwrap();

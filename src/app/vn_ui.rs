@@ -17,7 +17,7 @@ use super::{App, DeleteTarget, Msg, Origin, Page};
 use crate::media::MediaKind;
 use crate::vn::library::Installed;
 use crate::vn::vndb::{self, Ask, Label, ListEntry, Release, Sort, Vn};
-use crate::vn::{VnLibrary, gog, play, runners, steam};
+use crate::vn::{VnLibrary, gog, phone_runtime, play, runners, steam};
 
 /// How long a page of visual novels is kept.
 const KEEP: Duration = Duration::from_secs(15 * 60);
@@ -82,6 +82,9 @@ pub(super) struct VnSettings {
     /// What runs Windows games on Linux (Wine's program or Proton's
     /// folder); none: automatic (the system's Wine, else the newest Proton).
     pub(super) runner: Option<PathBuf>,
+    /// How the phone's runtime runs Windows games (a game's own picks
+    /// over these).
+    pub(super) phone: phone_runtime::Options,
 }
 
 /// A Wine or Proton build being downloaded.
@@ -117,32 +120,15 @@ pub(super) struct Launch {
     pub(super) working_dir: PathBuf,
     /// Where its Wine prefix is.
     pub(super) prefix: PathBuf,
-    /// The locale it runs in (see game_locale).
+    /// The locale it runs in (see phone_runtime::locale).
     pub(super) locale: String,
-}
-
-/// A game's locale on the phone, in parts: Windows' code page that of the
-/// language its visual novel was made in (LC_CTYPE: a Japanese game's text
-/// needs Japan's), its language that of its files (LC_MESSAGES: GOG's are
-/// English, and a game starts in the language Windows is in).
-pub(super) fn game_locale(olang: Option<&str>) -> String {
-    format!(
-        "LC_CTYPE={};LC_MESSAGES={}",
-        wine_locale(olang),
-        wine_locale(Some("en"))
-    )
-}
-
-/// The locale for a language ("en", "ja").
-pub(super) fn wine_locale(olang: Option<&str>) -> &'static str {
-    match olang.unwrap_or("") {
-        "ja" => "ja_JP.UTF-8",
-        "ko" => "ko_KR.UTF-8",
-        l if l.starts_with("zh-Hant") => "zh_TW.UTF-8",
-        l if l.starts_with("zh") => "zh_CN.UTF-8",
-        "ru" => "ru_RU.UTF-8",
-        _ => "en_US.UTF-8",
-    }
+    /// What runs it (see phone_runtime; empty: automatic).
+    pub(super) proton: String,
+    pub(super) driver: String,
+    pub(super) dxvk: String,
+    pub(super) resolution: String,
+    /// Alt+Enter sent when it opens in a window.
+    pub(super) fullscreen: bool,
 }
 
 #[derive(Default)]
@@ -1322,6 +1308,7 @@ impl App {
         };
         let prefixes = self.state_dir.join("wine-prefixes");
         if cfg!(target_os = "android") {
+            let o = e.phone.over(&self.vn.settings.phone);
             self.vn.launch = Some(Launch {
                 title: e.vn.title.clone(),
                 dir: game.dir.clone(),
@@ -1329,7 +1316,12 @@ impl App {
                 args: game.args.clone(),
                 working_dir: game.working_dir.clone(),
                 prefix: prefixes.join(game.gog.to_string()),
-                locale: game_locale(e.vn.olang.as_deref()),
+                locale: phone_runtime::locale(o.language, e.vn.olang.as_deref()),
+                proton: o.proton.unwrap_or_default(),
+                driver: o.driver.unwrap_or_default(),
+                dxvk: o.dxvk.unwrap_or_default(),
+                resolution: o.resolution.unwrap_or_default(),
+                fullscreen: o.fullscreen.unwrap_or(true),
             });
             self.vn.playing = Some(id);
             return;

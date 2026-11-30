@@ -6,6 +6,7 @@
 pub mod gog;
 pub mod library;
 pub mod ludusavi;
+pub mod phone_runtime;
 pub mod play;
 pub mod runners;
 pub mod saves;

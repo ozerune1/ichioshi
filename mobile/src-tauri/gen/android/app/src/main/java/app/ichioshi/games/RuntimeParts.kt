@@ -217,8 +217,77 @@ object RuntimeParts {
         val driver: String?,
     )
 
+    /** What's picked to run a game (each empty: automatic). */
+    class Picked(val proton: String, val driver: String, val dxvk: String)
+
+    /** GameNative's Proton builds for ARM (arm64ec) one can pick: its
+     * content packages on GitHub. (Automatic: 11.0-3.) */
+    private val PROTONS = mapOf(
+        "proton-11.0-3" to "https://github.com/GameNative/proton-wine/releases/download/proton-11.0-3-20261127/proton-11.0-3-arm64ec.wcp",
+        "proton-11.0-2" to "https://github.com/GameNative/proton-wine/releases/download/proton-11.0-2-20261120/proton-11.0-2-arm64ec.wcp",
+        "proton-11.0-1" to "https://github.com/GameNative/proton-wine/releases/download/build-p11-20260502-1-sdk35/proton-11.0-1-arm64ec.wcp",
+        "proton-10.0-4" to "https://github.com/GameNative/proton-wine/releases/download/build-p10-20260509-sdk35/proton-10.0-4-arm64ec.wcp",
+    )
+    private const val AUTOMATIC_PROTON = "proton-11.0-3"
+
+    /** A Proton build installed (once): its name as the runtime knows it. */
+    private fun proton(context: Context, manager: ContentsManager, id: String, say: Say): String {
+        if (id == "proton-9.0") return proton9(context, say)
+        // (Entry names are "Proton-proton-11.0-3-arm64ec-1": its type, its
+        // version's name, its code.)
+        fun installed() = manager.getProfiles(ContentProfile.ContentType.CONTENT_TYPE_PROTON)
+            .map { ContentsManager.getEntryName(it) }
+            .firstOrNull { it.contains("$id-arm64ec", ignoreCase = true) }
+        installed()?.let { return it }
+        val url = PROTONS[id] ?: throw java.io.IOException("there's no Proton \"$id\" to have")
+        val name = "Proton " + id.removePrefix("proton-")
+        val file = File(downloads(context), url.substringAfterLast('/'))
+        download(url, file) { say.say("Downloading $name…", it) }
+        roomFor(context, name, file.length() * 6)
+        say.say("Installing $name…", null)
+        install(context, manager, file)
+        file.delete()
+        return installed() ?: throw java.io.IOException("$name didn't install")
+    }
+
+    /** Room on the phone for `what`, unpacked (about `bytes`), or why not. */
+    private fun roomFor(context: Context, what: String, bytes: Long) {
+        val free = context.filesDir.usableSpace
+        if (free < bytes) {
+            fun gb(b: Long) = String.format(java.util.Locale.ROOT, "%.1f GB", b / 1e9)
+            throw java.io.IOException("$what needs about ${gb(bytes)} free to install; this phone has ${gb(free)}")
+        }
+    }
+
+    /** Proton 9.0 (what GameNative's own settings for visual novels used):
+     * an archive on GameNative's server, unpacked into the shared Proton
+     * folder and linked into the image's opt, as GameNative has it. */
+    private fun proton9(context: Context, say: Say): String {
+        val name = "proton-9.0-arm64ec"
+        val shared = File(ImageFs.getSharedProtonDir(context), name)
+        if (!File(shared, "bin").isDirectory) {
+            val archive = File(downloads(context), "$name.txz")
+            download("$GN_DOWNLOADS/$name.txz", archive) { say.say("Downloading Proton 9.0…", it) }
+            roomFor(context, "Proton 9.0", archive.length() * 6)
+            say.say("Installing Proton 9.0…", null)
+            shared.deleteRecursively()
+            shared.mkdirs()
+            if (!TarCompressorUtils.extract(TarCompressorUtils.Type.XZ, archive, shared)) {
+                throw java.io.IOException("Proton 9.0 didn't unpack")
+            }
+            archive.delete()
+        }
+        val opt = File(ImageFs.find(context).rootDir, "opt/$name")
+        if (!opt.exists()) {
+            opt.parentFile?.mkdirs()
+            java.nio.file.Files.deleteIfExists(opt.toPath())
+            java.nio.file.Files.createSymbolicLink(opt.toPath(), shared.toPath())
+        }
+        return name
+    }
+
     /** Everything the runtime needs, here (downloaded and unpacked as needed). */
-    fun ensure(context: Context, say: Say): Ready {
+    fun ensure(context: Context, picked: Picked, say: Say): Ready {
         NativeLibs.setDir(context)
         val libs = File(NativeLibs.dir(context)).apply { mkdirs() }
         val pathsStamp = File(libs, ".own-paths")
@@ -283,25 +352,29 @@ object RuntimeParts {
             file.delete()
             return profile
         }
-        component("GameNative/proton-wine", "Proton (Wine)") { it.endsWith("-arm64ec.wcp") && it.startsWith("proton-") }
         component("GameNative/FEX", "FEX (the x86 emulator)") { it.endsWith(".wcp") }
         // (32-bit games' x86 emulator, alongside FEX.)
         component("Arihany/WinlatorWCPHub", "WOWBox64") { it == "wowbox64-0.4.2.wcp" }
 
-        // Graphics for this phone's GPU, as GameNative chooses them.
+        // Graphics for this phone's GPU, as GameNative chooses them (the
+        // driver and DXVK as picked, if they are).
         val gpu = Graphics.renderer(context)
-        val graphics = Graphics.choose(gpu)
+        val auto = Graphics.choose(gpu)
+        val graphics = auto.copy(
+            driver = when (picked.driver) {
+                "" -> auto.driver
+                "system" -> null
+                else -> picked.driver
+            },
+            dxvk = picked.dxvk.ifEmpty { auto.dxvk },
+        )
         Log.i("IchioshiGame", "GPU \"$gpu\": $graphics")
         val driver = graphics.driver?.let { Graphics.driver(context, it, say) }
 
         manager.syncContents()
         val fex = manager.getProfiles(ContentProfile.ContentType.CONTENT_TYPE_FEXCORE).firstOrNull()?.verName
         val wowbox = manager.getProfiles(ContentProfile.ContentType.CONTENT_TYPE_WOWBOX64).firstOrNull()?.verName
-        val wine = manager.getProfiles(ContentProfile.ContentType.CONTENT_TYPE_PROTON)
-            .firstOrNull()
-            ?.let { ContentsManager.getEntryName(it) }
-            ?: manager.getProfiles(ContentProfile.ContentType.CONTENT_TYPE_WINE).firstOrNull()?.let { ContentsManager.getEntryName(it) }
-            ?: throw java.io.IOException("Proton didn't install")
+        val wine = proton(context, manager, picked.proton.ifEmpty { AUTOMATIC_PROTON }, say)
         return Ready(wine, fex, wowbox, graphics, driver)
     }
 }

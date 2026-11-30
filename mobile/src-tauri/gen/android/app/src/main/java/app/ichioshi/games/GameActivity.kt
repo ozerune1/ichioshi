@@ -59,6 +59,15 @@ class GameActivity : Activity() {
         const val EXTRA_WORKING_DIR = "workingDir"
         const val EXTRA_ID = "id"
         const val EXTRA_LOCALE = "locale"
+        /** What runs it, as picked (empty: automatic): GameNative's Proton
+         * build ("proton-9.0"), the graphics driver ("system": the phone's
+         * own), DXVK's version, the desktop's size ("native", "1080",
+         * "720"), and whether a game in a window is sent Alt+Enter. */
+        const val EXTRA_PROTON = "proton"
+        const val EXTRA_DRIVER = "driver"
+        const val EXTRA_DXVK = "dxvk"
+        const val EXTRA_RESOLUTION = "resolution"
+        const val EXTRA_FULLSCREEN = "fullscreen"
     }
 
     private lateinit var status: TextView
@@ -197,7 +206,13 @@ class GameActivity : Activity() {
             return fail("Windows games need a 64-bit ARM phone (most phones are).", null)
         }
         try {
-            val ready = RuntimeParts.ensure(this) { what, p -> say(what, p) }
+            val picked = RuntimeParts.Picked(
+                proton = intent.getStringExtra(EXTRA_PROTON).orEmpty(),
+                driver = intent.getStringExtra(EXTRA_DRIVER).orEmpty(),
+                dxvk = intent.getStringExtra(EXTRA_DXVK).orEmpty(),
+            )
+            val ready = RuntimeParts.ensure(this, picked) { what, p -> say(what, p) }
+            Log.i(TAG, "runs with ${ready.wine}, ${ready.graphics}, desktop ${screenSize()}, full screen ${fullScreenWanted()}")
             if (closing) return
             say("Setting up its Windows…", null)
             val container = container(ready) ?: return fail("Couldn't set up its Windows (Wine prefix).", null)
@@ -209,6 +224,7 @@ class GameActivity : Activity() {
             contents.syncContents()
             val wineInfo = WineInfo.fromIdentifier(this, contents, container.wineVersion)
             if (wineInfo.path != null) imageFs.setWinePath(wineInfo.path)
+            Log.i(TAG, "Wine: ${container.wineVersion} at ${wineInfo.path}")
             activate(container)
             val vars = EnvVars()
             GameSetup.prepare(this, container, imageFs, vars, ready.graphics, ready.driver, intent.getStringExtra(EXTRA_DIR)) { what, p -> say(what, p) }
@@ -241,6 +257,8 @@ class GameActivity : Activity() {
             manager.createContainer(id, data)
         } ?: return null
         made.drives = "D:$dir"
+        // (Another Proton picked for it since: its prefix is that one's now.)
+        if (made.wineVersion != wine) made.wineVersion = wine
         ready.fex?.let { made.setFEXCoreVersion(it) }
         ready.wowbox?.let { made.setBox64Version(it) }
         made.saveData()
@@ -251,13 +269,22 @@ class GameActivity : Activity() {
     private fun screenSize(): String {
         val m = resources.displayMetrics
         val (w, h) = maxOf(m.widthPixels, m.heightPixels) to minOf(m.widthPixels, m.heightPixels)
-        // The phone's own resolution (a game then opens its window at
-        // 1080p, or full screen at the phone's; see askFullScreen), and at
-        // least 1080 high and 1280 wide: some games won't start unless their
-        // window, title bar and all, fits above the desktop's taskbar.
-        val scale = maxOf(1280f / w, 1080f / h, 1f)
+        val scale = when (intent.getStringExtra(EXTRA_RESOLUTION)) {
+            // 1080 or 720 high, the phone's shape (at least 1280 wide).
+            "1080" -> maxOf(1080f / h, 1280f / w)
+            "720" -> maxOf(720f / h, 1280f / w)
+            // The phone's own resolution (a game then opens its window at
+            // 1080p, or full screen at the phone's; see askFullScreen), and
+            // at least 1080 high and 1280 wide: some games won't start unless
+            // their window, title bar and all, fits.
+            else -> maxOf(1280f / w, 1080f / h, 1f)
+        }
         return "${(w * scale).toInt() / 2 * 2}x${(h * scale).toInt() / 2 * 2}"
     }
+
+    /** Whether a game opening in a window is sent Alt+Enter (as picked;
+     * on unless turned off). */
+    private fun fullScreenWanted() = intent.getBooleanExtra(EXTRA_FULLSCREEN, true)
 
     /**
      * Its prefix made the user's home ("home/xuser", a link to it). A real
@@ -539,7 +566,7 @@ class GameActivity : Activity() {
      * sent it again: it would go back to a window.
      */
     private fun askFullScreen(xServer: XServer, tries: Int = 30) {
-        if (fullScreenAsked || closing || isFinishing) return
+        if (fullScreenAsked || closing || isFinishing || !fullScreenWanted()) return
         val name = exeName()
         if (name.isEmpty()) return
         var game: com.winlator.xserver.Window? = null

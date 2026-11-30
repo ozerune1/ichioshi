@@ -82,6 +82,12 @@ class GameArgs {
   var working_dir: String = ""
   var prefix: String = ""
   var locale: String = ""
+  // What runs it (empty: automatic; see GameActivity).
+  var proton: String = ""
+  var driver: String = ""
+  var dxvk: String = ""
+  var resolution: String = ""
+  var fullscreen: Boolean = true
 }
 
 @InvokeArg
@@ -245,6 +251,11 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       // (Its prefix's folder names it: one per game.)
       putExtra(app.ichioshi.games.GameActivity.EXTRA_ID, java.io.File(args.prefix).name)
       putExtra(app.ichioshi.games.GameActivity.EXTRA_LOCALE, args.locale)
+      putExtra(app.ichioshi.games.GameActivity.EXTRA_PROTON, args.proton)
+      putExtra(app.ichioshi.games.GameActivity.EXTRA_DRIVER, args.driver)
+      putExtra(app.ichioshi.games.GameActivity.EXTRA_DXVK, args.dxvk)
+      putExtra(app.ichioshi.games.GameActivity.EXTRA_RESOLUTION, args.resolution)
+      putExtra(app.ichioshi.games.GameActivity.EXTRA_FULLSCREEN, args.fullscreen)
     }
     // Answered when the game's screen closes (the game's saves are synced then).
     startActivityForResult(invoke, intent, "gameClosed")
