@@ -15,7 +15,10 @@
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
+    <!-- (A large heap: Steam's downloads hold several pieces in memory at
+         once; Android's default for an app, 256 MB, ran out.) -->
     <application
+        android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:theme="@style/Theme.ichioshi_mobile"

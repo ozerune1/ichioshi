@@ -222,7 +222,14 @@ object SteamPhone {
         val c = ensureSignedIn(ctx)
         dir.mkdirs()
         val done = CompletableFuture<Unit>()
-        val downloader = DepotDownloader(c, licenses, false, false, 8, 8, 1, true, d.job)
+        // (How many pieces at once: by the memory Android gives the app.
+        // Each holds up to 8 MB while it's downloaded and again while it's
+        // unpacked; 8 and 8 ran out of 256 MB on a phone.)
+        val heapMb = (Runtime.getRuntime().maxMemory() / (1024 * 1024)).toInt()
+        val downloads = (heapMb / 96).coerceIn(2, 6)
+        val decompress = (heapMb / 192).coerceIn(1, 3)
+        Log.i(TAG, "downloading with ${heapMb} MB: $downloads downloads, $decompress unpacking at once")
+        val downloader = DepotDownloader(c, licenses, false, false, downloads, decompress, 1, true, d.job)
         downloader.addListener(object : IDownloadListener {
             override fun onStatusUpdate(message: String) {
                 d.status = message
