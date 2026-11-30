@@ -598,6 +598,31 @@ impl App {
             .collect()
     }
 
+    /// How many of a visual novel's patches are left out of vn_patches for
+    /// being 18+ (with 18+ off): said, not hidden silently.
+    pub(super) fn vn_patches_18(&self, id: u32) -> usize {
+        if self.adult_on() {
+            return 0;
+        }
+        (self.vn.releases(id).iter())
+            .filter(|r| r.patch && r.minage.is_some_and(|m| m >= 18))
+            .count()
+    }
+
+    /// The line saying patches are left out for being 18+ (`settings`:
+    /// where Show 18+ is), if any are.
+    pub(super) fn vn_patches_18_said(&self, id: u32, settings: &str) -> Option<String> {
+        match self.vn_patches_18(id) {
+            0 => None,
+            1 => Some(format!(
+                "1 patch is 18+: turn on Show 18+ ({settings}) to see it."
+            )),
+            n => Some(format!(
+                "{n} patches are 18+: turn on Show 18+ ({settings}) to see them."
+            )),
+        }
+    }
+
     /// Whether visual novels are shown.
     pub(super) fn vns_shown(&self) -> bool {
         self.kind() == MediaKind::VisualNovel

@@ -665,6 +665,31 @@ mod tests {
                 .to_string()
                 .contains("Lamp Street Fixes")
         );
+        // An 18+ one, with 18+ off: left out, and said; with it on, listed.
+        if let Some(e) = app.vn.library.find_mut(17) {
+            e.releases.push(crate::vn::vndb::Release {
+                id: 10,
+                title: "Lamp Street Restoration".into(),
+                patch: true,
+                minage: Some(18),
+                ..Default::default()
+            });
+        }
+        app.settings.adult = false;
+        let patches = view(&app, &mut handles)["page"]["patches"].to_string();
+        assert!(!patches.contains("Restoration"), "{patches}");
+        assert!(
+            patches.contains("1 patch is 18+: turn on Show 18+ (More › Library) to see it."),
+            "{patches}"
+        );
+        app.settings.adult = true;
+        let patches = view(&app, &mut handles)["page"]["patches"].to_string();
+        assert!(
+            patches.contains("Restoration") && !patches.contains("is 18+"),
+            "{patches}"
+        );
+        app.settings.adult = false;
+        let v = view(&app, &mut handles);
         fn check_of(v: &Value, label: &str) -> Option<Value> {
             match v {
                 Value::Object(m)

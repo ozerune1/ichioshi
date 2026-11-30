@@ -334,6 +334,12 @@ impl Gui {
         rest = rest.push(self.vn_list_box(id));
         rest = rest.push(self.vn_game_box(id));
         let patches = self.app.vn_patches(id);
+        let adult_said = self.app.vn_patches_18_said(id, "Settings › Library");
+        if patches.is_empty()
+            && let Some(said) = &adult_said
+        {
+            rest = rest.push(column![section("Patches", None), weak(said.clone())].spacing(10));
+        }
         if !patches.is_empty() {
             let mut c = column![
                 section("Patches", None),
@@ -349,6 +355,9 @@ impl Gui {
                     r = r.push(link(format!("{label} ↗"), Some(open_url(url))));
                 }
                 c = c.push(column![text(said).size(13).color(TEXT), r.wrap()].spacing(2));
+            }
+            if let Some(said) = adult_said {
+                c = c.push(weak(said));
             }
             rest = rest.push(c);
         }

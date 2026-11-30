@@ -507,6 +507,10 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
             patches.push(link(ui, &format!("{label} ↗"), url));
         }
     }
+    // (18+ ones left out with 18+ off: said.)
+    if let Some(line) = ui.app.vn_patches_18_said(id, "More › Library") {
+        patches.push(said(line, "muted"));
+    }
     json!({
         "kind": "vn",
         "id": id,
