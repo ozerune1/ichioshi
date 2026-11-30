@@ -260,6 +260,17 @@ object SteamPhone {
         Log.i(TAG, "set up app $appId (Goldberg's Steam library in place)")
     }
 
+    /** Goldberg's steam_api(64).dll in place of the game's, checked before
+     * it starts: put in if Steam's is there (Goldberg's is a different
+     * size). */
+    fun ensureGoldberg(ctx: Context, appId: Int, dir: File) {
+        try {
+            goldberg(ctx, appId, dir)
+        } catch (e: Exception) {
+            Log.w(TAG, "Goldberg for app $appId", e)
+        }
+    }
+
     /** Goldberg's steam_api(64).dll in place of the game's (theirs kept beside). */
     private fun goldberg(ctx: Context, appId: Int, dir: File) {
         val apis = dir.walkTopDown().filter { it.isFile && (it.name.equals("steam_api.dll", true) || it.name.equals("steam_api64.dll", true)) }.toList()
@@ -270,8 +281,17 @@ object SteamPhone {
         val x86 = "steam_api.dll"
         val x64 = "steam_api64.dll"
         for (api in apis) {
+            val wanted = if (api.name.equals("steam_api64.dll", true)) x64 else x86
+            // (Its size: a compressed asset has no file to measure; its stream
+            // says how much is left of it, all of it here.)
+            val size = asset(wanted).use { it.available().toLong() }
+            if (api.length() == size) {
+                Log.i(TAG, "Goldberg: ${api.name} in app $appId is Goldberg's already")
+                continue
+            }
             val orig = File(api.parentFile, api.name + ".ichioshi-orig")
             if (!orig.exists()) api.renameTo(orig)
+            Log.i(TAG, "Goldberg: ${api.name} in app $appId put in place")
             asset(if (api.name.equals("steam_api64.dll", true)) x64 else x86).use { input ->
                 api.outputStream().use { input.copyTo(it) }
             }

@@ -68,6 +68,9 @@ class GameActivity : Activity() {
         const val EXTRA_DXVK = "dxvk"
         const val EXTRA_RESOLUTION = "resolution"
         const val EXTRA_FULLSCREEN = "fullscreen"
+        /** Its Steam app (0: not Steam's): Goldberg's Steam library checked
+         * in place before it starts. */
+        const val EXTRA_STEAM_APP = "steamApp"
     }
 
     private lateinit var status: TextView
@@ -212,6 +215,14 @@ class GameActivity : Activity() {
                 dxvk = intent.getStringExtra(EXTRA_DXVK).orEmpty(),
             )
             val ready = RuntimeParts.ensure(this, picked) { what, p -> say(what, p) }
+            // A Steam game: Goldberg's Steam library in place of Steam's (it
+            // may not have been when it was downloaded), so it starts
+            // without Steam's client.
+            val steamApp = intent.getIntExtra(EXTRA_STEAM_APP, 0)
+            val dir = intent.getStringExtra(EXTRA_DIR)
+            if (steamApp > 0 && dir != null) {
+                SteamPhone.ensureGoldberg(this, steamApp, File(dir))
+            }
             Log.i(TAG, "runs with ${ready.wine}, ${ready.graphics}, desktop ${screenSize()}, full screen ${fullScreenWanted()}")
             if (closing) return
             say("Setting up its Windows…", null)

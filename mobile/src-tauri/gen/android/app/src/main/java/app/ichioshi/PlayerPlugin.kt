@@ -98,6 +98,8 @@ class GameArgs {
   var dxvk: String = ""
   var resolution: String = ""
   var fullscreen: Boolean = true
+  // Its Steam app (0: not Steam's).
+  var steam_app: Int = 0
 }
 
 @InvokeArg
@@ -344,6 +346,7 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       putExtra(app.ichioshi.games.GameActivity.EXTRA_DXVK, args.dxvk)
       putExtra(app.ichioshi.games.GameActivity.EXTRA_RESOLUTION, args.resolution)
       putExtra(app.ichioshi.games.GameActivity.EXTRA_FULLSCREEN, args.fullscreen)
+      putExtra(app.ichioshi.games.GameActivity.EXTRA_STEAM_APP, args.steam_app)
     }
     // Answered when the game's screen closes (the game's saves are synced then).
     startActivityForResult(invoke, intent, "gameClosed")

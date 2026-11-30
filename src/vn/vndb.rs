@@ -568,6 +568,10 @@ pub async fn of_games(http: &reqwest::Client, steam: &[u32], gog: &[String]) -> 
         .chain(gog.iter().map(|g| json!(["extlink", "=", ["gog", g]])))
         .collect();
     let mut out = Vec::new();
+    // (A part VNDB didn't answer: left out, the rest kept; only none
+    // answered is an error.)
+    let mut failed = None;
+    let mut answered = false;
     for chunk in links.chunks(50) {
         let filters = if chunk.len() == 1 {
             chunk[0].clone()
@@ -581,7 +585,15 @@ pub async fn of_games(http: &reqwest::Client, steam: &[u32], gog: &[String]) -> 
         for page in 1..=10 {
             let body =
                 json!({"filters": filters, "fields": "vns.id", "results": 100, "page": page});
-            let v = ask(http, reqwest::Method::POST, "/release", Some(body), None).await?;
+            let v = match ask(http, reqwest::Method::POST, "/release", Some(body), None).await {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::warn!("VNDB: games' visual novels, a part: {e:#}");
+                    failed = Some(e);
+                    break;
+                }
+            };
+            answered = true;
             for r in v["results"].as_array().into_iter().flatten() {
                 for vn in r["vns"].as_array().into_iter().flatten() {
                     if let Some(id) = vn["id"]
@@ -596,6 +608,9 @@ pub async fn of_games(http: &reqwest::Client, steam: &[u32], gog: &[String]) -> 
                 break;
             }
         }
+    }
+    if let (false, Some(e)) = (answered, failed) {
+        return Err(e);
     }
     out.sort_unstable();
     out.dedup();

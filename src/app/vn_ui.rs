@@ -492,6 +492,9 @@ pub(super) struct Launch {
     pub(super) resolution: String,
     /// Alt+Enter sent when it opens in a window.
     pub(super) fullscreen: bool,
+    /// Its Steam app, when it's Steam's (0: not): Goldberg's Steam library
+    /// checked in place before it starts.
+    pub(super) steam_app: u32,
 }
 
 #[derive(Default)]
@@ -1137,7 +1140,7 @@ pub(super) enum VnMsg {
         gog: Option<Result<Vec<gog::Owned>, String>>,
         /// New GOG tokens (refreshed on the way).
         tokens: Option<gog::Tokens>,
-        vns: Vec<u32>,
+        vns: Result<Vec<u32>, String>,
     },
     /// What you own at the other stores (read apart: slower).
     OwnedMore {
@@ -1574,9 +1577,10 @@ impl App {
                 .flat_map(|r| r.iter().flatten().map(|o| o.slug.clone()))
                 .filter(|s| !s.is_empty())
                 .collect();
+            // (VNDB not answering: none known, said; what was known kept.)
             let vns = vndb::of_games(&http, &apps, &slugs)
                 .await
-                .unwrap_or_default();
+                .map_err(|e| format!("{e:#}"));
             Msg::Vn(VnMsg::Owned {
                 steam,
                 gog,
@@ -1968,7 +1972,10 @@ impl App {
                     g.tokens = t;
                     self.vn.save_accounts();
                 }
-                self.vn.owned_base = vns.into_iter().collect();
+                match vns {
+                    Ok(vns) => self.vn.owned_base = vns.into_iter().collect(),
+                    Err(e) => errors.push(format!("VNDB: {e}")),
+                }
                 self.vn.owned_vns = (self.vn.owned_base.union(&self.vn.owned_more))
                     .copied()
                     .collect();
@@ -3398,6 +3405,7 @@ impl App {
                 dxvk: o.dxvk.unwrap_or_default(),
                 resolution: o.resolution.unwrap_or_default(),
                 fullscreen: o.fullscreen.unwrap_or(true),
+                steam_app: game.steam.unwrap_or(0),
             });
             self.vn.playing = Some(id);
             return;

@@ -651,6 +651,7 @@ mod tests {
             dxvk: String::new(),
             resolution: "1080".into(),
             fullscreen: false,
+            steam_app: 0,
         });
         act(&mut app, &mut core, Action::Vn(VnAction::Play(17)));
         let sent = sent.lock().unwrap().clone();

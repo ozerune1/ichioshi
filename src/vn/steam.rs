@@ -150,7 +150,7 @@ pub async fn profile_name(http: &reqwest::Client, id: u64) -> Result<String> {
         .context("couldn't reach Steam")?
         .text()
         .await?;
-    let doc = roxmltree::Document::parse(&text).context("Steam's answer wasn't readable")?;
+    let doc = xml(&text).context("Steam's answer wasn't readable")?;
     Ok(doc
         .descendants()
         .find(|n| n.has_tag_name("steamID"))
@@ -198,7 +198,7 @@ pub async fn owned(http: &reqwest::Client, id: u64, key: Option<&str>) -> Result
         .context("couldn't reach Steam")?
         .text()
         .await?;
-    let doc = roxmltree::Document::parse(&text)
+    let doc = xml(&text)
         .context("Steam didn't list your games (are your profile's game details public?)")?;
     if let Some(e) = doc.descendants().find(|n| n.has_tag_name("error")) {
         bail!(
@@ -211,6 +211,17 @@ pub async fn owned(http: &reqwest::Client, id: u64, key: Option<&str>) -> Result
         .filter(|n| n.has_tag_name("appID"))
         .filter_map(|n| n.text()?.trim().parse().ok())
         .collect())
+}
+
+/// Steam's XML (its profile's games come with a DTD now: allowed).
+fn xml(text: &str) -> Result<roxmltree::Document<'_>, roxmltree::Error> {
+    roxmltree::Document::parse_with_options(
+        text,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    )
 }
 
 /// Where Steam keeps its things here.
@@ -374,6 +385,16 @@ mod tests {
             Some(root.join("steamapps/common/Lamp Street"))
         );
         assert_eq!(install_dir_under(&[root], 70), None);
+    }
+
+    /// Steam's profile's games come with a DTD now: read all the same.
+    #[test]
+    fn steams_xml_with_a_dtd() {
+        let text = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!DOCTYPE gamesList [<!ELEMENT gamesList (games)>]>
+<gamesList><games><game><appID>500140</appID></game></games></gamesList>"#;
+        let doc = xml(text).unwrap();
+        assert!(doc.descendants().any(|n| n.has_tag_name("appID")));
     }
 
     /// Signed in through Steam's page (checked with Steam), then your games.
