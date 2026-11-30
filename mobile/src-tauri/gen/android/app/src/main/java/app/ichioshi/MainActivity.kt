@@ -10,6 +10,16 @@ import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
+    // Android's media store rows for Ichioshi's files no longer there
+    // (deleted in a file manager, or over USB) forgotten, so their names
+    // can be made again (else "open failed: EEXIST").
+    val ctx = applicationContext
+    Thread {
+      app.ichioshi.games.SharedStorage.forgetGone(
+        ctx,
+        java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "Ichioshi"),
+      )
+    }.start()
     // Light icons on the app's dark bars (no grey scrim behind the
     // navigation buttons).
     enableEdgeToEdge(

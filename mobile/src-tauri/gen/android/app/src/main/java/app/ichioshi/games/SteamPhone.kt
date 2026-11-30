@@ -219,6 +219,20 @@ object SteamPhone {
 
     /** A game's Windows files from Steam into `dir`, then Goldberg in place of Steam's library. */
     fun download(ctx: Context, appId: Int, dir: File, d: Download) {
+        // (Files of its once there, deleted where Android didn't see:
+        // forgotten first, else making them again fails, "EEXIST".)
+        SharedStorage.forgetGone(ctx, dir)
+        try {
+            downloadOnce(ctx, appId, dir, d)
+        } catch (e: Throwable) {
+            if (!SharedStorage.isStale(e) || d.job.isCancelled) throw e
+            Log.i(TAG, "a stale file under $dir: forgetting them, and again")
+            SharedStorage.forgetGone(ctx, dir)
+            downloadOnce(ctx, appId, dir, d)
+        }
+    }
+
+    private fun downloadOnce(ctx: Context, appId: Int, dir: File, d: Download) {
         val c = ensureSignedIn(ctx)
         dir.mkdirs()
         val done = CompletableFuture<Unit>()
