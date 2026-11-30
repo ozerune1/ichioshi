@@ -89,6 +89,14 @@ pub(super) fn page(ui: &mut Ui) -> Value {
         picks.insert(key.clone(), Picked::Chapter(v.job.id));
         own.push(chapter_card(ui, v, key));
     }
+    // (Visual novels' games, by visual novel.)
+    let mut games: Vec<u32> = app.vn.downloads.keys().copied().collect();
+    games.sort_unstable();
+    for id in games {
+        let key = format!("g{id}");
+        picks.insert(key.clone(), Picked::Game(id));
+        own.push(game_card(ui, id, key));
+    }
     for (id, handle) in torrents.iter().rev() {
         let key = format!("t{id}");
         picks.insert(key.clone(), Picked::Torrent(*id));
@@ -470,6 +478,36 @@ fn torrent_card(
 }
 
 /// An 18+ episode from a streaming site.
+/// A visual novel's game being downloaded (from GOG, Steam, JAST…).
+fn game_card(ui: &mut Ui, id: u32, key: String) -> Value {
+    use crate::app::vn_ui::VnAction;
+    let Some(d) = ui.app.vn.downloads.get(&id) else {
+        return Value::Null;
+    };
+    let (from, fraction, detail) = (d.from, d.progress.fraction(), d.said());
+    let entry = ui.app.vn.library.find(id);
+    let title = entry.map_or_else(|| format!("Visual novel {id}"), |e| e.vn.title.clone());
+    let folder = entry.map(|e| e.folder.clone());
+    let buttons = vec![
+        ui.button("Cancel", Some(Action::Vn(VnAction::CancelDownload(id)))),
+        ui.button("Its page", Some(Action::Vn(VnAction::OpenSaved(id)))),
+    ];
+    card(
+        ui,
+        key,
+        from,
+        "accent",
+        &title,
+        ("", folder.as_deref(), None),
+        fraction,
+        detail,
+        None,
+        None,
+        buttons,
+        Vec::new(),
+    )
+}
+
 /// A manga chapter being saved (from MangaDex, or another site).
 fn chapter_card(ui: &mut Ui, v: &crate::manga::jobs::View, key: String) -> Value {
     use crate::app::manga_ui::MangaAction;

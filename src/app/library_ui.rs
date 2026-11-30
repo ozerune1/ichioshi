@@ -1200,6 +1200,15 @@ impl App {
         if let Some(s) = manga.and_then(|id| self.manga.library.find(id)) {
             return of_manga(s);
         }
+        // (A visual novel's game: its cover, unless it's explicit with 18+
+        // off.)
+        if let Some(e) = folder.and_then(|f| {
+            (self.vn.library.items.iter()).find(|e| crate::fsutil::within(f, &e.folder))
+        }) {
+            return (e.vn.cover_safe() || self.adult_on())
+                .then(|| e.vn.cover.clone())
+                .flatten();
+        }
         if !hash.is_empty()
             && let Some(s) = (self.library.series.iter())
                 .find(|s| s.downloads.iter().any(|h| h.eq_ignore_ascii_case(hash)))

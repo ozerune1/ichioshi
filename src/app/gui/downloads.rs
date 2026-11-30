@@ -357,6 +357,10 @@ impl Gui {
         let streams = a.streams.views();
         let chapters = a.manga.jobs.views();
         let torrents = a.engine().map(|e| e.torrents()).unwrap_or_default();
+        // (Visual novels' games, by visual novel.)
+        let mut games: Vec<(u32, &crate::app::vn_ui::Download)> =
+            a.vn.downloads.iter().map(|(id, d)| (*id, d)).collect();
+        games.sort_by_key(|(id, _)| *id);
         let active = a.active_downloads();
         let order = match (a.usenet.active(), a.debrid.service()) {
             (true, Some(s)) => format!("from Usenet first, then {s}"),
@@ -396,6 +400,7 @@ impl Gui {
             && torrents.is_empty()
             && streams.is_empty()
             && chapters.is_empty()
+            && games.is_empty()
         {
             if !matches!(
                 a.engine,
@@ -422,6 +427,7 @@ impl Gui {
         all.extend(jobs.iter().map(|v| Picked::Debrid(v.job.id)));
         all.extend(streams.iter().map(|v| Picked::Stream(v.job.id)));
         all.extend(chapters.iter().map(|v| Picked::Chapter(v.job.id)));
+        all.extend(games.iter().map(|(id, _)| Picked::Game(*id)));
         all.extend(torrents.iter().rev().map(|(id, _)| Picked::Torrent(*id)));
         list = list.push(self.pick_bar(all, false));
         for v in &usenet_jobs {
@@ -437,6 +443,9 @@ impl Gui {
         }
         for v in &chapters {
             list = list.push(self.download_card(chapter_card(v)));
+        }
+        for (id, d) in &games {
+            list = list.push(self.download_card(game_card(a, *id, d)));
         }
         for (id, handle) in torrents.iter().rev() {
             list = list.push(self.download_card(torrent_card(
@@ -942,6 +951,36 @@ fn chapter_card<'a>(v: &crate::manga::jobs::View) -> Card<'a> {
         note: None,
         buttons: b,
         files: vec![(fraction, job.file_name())],
+    }
+}
+
+/// A visual novel's game being downloaded (from GOG, Steam, JAST…).
+fn game_card<'a>(a: &crate::app::App, id: u32, d: &crate::app::vn_ui::Download) -> Card<'a> {
+    use crate::app::vn_ui::VnAction;
+    let entry = a.vn.library.find(id);
+    let title = entry.map_or_else(|| format!("Visual novel {id}"), |e| e.vn.title.clone());
+    let b = vec![
+        small(
+            "Cancel",
+            Some(act(Action::Vn(VnAction::CancelDownload(id)))),
+        ),
+        small("Its page", Some(act(Action::Vn(VnAction::OpenSaved(id))))),
+    ];
+    Card {
+        key: format!("g{id}"),
+        picked: Picked::Game(id),
+        source: d.from,
+        color: ACCENT,
+        name: title,
+        hash: String::new(),
+        folder: entry.map(|e| e.folder.clone()),
+        manga: None,
+        fraction: d.progress.fraction(),
+        detail: d.said(),
+        error: None,
+        note: None,
+        buttons: b,
+        files: Vec::new(),
     }
 }
 

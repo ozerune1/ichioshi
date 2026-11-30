@@ -631,6 +631,8 @@ enum Picked {
     Stream(u64),
     /// A manga chapter being saved.
     Chapter(u64),
+    /// A visual novel's game being downloaded (by visual novel).
+    Game(u32),
     /// In Sonarr's or Radarr's queue.
     Queued(crate::servers::arr::Kind, u64),
 }
@@ -1689,6 +1691,7 @@ impl App {
                         Picked::Usenet(id) => self.usenet_remove(id, delete_files),
                         Picked::Stream(id) => self.streams.remove(id, delete_files),
                         Picked::Chapter(job) => self.manga.jobs.remove(job, delete_files),
+                        Picked::Game(id) => self.vn_action(vn_ui::VnAction::CancelDownload(id)),
                         Picked::Queued(kind, id) => queued.entry(kind).or_default().push(id),
                     }
                 }
@@ -2594,6 +2597,13 @@ impl App {
                 add((v.live.fraction() * 1000.0) as u64, 1000);
             }
         }
+        // (Games: by their own measure, bytes or thousandths.)
+        for d in self.vn.downloads.values() {
+            add(
+                d.progress.done.load(std::sync::atomic::Ordering::Relaxed),
+                d.progress.total.load(std::sync::atomic::Ordering::Relaxed),
+            );
+        }
         let count = self.active_downloads();
         (count, (total > 0).then(|| done as f32 / total as f32))
     }
@@ -2633,7 +2643,7 @@ impl App {
                 .iter()
                 .filter(|v| v.live.active())
                 .count()
-            // (Games from GOG.)
+            // (Visual novels' games, from any store.)
             + self.vn.downloads.len();
         // On the servers: what's in Sonarr's and Radarr's queues too.
         let queued = if self.servers_mode() {

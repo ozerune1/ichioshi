@@ -494,6 +494,18 @@ mod tests {
             .unwrap(),
         );
         assert!(app.vn.downloads.contains_key(&17));
+        // Its game downloading: on the Downloads page (its store, its
+        // progress, Cancel), and counted.
+        assert!(app.vn.downloads.contains_key(&17));
+        app.page = Page::Downloads;
+        let page = view(&app, &mut core.handles)["page"].to_string();
+        assert!(
+            page.contains("Lamp Street")
+                && page.contains("\"source\":\"a file\"")
+                && page.contains("Cancel"),
+            "{page}"
+        );
+        assert_eq!(app.download_summary().0, 1);
         // A store's own sign-in page: the phone's is asked (its page);
         // the session it sends back is kept.
         act(
