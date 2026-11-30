@@ -763,90 +763,59 @@ fn squeezed(t: &str) -> String {
         .collect()
 }
 
-/// Games matched to visual novels: Steam's apps', GOG's slugs' (an empty
-/// list: none, VNDB has none for it), and those VNDB didn't answer for.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Matched {
-    pub steam: std::collections::HashMap<u32, Vec<u32>>,
-    pub gog: std::collections::HashMap<String, Vec<u32>>,
-}
-
-/// Which visual novels games are (Steam's apps, GOG's slugs), each one as
-/// VNDB answered: 50 at a time, a part it didn't answer left out (asked
-/// again another time). VNDB counts its time each takes against a limit,
-/// so the answers are kept by whoever asks (see the app's owned games).
-pub async fn games_matched(http: &reqwest::Client, steam: &[u32], gog: &[String]) -> Matched {
-    let mut out = Matched::default();
-    let links: Vec<(Value, Option<u32>, Option<&String>)> = (gog.iter())
-        .map(|g| (json!(["extlink", "=", ["gog", g]]), None, Some(g)))
-        .chain(
-            steam
-                .iter()
-                .map(|a| (json!(["extlink", "=", ["steam", a]]), Some(*a), None)),
-        )
-        .collect();
-    for chunk in links.chunks(50) {
-        let filters = if chunk.len() == 1 {
-            chunk[0].0.clone()
-        } else {
-            json!(
-                std::iter::once(json!("or"))
-                    .chain(chunk.iter().map(|c| c.0.clone()))
-                    .collect::<Vec<_>>()
-            )
-        };
-        let mut steam_found: std::collections::HashMap<u32, Vec<u32>> = (chunk.iter())
-            .filter_map(|c| c.1)
-            .map(|a| (a, Vec::new()))
-            .collect();
-        let mut gog_found: std::collections::HashMap<String, Vec<u32>> = (chunk.iter())
-            .filter_map(|c| c.2.cloned())
-            .map(|g| (g, Vec::new()))
-            .collect();
-        let mut answered = true;
-        for page in 1..=10 {
-            let body = json!({"filters": filters, "fields": "vns.id, extlinks.name, extlinks.id",
-                              "results": 100, "page": page});
-            let v = match ask(http, reqwest::Method::POST, "/release", Some(body), None).await {
-                Ok(v) => v,
-                Err(e) => {
-                    tracing::warn!("VNDB: games' visual novels, a part: {e:#}");
-                    answered = false;
-                    break;
-                }
-            };
-            for r in v["results"].as_array().into_iter().flatten() {
-                let vns: Vec<u32> = (r["vns"].as_array().into_iter().flatten())
-                    .filter_map(|v| v["id"].as_str()?.strip_prefix('v')?.parse().ok())
-                    .collect();
-                for e in r["extlinks"].as_array().into_iter().flatten() {
-                    let id = match &e["id"] {
-                        Value::String(s) => s.clone(),
-                        Value::Number(n) => n.to_string(),
-                        _ => continue,
-                    };
-                    let list = match e["name"].as_str() {
-                        Some("steam") => id.parse().ok().and_then(|a: u32| steam_found.get_mut(&a)),
-                        Some("gog") => gog_found.get_mut(&id),
-                        _ => None,
-                    };
-                    if let Some(list) = list {
-                        list.extend(&vns);
-                        list.sort_unstable();
-                        list.dedup();
-                    }
-                }
-            }
-            if !v["more"].as_bool().unwrap_or(false) {
-                break;
-            }
+/// A part of VNDB's releases linked to a store (`link`: "steam", "gog"):
+/// the 100 after release number `after` — each store page's (its app, its
+/// slug) visual novels — the last one's number, and whether there are
+/// more. Read part after part, it's VNDB's whole list of a store's games
+/// (each part costing it the same), kept by whoever asks (the app's owned
+/// games: matched there, not asked one by one).
+pub async fn linked_page(
+    http: &reqwest::Client,
+    link: &str,
+    after: u32,
+) -> Result<(Vec<(String, Vec<u32>)>, u32, bool)> {
+    // (The first part: from the start; "r0" isn't a release VNDB takes.)
+    let filters = if after == 0 {
+        json!(["extlink", "=", link])
+    } else {
+        json!([
+            "and",
+            ["extlink", "=", link],
+            ["id", ">", format!("r{after}")]
+        ])
+    };
+    let body = json!({
+        "filters": filters,
+        "fields": "vns.id, extlinks.name, extlinks.id",
+        "sort": "id",
+        "results": 100,
+    });
+    let v = ask(http, reqwest::Method::POST, "/release", Some(body), None).await?;
+    let mut out = Vec::new();
+    let mut last = after;
+    for r in v["results"].as_array().into_iter().flatten() {
+        if let Some(n) = r["id"]
+            .as_str()
+            .and_then(|i| i.strip_prefix('r')?.parse().ok())
+        {
+            last = last.max(n);
         }
-        if answered {
-            out.steam.extend(steam_found);
-            out.gog.extend(gog_found);
+        let vns: Vec<u32> = (r["vns"].as_array().into_iter().flatten())
+            .filter_map(|v| v["id"].as_str()?.strip_prefix('v')?.parse().ok())
+            .collect();
+        for e in r["extlinks"].as_array().into_iter().flatten() {
+            if e["name"] != link {
+                continue;
+            }
+            let id = match &e["id"] {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                _ => continue,
+            };
+            out.push((id, vns.clone()));
         }
     }
-    out
+    Ok((out, last, v["more"].as_bool().unwrap_or(false)))
 }
 
 /// Your VNDB account, as your token says: its user ID ("u123"), name, and
@@ -1052,41 +1021,38 @@ mod tests {
         );
     }
 
-    /// Games matched to visual novels, each as VNDB answered (none: an
-    /// empty list, so not asked again); a part it didn't answer left out.
+    /// VNDB's list of a store's games, part after part (each after the
+    /// last release seen): each store page's visual novels.
     #[test]
-    fn games_matched_one_by_one() {
+    fn a_stores_games_part_after_part() {
         let _net = crate::mock_http::mocked();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let server = rt.block_on(mock(|req| {
             let body: Value = serde_json::from_slice(&req.body).unwrap();
-            let f = body["filters"].to_string();
-            if f.contains("900") {
-                return Resp::html(500, "busy");
+            assert_eq!(body["sort"], "id");
+            let first = body["filters"][0] == "extlink";
+            match body["filters"][2][2].as_str() {
+                _ if first => Resp::html(200, r#"{"more":true,"results":[
+                    {"id":"r5","vns":[{"id":"v17"}],"extlinks":[{"name":"steam","id":"500140"},{"name":"gog","id":"lamp_street"}]},
+                    {"id":"r9","vns":[{"id":"v18"}],"extlinks":[{"name":"steam","id":500141}]}]}"#),
+                Some("r9") => Resp::html(200, r#"{"more":false,"results":[]}"#),
+                other => panic!("unexpected {other:?}"),
             }
-            Resp::html(200, r#"{"more":false,"results":[
-                {"vns":[{"id":"v17"}],"extlinks":[{"name":"gog","id":"lamp_street"},{"name":"steam","id":"500140"},{"name":"website","id":"x"}]},
-                {"vns":[{"id":"v18"}],"extlinks":[{"name":"steam","id":500141}]}]}"#)
         }));
         *BASE.lock().unwrap() = Some(server);
         let _reset = Reset;
         let http = reqwest::Client::new();
-        let steam: Vec<u32> = vec![500140, 500141, 77];
-        let m = rt.block_on(games_matched(&http, &steam, &["lamp_street".to_owned()]));
-        assert_eq!(m.gog["lamp_street"], [17]);
+        let (found, last, more) = rt.block_on(linked_page(&http, "steam", 0)).unwrap();
         assert_eq!(
-            (m.steam[&500140].clone(), m.steam[&500141].clone()),
-            (vec![17], vec![18])
+            found,
+            [
+                ("500140".to_owned(), vec![17]),
+                ("500141".to_owned(), vec![18])
+            ]
         );
-        assert_eq!(
-            m.steam[&77],
-            Vec::<u32>::new(),
-            "not a visual novel: said so"
-        );
-        // (A part not answered: left out, to be asked again.)
-        let lots: Vec<u32> = (850..950).collect();
-        let m = rt.block_on(games_matched(&http, &lots, &[]));
-        assert!(m.steam.contains_key(&850) && !m.steam.contains_key(&900));
+        assert_eq!((last, more), (9, true));
+        let (found, last, more) = rt.block_on(linked_page(&http, "steam", 9)).unwrap();
+        assert!(found.is_empty() && last == 9 && !more);
     }
 
     /// Visual novels' details asked by the hundred: a hundred VNDB didn't

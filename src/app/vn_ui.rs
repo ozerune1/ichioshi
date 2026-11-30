@@ -419,9 +419,18 @@ struct OwnedKept {
     searched: HashMap<String, (HashSet<String>, HashMap<String, u32>)>,
     /// The details of those you own and your list's (not in the library).
     known: Vec<Vn>,
-    match_steam: HashMap<u32, (Vec<u32>, i64)>,
-    match_gog: HashMap<String, (Vec<u32>, i64)>,
-    steam_profile: Vec<u32>,
+}
+
+/// VNDB's lists of Steam's and GOG's games that are visual novels: each
+/// app's and slug's visual novels; the part being read (the store, after
+/// which release); when it was last read whole.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Catalogue {
+    steam: HashMap<u32, Vec<u32>>,
+    gog: HashMap<String, Vec<u32>>,
+    next: Option<(String, u32)>,
+    done_at: i64,
 }
 
 /// A Steam download for the phone to start: the visual novel's, its app,
@@ -606,16 +615,13 @@ pub(super) struct VnState {
     pub(super) owned_vns: HashSet<u32>,
     owned_base: HashSet<u32>,
     owned_more: HashSet<u32>,
-    /// Your Steam profile's games (games only, unlike the phone account's
-    /// licences' apps: matched first).
-    steam_profile: Vec<u32>,
-    /// Games matched to visual novels (by VNDB, when: each asked once,
-    /// again after a month): Steam's apps, GOG's slugs; matches being
-    /// asked for.
-    match_steam: HashMap<u32, (Vec<u32>, i64)>,
-    match_gog: HashMap<String, (Vec<u32>, i64)>,
-    matches_pending: usize,
-    matches_retry_at: Option<Instant>,
+    /// VNDB's lists of Steam's and GOG's games that are visual novels
+    /// (read part by part, kept, read again after a month): your games
+    /// matched against them. Being read; asked again when.
+    catalogue: Catalogue,
+    catalogue_path: PathBuf,
+    catalogue_pending: bool,
+    catalogue_retry_at: Option<Instant>,
     /// Titles looked for on VNDB before (by VNDB's name for the store):
     /// the codes, and what each was found to be.
     title_searched: HashMap<String, (HashSet<String>, HashMap<String, u32>)>,
@@ -707,6 +713,11 @@ impl VnState {
             settings,
             settings_path,
             owned_path: state_dir.join("vn-owned.json"),
+            catalogue_path: state_dir.join("vndb-store-games.json"),
+            catalogue: std::fs::read(state_dir.join("vndb-store-games.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default(),
             ask: Ask {
                 language: Some("en".into()),
                 ..Default::default()
@@ -741,17 +752,29 @@ impl VnState {
     fn derive_owned(&mut self) {
         let mut base: HashSet<u32> = HashSet::new();
         for app in &self.steam_owned {
-            if let Some((vns, _)) = self.match_steam.get(app) {
+            if let Some(vns) = self.catalogue.steam.get(app) {
                 base.extend(vns);
             }
         }
         for g in &self.gog_owned {
-            if let Some((vns, _)) = self.match_gog.get(&g.slug) {
+            if let Some(vns) = self.catalogue.gog.get(&g.slug) {
                 base.extend(vns);
             }
         }
         self.owned_base = base;
         self.owned_vns = (self.owned_base.union(&self.owned_more)).copied().collect();
+    }
+
+    /// VNDB's lists of Steam's and GOG's games, kept.
+    fn save_catalogue(&self) {
+        match serde_json::to_vec(&self.catalogue) {
+            Ok(json) => {
+                if let Err(e) = std::fs::write(&self.catalogue_path, json) {
+                    tracing::warn!("couldn't save {}: {e}", self.catalogue_path.display());
+                }
+            }
+            Err(e) => tracing::warn!("couldn't save VNDB's lists of games: {e}"),
+        }
     }
 
     /// What you own, kept (shown at once on the next run).
@@ -768,9 +791,6 @@ impl VnState {
             base: self.owned_base.iter().copied().collect(),
             more: self.owned_more.iter().copied().collect(),
             searched: self.title_searched.clone(),
-            match_steam: self.match_steam.clone(),
-            match_gog: self.match_gog.clone(),
-            steam_profile: self.steam_profile.clone(),
             known: (self.known.values())
                 .filter(|v| self.owned_vns.contains(&v.id) || self.list.contains_key(&v.id))
                 .cloned()
@@ -826,11 +846,6 @@ impl VnState {
         self.title_searched = k.searched;
         for v in k.known {
             self.known.insert(v.id, v);
-        }
-        self.match_steam = k.match_steam;
-        self.match_gog = k.match_gog;
-        if self.accounts.steam.is_some() {
-            self.steam_profile = k.steam_profile;
         }
     }
 
@@ -1245,9 +1260,13 @@ pub(super) enum VnMsg {
         /// New GOG tokens (refreshed on the way).
         tokens: Option<gog::Tokens>,
     },
-    /// Games matched to visual novels (a part: see request_matches), and
-    /// how many were asked about.
-    Matched(vndb::Matched, usize),
+    /// A part of VNDB's list of a store's games (see request_catalogue):
+    /// the store, each page's visual novels, the last release read, whether
+    /// there are more; or why not.
+    CataloguePart {
+        link: String,
+        result: Result<(Vec<(String, Vec<u32>)>, u32, bool), String>,
+    },
     /// What you own at the other stores (read apart: slower).
     OwnedMore {
         /// Your games at JAST, and the visual novel each is of.
@@ -1548,7 +1567,7 @@ impl App {
         }
         self.request_vn_list();
         self.request_owned();
-        self.request_matches();
+        self.request_catalogue();
         self.request_known();
         if !cfg!(target_os = "android")
             && self
@@ -1649,7 +1668,10 @@ impl App {
         }
         self.vn.stores_at = Some(Instant::now());
         let http = self.http.clone();
-        let steam = self.vn.accounts.steam.clone();
+        // (Signed in to Steam itself on the phone: its licences say what you
+        // own; a profile's list needs a Web API key now.)
+        let steam = (self.vn.accounts.steam.clone())
+            .filter(|s| s.key.is_some() || self.vn.accounts.steam_phone.is_none());
         let gog = self.vn.accounts.gog.clone();
         // Steam's and GOG's (quick).
         self.vn.stores_loading += 1;
@@ -1801,45 +1823,41 @@ impl App {
         });
     }
 
-    /// Your Steam and GOG games VNDB hasn't been asked about (or not for a
-    /// month) asked about, 500 at a time (VNDB counts the time it takes):
-    /// GOG's first, then your Steam profile's games, then the rest of the
-    /// phone account's licences' apps. Each answer shows as it comes.
-    fn request_matches(&mut self) {
-        if self.vn.matches_pending > 0
-            || self.vn.matches_retry_at.is_some_and(|t| Instant::now() < t)
+    /// VNDB's lists of Steam's and GOG's games that are visual novels,
+    /// read part by part (GOG's, then Steam's: about 130 parts, a few
+    /// minutes with VNDB's limits) when there's a store signed in, kept, and
+    /// read again after a month; your games are matched against them as
+    /// each part comes.
+    fn request_catalogue(&mut self) {
+        if self.vn.catalogue_pending
+            || self
+                .vn
+                .catalogue_retry_at
+                .is_some_and(|t| Instant::now() < t)
+            || !(self.vn.accounts.steam.is_some()
+                || self.vn.accounts.steam_phone.is_some()
+                || self.vn.accounts.gog.is_some())
         {
             return;
         }
-        let stale = chrono::Utc::now().timestamp() - 30 * 24 * 3600;
-        let gog: Vec<String> = (self.vn.gog_owned.iter())
-            .map(|g| g.slug.clone())
-            .filter(|s| !s.is_empty())
-            .filter(|s| self.vn.match_gog.get(s).is_none_or(|(_, at)| *at < stale))
-            .collect();
-        let mut steam: Vec<u32> = self.vn.steam_profile.clone();
-        let mut rest: Vec<u32> = (self.vn.steam_owned.iter())
-            .filter(|a| !self.vn.steam_profile.contains(a))
-            .copied()
-            .collect();
-        rest.sort_unstable();
-        steam.extend(rest);
-        steam.retain(|a| self.vn.match_steam.get(a).is_none_or(|(_, at)| *at < stale));
-        steam.dedup();
-        if gog.is_empty() && steam.is_empty() {
-            return;
+        let c = &mut self.vn.catalogue;
+        if c.next.is_none() {
+            let month = 30 * 24 * 3600;
+            if chrono::Utc::now().timestamp() - c.done_at < month {
+                return;
+            }
+            c.next = Some(("gog".into(), 0));
         }
-        // (One batch at a time: the next asked when it's answered.)
-        let gog: Vec<String> = gog.into_iter().take(500).collect();
-        let steam: Vec<u32> = steam.into_iter().take(500 - gog.len()).collect();
-        let asked = gog.len() + steam.len();
-        self.vn.matches_pending += 1;
+        let Some((link, after)) = c.next.clone() else {
+            return;
+        };
+        self.vn.catalogue_pending = true;
         let http = self.http.clone();
         self.spawn(async move {
-            Msg::Vn(VnMsg::Matched(
-                vndb::games_matched(&http, &steam, &gog).await,
-                asked,
-            ))
+            let result = vndb::linked_page(&http, &link, after)
+                .await
+                .map_err(|e| format!("{e:#}"));
+            Msg::Vn(VnMsg::CataloguePart { link, result })
         });
     }
 
@@ -2116,40 +2134,49 @@ impl App {
                     Err(e) => self.set_error(format!("Couldn't sign in to GOG: {e}")),
                 }
             }
-            VnMsg::Matched(m, asked) => {
-                self.vn.matches_pending = self.vn.matches_pending.saturating_sub(1);
-                // (Not all answered (VNDB's limit): the next batch in a while.)
-                let answered = m.steam.len() + m.gog.len();
-                if answered < asked {
-                    let wait = if answered == 0 { 180 } else { 60 };
-                    self.vn.matches_retry_at = Some(Instant::now() + Duration::from_secs(wait));
-                }
-                let now = chrono::Utc::now().timestamp();
-                for (app, vns) in m.steam {
-                    self.vn.match_steam.insert(app, (vns, now));
-                }
-                for (slug, vns) in m.gog {
-                    self.vn.match_gog.insert(slug, (vns, now));
-                }
-                self.vn.derive_owned();
-                self.vn.save_owned();
-                if self.vn.matches_pending == 0 {
-                    self.request_matches();
+            VnMsg::CataloguePart { link, result } => {
+                self.vn.catalogue_pending = false;
+                match result {
+                    Ok((found, last, more)) => {
+                        for (id, vns) in found {
+                            match link.as_str() {
+                                "steam" => {
+                                    if let Ok(app) = id.parse() {
+                                        self.vn.catalogue.steam.insert(app, vns);
+                                    }
+                                }
+                                _ => {
+                                    self.vn.catalogue.gog.insert(id, vns);
+                                }
+                            }
+                        }
+                        self.vn.catalogue.next = match (more, link.as_str()) {
+                            (true, _) => Some((link, last)),
+                            (false, "gog") => Some(("steam".into(), 0)),
+                            (false, _) => {
+                                self.vn.catalogue.done_at = chrono::Utc::now().timestamp();
+                                None
+                            }
+                        };
+                        self.vn.derive_owned();
+                        self.vn.save_catalogue();
+                        self.vn.save_owned();
+                        self.request_catalogue();
+                    }
+                    Err(e) => {
+                        tracing::warn!("VNDB's list of {link}'s games: {e}");
+                        self.vn.catalogue_retry_at =
+                            Some(Instant::now() + Duration::from_secs(120));
+                    }
                 }
             }
             VnMsg::Owned { steam, gog, tokens } => {
                 self.vn.stores_loading = self.vn.stores_loading.saturating_sub(1);
                 let mut errors = Vec::new();
                 match steam {
-                    Some(Ok(apps)) => {
-                        self.vn.steam_profile = apps.clone();
-                        self.vn.steam_owned = apps.into_iter().collect();
-                    }
+                    Some(Ok(apps)) => self.vn.steam_owned = apps.into_iter().collect(),
                     Some(Err(e)) => errors.push(format!("Steam: {e}")),
-                    None => {
-                        self.vn.steam_profile.clear();
-                        self.vn.steam_owned.clear();
-                    }
+                    None => self.vn.steam_owned.clear(),
                 }
                 self.vn.add_phone_apps();
                 match gog {
@@ -2165,7 +2192,7 @@ impl App {
                 self.vn.store_errors_base = errors;
                 self.vn.say_store_errors();
                 self.vn.save_owned();
-                self.request_matches();
+                self.request_catalogue();
             }
             VnMsg::OwnedMore {
                 jast,

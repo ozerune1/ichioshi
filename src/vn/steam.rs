@@ -187,7 +187,7 @@ pub async fn owned(http: &reqwest::Client, id: u64, key: Option<&str>) -> Result
             .filter_map(|g| g["appid"].as_u64().map(|a| a as u32))
             .collect());
     }
-    let text = http
+    let resp = http
         .get(format!(
             "{}/profiles/{id}/games?tab=all&xml=1",
             host("steamcommunity.com")
@@ -195,9 +195,16 @@ pub async fn owned(http: &reqwest::Client, id: u64, key: Option<&str>) -> Result
         .timeout(Duration::from_secs(30))
         .send()
         .await
-        .context("couldn't reach Steam")?
-        .text()
-        .await?;
+        .context("couldn't reach Steam")?;
+    // (Steam sends those not signed in to its sign-in page now: a profile's
+    // games are listed only with a Web API key.)
+    if resp.url().path().starts_with("/login") {
+        bail!(
+            "Steam now lists a profile's games only with a Web API key: add yours in Lists \
+             (from steamcommunity.com/dev/apikey)"
+        );
+    }
+    let text = resp.text().await?;
     let doc = xml(&text)
         .context("Steam didn't list your games (are your profile's game details public?)")?;
     if let Some(e) = doc.descendants().find(|n| n.has_tag_name("error")) {
