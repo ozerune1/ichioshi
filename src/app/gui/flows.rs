@@ -7791,13 +7791,20 @@ fn visual_novels_from_vndb_and_gog() {
     });
     assert_eq!(std::fs::read(dir_of.join("extra.txt")).unwrap(), extra);
 
-    // The library: it, and your list's other one.
+    // The library: yours (it), not your list's other one; that's in All.
     click(&mut h, "Library");
-    wait_for(&mut h, "Night Tide");
-    assert!(shows(&h, "Lamp Street") && shows(&h, "Finished"));
+    wait_for(&mut h, "Lamp Street");
+    assert!(!shows(&h, "Night Tide") && shows(&h, "Finished"));
     save(&h, &out, "4-library");
+    click(&mut h, "All");
+    wait_for(&mut h, "Night Tide");
+    assert!(shows(&h, "Lamp Street"));
     click(&mut h, "Finished");
     assert!(!shows(&h, "Lamp Street") && shows(&h, "Night Tide"));
+    // What you own on GOG: it, not the other.
+    click(&mut h, "Owned on GOG");
+    assert!(shows(&h, "Lamp Street") && !shows(&h, "Night Tide"));
+    assert!(!shows(&h, "Owned on Steam"), "not signed in to Steam");
 
     h.app.page = Page::Settings;
     let _ = h.update(Message::Tick);

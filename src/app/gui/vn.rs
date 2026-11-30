@@ -623,6 +623,11 @@ impl Gui {
         let s = &self.app.vn;
         let mut tabs = Row::new().spacing(6);
         tabs = tabs.push(chip(
+            "Library",
+            s.filter == VnFilter::Library,
+            Some(vn(VnAction::SetFilter(VnFilter::Library))),
+        ));
+        tabs = tabs.push(chip(
             "All",
             s.filter == VnFilter::All,
             Some(vn(VnAction::SetFilter(VnFilter::All))),
@@ -636,17 +641,28 @@ impl Gui {
                 ));
             }
         }
-        if s.stores_signed_in() {
+        if s.accounts.steam.is_some() {
             tabs = tabs.push(chip(
-                "Owned",
-                s.filter == VnFilter::Owned,
-                Some(vn(VnAction::SetFilter(VnFilter::Owned))),
+                "Owned on Steam",
+                s.filter == VnFilter::Steam,
+                Some(vn(VnAction::SetFilter(VnFilter::Steam))),
+            ));
+        }
+        if s.accounts.gog.is_some() {
+            tabs = tabs.push(chip(
+                "Owned on GOG",
+                s.filter == VnFilter::Gog,
+                Some(vn(VnAction::SetFilter(VnFilter::Gog))),
             ));
         }
         let shown = s.shown();
         let small = compact();
         let body: Element<'_, Message> = if shown.is_empty() {
             weak(match s.filter {
+                VnFilter::Library => {
+                    "Nothing in your library yet: add visual novels from Discover, or from All \
+                     (your VNDB list's, and the games you own)."
+                }
                 VnFilter::All if s.accounts.vndb.is_none() && !s.stores_signed_in() => {
                     "Nothing here yet: add visual novels from Discover, or sign in to VNDB, Steam or \
                      GOG in Settings › Lists to see yours."

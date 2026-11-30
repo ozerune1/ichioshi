@@ -101,11 +101,16 @@ pub(super) struct RunnerDownload {
 /// Which visual novels the library shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum VnFilter {
+    /// Your library: what you've added (or downloaded) yourself, not
+    /// everything you own.
     #[default]
+    Library,
+    /// Everything: your library, your VNDB list's and your games'.
     All,
     Label(Label),
-    /// Those whose game you own (on Steam or GOG).
-    Owned,
+    /// Those whose game you own on Steam, or on GOG.
+    Steam,
+    Gog,
 }
 
 /// A game being downloaded.
@@ -369,6 +374,9 @@ impl VnState {
             .iter()
             .map(|e| (e.vn.id, &e.vn))
             .collect();
+        if self.filter == VnFilter::Library {
+            return out;
+        }
         let mut extra: Vec<(u32, &Vn)> = (self.list.keys().chain(self.owned_vns.iter()))
             .filter(|id| self.library.find(**id).is_none())
             .filter_map(|id| self.known.get(id).map(|v| (*id, v)))
@@ -377,9 +385,13 @@ impl VnState {
         extra.dedup_by_key(|e| e.0);
         out.extend(extra);
         out.retain(|(id, _)| match self.filter {
-            VnFilter::All => true,
+            VnFilter::Library | VnFilter::All => true,
             VnFilter::Label(l) => self.list.get(id).and_then(|e| e.label) == Some(l),
-            VnFilter::Owned => self.owned(*id),
+            VnFilter::Steam => self
+                .steam_apps(*id)
+                .iter()
+                .any(|a| self.steam_owned.contains(a)),
+            VnFilter::Gog => self.gog_owned_product(*id).is_some(),
         });
         out
     }

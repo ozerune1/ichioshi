@@ -532,11 +532,18 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
 pub(super) fn library(ui: &mut Ui) -> Value {
     let app = ui.app;
     let s = &app.vn;
-    let mut filters = vec![json!({
-        "label": "All",
-        "on": s.filter == VnFilter::All,
-        "id": ui.act(vn(VnAction::SetFilter(VnFilter::All))),
-    })];
+    let mut filters = vec![
+        json!({
+            "label": "Library",
+            "on": s.filter == VnFilter::Library,
+            "id": ui.act(vn(VnAction::SetFilter(VnFilter::Library))),
+        }),
+        json!({
+            "label": "All",
+            "on": s.filter == VnFilter::All,
+            "id": ui.act(vn(VnAction::SetFilter(VnFilter::All))),
+        }),
+    ];
     if s.accounts.vndb.is_some() {
         for l in Label::ALL {
             filters.push(json!({
@@ -546,12 +553,21 @@ pub(super) fn library(ui: &mut Ui) -> Value {
             }));
         }
     }
-    if s.stores_signed_in() {
-        filters.push(json!({
-            "label": "Owned",
-            "on": s.filter == VnFilter::Owned,
-            "id": ui.act(vn(VnAction::SetFilter(VnFilter::Owned))),
-        }));
+    for (signed_in, label, f) in [
+        (
+            s.accounts.steam.is_some(),
+            "Owned on Steam",
+            VnFilter::Steam,
+        ),
+        (s.accounts.gog.is_some(), "Owned on GOG", VnFilter::Gog),
+    ] {
+        if signed_in {
+            filters.push(json!({
+                "label": label,
+                "on": s.filter == f,
+                "id": ui.act(vn(VnAction::SetFilter(f))),
+            }));
+        }
     }
     let shown: Vec<(u32, Vn)> = s
         .shown()
@@ -563,6 +579,9 @@ pub(super) fn library(ui: &mut Ui) -> Value {
         .map(|(id, v)| poster(ui, v, vn(VnAction::OpenSaved(*id))))
         .collect();
     let empty = match s.filter {
+        VnFilter::Library => {
+            "Nothing in your library yet: add visual novels from Discover, or from All (your VNDB list's, and the games you own)."
+        }
         VnFilter::All if s.accounts.vndb.is_none() && !s.stores_signed_in() => {
             "Nothing here yet: add visual novels from Discover, or sign in to VNDB, Steam or GOG (More › Lists)."
         }
