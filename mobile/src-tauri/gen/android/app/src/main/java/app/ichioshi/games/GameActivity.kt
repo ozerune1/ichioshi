@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.os.Bundle
 import android.util.Log
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -68,8 +69,8 @@ class GameActivity : Activity() {
         const val EXTRA_DXVK = "dxvk"
         const val EXTRA_RESOLUTION = "resolution"
         const val EXTRA_FULLSCREEN = "fullscreen"
-        /** Its Steam app (0: not Steam's): Goldberg's Steam library checked
-         * in place before it starts. */
+        /** Its Steam app (0: not Steam's): started through Steam's own
+         * Windows client, in the prefix Steam games share (SteamWindows). */
         const val EXTRA_STEAM_APP = "steamApp"
     }
 
@@ -97,6 +98,14 @@ class GameActivity : Activity() {
     }
     @Volatile private var closing = false
     private var logFile: File? = null
+    /** Its Steam app (0: not a Steam game). */
+    private val steamApp by lazy { intent.getIntExtra(EXTRA_STEAM_APP, 0) }
+    /** The game's process seen running (a Steam game's: Steam started it). */
+    @Volatile private var gameSeen = false
+    /** Steam asked to shut down (after the game), when. */
+    @Volatile private var shutdownAsked = 0L
+    /** Android's keyboard's typing, sent to Wine. */
+    private var keyInput: KeyInput? = null
 
     @SuppressLint("SetTextI18n")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -215,19 +224,22 @@ class GameActivity : Activity() {
                 dxvk = intent.getStringExtra(EXTRA_DXVK).orEmpty(),
             )
             val ready = RuntimeParts.ensure(this, picked) { what, p -> say(what, p) }
-            // A Steam game: Goldberg's Steam library in place of Steam's (it
-            // may not have been when it was downloaded), so it starts
-            // without Steam's client.
-            val steamApp = intent.getIntExtra(EXTRA_STEAM_APP, 0)
-            val dir = intent.getStringExtra(EXTRA_DIR)
-            if (steamApp > 0 && dir != null) {
-                SteamPhone.ensureGoldberg(this, steamApp, File(dir))
-            }
             Log.i(TAG, "runs with ${ready.wine}, ${ready.graphics}, desktop ${screenSize()}, full screen ${fullScreenWanted()}")
             if (closing) return
             say("Setting up its Windows…", null)
             val container = container(ready) ?: return fail("Couldn't set up its Windows (Wine prefix).", null)
             if (closing) return
+            // A Steam game: Steam's client in the prefix (got the first
+            // time), the game in its library.
+            val dir = intent.getStringExtra(EXTRA_DIR)
+            if (steamApp > 0 && dir != null) {
+                try {
+                    SteamWindows.prepare(this, container, steamApp, File(dir)) { what, p -> say(what, p) }
+                } catch (e: Exception) {
+                    return fail(e.message ?: "Couldn't get Steam ready.", e)
+                }
+                if (!SteamWindows.installed(container)) say("Installing Steam (the first time: it then updates itself, which takes a while)…", null)
+            }
             // Its Wine (Proton), its prefix as the user's home, and what this
             // launch needs (graphics, Direct3D, sound): before the display.
             val imageFs = ImageFs.find(this)
@@ -249,7 +261,8 @@ class GameActivity : Activity() {
     /** The game's own Wine prefix (made the first time), its folder as drive D:. */
     private fun container(ready: RuntimeParts.Ready): Container? {
         val wine = ready.wine
-        val id = "ichioshi-" + (intent.getStringExtra(EXTRA_ID) ?: "game")
+        // (Steam games share one, Steam's client and its sign-in in it.)
+        val id = "ichioshi-" + if (steamApp > 0) SteamWindows.CONTAINER else (intent.getStringExtra(EXTRA_ID) ?: "game")
         val manager = ContainerManager(this)
         val dir = intent.getStringExtra(EXTRA_DIR) ?: return null
         val existing = manager.getContainerById(id)
@@ -258,7 +271,7 @@ class GameActivity : Activity() {
             val half = File(ImageFs.find(this).rootDir, "home/${ImageFs.USER}-$id")
             if (half.exists()) half.deleteRecursively()
             val data = JSONObject()
-                .put("name", intent.getStringExtra(EXTRA_TITLE) ?: "Game")
+                .put("name", if (steamApp > 0) "Steam" else intent.getStringExtra(EXTRA_TITLE) ?: "Game")
                 .put("wineVersion", wine)
                 .put("drives", "D:$dir")
                 .put("screenSize", screenSize())
@@ -354,6 +367,7 @@ class GameActivity : Activity() {
         frame.addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         view.setOnTouchListener { v, e -> touch(xServer, v, e) }
         coverUntilShown(xServer)
+        addKeyboard(xServer)
 
         thread(name = "ichioshi-wine") {
             try {
@@ -403,8 +417,9 @@ class GameActivity : Activity() {
                     }
                 }
                 Log.i(TAG, "locale: " + listOf("LC_ALL", "LC_CTYPE", "LC_MESSAGES").filter { vars.has(it) }.joinToString(", ") { "$it=${vars.get(it)}" })
-                // (Each part the game loads, and its crashes: how far it got.)
-                vars.put("WINEDEBUG", "fixme-all,warn+seh,+loaddll")
+                // (Each part the game loads, and its crashes: how far it got.
+                // Not with Steam's client, whose browser loads a great many.)
+                vars.put("WINEDEBUG", if (steamApp > 0) "fixme-all,warn+seh" else "fixme-all,warn+seh,+loaddll")
                 vars.put("ANDROID_ALSA_SERVER", rootPath + UnixSocketConfig.ALSA_SERVER_PATH)
                 vars.put("ANDROID_ASERVER_USE_SHM", "true")
                 env.addComponent(ALSAServerComponent(UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.ALSA_SERVER_PATH), ALSAClient.Options.fromKeyValueSet(null)))
@@ -413,7 +428,7 @@ class GameActivity : Activity() {
                 launcher.setWineInfo(wineInfo)
                 val exe = intent.getStringExtra(EXTRA_EXE) ?: ""
                 val args = intent.getStringExtra(EXTRA_ARGS) ?: ""
-                val windowsExe = "D:\\" + exe.replace('/', '\\')
+                val windowsExe = if (steamApp > 0) "C:\\windows\\system32\\cmd.exe" else "D:\\" + exe.replace('/', '\\')
                 // Through GameNative's winhandler.exe (in its prefix), as it starts
                 // its games: it keeps the desktop up while the game runs and
                 // talks to the window handler. The desktop isn't named "shell"
@@ -421,7 +436,9 @@ class GameActivity : Activity() {
                 // above every window, a full-screen game's too, and Wine
                 // didn't draw the game's bottom 20 rows under it (they
                 // flickered, the taskbar itself not drawn here).
-                val command = "wine explorer /desktop=ichioshi,$screen winhandler.exe \"$windowsExe\"" + if (args.isNotEmpty()) " $args" else ""
+                // (A Steam game: Steam's client started, which starts it.)
+                val runArgs = if (steamApp > 0) "/c ${SteamWindows.RUN_BAT} $steamApp" else args
+                val command = "wine explorer /desktop=ichioshi,$screen winhandler.exe \"$windowsExe\"" + if (runArgs.isNotEmpty()) " $runArgs" else ""
                 Log.i(TAG, "starting: $command")
                 launcher.setGuestExecutable(command)
                 vars.put("WINEPATH", "D:\\")
@@ -432,6 +449,7 @@ class GameActivity : Activity() {
                     val exeDir = File(dir, exe).parentFile
                     launcher.setWorkingDir(if (wd.isNotEmpty()) File(dir, wd) else exeDir ?: File(dir))
                 }
+                if (steamApp > 0) launcher.setWorkingDir(SteamWindows.driveC(container))
                 vars.putAll(container.envVars)
                 launcher.setEnvVars(vars)
                 val started = System.currentTimeMillis()
@@ -440,6 +458,14 @@ class GameActivity : Activity() {
                     val ran = System.currentTimeMillis() - started
                     when {
                         closing -> {}
+                        // Steam's client closed: after the game (back to
+                        // Ichioshi), or before it started (said).
+                        // (Steam restarts itself after updating: still running,
+                        // so waited for.)
+                        steamApp > 0 -> whenSteamGone {
+                            val secs = (System.currentTimeMillis() - started) / 1000
+                            if (gameSeen) runOnUiThread { finish() } else fail("Steam closed after $secs seconds, before the game started.", null)
+                        }
                         // Played, and closed: back to Ichioshi.
                         code == 0 && ran > 60_000 -> runOnUiThread { finish() }
                         // Otherwise said, with what Wine said (not just closed).
@@ -537,17 +563,20 @@ class GameActivity : Activity() {
         frame.addView(cover, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         val name = exeName()
         lateinit var listener: com.winlator.xserver.WindowManager.OnWindowModificationListener
-        fun uncover() = runOnUiThread {
+        fun uncover(listening: Boolean = false) = runOnUiThread {
             if (cover.parent != null) {
                 frame.removeView(cover)
                 // (What the game's windows are, in the log, once it's shown.)
                 frame.postDelayed({ logWindows(xServer) }, 3_000)
                 frame.postDelayed({ logWindows(xServer) }, 30_000)
             }
-            xServer.windowManager.removeOnWindowModificationListener(listener)
+            if (!listening) xServer.windowManager.removeOnWindowModificationListener(listener)
         }
         listener = object : com.winlator.xserver.WindowManager.OnWindowModificationListener {
             fun check(window: com.winlator.xserver.Window) {
+                // (A Steam game: Steam's own windows shown too, its sign-in
+                // and its first update among them.)
+                if (steamApp > 0 && window.className.contains("steam", ignoreCase = true)) uncover(listening = true)
                 if (name.isNotEmpty() && window.className.contains(name, ignoreCase = true)) {
                     if (fullScreenWatched.compareAndSet(false, true)) {
                         runOnUiThread { frame.postDelayed({ askFullScreen(xServer) }, 1_500) }
@@ -560,7 +589,7 @@ class GameActivity : Activity() {
         }
         xServer.windowManager.addOnWindowModificationListener(listener)
         // (A game that never makes a window of its own: shown anyway.)
-        frame.postDelayed({ uncover() }, 90_000)
+        frame.postDelayed({ uncover(listening = steamApp > 0) }, 90_000)
     }
 
     /** Alt+Enter sent (or not needed): once a launch. */
@@ -667,10 +696,15 @@ class GameActivity : Activity() {
                 val now = System.currentTimeMillis()
                 if (gameRunning()) {
                     seen = true
+                    gameSeen = true
                     goneSince = 0L
                 } else if (seen) {
                     if (goneSince == 0L) goneSince = now
                     else if (now - goneSince >= 2_000) {
+                        if (steamApp > 0) {
+                            steamShutdown()
+                            return@thread
+                        }
                         Log.i(TAG, "the game exited: closing the player")
                         runOnUiThread { if (!closing) finish() }
                         return@thread
@@ -691,8 +725,76 @@ class GameActivity : Activity() {
             }
             // (Wine's programs run through the system's linker.)
             val program = (if (args.firstOrNull()?.endsWith("linker64") == true) args.getOrNull(1) else args.firstOrNull()) ?: ""
-            Regex("^[A-Za-z]:\\\\").containsMatchIn(program) && !program.lowercase().startsWith("c:\\windows\\")
+            val p = program.lowercase()
+            // (A Steam game's: in Steam's library, as Steam started it.)
+            if (steamApp > 0) return@any "\\steamapps\\common\\" in p || p.startsWith("d:\\")
+            Regex("^[A-Za-z]:\\\\").containsMatchIn(program) && !p.startsWith("c:\\windows\\")
         }
+    }
+
+    /** Whether Steam's client (or the game) still runs. */
+    private fun steamRunning(): Boolean {
+        val pids = File("/proc").list { _, name -> name.all { it.isDigit() } } ?: return false
+        return gameRunning() || pids.any { pid ->
+            val cmd = try {
+                File("/proc/$pid/cmdline").readText().lowercase()
+            } catch (e: Exception) {
+                return@any false
+            }
+            "\\steam\\steam.exe" in cmd || "steamwebhelper" in cmd || "steamsetup.exe" in cmd
+        }
+    }
+
+    /** `then` once Steam's client and the game have both ended (or the player closed). */
+    private fun whenSteamGone(then: () -> Unit) {
+        thread(name = "ichioshi-steam-wait", isDaemon = true) {
+            while (!closing && steamRunning()) {
+                try {
+                    Thread.sleep(2_000)
+                } catch (e: InterruptedException) {
+                    return@thread
+                }
+            }
+            if (!closing) then()
+        }
+    }
+
+    /**
+     * After a Steam game: Steam asked to shut down, which syncs its cloud
+     * saves first; the player closes when it has (Wine's ended), or after
+     * two minutes anyway.
+     */
+    private fun steamShutdown() {
+        if (shutdownAsked != 0L) return
+        shutdownAsked = System.currentTimeMillis()
+        Log.i(TAG, "the game exited: asking Steam to shut down (its cloud saves synced first)")
+        runOnUiThread { coverWith("Saving to Steam Cloud…") }
+        try {
+            display?.getxServer()?.winHandler?.exec("cmd.exe /c ${SteamWindows.SHUTDOWN_BAT}")
+        } catch (e: Exception) {
+            Log.w(TAG, "asking Steam to shut down", e)
+        }
+        thread(name = "ichioshi-steam-exit", isDaemon = true) {
+            while (!closing && System.currentTimeMillis() - shutdownAsked < 120_000) {
+                Thread.sleep(1_000)
+            }
+            if (!closing) {
+                Log.i(TAG, "Steam didn't shut down in two minutes: closing the player")
+                runOnUiThread { if (!closing) finish() }
+            }
+        }
+    }
+
+    /** A black cover with a line over the display (as before the game shows). */
+    private fun coverWith(text: String) {
+        val cover = TextView(this).apply {
+            this.text = text
+            setTextColor(android.graphics.Color.LTGRAY)
+            setBackgroundColor(android.graphics.Color.BLACK)
+            gravity = android.view.Gravity.CENTER
+            textSize = 16f
+        }
+        frame.addView(cover, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
     }
 
     /**
@@ -831,6 +933,119 @@ class GameActivity : Activity() {
     override fun onPause() {
         super.onPause()
         display?.onPause()
+    }
+
+    /**
+     * A small button (top left) that opens Android's keyboard; what's typed
+     * goes to Wine (Steam's sign-in, a name a game asks for).
+     */
+    private fun addKeyboard(xServer: XServer) {
+        val input = KeyInput(this) { e -> xServer.keyboard.onVirtualKeyEvent(e) }
+        keyInput = input
+        frame.addView(input, FrameLayout.LayoutParams(1, 1))
+        val density = resources.displayMetrics.density
+        val button = TextView(this).apply {
+            text = "⌨"
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            alpha = 0.45f
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 12 * density
+                setColor(0x99000000.toInt())
+            }
+            contentDescription = "Keyboard"
+            setOnClickListener {
+                val imm = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+                if (input.shown) {
+                    imm.hideSoftInputFromWindow(input.windowToken, 0)
+                    input.shown = false
+                } else {
+                    input.requestFocus()
+                    imm.showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                    input.shown = true
+                }
+            }
+        }
+        val size = (40 * density).toInt()
+        frame.addView(button, FrameLayout.LayoutParams(size, size).apply {
+            gravity = Gravity.TOP or Gravity.START
+            setMargins((8 * density).toInt(), (8 * density).toInt(), 0, 0)
+        })
+    }
+
+    /** A hardware keyboard's keys, to Wine (Back and the volume keys stay Android's). */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val xServer = display?.getxServer()
+        if (xServer != null && event.keyCode != KeyEvent.KEYCODE_BACK && !KeyEvent.isMediaSessionKey(event.keyCode) &&
+            event.keyCode != KeyEvent.KEYCODE_VOLUME_UP && event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN &&
+            xServer.keyboard.onKeyEvent(event)
+        ) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    /**
+     * What Android's keyboard types: each character as its key presses
+     * (shift and all), Backspace and Enter too.
+     */
+    private class KeyInput(ctx: android.content.Context, val send: (KeyEvent) -> Unit) : View(ctx) {
+        var shown = false
+        private val keys = android.view.KeyCharacterMap.load(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD)
+
+        init {
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
+
+        override fun onCheckIsTextEditor() = true
+
+        override fun onCreateInputConnection(info: android.view.inputmethod.EditorInfo): android.view.inputmethod.InputConnection {
+            // (No suggestions or corrections: each key goes as it's typed.)
+            info.inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            info.imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+                android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN or
+                android.view.inputmethod.EditorInfo.IME_ACTION_NONE
+            return object : android.view.inputmethod.BaseInputConnection(this, false) {
+                override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
+                    type(text)
+                    return true
+                }
+
+                override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                    repeat(maxOf(beforeLength, 1)) { tap(KeyEvent.KEYCODE_DEL) }
+                    return true
+                }
+
+                override fun sendKeyEvent(event: KeyEvent): Boolean {
+                    send(event)
+                    return true
+                }
+
+                override fun performEditorAction(actionCode: Int): Boolean {
+                    tap(KeyEvent.KEYCODE_ENTER)
+                    return true
+                }
+            }
+        }
+
+        private fun tap(code: Int) {
+            send(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            send(KeyEvent(KeyEvent.ACTION_UP, code))
+        }
+
+        private fun type(text: CharSequence) {
+            for (ch in text) {
+                if (ch == '\n') {
+                    tap(KeyEvent.KEYCODE_ENTER)
+                    continue
+                }
+                keys.getEvents(charArrayOf(ch))?.forEach(send)
+            }
+        }
     }
 
     override fun onResume() {

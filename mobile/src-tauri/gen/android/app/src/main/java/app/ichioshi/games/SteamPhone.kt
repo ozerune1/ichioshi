@@ -32,10 +32,10 @@ import kotlin.concurrent.thread
  * Steam on the phone, without Steam's app: signing in to your account (your
  * password, then Steam Guard: a code, or approving it in the Steam app),
  * your licences (the games you own), a game's launch settings, and its
- * files downloaded from Steam's servers (through JavaSteam, MIT). A game's
- * Steam library is swapped for Goldberg's (gbe_fork, LGPL-3.0), so it
- * starts without Steam's client running. Only the sign-in's refresh token
- * is kept (in the app's own settings), never the password.
+ * files downloaded from Steam's servers (through JavaSteam, MIT). Games are
+ * played through Steam's own Windows client (SteamWindows). Only the
+ * sign-in's refresh token is kept (in the app's own settings), never the
+ * password.
  */
 object SteamPhone {
     private const val TAG = "IchioshiSteam"
@@ -217,7 +217,7 @@ object SteamPhone {
         @Volatile var status = "Asking Steam…"
     }
 
-    /** A game's Windows files from Steam into `dir`, then Goldberg in place of Steam's library. */
+    /** A game's Windows files from Steam into `dir`. */
     fun download(ctx: Context, appId: Int, dir: File, d: Download) {
         // (Files of its once there, deleted where Android didn't see:
         // forgotten first, else making them again fails, "EEXIST".)
@@ -269,49 +269,46 @@ object SteamPhone {
         } finally {
             downloader.close()
         }
-        d.status = "Setting it up…"
-        goldberg(ctx, appId, dir)
-        Log.i(TAG, "set up app $appId (Goldberg's Steam library in place)")
+        Log.i(TAG, "downloaded app $appId")
     }
 
-    /** Goldberg's steam_api(64).dll in place of the game's, checked before
-     * it starts: put in if Steam's is there (Goldberg's is a different
-     * size). */
-    fun ensureGoldberg(ctx: Context, appId: Int, dir: File) {
-        try {
-            goldberg(ctx, appId, dir)
-        } catch (e: Exception) {
-            Log.w(TAG, "Goldberg for app $appId", e)
-        }
-    }
+    /**
+     * What Steam's client needs to see a game as installed (its manifest,
+     * appmanifest_<id>.acf): its name, its folder's, its build, and each
+     * depot's manifest (the public branch's) and size; whose account.
+     */
+    class AppInfo(
+        val name: String,
+        val installDir: String,
+        val buildId: String,
+        val manifests: Map<Int, Pair<Long, Long>>,
+        val owner: Long,
+    )
 
-    /** Goldberg's steam_api(64).dll in place of the game's (theirs kept beside). */
-    private fun goldberg(ctx: Context, appId: Int, dir: File) {
-        val apis = dir.walkTopDown().filter { it.isFile && (it.name.equals("steam_api.dll", true) || it.name.equals("steam_api64.dll", true)) }.toList()
-        Log.i(TAG, "Goldberg: ${apis.size} of Steam's libraries in app $appId")
-        if (apis.isEmpty()) return
-        // (Goldberg's DLLs come with the app: see scripts/android/build.sh.)
-        fun asset(name: String): java.io.InputStream = ctx.assets.open("goldberg/$name")
-        val x86 = "steam_api.dll"
-        val x64 = "steam_api64.dll"
-        for (api in apis) {
-            val wanted = if (api.name.equals("steam_api64.dll", true)) x64 else x86
-            // (Its size: a compressed asset has no file to measure; its stream
-            // says how much is left of it, all of it here.)
-            val size = asset(wanted).use { it.available().toLong() }
-            if (api.length() == size) {
-                Log.i(TAG, "Goldberg: ${api.name} in app $appId is Goldberg's already")
-                continue
-            }
-            val orig = File(api.parentFile, api.name + ".ichioshi-orig")
-            if (!orig.exists()) api.renameTo(orig)
-            Log.i(TAG, "Goldberg: ${api.name} in app $appId put in place")
-            asset(if (api.name.equals("steam_api64.dll", true)) x64 else x86).use { input ->
-                api.outputStream().use { input.copyTo(it) }
-            }
-            File(api.parentFile, "steam_appid.txt").writeText(appId.toString())
-            File(api.parentFile, "steam_settings").mkdirs()
-            File(api.parentFile, "steam_settings/steam_appid.txt").writeText(appId.toString())
+    fun appInfo(ctx: Context, appId: Int): AppInfo? {
+        val c = ensureSignedIn(ctx)
+        val apps = c.getHandler(SteamApps::class.java)!!
+        val token = apps.picsGetAccessTokens(appId, null).toFuture().get(60, TimeUnit.SECONDS).appTokens[appId] ?: 0L
+        val set = apps.picsGetProductInfo(listOf(PICSRequest(appId, token)), emptyList()).toFuture().get(60, TimeUnit.SECONDS)
+        val info = set.results.flatMap { it.apps.values }.firstOrNull { it.id == appId } ?: return null
+        val kv = info.keyValues
+        val installDir = kv["config"]["installdir"].asString()?.takeIf { it.isNotBlank() } ?: return null
+        val depots = kv["depots"]
+        val manifests = mutableMapOf<Int, Pair<Long, Long>>()
+        for (d in depots.children) {
+            val id = d.name?.toIntOrNull() ?: continue
+            val public = d["manifests"]["public"]
+            // (An object: {gid, size, download}; or, older, the gid alone.)
+            val gid = (public["gid"].asString() ?: public.asString())?.toLongOrNull() ?: continue
+            val size = public["size"].asString()?.toLongOrNull() ?: 0L
+            manifests[id] = gid to size
         }
+        return AppInfo(
+            name = kv["common"]["name"].asString().orEmpty(),
+            installDir = installDir,
+            buildId = depots["branches"]["public"]["buildid"].asString().orEmpty(),
+            manifests = manifests,
+            owner = c.steamID?.convertToUInt64() ?: 0L,
+        )
     }
 }

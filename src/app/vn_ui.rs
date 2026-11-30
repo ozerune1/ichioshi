@@ -558,8 +558,8 @@ pub(super) struct Launch {
     pub(super) resolution: String,
     /// Alt+Enter sent when it opens in a window.
     pub(super) fullscreen: bool,
-    /// Its Steam app, when it's Steam's (0: not): Goldberg's Steam library
-    /// checked in place before it starts.
+    /// Its Steam app, when it's Steam's (0: not): started through Steam's
+    /// own Windows client on the phone.
     pub(super) steam_app: u32,
 }
 
