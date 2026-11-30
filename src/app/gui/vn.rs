@@ -333,11 +333,12 @@ impl Gui {
         rest = rest.push(buttons.wrap().vertical_spacing(8));
         rest = rest.push(self.vn_list_box(id));
         rest = rest.push(self.vn_game_box(id));
-        // Its games at JAST: their files (the game, patches, extras).
-        for b in self.app.vn_jast(id) {
+        // Its games at the stores Ichioshi downloads from: their files (the
+        // game, patches, extras).
+        for b in self.app.vn_store_boxes(id) {
             let mut c = column![
                 row![
-                    section("From JAST", None),
+                    section(b.heading(), None),
                     link(format!("{} ↗", b.name), Some(open_url(b.url.clone()))),
                 ]
                 .spacing(12)
@@ -730,6 +731,13 @@ impl Gui {
                 "Owned on JAST",
                 s.filter == VnFilter::Jast,
                 Some(vn(VnAction::SetFilter(VnFilter::Jast))),
+            ));
+        }
+        if s.accounts.itch.is_some() {
+            tabs = tabs.push(chip(
+                "Owned on itch.io",
+                s.filter == VnFilter::Itch,
+                Some(vn(VnAction::SetFilter(VnFilter::Itch))),
             ));
         }
         let shown = s.shown();
@@ -1241,7 +1249,73 @@ impl Gui {
                     ]));
             }
         }
-        let mut c = column![vndb, rule(), steam, rule(), gog_box, rule(), jast_box].spacing(16);
+        // itch.io: an API key of yours (its official API).
+        let mut itch_box = column![text("itch.io").size(15).font(SEMI).color(TEXT)].spacing(8);
+        match &a.itch {
+            Some(acc) => {
+                itch_box = itch_box.push(
+                    row![
+                        weak(format!(
+                            "Signed in as {} · {} games",
+                            acc.name,
+                            s.itch_owned.len()
+                        )),
+                        secondary("Sign out", Some(vn(VnAction::ItchSignOut))),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                );
+            }
+            None => {
+                let set = |t: String| edit(move |g| g.app.vn.typed_itch_key = t.clone());
+                let ready = !s.signing_in_itch && !s.typed_itch_key.trim().is_empty();
+                itch_box = itch_box
+                    .push(
+                        row![
+                            weak(
+                                "An API key of yours (itch.io's own way in for apps): make one for \
+                                 Ichioshi on its API keys page, and paste it here.",
+                            ),
+                            link(
+                                "API keys ↗",
+                                Some(open_url(crate::vn::itch::KEYS_PAGE.to_owned()))
+                            ),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    )
+                    .push(line(vec![
+                        pasteable(
+                            field("API key", &s.typed_itch_key)
+                                .secure(true)
+                                .on_input(set)
+                                .on_submit(vn(VnAction::ItchSignIn))
+                                .width(w(360.0)),
+                            set,
+                        ),
+                        secondary(
+                            if s.signing_in_itch {
+                                "Signing in…"
+                            } else {
+                                "Sign in"
+                            },
+                            ready.then(|| vn(VnAction::ItchSignIn)),
+                        ),
+                    ]));
+            }
+        }
+        let mut c = column![
+            vndb,
+            rule(),
+            steam,
+            rule(),
+            gog_box,
+            rule(),
+            jast_box,
+            rule(),
+            itch_box
+        ]
+        .spacing(16);
         if s.stores_signed_in() || a.vndb.is_some() {
             c = c.push(link(
                 "Read my lists and games again",

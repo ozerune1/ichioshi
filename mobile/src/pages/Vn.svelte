@@ -65,9 +65,8 @@
     </div>
   {/each}
 
-  {#if page.jast?.length}
-    <h2>From JAST</h2>
-    <Form items={page.jast} />
+  {#if page.shops?.length}
+    <Form items={page.shops} />
   {/if}
 
   {#if page.stores?.length}

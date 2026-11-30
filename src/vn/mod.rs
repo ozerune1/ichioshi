@@ -5,6 +5,7 @@
 
 pub mod gog;
 pub mod install;
+pub mod itch;
 pub mod jast;
 pub mod library;
 pub mod locale_remulator;

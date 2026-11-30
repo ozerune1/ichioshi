@@ -18,7 +18,7 @@ use crate::media::MediaKind;
 use crate::vn::library::Installed;
 use crate::vn::vndb::{self, Ask, Label, ListEntry, Release, Sort, Vn};
 use crate::vn::{
-    VnLibrary, gog, install, jast, locale_remulator, phone_runtime, play, runners, steam,
+    VnLibrary, gog, install, itch, jast, locale_remulator, phone_runtime, play, runners, steam,
     windows_locale,
 };
 
@@ -53,6 +53,15 @@ pub(super) struct Accounts {
     /// account, and the apps its licences give (its token is the phone's).
     pub(super) steam_phone: Option<PhoneSteam>,
     pub(super) jast: Option<JastAccount>,
+    pub(super) itch: Option<ItchAccount>,
+}
+
+/// itch.io: your API key, and your name there.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct ItchAccount {
+    pub(super) key: String,
+    pub(super) name: String,
 }
 
 /// Signed in to JAST: its token (not your password), and your email.
@@ -171,23 +180,75 @@ pub(super) fn language_name(code: &str) -> String {
     name.to_owned()
 }
 
-/// A JAST product as a visual novel's page shows it (see vn_jast).
+/// A store's product as a visual novel's page shows it (see
+/// vn_store_boxes): the store's name, its name and page there, its files.
 #[derive(Clone, Debug)]
-pub(super) struct JastBox {
+pub(super) struct StoreBox {
+    pub(super) store: &'static str,
     pub(super) name: String,
     pub(super) url: String,
-    pub(super) rows: Vec<JastRow>,
+    pub(super) rows: Vec<StoreRow>,
     /// Its files being read, or why they couldn't be.
     pub(super) note: Option<String>,
+}
+
+impl StoreBox {
+    /// Its section's heading ("From JAST").
+    pub(super) fn heading(&self) -> &'static str {
+        match self.store {
+            "JAST" => "From JAST",
+            "itch.io" => "From itch.io",
+            "Johren" => "From Johren",
+            "MangaGamer" => "From MangaGamer",
+            "DLsite" => "From DLsite",
+            _ => "From a store",
+        }
+    }
 }
 
 /// One of its files: what it is, and its button (none: nothing to do; no
 /// action: not now).
 #[derive(Clone, Debug)]
-pub(super) struct JastRow {
+pub(super) struct StoreRow {
     pub(super) text: String,
     pub(super) button: Option<String>,
     pub(super) action: Option<VnAction>,
+}
+
+/// What a store's file is (as the page shows it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FileKind {
+    Game,
+    Patch,
+    Extra,
+}
+
+/// A store's file as its rows take it (see store_rows): what it is, it
+/// said, its key as a patch put in, what it's for, what gets it.
+pub(super) struct StoreFile {
+    pub(super) kind: FileKind,
+    pub(super) text: String,
+    pub(super) key: String,
+    pub(super) platforms: Vec<String>,
+    pub(super) action: VnAction,
+}
+
+/// What a file's for, said (" · Windows, Linux"; none said: nothing).
+fn platforms_said(platforms: &[String]) -> String {
+    let names: Vec<&str> = (platforms.iter())
+        .filter(|p| !p.starts_with('#'))
+        .map(|p| match p.as_str() {
+            "windows" => "Windows",
+            "linux" => "Linux",
+            "mac" => "macOS",
+            other => other,
+        })
+        .collect();
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", names.join(", "))
+    }
 }
 
 /// What a store's file (or one you picked) became: the game, set up; a
@@ -359,6 +420,7 @@ pub(super) enum VnFilter {
     Steam,
     Gog,
     Jast,
+    Itch,
 }
 
 /// A game being downloaded.
@@ -442,6 +504,13 @@ pub(super) struct VnState {
     pub(super) signing_in_jast: bool,
     pub(super) typed_jast_email: String,
     pub(super) typed_jast_password: String,
+    /// Your games on itch.io, the visual novel each is of (by its code,
+    /// "maker/game"), and their uploads (by game).
+    pub(super) itch_owned: Vec<itch::Game>,
+    pub(super) itch_vns: HashMap<String, u32>,
+    pub(super) itch_files: HashMap<u64, (Loaded<Vec<itch::Upload>>, Instant)>,
+    pub(super) signing_in_itch: bool,
+    pub(super) typed_itch_key: String,
     /// The visual novels of games you own.
     pub(super) owned_vns: HashSet<u32>,
     stores_at: Option<Instant>,
@@ -654,6 +723,20 @@ impl VnState {
             || self.accounts.gog.is_some()
             || self.accounts.steam_phone.is_some()
             || self.accounts.jast.is_some()
+            || self.accounts.itch.is_some()
+    }
+
+    /// Its games you own on itch.io: those of its releases' pages there,
+    /// and those matched to it by name.
+    pub(super) fn itch_games(&self, id: u32) -> Vec<&itch::Game> {
+        let releases = self.releases(id);
+        (self.itch_owned.iter())
+            .filter(|g| {
+                let code = g.code();
+                code.as_ref().and_then(|c| self.itch_vns.get(c)) == Some(&id)
+                    || releases.iter().any(|r| r.itch.is_some() && r.itch == code)
+            })
+            .collect()
     }
 
     /// Its games you own at JAST (the game's, its patches'): those of its
@@ -704,6 +787,7 @@ impl VnState {
                 .any(|a| self.steam_owned.contains(a)),
             VnFilter::Gog => self.gog_owned_product(*id).is_some(),
             VnFilter::Jast => !self.jast_products(*id).is_empty(),
+            VnFilter::Itch => !self.itch_games(*id).is_empty(),
         });
         out
     }
@@ -755,6 +839,12 @@ pub(super) enum VnAction {
     /// file's link): the game downloaded and set up; a patch put in the
     /// game; an extra saved.
     JastGet(u32, String, u64),
+    /// itch.io: signing in (the API key pasted), out; an upload of a
+    /// visual novel's game there (its game, the upload): the game set up,
+    /// a patch put in, an extra saved.
+    ItchSignIn,
+    ItchSignOut,
+    ItchGet(u32, u64, u64),
     /// A file you downloaded yourself (from a store Ichioshi doesn't sign
     /// in to) set up for a visual novel: as its game, or a patch.
     FromFile(u32, FileUse),
@@ -816,6 +906,7 @@ pub(super) enum VnMsg {
     SteamSignedIn(Result<(u64, String), String>),
     GogSignedIn(Result<GogAccount, String>),
     JastSignedIn(Result<JastAccount, String>),
+    ItchSignedIn(Result<ItchAccount, String>),
     Owned {
         steam: Option<Result<Vec<u32>, String>>,
         gog: Option<Result<Vec<gog::Owned>, String>>,
@@ -824,7 +915,14 @@ pub(super) enum VnMsg {
         /// Your games at JAST, and the visual novel each is of.
         jast: Option<Result<(Vec<jast::Product>, HashMap<String, u32>), String>>,
         jast_tokens: Option<jast::Tokens>,
+        /// Your games on itch.io, and the visual novel each is of.
+        itch: Option<Result<(Vec<itch::Game>, HashMap<String, u32>), String>>,
         vns: Vec<u32>,
+    },
+    /// An itch.io game's uploads (by game).
+    ItchFiles {
+        game: u64,
+        result: Result<Vec<itch::Upload>, String>,
     },
     /// A store's file got, or a picked one set up (see Got): from where
     /// (said), JAST's renewed token.
@@ -1091,6 +1189,7 @@ impl App {
             self.request_vn_details(id);
             self.request_dlcs(id);
             self.request_jast_files(id);
+            self.request_itch_files(id);
         }
         self.request_vn_list();
         self.request_owned();
@@ -1198,6 +1297,7 @@ impl App {
         let steam = self.vn.accounts.steam.clone();
         let gog = self.vn.accounts.gog.clone();
         let jast_account = self.vn.accounts.jast.clone();
+        let itch_account = self.vn.accounts.itch.clone();
         let phone_apps: Vec<u32> = (self.vn.accounts.steam_phone.iter())
             .flat_map(|p| p.apps.iter().copied())
             .collect();
@@ -1261,15 +1361,36 @@ impl App {
             };
             if let Some(Ok((_, found))) = &jast {
                 vns.extend(found.values().copied());
-                vns.sort_unstable();
-                vns.dedup();
             }
+            let itch = match itch_account {
+                Some(a) => Some(
+                    async {
+                        let owned = itch::owned(&http, &a.key).await?;
+                        let named: Vec<(String, String)> = (owned.iter())
+                            .filter_map(|g| Some((g.code()?, g.title.clone())))
+                            .collect();
+                        let found = vndb::of_store(&http, "itch", &named)
+                            .await
+                            .unwrap_or_default();
+                        anyhow::Ok((owned, found))
+                    }
+                    .await
+                    .map_err(|e| format!("{e:#}")),
+                ),
+                None => None,
+            };
+            if let Some(Ok((_, found))) = &itch {
+                vns.extend(found.values().copied());
+            }
+            vns.sort_unstable();
+            vns.dedup();
             Msg::Vn(VnMsg::Owned {
                 steam,
                 gog,
                 tokens,
                 jast,
                 jast_tokens,
+                itch,
                 vns,
             })
         });
@@ -1393,6 +1514,26 @@ impl App {
                     Err(e) => self.set_error(format!("Couldn't sign in to Steam: {e}")),
                 }
             }
+            VnMsg::ItchSignedIn(result) => {
+                self.vn.signing_in_itch = false;
+                match result {
+                    Ok(a) => {
+                        self.set_info(format!("Signed in to itch.io as {}", a.name));
+                        self.vn.accounts.itch = Some(a);
+                        self.vn.typed_itch_key.clear();
+                        self.vn.stores_at = None;
+                        self.vn.save_accounts();
+                    }
+                    Err(e) => self.set_error(format!("Couldn't sign in to itch.io: {e}")),
+                }
+            }
+            VnMsg::ItchFiles { game, result } => {
+                let loaded = match result {
+                    Ok(files) => Loaded::Ready(files),
+                    Err(e) => Loaded::Failed(e),
+                };
+                self.vn.itch_files.insert(game, (loaded, Instant::now()));
+            }
             VnMsg::JastSignedIn(result) => {
                 self.vn.signing_in_jast = false;
                 match result {
@@ -1492,6 +1633,7 @@ impl App {
                 tokens,
                 jast,
                 jast_tokens,
+                itch,
                 vns,
             } => {
                 self.vn.stores_loading = false;
@@ -1525,6 +1667,17 @@ impl App {
                 if let (Some(t), Some(a)) = (jast_tokens, &mut self.vn.accounts.jast) {
                     a.tokens = t;
                     self.vn.save_accounts();
+                }
+                match itch {
+                    Some(Ok((owned, found))) => {
+                        self.vn.itch_owned = owned;
+                        self.vn.itch_vns = found;
+                    }
+                    Some(Err(e)) => errors.push(format!("itch.io: {e}")),
+                    None => {
+                        self.vn.itch_owned.clear();
+                        self.vn.itch_vns.clear();
+                    }
                 }
                 self.vn.owned_vns = vns.into_iter().collect();
                 self.vn.store_error = (!errors.is_empty()).then(|| errors.join(" · "));
@@ -1858,6 +2011,30 @@ impl App {
                     Msg::Vn(VnMsg::FilePicked { id, what, path })
                 });
             }
+            VnAction::ItchSignIn => {
+                let key = self.vn.typed_itch_key.trim().to_owned();
+                if key.is_empty() || self.vn.signing_in_itch {
+                    return;
+                }
+                self.vn.signing_in_itch = true;
+                let http = self.http.clone();
+                self.spawn(async move {
+                    let result = itch::profile(&http, &key)
+                        .await
+                        .map(|name| ItchAccount { key, name })
+                        .map_err(|e| format!("{e:#}"));
+                    Msg::Vn(VnMsg::ItchSignedIn(result))
+                });
+            }
+            VnAction::ItchSignOut => {
+                self.vn.accounts.itch = None;
+                self.vn.itch_owned.clear();
+                self.vn.itch_vns.clear();
+                self.vn.itch_files.clear();
+                self.vn.stores_at = None;
+                self.vn.save_accounts();
+            }
+            VnAction::ItchGet(id, game, upload) => self.itch_get(id, game, upload),
             VnAction::JastSignOut => {
                 self.vn.accounts.jast = None;
                 self.vn.jast_owned.clear();
@@ -2254,7 +2431,7 @@ impl App {
                 let mut paths = Vec::new();
                 for part in &parts {
                     let url = jast::link(&http, &t.token, part).await?;
-                    paths.push(fetch_to(&http, &url, &store, progress.clone()).await?);
+                    paths.push(fetch_to(http.get(&url), &store, progress.clone()).await?);
                 }
                 let got =
                     tokio::task::spawn_blocking(move || set_up_got(set_up, &paths, how)).await??;
@@ -2267,6 +2444,117 @@ impl App {
                 id,
                 from: "JAST",
                 tokens: renewed,
+                result,
+            })
+        });
+    }
+
+    /// Its itch.io games' uploads (for its page), as needed.
+    fn request_itch_files(&mut self, id: u32) {
+        let Some(account) = self.vn.accounts.itch.clone() else {
+            return;
+        };
+        let wanted: Vec<itch::Game> = self.vn.itch_games(id).into_iter().cloned().collect();
+        for game in wanted {
+            let fresh_enough = |(l, at): &(Loaded<Vec<itch::Upload>>, Instant)| match l {
+                Loaded::Loading => true,
+                Loaded::Ready(_) => at.elapsed() < Duration::from_secs(600),
+                Loaded::Failed(_) => at.elapsed() < Duration::from_secs(60),
+            };
+            if self.vn.itch_files.get(&game.id).is_some_and(fresh_enough) {
+                continue;
+            }
+            self.vn
+                .itch_files
+                .insert(game.id, (Loaded::Loading, Instant::now()));
+            let http = self.http.clone();
+            let key = account.key.clone();
+            self.spawn(async move {
+                let result = itch::uploads(&http, &key, &game)
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+                Msg::Vn(VnMsg::ItchFiles {
+                    game: game.id,
+                    result,
+                })
+            });
+        }
+    }
+
+    /// An upload of a visual novel's game on itch.io got (see
+    /// VnAction::ItchGet).
+    fn itch_get(&mut self, id: u32, game: u64, upload: u64) {
+        if self.vn.downloads.contains_key(&id) {
+            return;
+        }
+        let Some(account) = self.vn.accounts.itch.clone() else {
+            self.set_error("Sign in to itch.io first (Settings › Lists)");
+            return;
+        };
+        let Some(g) = self.vn.itch_owned.iter().find(|g| g.id == game).cloned() else {
+            return;
+        };
+        let Some((Loaded::Ready(uploads), _)) = self.vn.itch_files.get(&game) else {
+            return;
+        };
+        let Some(u) = uploads.iter().find(|u| u.id == upload).cloned() else {
+            return;
+        };
+        let patch_to = if u.kind == itch::Kind::Patch {
+            match self.patch_target(id) {
+                Some(t) => Some(t),
+                None => {
+                    self.set_error("Download its game first: the patch goes in its folder");
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let os = if u.for_os(play::os_here()) {
+            play::os_here().to_owned()
+        } else {
+            "windows".to_owned()
+        };
+        let prefix_name = match &patch_to {
+            Some((_, p)) => p.clone(),
+            None => format!("itch-{game}"),
+        };
+        let Some(set_up) = self.set_up_for(id, os, &prefix_name) else {
+            return;
+        };
+        let how = match (u.kind, patch_to) {
+            (itch::Kind::Game, _) => Use::Game(Installed {
+                store: Some(format!("itch:{game}")),
+                ..Default::default()
+            }),
+            (itch::Kind::Patch, Some((dir, _))) => Use::Patch(format!("itch:{game}:{upload}"), dir),
+            (itch::Kind::Patch, None) => return,
+            (itch::Kind::Extra, _) => Use::Extra(u.name.clone()),
+        };
+        let progress = self.vn_download_started(id, "itch.io", "Asking itch.io…");
+        let http = self.http.clone();
+        self.spawn(async move {
+            let result = async {
+                let store = set_up.folder.join(".downloads");
+                let path = fetch_to(
+                    itch::download(&http, &account.key, &g, &u),
+                    &store,
+                    progress,
+                )
+                .await?;
+                let paths = vec![path];
+                let got =
+                    tokio::task::spawn_blocking(move || set_up_got(set_up, &paths, how)).await??;
+                let _ = std::fs::remove_dir_all(&store);
+                anyhow::Ok(got)
+            }
+            .await
+            .map_err(|e| format!("{e:#}"));
+            Msg::Vn(VnMsg::Got {
+                id,
+                from: "itch.io",
+                tokens: None,
                 result,
             })
         });
@@ -2689,21 +2977,21 @@ impl App {
         });
     }
 
-    /// A visual novel's games at JAST, as its page shows them: each
-    /// product's files (its game's builds for here, its patches, its
-    /// extras), each with what can be done with it.
-    pub(super) fn vn_jast(&self, id: u32) -> Vec<JastBox> {
-        let entry = self.vn.library.find(id);
-        let installed = entry.and_then(|e| e.installed.as_ref());
-        let put_in = entry.map(|e| e.patches.as_slice()).unwrap_or_default();
-        let busy = self.vn.downloads.contains_key(&id);
-        let target = self.patch_target(id);
-        let here = play::os_here();
-        // (Windows' games run here too: under Wine, or the phone's runtime.)
-        let runs = |f: &jast::File| f.for_os(here) || (here != "mac" && f.for_os("windows"));
+    /// A visual novel's games at the stores Ichioshi downloads from (JAST,
+    /// itch.io…), as its page shows them: each product's files (its game's
+    /// builds for here, its patches, its extras), each with what can be
+    /// done with it.
+    pub(super) fn vn_store_boxes(&self, id: u32) -> Vec<StoreBox> {
+        let mut out = self.vn_jast(id);
+        out.extend(self.vn_itch(id));
+        out
+    }
+
+    fn vn_jast(&self, id: u32) -> Vec<StoreBox> {
         let mut out = Vec::new();
         for p in self.vn.jast_products(id) {
-            let mut b = JastBox {
+            let mut b = StoreBox {
+                store: "JAST",
                 name: p.name.clone(),
                 url: p.store_url(),
                 rows: Vec::new(),
@@ -2715,85 +3003,30 @@ impl App {
                     b.note = Some(format!("Couldn't read its files: {e}"))
                 }
                 Some((Loaded::Ready(files), _)) => {
-                    let mut games_seen: Vec<&Vec<String>> = Vec::new();
-                    for f in files.iter().filter(|f| runs(f)) {
-                        let get = |label: &str| {
-                            (
-                                Some(label.to_owned()),
-                                (!busy).then(|| VnAction::JastGet(id, p.code.clone(), f.link_id)),
-                            )
-                        };
-                        let platforms = if f.platforms.is_empty() {
-                            String::new()
-                        } else {
-                            let names: Vec<&str> = (f.platforms.iter())
-                                .map(|p| match p.as_str() {
-                                    "windows" => "Windows",
-                                    "linux" => "Linux",
-                                    "mac" => "macOS",
-                                    other => other,
-                                })
-                                .collect();
-                            format!(" · {}", names.join(", "))
-                        };
-                        let version = if f.version.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" · {}", f.version)
-                        };
-                        let text = format!("{}{platforms}{version}", f.label);
-                        let (button, action) = match f.kind {
-                            jast::Kind::Game => {
-                                // (A game in parts: one row.)
-                                if games_seen.contains(&&f.platforms) {
-                                    continue;
-                                }
-                                games_seen.push(&f.platforms);
-                                let jasts =
-                                    installed.is_some_and(|g| g.jast.as_deref() == Some(&p.code));
-                                if installed.is_some() && !jasts {
-                                    // (Another store's game is downloaded: not over it.)
-                                    (None, None)
-                                } else if jasts {
-                                    get("Download again")
+                    let files = (files.iter())
+                        .map(|f| StoreFile {
+                            kind: match f.kind {
+                                jast::Kind::Game => FileKind::Game,
+                                jast::Kind::Patch => FileKind::Patch,
+                                jast::Kind::Extra => FileKind::Extra,
+                            },
+                            text: format!(
+                                "{}{}{}",
+                                f.label,
+                                platforms_said(&f.platforms),
+                                if f.version.is_empty() {
+                                    String::new()
                                 } else {
-                                    get("↓  Download from JAST")
+                                    format!(" · {}", f.version)
                                 }
-                            }
-                            jast::Kind::Patch => {
-                                if put_in.contains(&jast_key(f)) {
-                                    get("Put in again")
-                                } else if target.is_some() {
-                                    get("Put in the game")
-                                } else {
-                                    (None, None)
-                                }
-                            }
-                            jast::Kind::Extra => get("Save"),
-                        };
-                        let said = match f.kind {
-                            jast::Kind::Patch if put_in.contains(&jast_key(f)) => {
-                                "patch · in the game"
-                            }
-                            jast::Kind::Patch if target.is_none() => {
-                                "patch · download its game first"
-                            }
-                            jast::Kind::Patch => "patch",
-                            jast::Kind::Extra => "extra",
-                            jast::Kind::Game
-                                if installed
-                                    .is_some_and(|g| g.jast.as_deref() != Some(&p.code)) =>
-                            {
-                                "game · another store's is downloaded"
-                            }
-                            jast::Kind::Game => "game",
-                        };
-                        b.rows.push(JastRow {
-                            text: format!("{text} ({said})"),
-                            button,
-                            action,
-                        });
-                    }
+                            ),
+                            key: jast_key(f),
+                            platforms: f.platforms.clone(),
+                            action: VnAction::JastGet(id, p.code.clone(), f.link_id),
+                        })
+                        .collect();
+                    b.rows =
+                        self.store_rows(id, "JAST", |g| g.jast.as_deref() == Some(&p.code), files);
                     if b.rows.is_empty() {
                         b.note = Some("JAST has no files of it for this computer.".into());
                     }
@@ -2802,6 +3035,129 @@ impl App {
             out.push(b);
         }
         out
+    }
+
+    fn vn_itch(&self, id: u32) -> Vec<StoreBox> {
+        let mut out = Vec::new();
+        for g in self.vn.itch_games(id) {
+            let mut b = StoreBox {
+                store: "itch.io",
+                name: g.title.clone(),
+                url: g.url.clone(),
+                rows: Vec::new(),
+                note: None,
+            };
+            match self.vn.itch_files.get(&g.id) {
+                None | Some((Loaded::Loading, _)) => b.note = Some("Reading its files…".into()),
+                Some((Loaded::Failed(e), _)) => {
+                    b.note = Some(format!("Couldn't read its files: {e}"))
+                }
+                Some((Loaded::Ready(uploads), _)) => {
+                    // (Its demos only when it has nothing else.)
+                    let full = uploads.iter().any(|u| !u.demo);
+                    let files = (uploads.iter())
+                        .filter(|u| !(full && u.demo))
+                        .map(|u| StoreFile {
+                            kind: match u.kind {
+                                itch::Kind::Game => FileKind::Game,
+                                itch::Kind::Patch => FileKind::Patch,
+                                itch::Kind::Extra => FileKind::Extra,
+                            },
+                            text: format!(
+                                "{}{}{}{}",
+                                u.name,
+                                platforms_said(&u.platforms),
+                                if u.size > 0 {
+                                    format!(" · {}", super::fmt_bytes(u.size))
+                                } else {
+                                    String::new()
+                                },
+                                if u.demo { " · demo" } else { "" }
+                            ),
+                            key: format!("itch:{}:{}", g.id, u.id),
+                            // (Each upload is its own build: none taken as parts.)
+                            platforms: {
+                                let mut p = u.platforms.clone();
+                                p.push(format!("#{}", u.id));
+                                p
+                            },
+                            action: VnAction::ItchGet(id, g.id, u.id),
+                        })
+                        .collect();
+                    let mine = format!("itch:{}", g.id);
+                    b.rows = self.store_rows(
+                        id,
+                        "itch.io",
+                        |i| i.store.as_deref() == Some(&mine),
+                        files,
+                    );
+                    if b.rows.is_empty() {
+                        b.note = Some("It has no files for this computer.".into());
+                    }
+                }
+            }
+            out.push(b);
+        }
+        out
+    }
+
+    /// A store's files as rows: those that run here (Windows' too, under
+    /// Wine or the phone's runtime), a game's parts as one, each with its
+    /// button (`ours`: whether the game downloaded is this product's).
+    fn store_rows(
+        &self,
+        id: u32,
+        store: &str,
+        ours: impl Fn(&Installed) -> bool,
+        files: Vec<StoreFile>,
+    ) -> Vec<StoreRow> {
+        let entry = self.vn.library.find(id);
+        let installed = entry.and_then(|e| e.installed.as_ref());
+        let put_in = entry.map(|e| e.patches.as_slice()).unwrap_or_default();
+        let busy = self.vn.downloads.contains_key(&id);
+        let target = self.patch_target(id).is_some();
+        let here = play::os_here();
+        let runs = |p: &[String]| {
+            let named: Vec<&String> = p.iter().filter(|x| !x.starts_with('#')).collect();
+            named.is_empty()
+                || named.iter().any(|x| *x == here)
+                || (here != "mac" && named.iter().any(|x| *x == "windows"))
+        };
+        let mut rows = Vec::new();
+        let mut games_seen: Vec<Vec<String>> = Vec::new();
+        for f in files.into_iter().filter(|f| runs(&f.platforms)) {
+            let get = |label: String| (Some(label), (!busy).then(|| f.action.clone()));
+            let theirs = installed.is_some_and(|g| !ours(g));
+            let ((button, action), said) = match f.kind {
+                FileKind::Game => {
+                    // (A game in parts: one row.)
+                    if games_seen.contains(&f.platforms) {
+                        continue;
+                    }
+                    games_seen.push(f.platforms.clone());
+                    if theirs {
+                        // (Another store's game is downloaded: not over it.)
+                        ((None, None), "game · another store's is downloaded")
+                    } else if installed.is_some() {
+                        (get("Download again".into()), "game")
+                    } else {
+                        (get(format!("↓  Download from {store}")), "game")
+                    }
+                }
+                FileKind::Patch if put_in.contains(&f.key) => {
+                    (get("Put in again".into()), "patch · in the game")
+                }
+                FileKind::Patch if target => (get("Put in the game".into()), "patch"),
+                FileKind::Patch => ((None, None), "patch · download its game first"),
+                FileKind::Extra => (get("Save".into()), "extra"),
+            };
+            rows.push(StoreRow {
+                text: format!("{} ({said})", f.text),
+                button,
+                action,
+            });
+        }
+        rows
     }
 
     /// A visual novel's game's DLC, as its page shows it (none known yet:
@@ -3174,19 +3530,18 @@ async fn install_from_installer(
 }
 
 /// "setup%20x.exe" read as "setup x.exe".
-/// A file downloaded into `dir` (its name: the link's), its size added
+/// A file downloaded into `dir` (its name: the answer's, else the link's;
+/// `request`: asking for it), its size added
 /// to `progress`'s total; stopped when it's cancelled.
 async fn fetch_to(
-    http: &reqwest::Client,
-    url: &str,
+    request: reqwest::RequestBuilder,
     dir: &Path,
     progress: Arc<gog::Progress>,
 ) -> anyhow::Result<PathBuf> {
     use anyhow::bail;
     use tokio::io::AsyncWriteExt;
     std::fs::create_dir_all(dir)?;
-    let mut resp = http
-        .get(url)
+    let mut resp = request
         .timeout(Duration::from_secs(6 * 3600))
         .send()
         .await?

@@ -538,18 +538,20 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
     if let Some(e) = s.errors.get(&id) {
         game.push(json!({"text": e, "error": true}));
     }
-    // Its games at JAST: their files (the game, patches, extras).
-    let mut jast: Vec<Value> = Vec::new();
-    for b in ui.app.vn_jast(id) {
-        jast.push(link(ui, &format!("{} ↗", b.name), b.url));
+    // Its games at the stores Ichioshi downloads from: their files (the
+    // game, patches, extras).
+    let mut shops: Vec<Value> = Vec::new();
+    for b in ui.app.vn_store_boxes(id) {
+        shops.push(heading(b.heading(), None));
+        shops.push(link(ui, &format!("{} ↗", b.name), b.url));
         if let Some(note) = b.note {
-            jast.push(said(note, "muted"));
+            shops.push(said(note, "muted"));
         }
         for r in b.rows {
-            jast.push(said(r.text, ""));
+            shops.push(said(r.text, ""));
             if let Some(label) = r.button {
                 let go = ui.button(&label, r.action.map(vn));
-                jast.push(buttons(vec![go], false));
+                shops.push(buttons(vec![go], false));
             }
         }
     }
@@ -606,7 +608,7 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
         "library": library,
         "list": list,
         "game": game,
-        "jast": jast,
+        "shops": shops,
         "stores": stores,
         "patches": patches,
     })
@@ -645,6 +647,11 @@ pub(super) fn library(ui: &mut Ui) -> Value {
         ),
         (s.accounts.gog.is_some(), "Owned on GOG", VnFilter::Gog),
         (s.accounts.jast.is_some(), "Owned on JAST", VnFilter::Jast),
+        (
+            s.accounts.itch.is_some(),
+            "Owned on itch.io",
+            VnFilter::Itch,
+        ),
     ] {
         if signed_in {
             filters.push(json!({
@@ -876,7 +883,48 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
             jast_items.push(buttons(vec![go], true));
         }
     }
-    let mut out = vec![vndb, steam, gog_items, jast_items];
+    // itch.io: an API key of yours (its official API).
+    let mut itch_items = vec![heading(
+        "itch.io",
+        Some("Its games and patches, downloaded and set up here".into()),
+    )];
+    match &a.itch {
+        Some(acc) => {
+            itch_items.push(said(
+                format!("Signed in as {} · {} games", acc.name, s.itch_owned.len()),
+                "good",
+            ));
+            let out = ui.button("Sign out", Some(vn(VnAction::ItchSignOut)));
+            itch_items.push(buttons(vec![out], false));
+        }
+        None => {
+            itch_items.push(said(
+                "An API key of yours (itch.io's own way in for apps): make one for Ichioshi on its API \
+                 keys page, and paste it here.",
+                "muted",
+            ));
+            itch_items.push(link(
+                ui,
+                "API keys ↗",
+                crate::vn::itch::KEYS_PAGE.to_owned(),
+            ));
+            let key = s.typed_itch_key.clone();
+            itch_items.push(field(ui, "API key", "", &key, true, |app, v| {
+                app.vn.typed_itch_key = v
+            }));
+            let ready = !s.signing_in_itch && !key.trim().is_empty();
+            let go = ui.button(
+                if s.signing_in_itch {
+                    "Signing in…"
+                } else {
+                    "Sign in"
+                },
+                ready.then_some(vn(VnAction::ItchSignIn)),
+            );
+            itch_items.push(buttons(vec![go], true));
+        }
+    }
+    let mut out = vec![vndb, steam, gog_items, jast_items, itch_items];
     if let Some(e) = &s.store_error {
         out.push(vec![said(e.clone(), "error")]);
     }

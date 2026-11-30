@@ -870,9 +870,10 @@ mod tests {
                 std::time::Instant::now(),
             ),
         );
-        let jast = view(&app, &mut handles)["page"]["jast"].to_string();
+        let jast = view(&app, &mut handles)["page"]["shops"].to_string();
         assert!(
-            jast.contains("Lamp Street 18+ Patch ↗")
+            jast.contains("From JAST")
+                && jast.contains("Lamp Street 18+ Patch ↗")
                 && jast.contains("18+ Patch · Windows (patch)")
                 && jast.contains("Put in the game"),
             "{jast}"

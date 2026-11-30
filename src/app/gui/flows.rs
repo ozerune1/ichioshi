@@ -7578,6 +7578,7 @@ fn visual_novels_from_vndb_and_gog() {
             *crate::vn::vndb::BASE.lock().unwrap() = None;
             *crate::vn::gog::BASE.lock().unwrap() = None;
             *crate::vn::jast::BASE.lock().unwrap() = None;
+            *crate::vn::itch::BASE.lock().unwrap() = None;
             *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
         }
     }
@@ -7627,6 +7628,13 @@ fn visual_novels_from_vndb_and_gog() {
         )
         .unwrap();
         z.write_all(b"restored scenes").unwrap();
+        z.finish().unwrap().into_inner()
+    };
+    let itch_patch = {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        z.start_file("itch-voices.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(b"voices").unwrap();
         z.finish().unwrap().into_inner()
     };
     let here: Arc<Mutex<String>> = Arc::default();
@@ -7709,12 +7717,20 @@ fn visual_novels_from_vndb_and_gog() {
             ("POST", "/jast/shop/account/user-games/generate-link") => Resp::html(200,
                 &json!({"url": format!("{}/files/lamp-patch.zip", at.lock().unwrap())}).to_string()),
             ("GET", "/files/lamp-patch.zip") => Resp::binary(200, patch_zip.clone()),
+            ("GET", "/itch/profile") => Resp::html(200, r#"{"user":{"username":"reader"}}"#),
+            ("GET", "/itch/profile/owned-keys") => Resp::html(200, r#"{"per_page":50,"owned_keys":[
+                {"id":501,"game":{"id":77,"title":"Lamp Street","url":"https://lantern-works.itch.io/lamp-street","classification":"game"}}]}"#),
+            ("GET", "/itch/games/77/uploads") => Resp::html(200, r#"{"uploads":[
+                {"id":9001,"filename":"LampStreet-win.zip","type":"default","p_windows":true},
+                {"id":9003,"filename":"lamp-voices-patch.zip","type":"default","p_windows":true}]}"#),
+            ("GET", "/itch/uploads/9003/download") => Resp::binary(200, itch_patch.clone()),
             _ => Resp::html(404, ""),
         }
     }));
     *crate::vn::vndb::BASE.lock().unwrap() = Some(format!("{server}/vndb"));
     *crate::vn::gog::BASE.lock().unwrap() = Some(format!("{server}/gog"));
     *crate::vn::jast::BASE.lock().unwrap() = Some(format!("{server}/jast"));
+    *crate::vn::itch::BASE.lock().unwrap() = Some(format!("{server}/itch"));
     *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(format!("{server}/anilist"));
     *here.lock().unwrap() = server.clone();
     let _reset = Reset;
@@ -7902,6 +7918,29 @@ fn visual_novels_from_vndb_and_gog() {
         b"voice"
     );
     assert!(own.exists(), "your own file is left as it was");
+    // itch.io: signed in with a key; the game found by its name, its
+    // patch put in (its build not over the game from GOG).
+    h.app.vn.typed_itch_key = "key1".into();
+    h.app
+        .perform(Action::Vn(crate::app::vn_ui::VnAction::ItchSignIn));
+    wait_for(&mut h, "From itch.io");
+    wait_for(&mut h, "lamp-voices-patch.zip · Windows (patch)");
+    assert!(shows(
+        &h,
+        "LampStreet-win.zip · Windows (game · another store's is downloaded)"
+    ));
+    click(&mut h, "Put in the game");
+    wait_until(&mut h, "the itch.io patch in", |g| {
+        g.app
+            .vn
+            .library
+            .find(17)
+            .is_some_and(|e| e.patches.contains(&"itch:77:9003".to_owned()))
+    });
+    assert_eq!(
+        std::fs::read_to_string(dir_of.join("itch-voices.txt")).unwrap(),
+        "voices"
+    );
 
     // The library: yours (it), not your list's other one; that's in All.
     click(&mut h, "Library");
@@ -7918,6 +7957,8 @@ fn visual_novels_from_vndb_and_gog() {
     assert!(shows(&h, "Lamp Street") && !shows(&h, "Night Tide"));
     assert!(!shows(&h, "Owned on Steam"), "not signed in to Steam");
     click(&mut h, "Owned on JAST");
+    assert!(shows(&h, "Lamp Street") && !shows(&h, "Night Tide"));
+    click(&mut h, "Owned on itch.io");
     assert!(shows(&h, "Lamp Street") && !shows(&h, "Night Tide"));
 
     h.app.page = Page::Settings;

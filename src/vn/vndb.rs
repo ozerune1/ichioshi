@@ -120,6 +120,12 @@ pub struct Release {
     pub gog_id: Option<u64>,
     /// Its JAST product (its code, "abcd001").
     pub jast: Option<String>,
+    /// Its itch.io page ("maker/game"), MangaGamer product ("1234"),
+    /// Johren game ("lamp-street"), DLsite work ("RJ01234567").
+    pub itch: Option<String>,
+    pub mangagamer: Option<String>,
+    pub johren: Option<String>,
+    pub dlsite: Option<String>,
     /// Its links (a patch's page, its stores): their labels ("Official
     /// website") and addresses.
     pub links: Vec<(String, String)>,
@@ -364,6 +370,10 @@ fn release_of(r: &Value) -> Option<Release> {
         gog: link("gog"),
         gog_id: link("gogdb").and_then(|s| s.parse().ok()),
         jast: link("jastusa"),
+        itch: link("itch"),
+        mangagamer: link("mg"),
+        johren: link("johren"),
+        dlsite: link("dlsite"),
         links: (r["extlinks"].as_array().into_iter().flatten())
             .filter_map(|e| {
                 let url = e["url"].as_str()?;
@@ -403,18 +413,29 @@ pub async fn details(http: &reqwest::Client, id: u32) -> Result<(Vn, Vec<Release
     Ok((vn, releases))
 }
 
-/// The visual novels of JAST's games you own, by their product codes:
-/// VNDB's links to JAST first (`products`: their codes and names); one VNDB
-/// doesn't link (a patch sold for a game from another store, often), by its
-/// name, its "patch" words left out, when VNDB's best match has that title.
+/// The visual novels of JAST's games you own, by their product codes (see
+/// of_store).
 pub async fn of_jast(
     http: &reqwest::Client,
+    products: &[(String, String)],
+) -> Result<std::collections::HashMap<String, u32>> {
+    of_store(http, "jastusa", products).await
+}
+
+/// The visual novels of a store's games you own, by their codes there (as
+/// VNDB's links to the store, `link`, have them): VNDB's links first
+/// (`products`: their codes and names); one VNDB doesn't link (a patch sold
+/// for a game from another store, often), by its name, its "patch" words
+/// left out, when VNDB's best match has that title.
+pub async fn of_store(
+    http: &reqwest::Client,
+    link: &str,
     products: &[(String, String)],
 ) -> Result<std::collections::HashMap<String, u32>> {
     let mut out = std::collections::HashMap::new();
     for chunk in products.chunks(50) {
         let links: Vec<Value> = (chunk.iter())
-            .map(|(code, _)| json!(["extlink", "=", ["jastusa", code]]))
+            .map(|(code, _)| json!(["extlink", "=", [link, code]]))
             .collect();
         let filters = if links.len() == 1 {
             links[0].clone()
@@ -436,7 +457,7 @@ pub async fn of_jast(
                     continue;
                 };
                 for e in r["extlinks"].as_array().into_iter().flatten() {
-                    if e["name"] == "jastusa"
+                    if e["name"] == link
                         && let Some(code) = e["id"].as_str()
                     {
                         out.entry(code.to_owned()).or_insert(vn);
