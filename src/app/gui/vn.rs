@@ -9,7 +9,7 @@ use super::library::rule;
 use super::series::open_url;
 use super::{Gui, Message, act, edit};
 use crate::app::discover_ui::Loaded;
-use crate::app::vn_ui::{FileUse, LANGUAGES, VnAction, VnFilter, VnPage};
+use crate::app::vn_ui::{FileUse, LANGUAGES, VnAction, VnPage};
 use crate::app::{Action, Origin, fmt_bytes};
 use crate::vn::vndb::{Label, Sort, Vn};
 use crate::vn::{gog, play, runners, windows_locale};
@@ -689,83 +689,18 @@ impl Gui {
         c.into()
     }
 
-    /// The library: yours, your VNDB list's and your games' visual novels.
+    /// The library: what you added; All, every game you own (a store's:
+    /// narrowed down to it); your VNDB list's labels.
     pub(super) fn vn_library_page(&self) -> Element<'_, Message> {
         let s = &self.app.vn;
         let mut tabs = Row::new().spacing(6);
-        tabs = tabs.push(chip(
-            "Library",
-            s.filter == VnFilter::Library,
-            Some(vn(VnAction::SetFilter(VnFilter::Library))),
-        ));
-        tabs = tabs.push(chip(
-            "All",
-            s.filter == VnFilter::All,
-            Some(vn(VnAction::SetFilter(VnFilter::All))),
-        ));
-        if s.accounts.vndb.is_some() {
-            for l in Label::ALL {
-                tabs = tabs.push(chip(
-                    l.name(),
-                    s.filter == VnFilter::Label(l),
-                    Some(vn(VnAction::SetFilter(VnFilter::Label(l)))),
-                ));
-            }
-        }
-        if s.accounts.steam.is_some() || s.accounts.steam_phone.is_some() {
-            tabs = tabs.push(chip(
-                "Owned on Steam",
-                s.filter == VnFilter::Steam,
-                Some(vn(VnAction::SetFilter(VnFilter::Steam))),
-            ));
-        }
-        if s.accounts.gog.is_some() {
-            tabs = tabs.push(chip(
-                "Owned on GOG",
-                s.filter == VnFilter::Gog,
-                Some(vn(VnAction::SetFilter(VnFilter::Gog))),
-            ));
-        }
-        if s.accounts.jast.is_some() {
-            tabs = tabs.push(chip(
-                "Owned on JAST",
-                s.filter == VnFilter::Jast,
-                Some(vn(VnAction::SetFilter(VnFilter::Jast))),
-            ));
-        }
-        if s.accounts.itch.is_some() {
-            tabs = tabs.push(chip(
-                "Owned on itch.io",
-                s.filter == VnFilter::Itch,
-                Some(vn(VnAction::SetFilter(VnFilter::Itch))),
-            ));
-        }
-        for shop in s.accounts.shops.keys().copied() {
-            if shop.adult() && !self.app.adult_on() {
-                continue;
-            }
-            tabs = tabs.push(chip(
-                format!("Owned on {}", shop.name()),
-                s.filter == VnFilter::Shop(shop),
-                Some(vn(VnAction::SetFilter(VnFilter::Shop(shop)))),
-            ));
+        for (label, f) in s.library_filters(self.app.adult_on()) {
+            tabs = tabs.push(chip(label, s.filter == f, Some(vn(VnAction::SetFilter(f)))));
         }
         let shown = s.shown();
         let small = compact();
         let body: Element<'_, Message> = if shown.is_empty() {
-            weak(match s.filter {
-                VnFilter::Library => {
-                    "Nothing in your library yet: add visual novels from Discover, or from All \
-                     (your VNDB list's, and the games you own)."
-                }
-                VnFilter::All if s.accounts.vndb.is_none() && !s.stores_signed_in() => {
-                    "Nothing here yet: add visual novels from Discover, or sign in to VNDB, Steam or \
-                     GOG in Settings › Lists to see yours."
-                }
-                VnFilter::All => "Nothing here yet.",
-                _ => "None of these.",
-            })
-            .into()
+            weak(s.library_empty("Settings › Lists")).into()
         } else {
             Row::with_children(
                 shown

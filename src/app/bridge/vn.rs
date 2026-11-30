@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::form::{Change, buttons, check, field, heading, link, said, select};
 use super::ui::Ui;
 use crate::app::discover_ui::Loaded;
-use crate::app::vn_ui::{FileUse, LANGUAGES, VnAction, VnFilter, VnPage};
+use crate::app::vn_ui::{FileUse, LANGUAGES, VnAction, VnPage};
 use crate::app::{Action, Origin, fmt_bytes};
 use crate::vn::shop::Shop;
 use crate::vn::vndb::{Label, Sort, Vn};
@@ -619,69 +619,15 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
 pub(super) fn library(ui: &mut Ui) -> Value {
     let app = ui.app;
     let s = &app.vn;
-    let mut filters = vec![
-        json!({
-            "label": "Library",
-            "on": s.filter == VnFilter::Library,
-            "id": ui.act(vn(VnAction::SetFilter(VnFilter::Library))),
-        }),
-        json!({
-            "label": "All",
-            "on": s.filter == VnFilter::All,
-            "id": ui.act(vn(VnAction::SetFilter(VnFilter::All))),
-        }),
-    ];
-    if s.accounts.vndb.is_some() {
-        for l in Label::ALL {
-            filters.push(json!({
-                "label": l.name(),
-                "on": s.filter == VnFilter::Label(l),
-                "id": ui.act(vn(VnAction::SetFilter(VnFilter::Label(l)))),
-            }));
-        }
-    }
-    for (signed_in, label, f) in [
-        (
-            s.accounts.steam.is_some() || s.accounts.steam_phone.is_some(),
-            "Owned on Steam",
-            VnFilter::Steam,
-        ),
-        (s.accounts.gog.is_some(), "Owned on GOG", VnFilter::Gog),
-        (s.accounts.jast.is_some(), "Owned on JAST", VnFilter::Jast),
-        (
-            s.accounts.itch.is_some(),
-            "Owned on itch.io",
-            VnFilter::Itch,
-        ),
-        (
-            s.accounts.shops.contains_key(&Shop::MangaGamer),
-            "Owned on MangaGamer",
-            VnFilter::Shop(Shop::MangaGamer),
-        ),
-        (
-            s.accounts.shops.contains_key(&Shop::Johren),
-            "Owned on Johren",
-            VnFilter::Shop(Shop::Johren),
-        ),
-        (
-            s.accounts.shops.contains_key(&Shop::Johren18) && ui.app.adult_on(),
-            "Owned on Johren 18+",
-            VnFilter::Shop(Shop::Johren18),
-        ),
-        (
-            s.accounts.shops.contains_key(&Shop::Dlsite),
-            "Owned on DLsite",
-            VnFilter::Shop(Shop::Dlsite),
-        ),
-    ] {
-        if signed_in {
-            filters.push(json!({
+    let filters: Vec<Value> = (s.library_filters(app.adult_on()).into_iter())
+        .map(|(label, f)| {
+            json!({
                 "label": label,
                 "on": s.filter == f,
                 "id": ui.act(vn(VnAction::SetFilter(f))),
-            }));
-        }
-    }
+            })
+        })
+        .collect();
     let shown: Vec<(u32, Vn)> = s
         .shown()
         .into_iter()
@@ -691,16 +637,7 @@ pub(super) fn library(ui: &mut Ui) -> Value {
         .iter()
         .map(|(id, v)| poster(ui, v, vn(VnAction::OpenSaved(*id))))
         .collect();
-    let empty = match s.filter {
-        VnFilter::Library => {
-            "Nothing in your library yet: add visual novels from Discover, or from All (your VNDB list's, and the games you own)."
-        }
-        VnFilter::All if s.accounts.vndb.is_none() && !s.stores_signed_in() => {
-            "Nothing here yet: add visual novels from Discover, or sign in to VNDB, Steam or GOG (More › Lists)."
-        }
-        VnFilter::All => "Nothing here yet.",
-        _ => "None of these.",
-    };
+    let empty = s.library_empty("More › Lists");
     let errors: Vec<String> = (s
         .list_error
         .iter()

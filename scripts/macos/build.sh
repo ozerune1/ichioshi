@@ -39,8 +39,10 @@ done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/ichioshi.icns"
 sed "s/@VERSION@/$version/g" assets/macos/Info.plist > "$app/Contents/Info.plist"
 python3 scripts/macos/bundle_gstreamer.py "$app" "$GST"
-codesign --force --sign - "$app/Contents/MacOS/ichioshi"
+# (The sign-in window first: signing the app's program checks the others
+# beside it are signed.)
 codesign --force --sign - "$app/Contents/MacOS/ichioshi-web"
+codesign --force --sign - "$app/Contents/MacOS/ichioshi"
 codesign --force --sign - "$app"
 codesign --verify --strict --verbose=1 "$app"
 

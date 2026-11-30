@@ -7989,26 +7989,34 @@ fn visual_novels_from_vndb_and_gog() {
         "scenes"
     );
 
-    // The library: yours (it), not your list's other one; that's in All.
+    // The library: what you added (it), not your list's other one.
     click(&mut h, "Library");
     wait_for(&mut h, "Lamp Street");
     assert!(!shows(&h, "Night Tide") && shows(&h, "Finished"));
     save(&h, &out, "4-library");
+    // All: every game you own (it); not your list's other one, which you
+    // don't own: that's under its label.
     click(&mut h, "All");
-    wait_for(&mut h, "Night Tide");
-    assert!(shows(&h, "Lamp Street"));
+    wait_for(&mut h, "Lamp Street");
+    assert!(!shows(&h, "Night Tide"));
     click(&mut h, "Finished");
     assert!(!shows(&h, "Lamp Street") && shows(&h, "Night Tide"));
-    // What you own on GOG: it, not the other.
-    click(&mut h, "Owned on GOG");
-    assert!(shows(&h, "Lamp Street") && !shows(&h, "Night Tide"));
-    assert!(!shows(&h, "Owned on Steam"), "not signed in to Steam");
-    click(&mut h, "Owned on JAST");
-    assert!(shows(&h, "Lamp Street") && !shows(&h, "Night Tide"));
-    click(&mut h, "Owned on itch.io");
-    assert!(shows(&h, "Lamp Street") && !shows(&h, "Night Tide"));
-    click(&mut h, "Owned on MangaGamer");
-    assert!(shows(&h, "Lamp Street") && !shows(&h, "Night Tide"));
+    // A store's: All narrowed down to it.
+    let names: Vec<String> = (h.app.vn.library_filters(false).into_iter())
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(
+        names[..6],
+        ["Library", "All", "GOG", "JAST", "itch.io", "MangaGamer"]
+    );
+    for store in ["GOG", "JAST", "itch.io", "MangaGamer"] {
+        click(&mut h, store);
+        assert!(
+            shows(&h, "Lamp Street") && !shows(&h, "Night Tide"),
+            "{store}"
+        );
+    }
+    assert!(!shows(&h, "Steam"), "not signed in to Steam");
 
     h.app.page = Page::Settings;
     let _ = h.update(Message::Tick);

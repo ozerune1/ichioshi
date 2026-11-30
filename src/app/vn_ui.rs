@@ -900,28 +900,41 @@ impl VnState {
         }
     }
 
-    /// The visual novels the library page shows, as its filter says: the
-    /// library's, then your list's and your games' that aren't in it.
+    /// The visual novels the library page shows, as its filter says:
+    /// Library, what you've added yourself; All, every game you own (at any
+    /// store, or downloaded here: the library's first); a store's, All's
+    /// from that store; a VNDB label's, your list's with that label.
     pub(super) fn shown(&self) -> Vec<(u32, &Vn)> {
-        let mut out: Vec<(u32, &Vn)> = self
-            .library
-            .items
-            .iter()
-            .map(|e| (e.vn.id, &e.vn))
-            .collect();
+        let library = self.library.items.iter().map(|e| (e.vn.id, &e.vn));
         if self.filter == VnFilter::Library {
+            return library.collect();
+        }
+        let beyond = |ids: &mut dyn Iterator<Item = &u32>| {
+            let mut extra: Vec<(u32, &Vn)> = ids
+                .filter(|id| self.library.find(**id).is_none())
+                .filter_map(|id| self.known.get(id).map(|v| (*id, v)))
+                .collect();
+            extra.sort_by(|a, b| a.1.title.cmp(&b.1.title));
+            extra.dedup_by_key(|e| e.0);
+            extra
+        };
+        if let VnFilter::Label(l) = self.filter {
+            let on = |id: &u32| self.list.get(id).and_then(|e| e.label) == Some(l);
+            let mut out: Vec<(u32, &Vn)> = library.filter(|(id, _)| on(id)).collect();
+            out.extend(beyond(&mut self.list.keys().filter(|id| on(id))));
             return out;
         }
-        let mut extra: Vec<(u32, &Vn)> = (self.list.keys().chain(self.owned_vns.iter()))
-            .filter(|id| self.library.find(**id).is_none())
-            .filter_map(|id| self.known.get(id).map(|v| (*id, v)))
-            .collect();
-        extra.sort_by(|a, b| a.1.title.cmp(&b.1.title));
-        extra.dedup_by_key(|e| e.0);
-        out.extend(extra);
+        let owned = |id: &u32| {
+            self.owned_vns.contains(id)
+                || self
+                    .library
+                    .find(*id)
+                    .is_some_and(|e| e.installed.is_some())
+        };
+        let mut out: Vec<(u32, &Vn)> = library.filter(|(id, _)| owned(id)).collect();
+        out.extend(beyond(&mut self.owned_vns.iter()));
         out.retain(|(id, _)| match self.filter {
-            VnFilter::Library | VnFilter::All => true,
-            VnFilter::Label(l) => self.list.get(id).and_then(|e| e.label) == Some(l),
+            VnFilter::Library | VnFilter::All | VnFilter::Label(_) => true,
             VnFilter::Steam => self
                 .steam_apps(*id)
                 .iter()
@@ -932,6 +945,62 @@ impl VnState {
             VnFilter::Shop(s) => self.shop_games(*id).iter().any(|(x, _)| *x == s),
         });
         out
+    }
+
+    /// The library page's filters, in order: Library, All, the stores
+    /// you're signed in to (narrowing All down to one), then your VNDB
+    /// list's labels.
+    pub(super) fn library_filters(&self, adult_on: bool) -> Vec<(String, VnFilter)> {
+        let mut out = vec![
+            ("Library".to_owned(), VnFilter::Library),
+            ("All".to_owned(), VnFilter::All),
+        ];
+        let a = &self.accounts;
+        let stores = [
+            (
+                a.steam.is_some() || a.steam_phone.is_some(),
+                "Steam",
+                VnFilter::Steam,
+            ),
+            (a.gog.is_some(), "GOG", VnFilter::Gog),
+            (a.jast.is_some(), "JAST", VnFilter::Jast),
+            (a.itch.is_some(), "itch.io", VnFilter::Itch),
+        ];
+        for (signed_in, name, f) in stores {
+            if signed_in {
+                out.push((name.to_owned(), f));
+            }
+        }
+        for shop in Shop::ALL {
+            if a.shops.contains_key(&shop) && (!shop.adult() || adult_on) {
+                out.push((shop.name().to_owned(), VnFilter::Shop(shop)));
+            }
+        }
+        if a.vndb.is_some() {
+            for l in Label::ALL {
+                out.push((l.name().to_owned(), VnFilter::Label(l)));
+            }
+        }
+        out
+    }
+
+    /// What the library page says when its filter shows nothing
+    /// (`settings`: where Lists is).
+    pub(super) fn library_empty(&self, settings: &str) -> String {
+        match self.filter {
+            VnFilter::Library => {
+                "Nothing in your library yet: add visual novels from Discover, or from All (the \
+                 games you own)."
+                    .into()
+            }
+            VnFilter::Label(_) => "None on your VNDB list with this label.".into(),
+            _ if !self.stores_signed_in() => {
+                format!("Sign in to your stores ({settings}) to see every game you own here.")
+            }
+            _ if self.stores_loading > 0 => "Reading what you own…".into(),
+            VnFilter::All => "None of the games you own is a visual novel VNDB knows.".into(),
+            _ => "None of the games you own there is a visual novel VNDB knows.".into(),
+        }
     }
 }
 
