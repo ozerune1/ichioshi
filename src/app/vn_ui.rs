@@ -18,7 +18,8 @@ use crate::media::MediaKind;
 use crate::vn::library::Installed;
 use crate::vn::vndb::{self, Ask, Label, ListEntry, Release, Sort, Vn};
 use crate::vn::{
-    VnLibrary, gog, locale_remulator, phone_runtime, play, runners, steam, windows_locale,
+    VnLibrary, gog, install, jast, locale_remulator, phone_runtime, play, runners, steam,
+    windows_locale,
 };
 
 /// How long a page of visual novels is kept.
@@ -51,6 +52,15 @@ pub(super) struct Accounts {
     /// Steam signed in on this phone (to download its games here): the
     /// account, and the apps its licences give (its token is the phone's).
     pub(super) steam_phone: Option<PhoneSteam>,
+    pub(super) jast: Option<JastAccount>,
+}
+
+/// Signed in to JAST: its token (not your password), and your email.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct JastAccount {
+    pub(super) tokens: jast::Tokens,
+    pub(super) email: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -161,6 +171,39 @@ pub(super) fn language_name(code: &str) -> String {
     name.to_owned()
 }
 
+/// A JAST product as a visual novel's page shows it (see vn_jast).
+#[derive(Clone, Debug)]
+pub(super) struct JastBox {
+    pub(super) name: String,
+    pub(super) url: String,
+    pub(super) rows: Vec<JastRow>,
+    /// Its files being read, or why they couldn't be.
+    pub(super) note: Option<String>,
+}
+
+/// One of its files: what it is, and its button (none: nothing to do; no
+/// action: not now).
+#[derive(Clone, Debug)]
+pub(super) struct JastRow {
+    pub(super) text: String,
+    pub(super) button: Option<String>,
+    pub(super) action: Option<VnAction>,
+}
+
+/// What a JAST file became: the game, set up; a patch, put in (its key);
+/// an extra, saved (where).
+#[derive(Clone, Debug)]
+pub(super) enum JastGot {
+    Game(Installed),
+    Patch(String),
+    Extra(PathBuf),
+}
+
+/// A JAST file's key, as patches put in are kept ("jast:79:503").
+pub(super) fn jast_key(f: &jast::File) -> String {
+    format!("jast:{}:{}", f.game_id, f.link_id)
+}
+
 /// A Steam download for the phone to start: the visual novel's, its app,
 /// the folder.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -228,9 +271,10 @@ pub(super) enum VnFilter {
     /// Everything: your library, your VNDB list's and your games'.
     All,
     Label(Label),
-    /// Those whose game you own on Steam, or on GOG.
+    /// Those whose game you own on Steam, on GOG, or at JAST.
     Steam,
     Gog,
+    Jast,
 }
 
 /// A game being downloaded.
@@ -238,8 +282,9 @@ pub(super) struct Download {
     pub(super) progress: Arc<gog::Progress>,
     /// What it's doing ("Asking GOG…", "Downloading").
     pub(super) what: String,
-    /// From Steam (on the phone: its progress a fraction, not bytes).
-    pub(super) steam: bool,
+    /// The store it's from ("GOG", "Steam", "JAST"; Steam's, on the
+    /// phone: its progress a fraction, not bytes).
+    pub(super) from: &'static str,
 }
 
 impl Download {
@@ -248,11 +293,11 @@ impl Download {
     pub(super) fn said(&self) -> String {
         let total = self.progress.total.load(Ordering::Relaxed);
         let done = self.progress.done.load(Ordering::Relaxed);
-        match (self.steam, total) {
+        match (self.from, total) {
             (_, 0) => self.what.clone(),
-            (true, _) => format!("{} · {:.0}%", self.what, self.progress.fraction() * 100.0),
-            (false, _) => format!(
-                "Downloading from GOG · {} of {}",
+            ("Steam", _) => format!("{} · {:.0}%", self.what, self.progress.fraction() * 100.0),
+            (from, _) => format!(
+                "Downloading from {from} · {} of {}",
                 super::fmt_bytes(done),
                 super::fmt_bytes(total)
             ),
@@ -305,6 +350,14 @@ pub(super) struct VnState {
     pub(super) saving: HashSet<u32>,
     pub(super) steam_owned: HashSet<u32>,
     pub(super) gog_owned: Vec<gog::Owned>,
+    /// Your games at JAST, and the visual novel each is of (by its code).
+    pub(super) jast_owned: Vec<jast::Product>,
+    pub(super) jast_vns: HashMap<String, u32>,
+    /// JAST's games' files (by product code).
+    pub(super) jast_files: HashMap<String, (Loaded<Vec<jast::File>>, Instant)>,
+    pub(super) signing_in_jast: bool,
+    pub(super) typed_jast_email: String,
+    pub(super) typed_jast_password: String,
     /// The visual novels of games you own.
     pub(super) owned_vns: HashSet<u32>,
     stores_at: Option<Instant>,
@@ -516,6 +569,19 @@ impl VnState {
         self.accounts.steam.is_some()
             || self.accounts.gog.is_some()
             || self.accounts.steam_phone.is_some()
+            || self.accounts.jast.is_some()
+    }
+
+    /// Its games you own at JAST (the game's, its patches'): those of its
+    /// releases' JAST products, and those matched to it by name.
+    pub(super) fn jast_products(&self, id: u32) -> Vec<&jast::Product> {
+        let releases = self.releases(id);
+        (self.jast_owned.iter())
+            .filter(|p| {
+                self.jast_vns.get(&p.code) == Some(&id)
+                    || releases.iter().any(|r| r.jast.as_deref() == Some(&p.code))
+            })
+            .collect()
     }
 
     /// The Steam apps you own: your profile's (or Web API key's) and the
@@ -553,6 +619,7 @@ impl VnState {
                 .iter()
                 .any(|a| self.steam_owned.contains(a)),
             VnFilter::Gog => self.gog_owned_product(*id).is_some(),
+            VnFilter::Jast => !self.jast_products(*id).is_empty(),
         });
         out
     }
@@ -597,6 +664,13 @@ pub(super) enum VnAction {
     SteamSetKey,
     GogOpenSignIn,
     GogSignIn,
+    /// JAST: signing in (the email and password typed), out.
+    JastSignIn,
+    JastSignOut,
+    /// A file of a visual novel's JAST game (its product's code, the
+    /// file's link): the game downloaded and set up; a patch put in the
+    /// game; an extra saved.
+    JastGet(u32, String, u64),
     GogSignOut,
     RefreshStores,
     /// The game downloaded from GOG (into its folder).
@@ -654,12 +728,28 @@ pub(super) enum VnMsg {
     },
     SteamSignedIn(Result<(u64, String), String>),
     GogSignedIn(Result<GogAccount, String>),
+    JastSignedIn(Result<JastAccount, String>),
     Owned {
         steam: Option<Result<Vec<u32>, String>>,
         gog: Option<Result<Vec<gog::Owned>, String>>,
         /// New GOG tokens (refreshed on the way).
         tokens: Option<gog::Tokens>,
+        /// Your games at JAST, and the visual novel each is of.
+        jast: Option<Result<(Vec<jast::Product>, HashMap<String, u32>), String>>,
+        jast_tokens: Option<jast::Tokens>,
         vns: Vec<u32>,
+    },
+    /// A JAST file got (see VnAction::JastGet).
+    JastGot {
+        id: u32,
+        tokens: Option<jast::Tokens>,
+        result: Result<JastGot, String>,
+    },
+    /// A JAST game's files (by its product code).
+    JastFiles {
+        code: String,
+        tokens: Option<jast::Tokens>,
+        result: Result<Vec<jast::File>, String>,
     },
     Downloaded {
         id: u32,
@@ -905,6 +995,7 @@ impl App {
             let id = p.vn.id;
             self.request_vn_details(id);
             self.request_dlcs(id);
+            self.request_jast_files(id);
         }
         self.request_vn_list();
         self.request_owned();
@@ -1011,6 +1102,7 @@ impl App {
         let http = self.http.clone();
         let steam = self.vn.accounts.steam.clone();
         let gog = self.vn.accounts.gog.clone();
+        let jast_account = self.vn.accounts.jast.clone();
         let phone_apps: Vec<u32> = (self.vn.accounts.steam_phone.iter())
             .flat_map(|p| p.apps.iter().copied())
             .collect();
@@ -1049,13 +1141,40 @@ impl App {
                 .flat_map(|r| r.iter().flatten().map(|o| o.slug.clone()))
                 .filter(|s| !s.is_empty())
                 .collect();
-            let vns = vndb::of_games(&http, &apps, &slugs)
+            let mut vns = vndb::of_games(&http, &apps, &slugs)
                 .await
                 .unwrap_or_default();
+            let mut jast_tokens = None;
+            let jast = match jast_account {
+                Some(a) => Some(
+                    async {
+                        let (t, renewed) = jast::fresh(&http, a.tokens).await?;
+                        if renewed {
+                            jast_tokens = Some(t.clone());
+                        }
+                        let owned = jast::owned(&http, &t.token).await?;
+                        let named: Vec<(String, String)> = (owned.iter())
+                            .map(|p| (p.code.clone(), p.name.clone()))
+                            .collect();
+                        let found = vndb::of_jast(&http, &named).await.unwrap_or_default();
+                        anyhow::Ok((owned, found))
+                    }
+                    .await
+                    .map_err(|e| format!("{e:#}")),
+                ),
+                None => None,
+            };
+            if let Some(Ok((_, found))) = &jast {
+                vns.extend(found.values().copied());
+                vns.sort_unstable();
+                vns.dedup();
+            }
             Msg::Vn(VnMsg::Owned {
                 steam,
                 gog,
                 tokens,
+                jast,
+                jast_tokens,
                 vns,
             })
         });
@@ -1179,6 +1298,76 @@ impl App {
                     Err(e) => self.set_error(format!("Couldn't sign in to Steam: {e}")),
                 }
             }
+            VnMsg::JastSignedIn(result) => {
+                self.vn.signing_in_jast = false;
+                match result {
+                    Ok(a) => {
+                        self.set_info(format!("Signed in to JAST as {}", a.email));
+                        self.vn.accounts.jast = Some(a);
+                        self.vn.typed_jast_password.clear();
+                        self.vn.stores_at = None;
+                        self.vn.save_accounts();
+                    }
+                    Err(e) => self.set_error(format!("Couldn't sign in to JAST: {e}")),
+                }
+            }
+            VnMsg::JastGot { id, tokens, result } => {
+                self.vn.downloads.remove(&id);
+                if let (Some(t), Some(a)) = (tokens, &mut self.vn.accounts.jast) {
+                    a.tokens = t;
+                    self.vn.save_accounts();
+                }
+                let title = self.vn.vn(id).map(|v| v.title.clone()).unwrap_or_default();
+                match result {
+                    Ok(JastGot::Game(installed)) => {
+                        if let Some(e) = self.vn.library.find_mut(id) {
+                            e.installed = Some(installed);
+                            e.patches.clear();
+                        }
+                        self.vn.save_library();
+                        self.vn.errors.remove(&id);
+                        self.set_info(format!("{title} is ready to play"));
+                    }
+                    Ok(JastGot::Patch(key)) => {
+                        if let Some(e) = self.vn.library.find_mut(id)
+                            && !e.patches.contains(&key)
+                        {
+                            e.patches.push(key);
+                        }
+                        if let Some(e) = self.vn.library.find_mut(id)
+                            && let Some(g) = e.installed.as_mut()
+                        {
+                            g.bytes = play::size_of(&g.dir);
+                        }
+                        self.vn.save_library();
+                        self.vn.errors.remove(&id);
+                        self.set_info(format!("The patch is in {title}"));
+                    }
+                    Ok(JastGot::Extra(dir)) => {
+                        self.set_info(format!("Saved in {}", dir.display()));
+                    }
+                    Err(e) if e.contains("cancelled") => {}
+                    Err(e) => {
+                        self.vn.errors.insert(id, e.clone());
+                        self.set_error(format!("Couldn't get it from JAST: {e}"));
+                    }
+                }
+            }
+            VnMsg::JastFiles {
+                code,
+                tokens,
+                result,
+            } => {
+                if let (Some(t), Some(a)) = (tokens, &mut self.vn.accounts.jast) {
+                    a.tokens = t;
+                    self.vn.save_accounts();
+                }
+                let loaded = match result {
+                    Ok(files) => Loaded::Ready(files),
+                    Err(e) => Loaded::Failed(e),
+                };
+                self.vn.jast_files.insert(code, (loaded, Instant::now()));
+            }
             VnMsg::GogSignedIn(result) => {
                 self.vn.signing_in_gog = false;
                 match result {
@@ -1196,6 +1385,8 @@ impl App {
                 steam,
                 gog,
                 tokens,
+                jast,
+                jast_tokens,
                 vns,
             } => {
                 self.vn.stores_loading = false;
@@ -1213,6 +1404,21 @@ impl App {
                 }
                 if let (Some(t), Some(g)) = (tokens, &mut self.vn.accounts.gog) {
                     g.tokens = t;
+                    self.vn.save_accounts();
+                }
+                match jast {
+                    Some(Ok((owned, found))) => {
+                        self.vn.jast_owned = owned;
+                        self.vn.jast_vns = found;
+                    }
+                    Some(Err(e)) => errors.push(format!("JAST: {e}")),
+                    None => {
+                        self.vn.jast_owned.clear();
+                        self.vn.jast_vns.clear();
+                    }
+                }
+                if let (Some(t), Some(a)) = (jast_tokens, &mut self.vn.accounts.jast) {
+                    a.tokens = t;
                     self.vn.save_accounts();
                 }
                 self.vn.owned_vns = vns.into_iter().collect();
@@ -1511,6 +1717,35 @@ impl App {
                     Msg::Vn(VnMsg::GogSignedIn(result))
                 });
             }
+            VnAction::JastSignIn => {
+                let email = self.vn.typed_jast_email.trim().to_owned();
+                let password = self.vn.typed_jast_password.clone();
+                if email.is_empty() || password.is_empty() {
+                    self.set_error("Enter your JAST email and password");
+                    return;
+                }
+                if self.vn.signing_in_jast {
+                    return;
+                }
+                self.vn.signing_in_jast = true;
+                let http = self.http.clone();
+                self.spawn(async move {
+                    let result = jast::sign_in(&http, &email, &password)
+                        .await
+                        .map(|tokens| JastAccount { tokens, email })
+                        .map_err(|e| format!("{e:#}"));
+                    Msg::Vn(VnMsg::JastSignedIn(result))
+                });
+            }
+            VnAction::JastGet(id, code, link) => self.jast_get(id, &code, link),
+            VnAction::JastSignOut => {
+                self.vn.accounts.jast = None;
+                self.vn.jast_owned.clear();
+                self.vn.jast_vns.clear();
+                self.vn.jast_files.clear();
+                self.vn.stores_at = None;
+                self.vn.save_accounts();
+            }
             VnAction::GogSignOut => {
                 self.vn.accounts.gog = None;
                 self.vn.gog_owned.clear();
@@ -1754,7 +1989,7 @@ impl App {
             Download {
                 progress: progress.clone(),
                 what: "Asking GOG…".into(),
-                steam: false,
+                from: "GOG",
             },
         );
         self.vn.errors.remove(&id);
@@ -1771,6 +2006,224 @@ impl App {
             .await
             .map_err(|e| format!("{e:#}"));
             Msg::Vn(VnMsg::Downloaded { id, tokens, result })
+        });
+    }
+
+    /// Its JAST games' file lists (for its page), as needed.
+    fn request_jast_files(&mut self, id: u32) {
+        let Some(account) = self.vn.accounts.jast.clone() else {
+            return;
+        };
+        let wanted: Vec<(String, u64)> = (self.vn.jast_products(id).into_iter())
+            .filter_map(|p| Some((p.code.clone(), p.translation()?)))
+            .collect();
+        for (code, translation) in wanted {
+            let fresh_enough = |(l, at): &(Loaded<Vec<jast::File>>, Instant)| match l {
+                Loaded::Loading => true,
+                Loaded::Ready(_) => at.elapsed() < Duration::from_secs(600),
+                Loaded::Failed(_) => at.elapsed() < Duration::from_secs(60),
+            };
+            if self.vn.jast_files.get(&code).is_some_and(fresh_enough) {
+                continue;
+            }
+            self.vn
+                .jast_files
+                .insert(code.clone(), (Loaded::Loading, Instant::now()));
+            let http = self.http.clone();
+            let tokens = account.tokens.clone();
+            self.spawn(async move {
+                let mut renewed = None;
+                let result = async {
+                    let (t, r) = jast::fresh(&http, tokens).await?;
+                    if r {
+                        renewed = Some(t.clone());
+                    }
+                    jast::files(&http, &t.token, translation).await
+                }
+                .await
+                .map_err(|e| format!("{e:#}"));
+                Msg::Vn(VnMsg::JastFiles {
+                    code,
+                    tokens: renewed,
+                    result,
+                })
+            });
+        }
+    }
+
+    /// Where a visual novel's patches go: its game's folder (downloaded
+    /// here; on a computer, its Steam game's, installed by Steam), and the
+    /// Wine prefix its installers run in.
+    pub(super) fn patch_target(&self, id: u32) -> Option<(PathBuf, String)> {
+        if let Some(g) = self.vn.library.find(id).and_then(|e| e.installed.as_ref()) {
+            return Some((g.dir.clone(), g.prefix_name()));
+        }
+        if cfg!(target_os = "android") {
+            return None;
+        }
+        (self.vn.steam_apps(id).into_iter())
+            .filter(|a| self.vn.steam_installed.contains(a))
+            .find_map(|a| Some((steam::install_dir(a)?, format!("steam-{a}"))))
+    }
+
+    /// A file of a visual novel's JAST game got (see VnAction::JastGet).
+    fn jast_get(&mut self, id: u32, code: &str, link: u64) {
+        if self.vn.downloads.contains_key(&id) {
+            return;
+        }
+        let Some(account) = self.vn.accounts.jast.clone() else {
+            self.set_error("Sign in to JAST first (Settings › Lists)");
+            return;
+        };
+        let Some((Loaded::Ready(files), _)) = self.vn.jast_files.get(code) else {
+            return;
+        };
+        let Some(file) = files.iter().find(|f| f.link_id == link).cloned() else {
+            return;
+        };
+        // (A game in parts: all its parts, for the same computers.)
+        let parts: Vec<jast::File> = match file.kind {
+            jast::Kind::Game => (files.iter())
+                .filter(|f| f.kind == jast::Kind::Game && f.platforms == file.platforms)
+                .cloned()
+                .collect(),
+            _ => vec![file.clone()],
+        };
+        let patch_to = match file.kind {
+            jast::Kind::Patch => match self.patch_target(id) {
+                Some(t) => Some(t),
+                None => {
+                    self.set_error("Download its game first: the patch goes in its folder");
+                    return;
+                }
+            },
+            _ => None,
+        };
+        if self.vn.library.find(id).is_none() {
+            let Some(vn) = self.vn.vn(id).cloned() else {
+                return;
+            };
+            let releases = self.vn.releases(id).to_vec();
+            let root = self.vn_root();
+            self.vn.library.add(&vn, releases, &root);
+            self.vn.save_library();
+        }
+        let Some(entry) = self.vn.library.find(id) else {
+            return;
+        };
+        let folder = entry.folder.clone();
+        let title = entry.vn.title.clone();
+        let os = if file.for_os(play::os_here()) {
+            play::os_here().to_owned()
+        } else {
+            "windows".to_owned()
+        };
+        // (How its installers run here: by themselves on Windows, else
+        // under the game's Wine or Proton.)
+        let prefix_name = match &patch_to {
+            Some((_, p)) => p.clone(),
+            None => format!("jast-{code}"),
+        };
+        let prefix = self.state_dir.join("wine-prefixes").join(prefix_name);
+        self.look_for_runners(true);
+        let runner = self.vn.runner_for(id).cloned();
+        let runners_dir = self.runners_dir();
+        let progress = Arc::new(gog::Progress::default());
+        self.vn.downloads.insert(
+            id,
+            Download {
+                progress: progress.clone(),
+                what: "Asking JAST…".into(),
+                from: "JAST",
+            },
+        );
+        self.vn.errors.remove(&id);
+        let http = self.http.clone();
+        let code = code.to_owned();
+        self.spawn(async move {
+            use anyhow::Context as _;
+            let mut renewed = None;
+            let result = async {
+                let (t, r) = jast::fresh(&http, account.tokens).await?;
+                if r {
+                    renewed = Some(t.clone());
+                }
+                let store = folder.join(".downloads");
+                let mut paths = Vec::new();
+                for part in &parts {
+                    let url = jast::link(&http, &t.token, part).await?;
+                    paths.push(fetch_to(&http, &url, &store, progress.clone()).await?);
+                }
+                let first = paths.first().cloned().context("JAST gave no file")?;
+                let kind = file.kind;
+                let got = tokio::task::spawn_blocking(move || -> anyhow::Result<JastGot> {
+                    let make = |exe: &Path| -> anyhow::Result<std::process::Command> {
+                        let Some(r) = &runner else {
+                            anyhow::bail!(
+                                "pick what runs Windows games (Settings › Player › Windows games)"
+                            );
+                        };
+                        runners::command(r, &runners::Places::here(&runners_dir), exe, &prefix)
+                    };
+                    let starts = if cfg!(windows) {
+                        install::Starts::Itself
+                    } else {
+                        install::Starts::Under(&make)
+                    };
+                    match kind {
+                        jast::Kind::Game => {
+                            let dir = folder.join("Game");
+                            install::set_up(&first, &dir, &starts)?;
+                            let exe = install::guess_exe(&dir, &title)
+                                .context("couldn't find the game's program in what it set up")?;
+                            let working_dir = exe.parent().map(Path::to_owned).unwrap_or_default();
+                            Ok(JastGot::Game(Installed {
+                                jast: Some(code),
+                                os,
+                                bytes: play::size_of(&dir),
+                                exe,
+                                working_dir,
+                                dir,
+                                version: file.version.clone(),
+                                ..Default::default()
+                            }))
+                        }
+                        jast::Kind::Patch => {
+                            let (game, _) = patch_to.context("no game to put it in")?;
+                            install::patch(&first, &game, &starts)?;
+                            Ok(JastGot::Patch(jast_key(&file)))
+                        }
+                        jast::Kind::Extra => {
+                            let dir = folder
+                                .join("Extras")
+                                .join(crate::engine::sanitize_folder_name(&file.label));
+                            match install::form_of(&first)? {
+                                install::Form::Zip | install::Form::SevenZ | install::Form::Rar => {
+                                    install::unpack(&first, &dir)?
+                                }
+                                _ => {
+                                    std::fs::create_dir_all(&dir)?;
+                                    let name = first.file_name().context("no name")?;
+                                    std::fs::rename(&first, dir.join(name)).or_else(|_| {
+                                        std::fs::copy(&first, dir.join(name)).map(|_| ())
+                                    })?;
+                                }
+                            }
+                            Ok(JastGot::Extra(dir))
+                        }
+                    }
+                })
+                .await??;
+                let _ = std::fs::remove_dir_all(&store);
+                anyhow::Ok(got)
+            }
+            .await
+            .map_err(|e| format!("{e:#}"));
+            Msg::Vn(VnMsg::JastGot {
+                id,
+                tokens: renewed,
+                result,
+            })
         });
     }
 
@@ -1813,7 +2266,7 @@ impl App {
             Download {
                 progress: Arc::new(gog::Progress::default()),
                 what: "Asking Steam…".into(),
-                steam: true,
+                from: "Steam",
             },
         );
         self.vn.errors.remove(&id);
@@ -1882,6 +2335,7 @@ impl App {
                         dir,
                         sync_anyway: false,
                         dlc: Vec::new(),
+                        jast: None,
                     };
                     let title = self.vn.vn(id).map(|v| v.title.clone()).unwrap_or_default();
                     if let Some(e) = self.vn.library.find_mut(id) {
@@ -1911,10 +2365,7 @@ impl App {
                 exe: game.exe.clone(),
                 args: game.args.clone(),
                 working_dir: game.working_dir.clone(),
-                prefix: prefixes.join(match game.steam {
-                    Some(app) => format!("steam-{app}"),
-                    None => game.gog.to_string(),
-                }),
+                prefix: prefixes.join(game.prefix_name()),
                 locale: windows_locale::phone(
                     &e.locale.over(&self.vn.settings.locale),
                     e.vn.olang.as_deref(),
@@ -2046,6 +2497,121 @@ impl App {
         });
     }
 
+    /// A visual novel's games at JAST, as its page shows them: each
+    /// product's files (its game's builds for here, its patches, its
+    /// extras), each with what can be done with it.
+    pub(super) fn vn_jast(&self, id: u32) -> Vec<JastBox> {
+        let entry = self.vn.library.find(id);
+        let installed = entry.and_then(|e| e.installed.as_ref());
+        let put_in = entry.map(|e| e.patches.as_slice()).unwrap_or_default();
+        let busy = self.vn.downloads.contains_key(&id);
+        let target = self.patch_target(id);
+        let here = play::os_here();
+        // (Windows' games run here too: under Wine, or the phone's runtime.)
+        let runs = |f: &jast::File| f.for_os(here) || (here != "mac" && f.for_os("windows"));
+        let mut out = Vec::new();
+        for p in self.vn.jast_products(id) {
+            let mut b = JastBox {
+                name: p.name.clone(),
+                url: p.store_url(),
+                rows: Vec::new(),
+                note: None,
+            };
+            match self.vn.jast_files.get(&p.code) {
+                None | Some((Loaded::Loading, _)) => b.note = Some("Reading its files…".into()),
+                Some((Loaded::Failed(e), _)) => {
+                    b.note = Some(format!("Couldn't read its files: {e}"))
+                }
+                Some((Loaded::Ready(files), _)) => {
+                    let mut games_seen: Vec<&Vec<String>> = Vec::new();
+                    for f in files.iter().filter(|f| runs(f)) {
+                        let get = |label: &str| {
+                            (
+                                Some(label.to_owned()),
+                                (!busy).then(|| VnAction::JastGet(id, p.code.clone(), f.link_id)),
+                            )
+                        };
+                        let platforms = if f.platforms.is_empty() {
+                            String::new()
+                        } else {
+                            let names: Vec<&str> = (f.platforms.iter())
+                                .map(|p| match p.as_str() {
+                                    "windows" => "Windows",
+                                    "linux" => "Linux",
+                                    "mac" => "macOS",
+                                    other => other,
+                                })
+                                .collect();
+                            format!(" · {}", names.join(", "))
+                        };
+                        let version = if f.version.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · {}", f.version)
+                        };
+                        let text = format!("{}{platforms}{version}", f.label);
+                        let (button, action) = match f.kind {
+                            jast::Kind::Game => {
+                                // (A game in parts: one row.)
+                                if games_seen.contains(&&f.platforms) {
+                                    continue;
+                                }
+                                games_seen.push(&f.platforms);
+                                let jasts =
+                                    installed.is_some_and(|g| g.jast.as_deref() == Some(&p.code));
+                                if installed.is_some() && !jasts {
+                                    // (Another store's game is downloaded: not over it.)
+                                    (None, None)
+                                } else if jasts {
+                                    get("Download again")
+                                } else {
+                                    get("↓  Download from JAST")
+                                }
+                            }
+                            jast::Kind::Patch => {
+                                if put_in.contains(&jast_key(f)) {
+                                    get("Put in again")
+                                } else if target.is_some() {
+                                    get("Put in the game")
+                                } else {
+                                    (None, None)
+                                }
+                            }
+                            jast::Kind::Extra => get("Save"),
+                        };
+                        let said = match f.kind {
+                            jast::Kind::Patch if put_in.contains(&jast_key(f)) => {
+                                "patch · in the game"
+                            }
+                            jast::Kind::Patch if target.is_none() => {
+                                "patch · download its game first"
+                            }
+                            jast::Kind::Patch => "patch",
+                            jast::Kind::Extra => "extra",
+                            jast::Kind::Game
+                                if installed
+                                    .is_some_and(|g| g.jast.as_deref() != Some(&p.code)) =>
+                            {
+                                "game · another store's is downloaded"
+                            }
+                            jast::Kind::Game => "game",
+                        };
+                        b.rows.push(JastRow {
+                            text: format!("{text} ({said})"),
+                            button,
+                            action,
+                        });
+                    }
+                    if b.rows.is_empty() {
+                        b.note = Some("JAST has no files of it for this computer.".into());
+                    }
+                }
+            }
+            out.push(b);
+        }
+        out
+    }
+
     /// A visual novel's game's DLC, as its page shows it (none known yet:
     /// empty).
     pub(super) fn vn_dlcs(&self, id: u32) -> Vec<DlcRow> {
@@ -2111,7 +2677,7 @@ impl App {
                 } else {
                     "Taking the DLC out…".into()
                 },
-                steam: false,
+                from: "GOG",
             },
         );
         self.vn.errors.remove(&id);
@@ -2221,6 +2787,7 @@ async fn get_game(
             working_dir,
             sync_anyway: false,
             dlc,
+            jast: None,
         });
     }
     if cfg!(target_os = "android") {
@@ -2408,10 +2975,60 @@ async fn install_from_installer(
         sync_anyway: false,
         // (An installer's game: without its DLC, their installers apart.)
         dlc: Vec::new(),
+        jast: None,
     })
 }
 
 /// "setup%20x.exe" read as "setup x.exe".
+/// A file downloaded into `dir` (its name: the link's), its size added
+/// to `progress`'s total; stopped when it's cancelled.
+async fn fetch_to(
+    http: &reqwest::Client,
+    url: &str,
+    dir: &Path,
+    progress: Arc<gog::Progress>,
+) -> anyhow::Result<PathBuf> {
+    use anyhow::bail;
+    use tokio::io::AsyncWriteExt;
+    std::fs::create_dir_all(dir)?;
+    let mut resp = http
+        .get(url)
+        .timeout(Duration::from_secs(6 * 3600))
+        .send()
+        .await?
+        .error_for_status()?;
+    if let Some(len) = resp.content_length() {
+        progress.total.fetch_add(len, Ordering::Relaxed);
+    }
+    let name = (resp.headers().get(reqwest::header::CONTENT_DISPOSITION))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split("filename=").nth(1))
+        .map(|n| {
+            n.trim_matches(|c| c == '"' || c == ';' || c == ' ')
+                .to_owned()
+        })
+        .or_else(|| {
+            resp.url()
+                .path_segments()
+                .and_then(|mut s| s.next_back().map(urlencoding_decode))
+        })
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "download".into());
+    let path = dir.join(crate::engine::sanitize_folder_name(&name));
+    let mut f = tokio::fs::File::create(&path).await?;
+    while let Some(chunk) = resp.chunk().await? {
+        if progress.cancel.load(Ordering::Relaxed) {
+            bail!("cancelled");
+        }
+        f.write_all(&chunk).await?;
+        progress
+            .done
+            .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+    }
+    f.flush().await?;
+    Ok(path)
+}
+
 fn urlencoding_decode(s: &str) -> String {
     url::form_urlencoded::parse(format!("x={s}").as_bytes())
         .next()

@@ -31,9 +31,12 @@ pub struct VnEntry {
     pub locale: super::windows_locale::Locale,
     /// Its GOG DLC you own but don't want (the rest come with it).
     pub dlc_off: Vec<u64>,
+    /// Patches put in its game (from stores: "jast:79:503"), since it was
+    /// downloaded (a Steam game's, on a computer: in Steam's folder).
+    pub patches: Vec<String>,
 }
 
-/// A game downloaded (from GOG) into a visual novel's folder.
+/// A game downloaded (from GOG, Steam or JAST) into a visual novel's folder.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Installed {
@@ -59,6 +62,20 @@ pub struct Installed {
     pub sync_anyway: bool,
     /// Its DLC downloaded with it (their GOG products).
     pub dlc: Vec<u64>,
+    /// JAST's product, when it's from JAST (its code).
+    pub jast: Option<String>,
+}
+
+impl Installed {
+    /// The name of its Wine prefix (each game its own): Steam's app's,
+    /// JAST's product's, GOG's product's.
+    pub fn prefix_name(&self) -> String {
+        match (&self.steam, &self.jast) {
+            (Some(app), _) => format!("steam-{app}"),
+            (None, Some(code)) => format!("jast-{code}"),
+            (None, None) => self.gog.to_string(),
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -125,6 +142,7 @@ impl VnLibrary {
             phone: Default::default(),
             locale: Default::default(),
             dlc_off: Vec::new(),
+            patches: Vec::new(),
         });
         self.items.last_mut().unwrap()
     }

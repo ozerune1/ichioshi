@@ -333,6 +333,30 @@ impl Gui {
         rest = rest.push(buttons.wrap().vertical_spacing(8));
         rest = rest.push(self.vn_list_box(id));
         rest = rest.push(self.vn_game_box(id));
+        // Its games at JAST: their files (the game, patches, extras).
+        for b in self.app.vn_jast(id) {
+            let mut c = column![
+                row![
+                    section("From JAST", None),
+                    link(format!("{} ↗", b.name), Some(open_url(b.url.clone()))),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center)
+            ]
+            .spacing(10);
+            if let Some(note) = b.note {
+                c = c.push(weak(note));
+            }
+            for r in b.rows {
+                let mut line = Row::new().spacing(10).align_y(Alignment::Center);
+                line = line.push(text(r.text).size(13).color(TEXT));
+                if let Some(label) = r.button {
+                    line = line.push(secondary(label, r.action.map(vn)));
+                }
+                c = c.push(line.wrap().vertical_spacing(6));
+            }
+            rest = rest.push(c);
+        }
         // Where it's sold (VNDB's store links).
         let (stores, _) = self.app.vn_stores(id);
         let stores_18 = self.app.vn_stores_18_said(id, "Settings › Library");
@@ -659,7 +683,7 @@ impl Gui {
                 ));
             }
         }
-        if s.accounts.steam.is_some() {
+        if s.accounts.steam.is_some() || s.accounts.steam_phone.is_some() {
             tabs = tabs.push(chip(
                 "Owned on Steam",
                 s.filter == VnFilter::Steam,
@@ -671,6 +695,13 @@ impl Gui {
                 "Owned on GOG",
                 s.filter == VnFilter::Gog,
                 Some(vn(VnAction::SetFilter(VnFilter::Gog))),
+            ));
+        }
+        if s.accounts.jast.is_some() {
+            tabs = tabs.push(chip(
+                "Owned on JAST",
+                s.filter == VnFilter::Jast,
+                Some(vn(VnAction::SetFilter(VnFilter::Jast))),
             ));
         }
         let shown = s.shown();
@@ -1129,7 +1160,60 @@ impl Gui {
                     ]));
             }
         }
-        let mut c = column![vndb, rule(), steam, rule(), gog_box].spacing(16);
+        // JAST: its games downloaded and set up here; their patches put in
+        // games from any store.
+        let mut jast_box = column![text("JAST").size(15).font(SEMI).color(TEXT)].spacing(8);
+        match &a.jast {
+            Some(acc) => {
+                jast_box = jast_box.push(
+                    row![
+                        weak(format!(
+                            "Signed in as {} · {} games",
+                            acc.email,
+                            s.jast_owned.len()
+                        )),
+                        secondary("Sign out", Some(vn(VnAction::JastSignOut))),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                );
+            }
+            None => {
+                let set_email = |t: String| edit(move |g| g.app.vn.typed_jast_email = t.clone());
+                let set_password =
+                    |t: String| edit(move |g| g.app.vn.typed_jast_password = t.clone());
+                let ready = !s.signing_in_jast
+                    && !s.typed_jast_email.trim().is_empty()
+                    && !s.typed_jast_password.is_empty();
+                jast_box = jast_box
+                    .push(weak(
+                        "Your JAST store account (jaststore.com): its games are downloaded and set up \
+                         here, and their patches put in your games from any store. Ichioshi keeps \
+                         JAST's sign-in token, not your password.",
+                    ))
+                    .push(line(vec![
+                        field("Email", &s.typed_jast_email)
+                            .on_input(set_email)
+                            .width(w(240.0))
+                            .into(),
+                        field("Password", &s.typed_jast_password)
+                            .secure(true)
+                            .on_input(set_password)
+                            .on_submit(vn(VnAction::JastSignIn))
+                            .width(w(200.0))
+                            .into(),
+                        secondary(
+                            if s.signing_in_jast {
+                                "Signing in…"
+                            } else {
+                                "Sign in"
+                            },
+                            ready.then(|| vn(VnAction::JastSignIn)),
+                        ),
+                    ]));
+            }
+        }
+        let mut c = column![vndb, rule(), steam, rule(), gog_box, rule(), jast_box].spacing(16);
         if s.stores_signed_in() || a.vndb.is_some() {
             c = c.push(link(
                 "Read my lists and games again",

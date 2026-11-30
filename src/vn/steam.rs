@@ -275,6 +275,34 @@ pub fn installed_under(roots: &[PathBuf]) -> HashSet<u32> {
     out
 }
 
+/// Where Steam installed a game here (its library folder's
+/// steamapps/common/<its installdir>).
+pub fn install_dir(app: u32) -> Option<PathBuf> {
+    install_dir_under(&roots(), app)
+}
+
+pub fn install_dir_under(roots: &[PathBuf], app: u32) -> Option<PathBuf> {
+    for root in roots.iter().filter(|r| r.is_dir()) {
+        for lib in library_folders(root) {
+            let manifest = lib.join(format!("steamapps/appmanifest_{app}.acf"));
+            let Ok(text) = std::fs::read_to_string(&manifest) else {
+                continue;
+            };
+            for line in text.lines() {
+                let parts: Vec<&str> = line.split('"').collect();
+                // 	"installdir"		"Lamp Street"
+                if parts.len() >= 5 && parts[1].eq_ignore_ascii_case("installdir") {
+                    let dir = lib.join("steamapps/common").join(parts[3]);
+                    if dir.is_dir() {
+                        return Some(dir);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Whether Steam is installed here.
 pub fn present() -> bool {
     roots().iter().any(|r| r.is_dir())
@@ -331,10 +359,21 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::write(root.join("steamapps/appmanifest_500140.acf"), "").unwrap();
+        std::fs::write(
+            root.join("steamapps/appmanifest_500140.acf"),
+            "\"AppState\"\n{\n\t\"appid\"\t\t\"500140\"\n\t\"installdir\"\t\t\"Lamp Street\"\n}\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("steamapps/common/Lamp Street")).unwrap();
         std::fs::write(other.join("steamapps/appmanifest_70.acf"), "").unwrap();
-        let got = installed_under(&[root]);
+        let got = installed_under(std::slice::from_ref(&root));
         assert_eq!(got, HashSet::from([500140, 70]));
+        // (Where Steam put it.)
+        assert_eq!(
+            install_dir_under(std::slice::from_ref(&root), 500140),
+            Some(root.join("steamapps/common/Lamp Street"))
+        );
+        assert_eq!(install_dir_under(&[root], 70), None);
     }
 
     /// Signed in through Steam's page (checked with Steam), then your games.

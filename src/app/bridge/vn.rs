@@ -508,6 +508,21 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
     if let Some(e) = s.errors.get(&id) {
         game.push(json!({"text": e, "error": true}));
     }
+    // Its games at JAST: their files (the game, patches, extras).
+    let mut jast: Vec<Value> = Vec::new();
+    for b in ui.app.vn_jast(id) {
+        jast.push(link(ui, &format!("{} ↗", b.name), b.url));
+        if let Some(note) = b.note {
+            jast.push(said(note, "muted"));
+        }
+        for r in b.rows {
+            jast.push(said(r.text, ""));
+            if let Some(label) = r.button {
+                let go = ui.button(&label, r.action.map(vn));
+                jast.push(buttons(vec![go], false));
+            }
+        }
+    }
     // Where it's sold (VNDB's store links).
     let mut stores: Vec<Value> = Vec::new();
     let (found, _) = ui.app.vn_stores(id);
@@ -561,6 +576,7 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
         "library": library,
         "list": list,
         "game": game,
+        "jast": jast,
         "stores": stores,
         "patches": patches,
     })
@@ -593,11 +609,12 @@ pub(super) fn library(ui: &mut Ui) -> Value {
     }
     for (signed_in, label, f) in [
         (
-            s.accounts.steam.is_some(),
+            s.accounts.steam.is_some() || s.accounts.steam_phone.is_some(),
             "Owned on Steam",
             VnFilter::Steam,
         ),
         (s.accounts.gog.is_some(), "Owned on GOG", VnFilter::Gog),
+        (s.accounts.jast.is_some(), "Owned on JAST", VnFilter::Jast),
     ] {
         if signed_in {
             filters.push(json!({
@@ -783,7 +800,53 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
             gog_items.push(buttons(vec![go], true));
         }
     }
-    let mut out = vec![vndb, steam, gog_items];
+    // JAST: its games downloaded and set up here; their patches put in
+    // games from any store.
+    let mut jast_items = vec![heading(
+        "JAST",
+        Some("Its games and patches, downloaded and set up here".into()),
+    )];
+    match &a.jast {
+        Some(acc) => {
+            jast_items.push(said(
+                format!("Signed in as {} · {} games", acc.email, s.jast_owned.len()),
+                "good",
+            ));
+            let out = ui.button("Sign out", Some(vn(VnAction::JastSignOut)));
+            jast_items.push(buttons(vec![out], false));
+        }
+        None => {
+            jast_items.push(said(
+                "Your JAST store account (jaststore.com). Ichioshi keeps JAST's sign-in token, not \
+                 your password.",
+                "muted",
+            ));
+            let email = s.typed_jast_email.clone();
+            jast_items.push(field(
+                ui,
+                "Email",
+                "you@example.com",
+                &email,
+                false,
+                |app, v| app.vn.typed_jast_email = v,
+            ));
+            let password = s.typed_jast_password.clone();
+            jast_items.push(field(ui, "Password", "", &password, true, |app, v| {
+                app.vn.typed_jast_password = v
+            }));
+            let ready = !s.signing_in_jast && !email.trim().is_empty() && !password.is_empty();
+            let go = ui.button(
+                if s.signing_in_jast {
+                    "Signing in…"
+                } else {
+                    "Sign in"
+                },
+                ready.then_some(vn(VnAction::JastSignIn)),
+            );
+            jast_items.push(buttons(vec![go], true));
+        }
+    }
+    let mut out = vec![vndb, steam, gog_items, jast_items];
     if let Some(e) = &s.store_error {
         out.push(vec![said(e.clone(), "error")]);
     }

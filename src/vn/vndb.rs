@@ -118,6 +118,8 @@ pub struct Release {
     pub steam: Option<u32>,
     pub gog: Option<String>,
     pub gog_id: Option<u64>,
+    /// Its JAST product (its code, "abcd001").
+    pub jast: Option<String>,
     /// Its links (a patch's page, its stores): their labels ("Official
     /// website") and addresses.
     pub links: Vec<(String, String)>,
@@ -361,6 +363,7 @@ fn release_of(r: &Value) -> Option<Release> {
         steam: link("steam").and_then(|s| s.parse().ok()),
         gog: link("gog"),
         gog_id: link("gogdb").and_then(|s| s.parse().ok()),
+        jast: link("jastusa"),
         links: (r["extlinks"].as_array().into_iter().flatten())
             .filter_map(|e| {
                 let url = e["url"].as_str()?;
@@ -398,6 +401,128 @@ pub async fn details(http: &reqwest::Client, id: u32) -> Result<(Vn, Vec<Release
         .filter_map(release_of)
         .collect();
     Ok((vn, releases))
+}
+
+/// The visual novels of JAST's games you own, by their product codes:
+/// VNDB's links to JAST first (`products`: their codes and names); one VNDB
+/// doesn't link (a patch sold for a game from another store, often), by its
+/// name, its "patch" words left out, when VNDB's best match has that title.
+pub async fn of_jast(
+    http: &reqwest::Client,
+    products: &[(String, String)],
+) -> Result<std::collections::HashMap<String, u32>> {
+    let mut out = std::collections::HashMap::new();
+    for chunk in products.chunks(50) {
+        let links: Vec<Value> = (chunk.iter())
+            .map(|(code, _)| json!(["extlink", "=", ["jastusa", code]]))
+            .collect();
+        let filters = if links.len() == 1 {
+            links[0].clone()
+        } else {
+            json!(
+                std::iter::once(json!("or"))
+                    .chain(links)
+                    .collect::<Vec<_>>()
+            )
+        };
+        for page in 1..=10 {
+            let body = json!({"filters": filters, "fields": "vns.id, extlinks.name, extlinks.id",
+                              "results": 100, "page": page});
+            let v = ask(http, reqwest::Method::POST, "/release", Some(body), None).await?;
+            for r in v["results"].as_array().into_iter().flatten() {
+                let Some(vn) = (r["vns"].as_array().into_iter().flatten())
+                    .find_map(|v| v["id"].as_str()?.strip_prefix('v')?.parse().ok())
+                else {
+                    continue;
+                };
+                for e in r["extlinks"].as_array().into_iter().flatten() {
+                    if e["name"] == "jastusa"
+                        && let Some(code) = e["id"].as_str()
+                    {
+                        out.entry(code.to_owned()).or_insert(vn);
+                    }
+                }
+            }
+            if !v["more"].as_bool().unwrap_or(false) {
+                break;
+            }
+        }
+    }
+    for (code, name) in products {
+        if out.contains_key(code) {
+            continue;
+        }
+        let words = bare_title(name);
+        if words.is_empty() {
+            continue;
+        }
+        let body = json!({"filters": ["search", "=", words], "fields": "title, alttitle",
+                          "sort": "searchrank", "results": 1});
+        let Ok(v) = ask(http, reqwest::Method::POST, "/vn", Some(body), None).await else {
+            continue;
+        };
+        let Some(best) = v["results"].as_array().and_then(|r| r.first()) else {
+            continue;
+        };
+        let same = [&best["title"], &best["alttitle"]]
+            .iter()
+            .filter_map(|t| t.as_str())
+            .any(|t| squeezed(t) == squeezed(&words));
+        if same
+            && let Some(id) = best["id"]
+                .as_str()
+                .and_then(|i| i.strip_prefix('v')?.parse().ok())
+        {
+            out.insert(code.clone(), id);
+        }
+    }
+    Ok(out)
+}
+
+/// A store's name for a game without its patch and edition words ("Lamp
+/// Street 18+ Patch (Steam)" → "Lamp Street").
+pub fn bare_title(name: &str) -> String {
+    let mut t = name.to_owned();
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        while let (Some(a), Some(b)) = (t.find(open), t.find(close)) {
+            if b < a {
+                break;
+            }
+            t.replace_range(a..=b, " ");
+        }
+    }
+    const WORDS: &[&str] = &[
+        "18+ patch",
+        "adult patch",
+        "all-ages patch",
+        "restoration patch",
+        "patch",
+        "digital edition",
+        "steam version",
+        "for steam",
+        "18+",
+    ];
+    // (ASCII's lowercase: the same length, so its places are t's.)
+    let mut lower = t.to_ascii_lowercase();
+    for w in WORDS {
+        while let Some(i) = lower.find(w) {
+            t.replace_range(i..i + w.len(), " ");
+            lower.replace_range(i..i + w.len(), " ");
+        }
+    }
+    t.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches(|c: char| c == '-' || c == ':' || c == '–' || c.is_whitespace())
+        .to_owned()
+}
+
+/// A title as compared: its letters and digits, lowercase.
+fn squeezed(t: &str) -> String {
+    t.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// The visual novels of games you own: on Steam (their apps) and GOG
@@ -642,6 +767,58 @@ mod tests {
             plain("A [url=/v1]tale[/url] of [b]lamps[/b].[spoiler] It ends.[/spoiler]"),
             "A tale of lamps."
         );
+    }
+
+    #[test]
+    fn a_stores_name_without_its_patch_words() {
+        assert_eq!(bare_title("Lamp Street 18+ Patch (Steam)"), "Lamp Street");
+        assert_eq!(
+            bare_title("Lamp Street: Night - Adult Patch"),
+            "Lamp Street: Night"
+        );
+        assert_eq!(bare_title("Night Tide [Digital Edition]"), "Night Tide");
+        assert_eq!(bare_title("İzmir Lights Patch"), "İzmir Lights");
+        assert_eq!(squeezed("Lamp Street!"), squeezed("lamp-street"));
+    }
+
+    /// JAST's games' visual novels: VNDB's links to JAST; one it doesn't
+    /// link, by its name (when VNDB's best match is that title).
+    #[test]
+    fn jasts_games_visual_novels() {
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(mock(|req| {
+            let body: Value = serde_json::from_slice(&req.body).unwrap();
+            match req.target.as_str() {
+                "/release" => {
+                    assert!(body["filters"].to_string().contains("jastusa"));
+                    Resp::html(200, r#"{"more":false,"results":[
+                        {"vns":[{"id":"v17"}],"extlinks":[{"name":"jastusa","id":"lamp001"},{"name":"steam","id":"5"}]}]}"#)
+                }
+                "/vn" => match body["filters"][2].as_str() {
+                    Some("Lamp Street Night") => Resp::html(200, r#"{"results":[{"id":"v18","title":"Lamp Street: Night"}]}"#),
+                    Some("Night Tide") => Resp::html(200, r#"{"results":[{"id":"v19","title":"Night Tide Remembered"}]}"#),
+                    other => panic!("unexpected search {other:?}"),
+                },
+                other => panic!("unexpected {other}"),
+            }
+        }));
+        *BASE.lock().unwrap() = Some(server);
+        let _reset = Reset;
+        let http = reqwest::Client::new();
+        let found = rt
+            .block_on(of_jast(
+                &http,
+                &[
+                    ("lamp001".into(), "Lamp Street".into()),
+                    ("lampn_patch".into(), "Lamp Street Night 18+ Patch".into()),
+                    ("tide002".into(), "Night Tide (Steam)".into()),
+                ],
+            ))
+            .unwrap();
+        assert_eq!(found.get("lamp001"), Some(&17));
+        assert_eq!(found.get("lampn_patch"), Some(&18));
+        assert_eq!(found.get("tide002"), None, "not the same title: not taken");
     }
 
     /// Found, its details (its releases' stores), your list read and

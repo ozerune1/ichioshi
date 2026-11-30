@@ -413,6 +413,11 @@ mod tests {
         assert!(lists.contains("Sign in to Steam"), "{lists}");
         assert!(!lists.contains("Sign in with Steam"), "{lists}");
         assert!(!lists.contains("Steam on this phone"), "{lists}");
+        // (JAST: its own sign-in, email and password.)
+        assert!(
+            lists.contains("Your JAST store account") && lists.contains("\"Password\""),
+            "{lists}"
+        );
         app.vn.accounts.steam = Some(crate::app::vn_ui::SteamAccount {
             id: 7,
             name: "reader".into(),
@@ -716,6 +721,38 @@ mod tests {
         assert!(text.contains("Lamp Street Other · not yours"), "{text}");
         let stores = v["page"]["stores"].to_string();
         assert!(stores.contains("MangaGamer ↗ · English"), "{stores}");
+        // Its patch at JAST (found by its name), to put in the game.
+        app.vn.accounts.jast = Some(crate::app::vn_ui::JastAccount::default());
+        app.vn.jast_owned = vec![crate::vn::jast::Product {
+            code: "lamp001_patch".into(),
+            name: "Lamp Street 18+ Patch".into(),
+            game_id: 80,
+            translations: vec![("en_US".into(), 12)],
+        }];
+        app.vn.jast_vns = [("lamp001_patch".to_owned(), 17)].into();
+        app.vn.jast_files.insert(
+            "lamp001_patch".into(),
+            (
+                Loaded::Ready(vec![crate::vn::jast::File {
+                    kind: crate::vn::jast::Kind::Patch,
+                    game_id: 80,
+                    link_id: 601,
+                    label: "18+ Patch".into(),
+                    platforms: vec!["windows".into()],
+                    version: String::new(),
+                }]),
+                std::time::Instant::now(),
+            ),
+        );
+        let jast = view(&app, &mut handles)["page"]["jast"].to_string();
+        assert!(
+            jast.contains("Lamp Street 18+ Patch ↗")
+                && jast.contains("18+ Patch · Windows (patch)")
+                && jast.contains("Put in the game"),
+            "{jast}"
+        );
+        app.vn.accounts.jast = None;
+        app.vn.jast_owned.clear();
         assert!(
             v["page"]["patches"]
                 .to_string()

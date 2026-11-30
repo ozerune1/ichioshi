@@ -1,0 +1,599 @@
+//! Setting up a file from a store (a game's, or a patch's): archives
+//! unpacked (zip and 7z here; RAR with this computer's unrar, 7-Zip or
+//! bsdtar), installers run silently into the folder (Inno Setup's and
+//! NSIS's: on Windows by themselves, elsewhere under Wine or Proton), and a
+//! game's program found in what it made. A patch goes into its game's own
+//! folder, over its files.
+
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+
+/// What a file is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    Zip,
+    SevenZ,
+    Rar,
+    /// An Inno Setup installer.
+    Inno,
+    /// An NSIS installer.
+    Nsis,
+    /// Another Windows program (an installer of another kind, or the
+    /// game itself).
+    Exe,
+    Other,
+}
+
+impl Form {
+    pub fn installer(self) -> bool {
+        matches!(self, Form::Inno | Form::Nsis | Form::Exe)
+    }
+}
+
+/// What `path` is, by its first bytes (an installer by what's in it).
+pub fn form_of(path: &Path) -> Result<Form> {
+    let mut f = std::fs::File::open(path)?;
+    let mut head = vec![0u8; 8];
+    let n = f.read(&mut head)?;
+    head.truncate(n);
+    Ok(
+        if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
+            Form::Zip
+        } else if head.starts_with(b"7z\xBC\xAF\x27\x1C") {
+            Form::SevenZ
+        } else if head.starts_with(b"Rar!\x1A\x07") {
+            Form::Rar
+        } else if head.starts_with(b"MZ") {
+            // (Its first 32 MB: an installer says what made it near its start.)
+            let mut body = Vec::new();
+            std::fs::File::open(path)?
+                .take(32 << 20)
+                .read_to_end(&mut body)?;
+            let has = |w: &[u8]| body.windows(w.len()).any(|x| x == w);
+            if has(b"Inno Setup Setup Data") || has(b"Inno Setup Messages") {
+                Form::Inno
+            } else if has(b"NullsoftInst") || has(b"Nullsoft Install System") {
+                Form::Nsis
+            } else {
+                Form::Exe
+            }
+        } else {
+            Form::Other
+        },
+    )
+}
+
+/// A path in an archive, made safe to put under its folder (none: one that
+/// would leave it).
+fn inside(name: &str) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for c in Path::new(&name.replace('\\', "/")).components() {
+        match c {
+            Component::Normal(p) => out.push(p),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!out.as_os_str().is_empty()).then_some(out)
+}
+
+/// An archive's files into `into` (over what's there).
+pub fn unpack(archive: &Path, into: &Path) -> Result<()> {
+    std::fs::create_dir_all(into)?;
+    match form_of(archive)? {
+        Form::Zip => {
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(archive)?)
+                .context("its zip isn't readable")?;
+            for i in 0..zip.len() {
+                let mut entry = zip.by_index(i)?;
+                let Some(name) = entry.name().ok().and_then(|n| inside(&n)) else {
+                    continue;
+                };
+                let to = into.join(name);
+                if entry.is_dir() {
+                    std::fs::create_dir_all(&to)?;
+                    continue;
+                }
+                if let Some(p) = to.parent() {
+                    std::fs::create_dir_all(p)?;
+                }
+                let mut out = std::fs::File::create(&to)?;
+                std::io::copy(&mut entry, &mut out)?;
+                #[cfg(unix)]
+                if let Some(mode) = entry.unix_mode() {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&to, std::fs::Permissions::from_mode(mode));
+                }
+            }
+            Ok(())
+        }
+        Form::SevenZ => {
+            sevenz_rust2::decompress_file_with_extract_fn(archive, into, |entry, reader, _| {
+                let Some(name) = inside(entry.name()) else {
+                    return Ok(true);
+                };
+                let to = into.join(name);
+                if entry.is_directory() {
+                    std::fs::create_dir_all(&to)?;
+                    return Ok(true);
+                }
+                if let Some(p) = to.parent() {
+                    std::fs::create_dir_all(p)?;
+                }
+                let mut out = std::fs::File::create(&to)?;
+                std::io::copy(reader, &mut out)?;
+                Ok(true)
+            })
+            .context("its 7z isn't readable")
+        }
+        Form::Rar => unrar(archive, into),
+        _ => bail!("it isn't an archive"),
+    }
+}
+
+/// A RAR archive (its first part: the rest beside it) unpacked by this
+/// computer's unrar, 7-Zip or bsdtar.
+fn unrar(archive: &Path, into: &Path) -> Result<()> {
+    if cfg!(target_os = "android") {
+        bail!("RAR archives can't be unpacked on the phone yet: unpack it on a computer");
+    }
+    let dest = |p: &str| format!("{p}{}", into.display());
+    let tries: Vec<(&str, Vec<String>)> = vec![
+        (
+            "unrar",
+            vec![
+                "x".into(),
+                "-o+".into(),
+                "-y".into(),
+                archive.display().to_string(),
+                format!("{}/", into.display()),
+            ],
+        ),
+        (
+            "7z",
+            vec![
+                "x".into(),
+                "-y".into(),
+                dest("-o"),
+                archive.display().to_string(),
+            ],
+        ),
+        (
+            "7zz",
+            vec![
+                "x".into(),
+                "-y".into(),
+                dest("-o"),
+                archive.display().to_string(),
+            ],
+        ),
+        (
+            "bsdtar",
+            vec![
+                "-xf".into(),
+                archive.display().to_string(),
+                "-C".into(),
+                into.display().to_string(),
+            ],
+        ),
+        // (Windows' own tar is bsdtar.)
+        (
+            "tar",
+            vec![
+                "-xf".into(),
+                archive.display().to_string(),
+                "-C".into(),
+                into.display().to_string(),
+            ],
+        ),
+    ];
+    let mut tried = false;
+    for (program, args) in tries {
+        if program == "tar" && !cfg!(windows) {
+            continue;
+        }
+        let mut c = Command::new(program);
+        c.args(&args);
+        quiet(&mut c);
+        match c.output() {
+            Ok(o) if o.status.success() => return Ok(()),
+            Ok(_) => tried = true,
+            Err(_) => {}
+        }
+    }
+    if tried {
+        bail!("this computer's tools couldn't unpack its RAR archive");
+    }
+    bail!("unpacking RAR archives needs unrar or 7-Zip on this computer")
+}
+
+/// No console window for a program started on Windows.
+fn quiet(c: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    let _ = c;
+}
+
+/// How a Windows program is started here: by itself (on Windows), or
+/// under Wine or Proton (`command` makes it: the program; it adds the
+/// prefix's settings).
+pub enum Starts<'a> {
+    Itself,
+    Under(&'a dyn Fn(&Path) -> Result<Command>),
+}
+
+/// A folder as a Windows program sees it (under Wine: on its Z: drive).
+pub fn windows_path(dir: &Path, starts: &Starts) -> String {
+    match starts {
+        Starts::Itself => dir.display().to_string(),
+        Starts::Under(_) => format!("Z:{}", dir.display().to_string().replace('/', "\\")),
+    }
+}
+
+/// An installer's arguments to install silently into `dir` (its kind's;
+/// another kind's: none, it's run as it is).
+pub fn silent_args(form: Form, dir: &str) -> Vec<String> {
+    match form {
+        Form::Inno => vec![
+            "/VERYSILENT".into(),
+            "/SUPPRESSMSGBOXES".into(),
+            "/NORESTART".into(),
+            "/SP-".into(),
+            "/NOICONS".into(),
+            format!("/DIR={dir}"),
+        ],
+        // (NSIS's folder: last, and not quoted.)
+        Form::Nsis => vec!["/S".into(), format!("/D={dir}")],
+        _ => Vec::new(),
+    }
+}
+
+/// An installer run into `dir` (silently, for Inno Setup's and NSIS's;
+/// another kind shows its own windows, its folder picked there).
+pub fn run_installer(installer: &Path, dir: &Path, starts: &Starts) -> Result<()> {
+    if cfg!(target_os = "android") {
+        bail!(
+            "installers can't be run on the phone yet: install it on a computer, or use its archive"
+        );
+    }
+    let form = form_of(installer)?;
+    std::fs::create_dir_all(dir)?;
+    let args = silent_args(form, &windows_path(dir, starts));
+    let mut c = match starts {
+        Starts::Itself => Command::new(installer),
+        Starts::Under(make) => make(installer)?,
+    };
+    c.args(&args);
+    let status = c.status().context("its installer didn't start")?;
+    if !status.success() {
+        bail!("its installer stopped ({status})");
+    }
+    Ok(())
+}
+
+/// A downloaded file set up in `dir`: unpacked, or installed (an archive's
+/// one installer, when that's all it holds, run in turn).
+pub fn set_up(file: &Path, dir: &Path, starts: &Starts) -> Result<()> {
+    let form = form_of(file)?;
+    if form.installer() {
+        return run_installer(file, dir, starts);
+    }
+    if form == Form::Other {
+        bail!("its file isn't an archive or an installer Ichioshi knows");
+    }
+    let unpacked = dir.with_extension("unpacking");
+    let _ = std::fs::remove_dir_all(&unpacked);
+    unpack(file, &unpacked)?;
+    let root = wrapper_free(&unpacked, None);
+    // (An archive of an installer: it's run.)
+    let files = files_in(&root);
+    let installers: Vec<&PathBuf> = (files.iter())
+        .filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
+        .filter(|f| form_of(f).is_ok_and(|k| matches!(k, Form::Inno | Form::Nsis)))
+        .collect();
+    let result = if let [only] = installers.as_slice()
+        && files.len() <= 3
+    {
+        run_installer(only, dir, starts)
+    } else {
+        move_over(&root, dir)
+    };
+    let _ = std::fs::remove_dir_all(&unpacked);
+    result
+}
+
+/// A patch's file put in its game's folder (`game`): an archive's files
+/// over the game's (the folder they're wrapped in left out); an installer
+/// run into it.
+pub fn patch(file: &Path, game: &Path, starts: &Starts) -> Result<()> {
+    let form = form_of(file)?;
+    if form.installer() {
+        return run_installer(file, game, starts);
+    }
+    if form == Form::Other {
+        bail!("the patch's file isn't an archive or an installer Ichioshi knows");
+    }
+    let unpacked = game.with_extension("patching");
+    let _ = std::fs::remove_dir_all(&unpacked);
+    unpack(file, &unpacked)?;
+    let root = wrapper_free(&unpacked, Some(game));
+    let files = files_in(&root);
+    let installers: Vec<&PathBuf> = (files.iter())
+        .filter(|f| form_of(f).is_ok_and(|k| matches!(k, Form::Inno | Form::Nsis)))
+        .collect();
+    let result = if let [only] = installers.as_slice() {
+        run_installer(only, game, starts)
+    } else {
+        move_over(&root, game)
+    };
+    let _ = std::fs::remove_dir_all(&unpacked);
+    result
+}
+
+/// Where an unpacked archive's files start: past folders it's wrapped in
+/// (a folder alone at its top), unless the game (`game`) has a folder of
+/// that name (then it's the game's own).
+fn wrapper_free(root: &Path, game: Option<&Path>) -> PathBuf {
+    let mut at = root.to_owned();
+    for _ in 0..4 {
+        let entries: Vec<PathBuf> = std::fs::read_dir(&at)
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        let [only] = entries.as_slice() else {
+            break;
+        };
+        if !only.is_dir() {
+            break;
+        }
+        let name = only.file_name().unwrap_or_default();
+        if game.is_some_and(|g| g.join(name).is_dir()) {
+            break;
+        }
+        at = only.clone();
+    }
+    at
+}
+
+/// The files under `dir` (all the way down).
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_owned()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// `from`'s files moved into `to` (over what's there).
+fn move_over(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)?.flatten() {
+        let src = e.path();
+        let dst = to.join(e.file_name());
+        if src.is_dir() {
+            if dst.is_file() {
+                std::fs::remove_file(&dst)?;
+            }
+            move_over(&src, &dst)?;
+        } else {
+            if dst.is_dir() {
+                std::fs::remove_dir_all(&dst)?;
+            }
+            if std::fs::rename(&src, &dst).is_err() {
+                std::fs::copy(&src, &dst)
+                    .with_context(|| format!("couldn't put {} in place", dst.display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The program that starts a game installed in `dir` (relative to it):
+/// its Windows programs that aren't an uninstaller, a setup or a helper,
+/// the one nearest the top, then named like the game (`title`), then the
+/// biggest.
+pub fn guess_exe(dir: &Path, title: &str) -> Option<PathBuf> {
+    const NOT: &[&str] = &[
+        "unins",
+        "setup",
+        "install",
+        "config",
+        "crash",
+        "redist",
+        "vcredist",
+        "dxsetup",
+        "dxwebsetup",
+        "directx",
+        "patch",
+        "update",
+        "launcher_helper",
+        "notification_helper",
+        "7z",
+        "unity",
+        "uninstall",
+        "dotnet",
+        "vc_",
+        "oalinst",
+        "physx",
+    ];
+    let squeeze = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let wanted = squeeze(title);
+    let mut best: Option<(usize, bool, u64, PathBuf)> = None;
+    for f in files_in(dir) {
+        if !f.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+            continue;
+        }
+        let Ok(rel) = f.strip_prefix(dir) else {
+            continue;
+        };
+        let stem = f
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if NOT.iter().any(|n| stem.contains(n)) {
+            continue;
+        }
+        let depth = rel.components().count();
+        if depth > 4 {
+            continue;
+        }
+        let named = !wanted.is_empty() && {
+            let s = squeeze(&stem);
+            !s.is_empty() && (wanted.contains(&s) || s.contains(&wanted))
+        };
+        let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+        let better = match &best {
+            None => true,
+            Some((d, n, sz, _)) => {
+                (depth, !named, std::cmp::Reverse(size)) < (*d, !*n, std::cmp::Reverse(*sz))
+            }
+        };
+        if better {
+            best = Some((depth, named, size, rel.to_owned()));
+        }
+    }
+    best.map(|(_, _, _, p)| p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn zip_of(path: &Path, files: &[(&str, &[u8])]) {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for (name, body) in files {
+            z.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(body).unwrap();
+        }
+        z.finish().unwrap();
+    }
+
+    #[test]
+    fn what_a_file_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str, body: &[u8]| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, body).unwrap();
+            form_of(&p).unwrap()
+        };
+        assert_eq!(at("a.7z", b"7z\xBC\xAF\x27\x1C\x00\x04"), Form::SevenZ);
+        assert_eq!(at("a.rar", b"Rar!\x1A\x07\x01\x00"), Form::Rar);
+        assert_eq!(
+            at("a.exe", b"MZ....Inno Setup Setup Data (6.2.0)"),
+            Form::Inno
+        );
+        assert_eq!(at("b.exe", b"MZ....NullsoftInst...."), Form::Nsis);
+        assert_eq!(at("c.exe", b"MZ just a program"), Form::Exe);
+        assert_eq!(at("readme.txt", b"hello"), Form::Other);
+        assert!(Form::Inno.installer() && !Form::Zip.installer());
+        assert_eq!(
+            silent_args(Form::Nsis, r"Z:\games\Lamp"),
+            ["/S", r"/D=Z:\games\Lamp"]
+        );
+        assert_eq!(
+            windows_path(
+                Path::new("/games/Lamp Street"),
+                &Starts::Under(&|_| bail!("unused"))
+            ),
+            r"Z:\games\Lamp Street"
+        );
+    }
+
+    /// A game's archive (wrapped in a folder) set up; its program found,
+    /// past its uninstaller and its setup.
+    #[test]
+    fn a_games_archive_set_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("lamp.zip");
+        zip_of(
+            &file,
+            &[
+                ("Lamp Street/LampStreet.exe", b"MZ game".as_slice()),
+                ("Lamp Street/unins000.exe", b"MZ uninstaller"),
+                ("Lamp Street/redist/setup.exe", b"MZ setup"),
+                ("Lamp Street/data.xp3", b"data"),
+                ("../escape.txt", b"no"),
+            ],
+        );
+        let game = dir.path().join("Game");
+        set_up(&file, &game, &Starts::Itself).unwrap();
+        assert!(
+            game.join("data.xp3").is_file(),
+            "the wrapping folder left out"
+        );
+        assert!(!dir.path().join("escape.txt").exists());
+        assert!(!game.with_extension("unpacking").exists());
+        assert_eq!(
+            guess_exe(&game, "Lamp Street"),
+            Some(PathBuf::from("LampStreet.exe"))
+        );
+    }
+
+    /// A patch's archive over its game: wrapped in a folder of its own
+    /// (left out), or in the game's own folders (kept).
+    #[test]
+    fn a_patch_over_its_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Game");
+        std::fs::create_dir_all(game.join("data")).unwrap();
+        std::fs::write(game.join("data/scene.xp3"), "all ages").unwrap();
+        std::fs::write(game.join("Lamp.exe"), "MZ").unwrap();
+        let wrapped = dir.path().join("patch.zip");
+        zip_of(
+            &wrapped,
+            &[("Lamp Patch/patch.xp3", b"restored".as_slice())],
+        );
+        patch(&wrapped, &game, &Starts::Itself).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(game.join("patch.xp3")).unwrap(),
+            "restored"
+        );
+        let in_place = dir.path().join("patch2.zip");
+        zip_of(&in_place, &[("data/scene.xp3", b"restored".as_slice())]);
+        patch(&in_place, &game, &Starts::Itself).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(game.join("data/scene.xp3")).unwrap(),
+            "restored"
+        );
+        assert!(game.join("Lamp.exe").is_file());
+        assert!(!game.with_extension("patching").exists());
+    }
+
+    #[test]
+    fn a_7z_unpacked() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("sub/a.txt"), "seven").unwrap();
+        let archive = dir.path().join("a.7z");
+        sevenz_rust2::compress_to_path(&src, &archive).unwrap();
+        let out = dir.path().join("out");
+        unpack(&archive, &out).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(out.join("sub/a.txt")).unwrap(),
+            "seven"
+        );
+    }
+}

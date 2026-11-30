@@ -7577,6 +7577,7 @@ fn visual_novels_from_vndb_and_gog() {
         fn drop(&mut self) {
             *crate::vn::vndb::BASE.lock().unwrap() = None;
             *crate::vn::gog::BASE.lock().unwrap() = None;
+            *crate::vn::jast::BASE.lock().unwrap() = None;
             *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
         }
     }
@@ -7616,6 +7617,20 @@ fn visual_novels_from_vndb_and_gog() {
     );
     let asked: Arc<Mutex<Vec<String>>> = Arc::default();
     let seen = asked.clone();
+    // (JAST's 18+ patch for it, sold for the game from another store: a
+    // zip, its files in a folder of their own.)
+    let patch_zip = {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        z.start_file(
+            "Lamp Patch/restored.txt",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        z.write_all(b"restored scenes").unwrap();
+        z.finish().unwrap().into_inner()
+    };
+    let here: Arc<Mutex<String>> = Arc::default();
+    let at = here.clone();
     let builds_here = format!(
         "/gog/content-system.gog.com/products/1207/os/{}/builds",
         crate::vn::play::builds_wanted()[0]
@@ -7684,12 +7699,24 @@ fn visual_novels_from_vndb_and_gog() {
             (_, "/gog/cdn.gog.com/content-system/v2/meta/dd/ee/ddee0013") => Resp::binary(200, extra_depot.clone()),
             (_, "/gog/cdn.gog.com/content-system/v2/meta/dd/ee/ddee0014") => Resp::binary(200, other_depot.clone()),
             (_, "/gog/cdn.gog.com/store/1300/22/bb/22bb") => Resp::binary(200, extra_chunk.clone()),
+            ("POST", "/jast/shop/customers/token") => Resp::html(200, r#"{"token":"jtok","refresh_token":"jref"}"#),
+            ("GET", "/jast/shop/account/user-games") => Resp::html(200, r#"{"products":[
+                {"game":{"translations":{"en_US":{"id":12}}},
+                 "variant":{"productName":"Lamp Street 18+ Patch","productCode":"lamp001_patch","gameId":80}}],"pages":1}"#),
+            ("GET", "/jast/shop/account/game-translations/12") => Resp::html(200, r#"{"gamePathLinks":[],
+                "gamePatchLinks":[{"gameId":80,"gameLinkId":601,"label":"18+ Patch","platforms":["Windows"],"version":"1.0"}],
+                "gameExtraLinks":[]}"#),
+            ("POST", "/jast/shop/account/user-games/generate-link") => Resp::html(200,
+                &json!({"url": format!("{}/files/lamp-patch.zip", at.lock().unwrap())}).to_string()),
+            ("GET", "/files/lamp-patch.zip") => Resp::binary(200, patch_zip.clone()),
             _ => Resp::html(404, ""),
         }
     }));
     *crate::vn::vndb::BASE.lock().unwrap() = Some(format!("{server}/vndb"));
     *crate::vn::gog::BASE.lock().unwrap() = Some(format!("{server}/gog"));
+    *crate::vn::jast::BASE.lock().unwrap() = Some(format!("{server}/jast"));
     *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(format!("{server}/anilist"));
+    *here.lock().unwrap() = server.clone();
     let _reset = Reset;
 
     let (base, out) = dir("visual-novels");
@@ -7829,6 +7856,34 @@ fn visual_novels_from_vndb_and_gog() {
     });
     assert_eq!(std::fs::read(dir_of.join("extra.txt")).unwrap(), extra);
 
+    // JAST: signed in; its 18+ patch for the game (sold there for the
+    // game from another store: VNDB doesn't link it, found by its name) put
+    // in the game from GOG, its folder left out.
+    h.app.vn.typed_jast_email = "me@example.com".into();
+    h.app.vn.typed_jast_password = "secret".into();
+    h.app
+        .perform(Action::Vn(crate::app::vn_ui::VnAction::JastSignIn));
+    wait_for(&mut h, "Put in the game");
+    assert!(shows(&h, "From JAST"));
+    assert!(shows(&h, "18+ Patch · Windows · 1.0 (patch)"));
+    assert!(h.app.vn.accounts.jast.is_some() && h.app.vn.typed_jast_password.is_empty());
+    save(&h, &out, "3b-jast");
+    click(&mut h, "Put in the game");
+    wait_until(&mut h, "the patch in", |g| {
+        g.app
+            .vn
+            .library
+            .find(17)
+            .is_some_and(|e| e.patches == ["jast:80:601"])
+    });
+    assert_eq!(
+        std::fs::read_to_string(dir_of.join("restored.txt")).unwrap(),
+        "restored scenes"
+    );
+    assert!(!dir_of.join("Lamp Patch").exists());
+    wait_for(&mut h, "18+ Patch · Windows · 1.0 (patch · in the game)");
+    assert!(shows(&h, "Put in again"));
+
     // The library: yours (it), not your list's other one; that's in All.
     click(&mut h, "Library");
     wait_for(&mut h, "Lamp Street");
@@ -7843,6 +7898,8 @@ fn visual_novels_from_vndb_and_gog() {
     click(&mut h, "Owned on GOG");
     assert!(shows(&h, "Lamp Street") && !shows(&h, "Night Tide"));
     assert!(!shows(&h, "Owned on Steam"), "not signed in to Steam");
+    click(&mut h, "Owned on JAST");
+    assert!(shows(&h, "Lamp Street") && !shows(&h, "Night Tide"));
 
     h.app.page = Page::Settings;
     let _ = h.update(Message::Tick);

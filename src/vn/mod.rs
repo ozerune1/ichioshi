@@ -4,6 +4,8 @@
 //! kept in step with GOG's cloud storage.
 
 pub mod gog;
+pub mod install;
+pub mod jast;
 pub mod library;
 pub mod locale_remulator;
 pub mod ludusavi;

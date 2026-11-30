@@ -42,6 +42,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 yenc-simd = "=0.1.1"
 zip = { version = "9.8", default-features = false, features = ["chrono", "deflate-flate2"] }
+# 7z archives (games and patches from stores; pure Rust, Apache-2.0).
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["aes256", "bzip2", "ppmd", "util", "deflate"] }
 # Unpacking the Linux update.
 tar = { version = "0.4", default-features = false }
 iced = { version = "0.14", features = ["image", "svg", "tokio", "advanced"], optional = true }
@@ -102,6 +104,8 @@ required-features = ["gui"]
 iced_test = "0.14"
 rcgen = "0.14"
 tokio = { version = "1", features = ["test-util"] }
+# (Making 7z archives for tests.)
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "util"] }
 tokio-rustls = "0.26"
 
 # Release builds without their symbol tables (the phone app's library is
