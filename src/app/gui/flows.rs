@@ -7670,9 +7670,12 @@ fn visual_novels_from_vndb_and_gog() {
             "votecount": 300, "released": "2019-07-01", "developers": [{"name": "Harbor"}]});
         match (req.method.as_str(), path.as_str()) {
             ("POST", "/vndb/vn") => Resp::html(200, &json!({"more": false, "results": [lamp, tide]}).to_string()),
-            ("POST", "/vndb/release") if body["fields"] == "vns.id" => Resp::html(
+            // (Your games' visual novels: each game matched.)
+            ("POST", "/vndb/release") if body["fields"] == "vns.id, extlinks.name, extlinks.id"
+                && body["filters"].to_string().contains("\"gog\"") => Resp::html(
                 200,
-                &json!({"more": false, "results": [{"vns": [{"id": "v17"}]}]}).to_string(),
+                &json!({"more": false, "results": [{"vns": [{"id": "v17"}],
+                    "extlinks": [{"name": "gog", "id": "lamp_street"}, {"name": "steam", "id": "500140"}]}]}).to_string(),
             ),
             ("POST", "/vndb/release") => Resp::html(200, &json!({"results": [
                 {"id": "r5", "title": "Lamp Street", "platforms": ["win", "lin"], "languages": [{"lang": "en"}],
