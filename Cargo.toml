@@ -1,6 +1,7 @@
 [workspace]
 # The phone app (Tauri): the core, with a web UI. The Windows installer.
-members = [".", "mobile/src-tauri", "installer"]
+# The sign-in window (a store's own sign-in page).
+members = [".", "mobile/src-tauri", "installer", "web"]
 
 [package]
 name = "ichioshi"

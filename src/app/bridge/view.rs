@@ -64,6 +64,13 @@ pub enum Command {
         #[serde(default)]
         other: Vec<String>,
     },
+    /// Signed in to a store on its own page (the phone's): its session,
+    /// cookies by address.
+    WebSignedIn {
+        store: String,
+        #[serde(default)]
+        session: Value,
+    },
     /// Signed in to Steam on the phone (its sign-in screen): the account,
     /// and the apps its licences give.
     SteamSignedIn {
@@ -143,6 +150,11 @@ pub(super) fn command(app: &mut App, core: &mut Core, command: Command) -> Value
             failed,
             other,
         } => app.vn_picked(id, what, added, failed, other),
+        Command::WebSignedIn { store, session } => {
+            if let Some(shop) = crate::vn::shop::Shop::of_key(&store) {
+                app.shop_signed_in(shop, Ok(crate::web_sign_in::Session::from_said(&session)));
+            }
+        }
         Command::SteamSignedIn { account, apps } => app.steam_phone_signed_in(account, apps),
         Command::GameClosed => app.vn_game_closed(),
     }
@@ -174,6 +186,14 @@ fn act(app: &mut App, core: &mut Core, action: Action) {
                     }),
                 );
             }
+        }
+        // A store's own sign-in page (MangaGamer, Johren, DLsite): the
+        // phone's; its session comes back (web_signed_in).
+        Action::Vn(crate::app::vn_ui::VnAction::ShopSignIn(shop)) => {
+            (core.emit)(
+                "web_sign_in",
+                json!({"store": shop.key(), "page": shop.page()}),
+            );
         }
         // A visual novel's game or patch from a file: the phone's own picker
         // copies it into the visual novel's folder (then it's set up).
@@ -451,9 +471,9 @@ mod tests {
             &mut core,
             Action::Vn(VnAction::FromFile(17, FileUse::Game)),
         );
-        let sent = sent.lock().unwrap().clone();
-        let [(name, ask)] = &sent[..] else {
-            panic!("{sent:?}")
+        let asked = std::mem::take(&mut *sent.lock().unwrap());
+        let [(name, ask)] = &asked[..] else {
+            panic!("{asked:?}")
         };
         assert_eq!(name, "pick");
         assert_eq!(ask["folder"], json!(folder.join(".import")));
@@ -474,6 +494,34 @@ mod tests {
             .unwrap(),
         );
         assert!(app.vn.downloads.contains_key(&17));
+        // A store's own sign-in page: the phone's is asked (its page);
+        // the session it sends back is kept.
+        act(
+            &mut app,
+            &mut core,
+            Action::Vn(VnAction::ShopSignIn(crate::vn::shop::Shop::Dlsite)),
+        );
+        let asked = std::mem::take(&mut *sent.lock().unwrap());
+        let [(name, ask)] = &asked[..] else {
+            panic!("{asked:?}")
+        };
+        assert_eq!(name, "web_sign_in");
+        assert_eq!(ask["store"], "dlsite");
+        assert_eq!(ask["page"]["start"], "https://play.dlsite.com/login/");
+        assert!(ask["page"]["cookieUrls"].as_array().unwrap().len() >= 2);
+        command(
+            &mut app,
+            &mut core,
+            serde_json::from_value(json!({"do": "web_signed_in", "store": "dlsite",
+                "session": {"https://play.dlsite.com/": "play_session=p; __cf_bm=x"}}))
+            .unwrap(),
+        );
+        assert_eq!(
+            app.vn.accounts.shops[&crate::vn::shop::Shop::Dlsite]
+                .header_for("https://play.dlsite.com/api")
+                .as_deref(),
+            Some("play_session=p")
+        );
         // (Not one it takes: said.)
         command(
             &mut app,

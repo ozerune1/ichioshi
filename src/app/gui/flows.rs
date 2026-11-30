@@ -7579,6 +7579,7 @@ fn visual_novels_from_vndb_and_gog() {
             *crate::vn::gog::BASE.lock().unwrap() = None;
             *crate::vn::jast::BASE.lock().unwrap() = None;
             *crate::vn::itch::BASE.lock().unwrap() = None;
+            *crate::vn::shop::BASE.lock().unwrap() = None;
             *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
         }
     }
@@ -7635,6 +7636,16 @@ fn visual_novels_from_vndb_and_gog() {
         z.start_file("itch-voices.txt", zip::write::SimpleFileOptions::default())
             .unwrap();
         z.write_all(b"voices").unwrap();
+        z.finish().unwrap().into_inner()
+    };
+    let mg_patch = {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        z.start_file(
+            "Patch/mg-scenes.txt",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        z.write_all(b"scenes").unwrap();
         z.finish().unwrap().into_inner()
     };
     let here: Arc<Mutex<String>> = Arc::default();
@@ -7724,6 +7735,12 @@ fn visual_novels_from_vndb_and_gog() {
                 {"id":9001,"filename":"LampStreet-win.zip","type":"default","p_windows":true},
                 {"id":9003,"filename":"lamp-voices-patch.zip","type":"default","p_windows":true}]}"#),
             ("GET", "/itch/uploads/9003/download") => Resp::binary(200, itch_patch.clone()),
+            ("GET", "/mg/www.mangagamer.com/mypage_index.php") => {
+                assert!(req.headers.get("cookie").is_some_and(|c| c == "PHPSESSID=s; agechk=true"));
+                Resp::html(200, r#"<table><tr><td><a href="detail.php?product_code=1300">Lamp Street 18+ Patch (download)</a></td>
+                    <td><input type="button" value="Download" onclick="S3_download('y');location.href='download_s3.php?product_code=1300&amp;series=1'"></td></tr></table>"#)
+            }
+            ("GET", "/mg/www.mangagamer.com/download_s3.php") => Resp::binary(200, mg_patch.clone()),
             _ => Resp::html(404, ""),
         }
     }));
@@ -7731,6 +7748,7 @@ fn visual_novels_from_vndb_and_gog() {
     *crate::vn::gog::BASE.lock().unwrap() = Some(format!("{server}/gog"));
     *crate::vn::jast::BASE.lock().unwrap() = Some(format!("{server}/jast"));
     *crate::vn::itch::BASE.lock().unwrap() = Some(format!("{server}/itch"));
+    *crate::vn::shop::BASE.lock().unwrap() = Some(format!("{server}/mg"));
     *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(format!("{server}/anilist"));
     *here.lock().unwrap() = server.clone();
     let _reset = Reset;
@@ -7941,6 +7959,34 @@ fn visual_novels_from_vndb_and_gog() {
         std::fs::read_to_string(dir_of.join("itch-voices.txt")).unwrap(),
         "voices"
     );
+    // MangaGamer, signed in on its own page (its session kept): its 18+
+    // patch for the game (found by its name) put in, its "Patch" folder
+    // left out.
+    h.app.shop_signed_in(
+        crate::vn::shop::Shop::MangaGamer,
+        Ok(crate::web_sign_in::Session::from_said(
+            &json!({"https://www.mangagamer.com/": "PHPSESSID=s; cf_clearance=no"}),
+        )),
+    );
+    wait_for(&mut h, "From MangaGamer");
+    wait_for(&mut h, "Lamp Street 18+ Patch · 1 file (patch)");
+    // (Its button: below the page's fold here.)
+    let boxes = h.app.vn_store_boxes(17);
+    let mg = boxes.iter().find(|b| b.store == "MangaGamer").unwrap();
+    assert_eq!(mg.rows[0].button.as_deref(), Some("Put in the game"));
+    h.app
+        .perform(Action::Vn(mg.rows[0].action.clone().unwrap()));
+    wait_until(&mut h, "MangaGamer's patch in", |g| {
+        g.app
+            .vn
+            .library
+            .find(17)
+            .is_some_and(|e| e.patches.contains(&"mangagamer:1300".to_owned()))
+    });
+    assert_eq!(
+        std::fs::read_to_string(dir_of.join("mg-scenes.txt")).unwrap(),
+        "scenes"
+    );
 
     // The library: yours (it), not your list's other one; that's in All.
     click(&mut h, "Library");
@@ -7959,6 +8005,8 @@ fn visual_novels_from_vndb_and_gog() {
     click(&mut h, "Owned on JAST");
     assert!(shows(&h, "Lamp Street") && !shows(&h, "Night Tide"));
     click(&mut h, "Owned on itch.io");
+    assert!(shows(&h, "Lamp Street") && !shows(&h, "Night Tide"));
+    click(&mut h, "Owned on MangaGamer");
     assert!(shows(&h, "Lamp Street") && !shows(&h, "Night Tide"));
 
     h.app.page = Page::Settings;

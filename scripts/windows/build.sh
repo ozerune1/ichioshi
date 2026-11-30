@@ -11,8 +11,12 @@ cd "$(dirname "$0")/../.."
 . scripts/release-keys.sh
 . scripts/windows/env.sh
 cargo zigbuild --release --target x86_64-pc-windows-gnu
+# The sign-in window (a store's own sign-in page, in WebView2), and
+# WebView2's loader beside it.
+cargo zigbuild --release --target x86_64-pc-windows-gnu -p ichioshi-web
+loader=$(ls target/x86_64-pc-windows-gnu/release/build/webview2-com-sys-*/out/x64/WebView2Loader.dll | head -n1)
 python3 scripts/windows/package.py target/x86_64-pc-windows-gnu/release/ichioshi.exe \
-    "$TOOLS/msys2/ucrt64" dist
+    "$TOOLS/msys2/ucrt64" dist target/x86_64-pc-windows-gnu/release/ichioshi-web.exe "$loader"
 
 # The installer: setup.exe carries the app's folder with the uninstaller
 # put in it (a tar, compressed with zstd).

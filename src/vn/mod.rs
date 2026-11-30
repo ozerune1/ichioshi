@@ -14,6 +14,7 @@ pub mod phone_runtime;
 pub mod play;
 pub mod runners;
 pub mod saves;
+pub mod shop;
 pub mod steam;
 pub mod vndb;
 pub mod windows_locale;

@@ -16,10 +16,11 @@ use super::discover_ui::{Loaded, More, Paged};
 use super::{App, DeleteTarget, Msg, Origin, Page};
 use crate::media::MediaKind;
 use crate::vn::library::Installed;
+use crate::vn::shop::Shop;
 use crate::vn::vndb::{self, Ask, Label, ListEntry, Release, Sort, Vn};
 use crate::vn::{
-    VnLibrary, gog, install, itch, jast, locale_remulator, phone_runtime, play, runners, steam,
-    windows_locale,
+    VnLibrary, gog, install, itch, jast, locale_remulator, phone_runtime, play, runners, shop,
+    steam, windows_locale,
 };
 
 /// How long a page of visual novels is kept.
@@ -54,6 +55,8 @@ pub(super) struct Accounts {
     pub(super) steam_phone: Option<PhoneSteam>,
     pub(super) jast: Option<JastAccount>,
     pub(super) itch: Option<ItchAccount>,
+    /// The stores signed in to on their own pages: your sessions there.
+    pub(super) shops: std::collections::BTreeMap<Shop, crate::web_sign_in::Session>,
 }
 
 /// itch.io: your API key, and your name there.
@@ -201,6 +204,7 @@ impl StoreBox {
             "Johren" => "From Johren",
             "MangaGamer" => "From MangaGamer",
             "DLsite" => "From DLsite",
+            "Johren 18+" => "From Johren 18+",
             _ => "From a store",
         }
     }
@@ -421,6 +425,7 @@ pub(super) enum VnFilter {
     Gog,
     Jast,
     Itch,
+    Shop(Shop),
 }
 
 /// A game being downloaded.
@@ -511,6 +516,11 @@ pub(super) struct VnState {
     pub(super) itch_files: HashMap<u64, (Loaded<Vec<itch::Upload>>, Instant)>,
     pub(super) signing_in_itch: bool,
     pub(super) typed_itch_key: String,
+    /// Your games at the stores signed in to on their own pages, and the
+    /// visual novel each is of (by its code there).
+    pub(super) shop_items: HashMap<Shop, Vec<shop::Item>>,
+    pub(super) shop_vns: HashMap<Shop, HashMap<String, u32>>,
+    pub(super) signing_in_shop: Option<Shop>,
     /// The visual novels of games you own.
     pub(super) owned_vns: HashSet<u32>,
     stores_at: Option<Instant>,
@@ -724,6 +734,32 @@ impl VnState {
             || self.accounts.steam_phone.is_some()
             || self.accounts.jast.is_some()
             || self.accounts.itch.is_some()
+            || !self.accounts.shops.is_empty()
+    }
+
+    /// Its games you own at the stores signed in to on their own pages:
+    /// those of its releases' pages there, and those matched by name.
+    pub(super) fn shop_games(&self, id: u32) -> Vec<(Shop, &shop::Item)> {
+        let releases = self.releases(id);
+        let mut out = Vec::new();
+        for (shop, items) in &self.shop_items {
+            for i in items {
+                let mapped = self.shop_vns.get(shop).and_then(|m| m.get(&i.code)) == Some(&id);
+                let linked = releases.iter().any(|r| {
+                    let code = match shop {
+                        Shop::MangaGamer => &r.mangagamer,
+                        Shop::Johren | Shop::Johren18 => &r.johren,
+                        Shop::Dlsite => &r.dlsite,
+                    };
+                    code.as_deref() == Some(i.code.as_str())
+                });
+                if mapped || linked {
+                    out.push((*shop, i));
+                }
+            }
+        }
+        out.sort_by_key(|(s, i)| (*s, i.title.clone()));
+        out
     }
 
     /// Its games you own on itch.io: those of its releases' pages there,
@@ -788,6 +824,7 @@ impl VnState {
             VnFilter::Gog => self.gog_owned_product(*id).is_some(),
             VnFilter::Jast => !self.jast_products(*id).is_empty(),
             VnFilter::Itch => !self.itch_games(*id).is_empty(),
+            VnFilter::Shop(s) => self.shop_games(*id).iter().any(|(x, _)| *x == s),
         });
         out
     }
@@ -845,6 +882,12 @@ pub(super) enum VnAction {
     ItchSignIn,
     ItchSignOut,
     ItchGet(u32, u64, u64),
+    /// A store signed in to on its own page (MangaGamer, Johren, DLsite):
+    /// signing in, out; a visual novel's game there (its code) got: the
+    /// game set up, or (a patch) put in its game.
+    ShopSignIn(Shop),
+    ShopSignOut(Shop),
+    ShopGet(u32, Shop, String),
     /// A file you downloaded yourself (from a store Ichioshi doesn't sign
     /// in to) set up for a visual novel: as its game, or a patch.
     FromFile(u32, FileUse),
@@ -907,6 +950,11 @@ pub(super) enum VnMsg {
     GogSignedIn(Result<GogAccount, String>),
     JastSignedIn(Result<JastAccount, String>),
     ItchSignedIn(Result<ItchAccount, String>),
+    /// Signed in to a store on its own page (its session), or not.
+    ShopSignedIn {
+        shop: Shop,
+        result: Result<crate::web_sign_in::Session, String>,
+    },
     Owned {
         steam: Option<Result<Vec<u32>, String>>,
         gog: Option<Result<Vec<gog::Owned>, String>>,
@@ -917,6 +965,11 @@ pub(super) enum VnMsg {
         jast_tokens: Option<jast::Tokens>,
         /// Your games on itch.io, and the visual novel each is of.
         itch: Option<Result<(Vec<itch::Game>, HashMap<String, u32>), String>>,
+        /// Your games at the stores signed in to on their own pages.
+        shops: Vec<(
+            Shop,
+            Result<(Vec<shop::Item>, HashMap<String, u32>), String>,
+        )>,
         vns: Vec<u32>,
     },
     /// An itch.io game's uploads (by game).
@@ -1298,6 +1351,7 @@ impl App {
         let gog = self.vn.accounts.gog.clone();
         let jast_account = self.vn.accounts.jast.clone();
         let itch_account = self.vn.accounts.itch.clone();
+        let shop_sessions = self.vn.accounts.shops.clone();
         let phone_apps: Vec<u32> = (self.vn.accounts.steam_phone.iter())
             .flat_map(|p| p.apps.iter().copied())
             .collect();
@@ -1382,6 +1436,31 @@ impl App {
             if let Some(Ok((_, found))) = &itch {
                 vns.extend(found.values().copied());
             }
+            let mut shops = Vec::new();
+            for (s, session) in shop_sessions {
+                let result = async {
+                    let items = match s {
+                        Shop::MangaGamer => shop::mangagamer_owned(&http, &session).await?,
+                        Shop::Johren | Shop::Johren18 => {
+                            shop::johren_owned(&http, &session, s).await?
+                        }
+                        Shop::Dlsite => shop::dlsite_owned(&http, &session).await?,
+                    };
+                    let named: Vec<(String, String)> = (items.iter())
+                        .map(|i| (i.code.clone(), i.title.clone()))
+                        .collect();
+                    let found = vndb::of_store(&http, s.vndb_link(), &named)
+                        .await
+                        .unwrap_or_default();
+                    anyhow::Ok((items, found))
+                }
+                .await
+                .map_err(|e| format!("{e:#}"));
+                if let Ok((_, found)) = &result {
+                    vns.extend(found.values().copied());
+                }
+                shops.push((s, result));
+            }
             vns.sort_unstable();
             vns.dedup();
             Msg::Vn(VnMsg::Owned {
@@ -1391,6 +1470,7 @@ impl App {
                 jast,
                 jast_tokens,
                 itch,
+                shops,
                 vns,
             })
         });
@@ -1514,6 +1594,7 @@ impl App {
                     Err(e) => self.set_error(format!("Couldn't sign in to Steam: {e}")),
                 }
             }
+            VnMsg::ShopSignedIn { shop, result } => self.shop_signed_in(shop, result),
             VnMsg::ItchSignedIn(result) => {
                 self.vn.signing_in_itch = false;
                 match result {
@@ -1634,6 +1715,7 @@ impl App {
                 jast,
                 jast_tokens,
                 itch,
+                shops,
                 vns,
             } => {
                 self.vn.stores_loading = false;
@@ -1677,6 +1759,17 @@ impl App {
                     None => {
                         self.vn.itch_owned.clear();
                         self.vn.itch_vns.clear();
+                    }
+                }
+                self.vn.shop_items.clear();
+                self.vn.shop_vns.clear();
+                for (s, result) in shops {
+                    match result {
+                        Ok((items, found)) => {
+                            self.vn.shop_items.insert(s, items);
+                            self.vn.shop_vns.insert(s, found);
+                        }
+                        Err(e) => errors.push(format!("{}: {e}", s.name())),
                     }
                 }
                 self.vn.owned_vns = vns.into_iter().collect();
@@ -2035,6 +2128,27 @@ impl App {
                 self.vn.save_accounts();
             }
             VnAction::ItchGet(id, game, upload) => self.itch_get(id, game, upload),
+            // (On the phone, its own sign-in page: see the bridge.)
+            VnAction::ShopSignIn(shop) => {
+                if self.vn.signing_in_shop.is_some() {
+                    return;
+                }
+                self.vn.signing_in_shop = Some(shop);
+                self.spawn(async move {
+                    let result = crate::web_sign_in::on_a_computer(&shop.page())
+                        .await
+                        .map_err(|e| format!("{e:#}"));
+                    Msg::Vn(VnMsg::ShopSignedIn { shop, result })
+                });
+            }
+            VnAction::ShopSignOut(shop) => {
+                self.vn.accounts.shops.remove(&shop);
+                self.vn.shop_items.remove(&shop);
+                self.vn.shop_vns.remove(&shop);
+                self.vn.stores_at = None;
+                self.vn.save_accounts();
+            }
+            VnAction::ShopGet(id, shop, code) => self.shop_get(id, shop, &code),
             VnAction::JastSignOut => {
                 self.vn.accounts.jast = None;
                 self.vn.jast_owned.clear();
@@ -2560,6 +2674,116 @@ impl App {
         });
     }
 
+    /// Signed in to a store on its own page: its session kept (none came
+    /// back: said).
+    pub(crate) fn shop_signed_in(
+        &mut self,
+        shop: Shop,
+        result: Result<crate::web_sign_in::Session, String>,
+    ) {
+        self.vn.signing_in_shop = None;
+        match result {
+            Ok(s) if s.is_empty() => {
+                self.set_error(format!("{} gave no session: sign in again", shop.name()))
+            }
+            Ok(s) => {
+                self.set_info(format!("Signed in to {}", shop.name()));
+                self.vn.accounts.shops.insert(shop, s);
+                self.vn.stores_at = None;
+                self.vn.save_accounts();
+            }
+            Err(e) if e == "closed" => {}
+            Err(e) => self.set_error(format!("Couldn't sign in to {}: {e}", shop.name())),
+        }
+    }
+
+    /// A visual novel's game at a store signed in to on its own page got
+    /// (see VnAction::ShopGet): its files (a game's parts, or a patch's)
+    /// downloaded with your session there, and set up.
+    fn shop_get(&mut self, id: u32, s: Shop, code: &str) {
+        if self.vn.downloads.contains_key(&id) {
+            return;
+        }
+        let Some(session) = self.vn.accounts.shops.get(&s).cloned() else {
+            self.set_error(format!("Sign in to {} first (Settings › Lists)", s.name()));
+            return;
+        };
+        let Some(item) = (self.vn.shop_items.get(&s))
+            .and_then(|items| items.iter().find(|i| i.code == code))
+            .cloned()
+        else {
+            return;
+        };
+        let key = format!("{}:{}", s.key(), item.code);
+        let patch_to = if item.is_patch() {
+            match self.patch_target(id) {
+                Some(t) => Some(t),
+                None => {
+                    self.set_error("Download its game first: the patch goes in its folder");
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let prefix_name = match &patch_to {
+            Some((_, p)) => p.clone(),
+            None => key.replace(':', "-"),
+        };
+        let Some(set_up) = self.set_up_for(id, "windows".into(), &prefix_name) else {
+            return;
+        };
+        let how = match patch_to {
+            Some((dir, _)) => Use::Patch(key, dir),
+            None => Use::Game(Installed {
+                store: Some(key),
+                ..Default::default()
+            }),
+        };
+        let progress = self.vn_download_started(id, s.name(), &format!("Asking {}…", s.name()));
+        let http = self.http.clone();
+        self.spawn(async move {
+            let result = async {
+                let (files, serial) = match s {
+                    Shop::MangaGamer => (item.files.clone(), None),
+                    Shop::Johren | Shop::Johren18 => {
+                        (shop::johren_files(&http, &session, s, &item).await?, None)
+                    }
+                    Shop::Dlsite => shop::dlsite_files(&http, &session, &item).await?,
+                };
+                if files.is_empty() {
+                    anyhow::bail!("{} lists no download for it", s.name());
+                }
+                let store = set_up.folder.join(".downloads");
+                let mut paths = Vec::new();
+                for f in &files {
+                    let req = shop::download_request(&http, &session, s, &f.url).await?;
+                    paths.push(fetch_to(req, &store, progress.clone()).await?);
+                }
+                // (A game's serial number, kept beside it.)
+                if let Some(serial) = serial {
+                    let _ = std::fs::create_dir_all(&set_up.folder);
+                    let _ = std::fs::write(
+                        set_up.folder.join("Serial number.txt"),
+                        format!("{}: {serial}\n", s.name()),
+                    );
+                }
+                let got =
+                    tokio::task::spawn_blocking(move || set_up_got(set_up, &paths, how)).await??;
+                let _ = std::fs::remove_dir_all(&store);
+                anyhow::Ok(got)
+            }
+            .await
+            .map_err(|e| format!("{e:#}"));
+            Msg::Vn(VnMsg::Got {
+                id,
+                from: s.name(),
+                tokens: None,
+                result,
+            })
+        });
+    }
+
     /// What setting a file up for a visual novel needs (it put in the
     /// library first, if it isn't): its game's OS, its Wine prefix's name.
     pub(super) fn set_up_for(&mut self, id: u32, os: String, prefix_name: &str) -> Option<SetUp> {
@@ -2984,6 +3208,47 @@ impl App {
     pub(super) fn vn_store_boxes(&self, id: u32) -> Vec<StoreBox> {
         let mut out = self.vn_jast(id);
         out.extend(self.vn_itch(id));
+        out.extend(self.vn_shops(id));
+        out
+    }
+
+    fn vn_shops(&self, id: u32) -> Vec<StoreBox> {
+        let mut out = Vec::new();
+        for (s, item) in self.vn.shop_games(id) {
+            if s.adult() && !self.adult_on() {
+                continue;
+            }
+            let parts = match item.files.len() {
+                0 => String::new(),
+                1 => " · 1 file".into(),
+                n => format!(" · {n} files"),
+            };
+            let file = StoreFile {
+                kind: if item.is_patch() {
+                    FileKind::Patch
+                } else {
+                    FileKind::Game
+                },
+                text: format!("{}{parts}", item.title),
+                key: format!("{}:{}", s.key(), item.code),
+                platforms: Vec::new(),
+                action: VnAction::ShopGet(id, s, item.code.clone()),
+            };
+            let mine = format!("{}:{}", s.key(), item.code);
+            let rows = self.store_rows(
+                id,
+                s.name(),
+                |g| g.store.as_deref() == Some(&mine),
+                vec![file],
+            );
+            out.push(StoreBox {
+                store: s.name(),
+                name: item.title.clone(),
+                url: item.page.clone(),
+                rows,
+                note: None,
+            });
+        }
         out
     }
 
@@ -3546,6 +3811,13 @@ async fn fetch_to(
         .send()
         .await?
         .error_for_status()?;
+    // (A page in place of the file: a store's sign-in, or its check.)
+    if (resp.headers().get(reqwest::header::CONTENT_TYPE))
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| t.starts_with("text/html"))
+    {
+        bail!("the store sent a web page, not the file (are you still signed in?)");
+    }
     if let Some(len) = resp.content_length() {
         progress.total.fetch_add(len, Ordering::Relaxed);
     }

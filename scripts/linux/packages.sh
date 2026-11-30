@@ -25,6 +25,7 @@ plays it, on your own or in a watch party."
 # The files as installed.
 root=$work/root
 install -Dm755 "$bin" "$root/usr/bin/ichioshi"
+install -Dm755 "$(dirname "$bin")/ichioshi-web" "$root/usr/bin/ichioshi-web"
 install -Dm644 assets/linux/ichioshi.desktop "$root/usr/share/applications/ichioshi.desktop"
 install -Dm644 assets/icon/ichioshi.svg "$root/usr/share/icons/hicolor/scalable/apps/ichioshi.svg"
 for s in 16 24 32 48 64 128 256 512; do
@@ -54,7 +55,7 @@ Architecture: amd64
 Maintainer: Ichioshi <https://github.com/ozerune1/ichioshi/issues>
 Installed-Size: $(du -sk "$work/deb/usr" | cut -f1)
 Depends: libc6 (>= 2.35), gstreamer1.0-plugins-base (>= 1.20), gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, libass9, libsoup-3.0-0, glib-networking, libxkbcommon0
-Recommends: gstreamer1.0-pulseaudio | gstreamer1.0-pipewire, libvulkan1, mesa-vulkan-drivers, libegl1
+Recommends: gstreamer1.0-pulseaudio | gstreamer1.0-pipewire, libvulkan1, mesa-vulkan-drivers, libegl1, libwebkit2gtk-4.1-0
 Section: video
 Priority: optional
 Homepage: https://github.com/ozerune1/ichioshi
@@ -79,7 +80,7 @@ License: LicenseRef-Unspecified
 URL: https://github.com/ozerune1/ichioshi
 BuildArch: x86_64
 Requires: gstreamer1-plugins-base >= 1.20, gstreamer1-plugins-good, gstreamer1-plugins-bad-free, (gstreamer1-libav or gstreamer1-plugin-libav), libass, libsoup3, glib-networking, libxkbcommon
-Recommends: gstreamer1-plugin-openh264, vulkan-loader, mesa-vulkan-drivers
+Recommends: gstreamer1-plugin-openh264, vulkan-loader, mesa-vulkan-drivers, webkit2gtk4.1
 
 %description
 $about
@@ -89,6 +90,7 @@ cp -a /w/rpm/. %{buildroot}/
 
 %files
 /usr/bin/ichioshi
+/usr/bin/ichioshi-web
 /usr/share/applications/ichioshi.desktop
 /usr/share/icons/hicolor/*/apps/ichioshi.*
 /usr/share/ichioshi
@@ -109,7 +111,8 @@ arch=(x86_64)
 url="https://github.com/ozerune1/ichioshi"
 license=(LicenseRef-Unspecified)
 depends=(glibc gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav libass libsoup3 glib-networking libxkbcommon)
-optdepends=('vulkan-icd-loader: drawing with the GPU')
+optdepends=('vulkan-icd-loader: drawing with the GPU'
+            'webkit2gtk-4.1: signing in to stores in their own page')
 options=(!strip !debug)
 package() {
     cp -dr --preserve=mode,timestamps /w/pacman/. "\$pkgdir/"

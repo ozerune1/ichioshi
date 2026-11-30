@@ -8,6 +8,7 @@ use super::ui::Ui;
 use crate::app::discover_ui::Loaded;
 use crate::app::vn_ui::{FileUse, LANGUAGES, VnAction, VnFilter, VnPage};
 use crate::app::{Action, Origin, fmt_bytes};
+use crate::vn::shop::Shop;
 use crate::vn::vndb::{Label, Sort, Vn};
 use crate::vn::{gog, play};
 
@@ -652,6 +653,26 @@ pub(super) fn library(ui: &mut Ui) -> Value {
             "Owned on itch.io",
             VnFilter::Itch,
         ),
+        (
+            s.accounts.shops.contains_key(&Shop::MangaGamer),
+            "Owned on MangaGamer",
+            VnFilter::Shop(Shop::MangaGamer),
+        ),
+        (
+            s.accounts.shops.contains_key(&Shop::Johren),
+            "Owned on Johren",
+            VnFilter::Shop(Shop::Johren),
+        ),
+        (
+            s.accounts.shops.contains_key(&Shop::Johren18) && ui.app.adult_on(),
+            "Owned on Johren 18+",
+            VnFilter::Shop(Shop::Johren18),
+        ),
+        (
+            s.accounts.shops.contains_key(&Shop::Dlsite),
+            "Owned on DLsite",
+            VnFilter::Shop(Shop::Dlsite),
+        ),
     ] {
         if signed_in {
             filters.push(json!({
@@ -925,6 +946,31 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
         }
     }
     let mut out = vec![vndb, steam, gog_items, jast_items, itch_items];
+    // The stores signed in to on their own pages (MangaGamer, Johren,
+    // DLsite): the phone's own sign-in page.
+    for shop in Shop::ALL {
+        if shop.adult() && !ui.app.adult_on() {
+            continue;
+        }
+        let mut items = vec![heading(shop.name(), Some(shop.about().into()))];
+        if ui.app.vn.accounts.shops.contains_key(&shop) {
+            let n = ui.app.vn.shop_items.get(&shop).map_or(0, Vec::len);
+            items.push(said(format!("Signed in · {n} games"), "good"));
+            let out = ui.button("Sign out", Some(vn(VnAction::ShopSignOut(shop))));
+            items.push(buttons(vec![out], false));
+        } else {
+            items.push(said(
+                "Signs in on its own page: Ichioshi keeps that session, not your password.",
+                "muted",
+            ));
+            let go = ui.button(
+                format!("Sign in on {}'s page", shop.name()),
+                Some(vn(VnAction::ShopSignIn(shop))),
+            );
+            items.push(buttons(vec![go], true));
+        }
+        out.push(items);
+    }
     if let Some(e) = &s.store_error {
         out.push(vec![said(e.clone(), "error")]);
     }

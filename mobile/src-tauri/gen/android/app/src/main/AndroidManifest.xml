@@ -58,6 +58,11 @@
 
         <!-- Signing in to Steam on the phone (JavaSteam). -->
         <activity
+            android:name=".games.WebSignInActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.ichioshi_mobile" />
+        <activity
             android:name=".games.SteamSignInActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"

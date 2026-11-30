@@ -8,6 +8,7 @@ data=${XDG_DATA_HOME:-$HOME/.local/share}
 mkdir -p "$bin" "$data/applications" "$data/icons/hicolor/256x256/apps" \
     "$data/icons/hicolor/scalable/apps"
 cp ichioshi "$bin/ichioshi"
+cp ichioshi-web "$bin/ichioshi-web"
 sed "s|^Exec=.*|Exec=$bin/ichioshi|" ichioshi.desktop > "$data/applications/ichioshi.desktop"
 cp ichioshi.png "$data/icons/hicolor/256x256/apps/ichioshi.png"
 cp ichioshi.svg "$data/icons/hicolor/scalable/apps/ichioshi.svg"

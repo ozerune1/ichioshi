@@ -94,6 +94,17 @@ export function start() {
       say(String(err));
     }
   });
+  // A store's own sign-in page (MangaGamer, Johren, DLsite): its session
+  // goes to the core.
+  listen<any>("web_sign_in", async (e) => {
+    try {
+      const r: any = await invoke("web_sign_in", { request: e.payload.page });
+      if (r?.cancelled) return;
+      await command({ do: "web_signed_in", store: e.payload.store, session: r.session ?? {} });
+    } catch (err) {
+      say(String(err));
+    }
+  });
   listen<any>("steam_sign_out", async () => {
     try {
       await invoke("steam_sign_out");

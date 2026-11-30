@@ -80,6 +80,8 @@ mod update;
 mod usenet;
 mod vn;
 mod vpn;
+/// Signing in to a store on its own page (its session's cookies).
+mod web_sign_in;
 
 #[cfg(feature = "gui")]
 use std::time::Duration;

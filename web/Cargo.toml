@@ -1,0 +1,17 @@
+[package]
+name = "ichioshi-web"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Ichioshi's sign-in window: a store's own sign-in page, in the system's web view"
+
+# Apart from the app, so the app doesn't need the system's web view
+# (WebKitGTK on Linux) to start; only signing in to those stores does.
+[[bin]]
+name = "ichioshi-web"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+tao = "0.37"
+wry = "0.57"

@@ -16,9 +16,14 @@ command -v zig >/dev/null ||
 libdir=$(pkg-config --variable=libdir gstreamer-1.0)
 RUSTFLAGS="-L native=$libdir -C link-arg=-Wl,--allow-shlib-undefined" \
     cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.35
+# The sign-in window (a store's own sign-in page, in WebKitGTK): apart, so
+# the app starts without WebKitGTK.
+RUSTFLAGS="-L native=$libdir -C link-arg=-Wl,--allow-shlib-undefined" \
+    cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.35 -p ichioshi-web
 stage=target/package-linux/Ichioshi
 rm -rf "$stage" && mkdir -p "$stage" dist
-cp target/x86_64-unknown-linux-gnu/release/ichioshi assets/linux/ichioshi.desktop \
+cp target/x86_64-unknown-linux-gnu/release/ichioshi \
+    target/x86_64-unknown-linux-gnu/release/ichioshi-web assets/linux/ichioshi.desktop \
     assets/icon/ichioshi.svg scripts/linux/install.sh "$stage/"
 cp assets/icon/png/ichioshi-256.png "$stage/ichioshi.png"
 tar -C "$(dirname "$stage")" --owner=0 --group=0 --numeric-owner -czf \

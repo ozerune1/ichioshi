@@ -46,6 +46,16 @@ class PlayArgs {
   var speed: Double? = null
 }
 
+/** A store's own sign-in page: its title, where it starts, what's in its
+ *  address once signed in, and whose cookies are its session. */
+@InvokeArg
+class WebSignInArgs {
+  var title: String = ""
+  var start: String = ""
+  var done: String = ""
+  var cookieUrls: Array<String> = arrayOf()
+}
+
 /** A series' "Add files…": what it takes, and the folder they go in. */
 @InvokeArg
 class PickArgs {
@@ -264,6 +274,30 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       put("account", data.getStringExtra(app.ichioshi.games.SteamSignInActivity.EXTRA_ACCOUNT) ?: "")
       put("apps", apps)
     })
+  }
+
+  /** A store's own sign-in page (WebSignInActivity): its session back. */
+  @Command
+  fun webSignIn(invoke: Invoke) {
+    val args = invoke.parseArgs(WebSignInArgs::class.java)
+    val intent = Intent(activity, app.ichioshi.games.WebSignInActivity::class.java).apply {
+      putExtra(app.ichioshi.games.WebSignInActivity.EXTRA_TITLE, args.title)
+      putExtra(app.ichioshi.games.WebSignInActivity.EXTRA_START, args.start)
+      putExtra(app.ichioshi.games.WebSignInActivity.EXTRA_DONE, args.done)
+      putExtra(app.ichioshi.games.WebSignInActivity.EXTRA_COOKIE_URLS, args.cookieUrls)
+    }
+    startActivityForResult(invoke, intent, "webSignedIn")
+  }
+
+  @ActivityCallback
+  fun webSignedIn(invoke: Invoke, result: ActivityResult) {
+    val data = result.data
+    val session = data?.getStringExtra(app.ichioshi.games.WebSignInActivity.EXTRA_SESSION)
+    if (result.resultCode != Activity.RESULT_OK || session == null) {
+      invoke.resolve(JSObject().apply { put("cancelled", true) })
+      return
+    }
+    invoke.resolve(JSObject().apply { put("session", JSObject(session)) })
   }
 
   @Command

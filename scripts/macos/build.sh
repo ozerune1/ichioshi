@@ -19,6 +19,8 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
 for t in aarch64-apple-darwin x86_64-apple-darwin; do
     rustup target add "$t" >/dev/null 2>&1 || true
     cargo build --release --target "$t"
+    # (The sign-in window: a store's own sign-in page, in WebKit.)
+    cargo build --release --target "$t" -p ichioshi-web
 done
 
 app=target/macos/Ichioshi.app
@@ -26,6 +28,8 @@ rm -rf target/macos
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" dist
 lipo -create -output "$app/Contents/MacOS/ichioshi" \
     target/aarch64-apple-darwin/release/ichioshi target/x86_64-apple-darwin/release/ichioshi
+lipo -create -output "$app/Contents/MacOS/ichioshi-web" \
+    target/aarch64-apple-darwin/release/ichioshi-web target/x86_64-apple-darwin/release/ichioshi-web
 icons=target/macos/ichioshi.iconset
 mkdir -p "$icons"
 for s in 16 32 128 256 512; do
@@ -36,6 +40,7 @@ iconutil -c icns "$icons" -o "$app/Contents/Resources/ichioshi.icns"
 sed "s/@VERSION@/$version/g" assets/macos/Info.plist > "$app/Contents/Info.plist"
 python3 scripts/macos/bundle_gstreamer.py "$app" "$GST"
 codesign --force --sign - "$app/Contents/MacOS/ichioshi"
+codesign --force --sign - "$app/Contents/MacOS/ichioshi-web"
 codesign --force --sign - "$app"
 codesign --verify --strict --verbose=1 "$app"
 

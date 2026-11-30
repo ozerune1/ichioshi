@@ -740,6 +740,16 @@ impl Gui {
                 Some(vn(VnAction::SetFilter(VnFilter::Itch))),
             ));
         }
+        for shop in s.accounts.shops.keys().copied() {
+            if shop.adult() && !self.app.adult_on() {
+                continue;
+            }
+            tabs = tabs.push(chip(
+                format!("Owned on {}", shop.name()),
+                s.filter == VnFilter::Shop(shop),
+                Some(vn(VnAction::SetFilter(VnFilter::Shop(shop)))),
+            ));
+        }
         let shown = s.shown();
         let small = compact();
         let body: Element<'_, Message> = if shown.is_empty() {
@@ -1316,6 +1326,41 @@ impl Gui {
             itch_box
         ]
         .spacing(16);
+        // The stores signed in to on their own pages (MangaGamer, Johren,
+        // DLsite): in Ichioshi's sign-in window.
+        for shop in crate::vn::shop::Shop::ALL {
+            if shop.adult() && !self.app.adult_on() {
+                continue;
+            }
+            let mut b = column![text(shop.name()).size(15).font(SEMI).color(TEXT)].spacing(8);
+            if a.shops.contains_key(&shop) {
+                let n = s.shop_items.get(&shop).map_or(0, Vec::len);
+                b = b.push(
+                    row![
+                        weak(format!("Signed in · {n} games")),
+                        secondary("Sign out", Some(vn(VnAction::ShopSignOut(shop)))),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                );
+            } else {
+                let waiting = s.signing_in_shop == Some(shop);
+                b = b.push(weak(format!(
+                    "{} Sign in on its own page, in Ichioshi's sign-in window: Ichioshi keeps that \
+                     session, not your password.",
+                    shop.about()
+                )));
+                b = b.push(secondary(
+                    if waiting {
+                        "Signing in, in its window…".to_owned()
+                    } else {
+                        format!("Sign in on {}'s page", shop.name())
+                    },
+                    (s.signing_in_shop.is_none()).then(|| vn(VnAction::ShopSignIn(shop))),
+                ));
+            }
+            c = c.push(rule()).push(b);
+        }
         if s.stores_signed_in() || a.vndb.is_some() {
             c = c.push(link(
                 "Read my lists and games again",

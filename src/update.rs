@@ -483,6 +483,15 @@ pub fn install(unpacked: &Path, exe: &Path) -> Result<std::process::Command> {
         std::fs::copy(&new, &tmp).with_context(|| format!("couldn't write {}", tmp.display()))?;
         std::fs::rename(&tmp, exe)
             .with_context(|| format!("couldn't replace {}", exe.display()))?;
+        // (And the sign-in window beside it, when the update has it.)
+        if let Some(web) = new.parent().map(|d| d.join("ichioshi-web"))
+            && web.is_file()
+        {
+            let tmp = dir.join(".ichioshi-web-update");
+            if std::fs::copy(&web, &tmp).is_ok() {
+                let _ = std::fs::rename(&tmp, dir.join("ichioshi-web"));
+            }
+        }
         Ok(std::process::Command::new(exe))
     }
 }

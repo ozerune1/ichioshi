@@ -78,6 +78,29 @@ async fn steam_sign_in(app: tauri::AppHandle) -> Result<serde_json::Value, Strin
     }
 }
 
+/// A store's own sign-in page, on the phone (MangaGamer, Johren, DLsite):
+/// its session (cookies by address), or cancelled.
+#[tauri::command]
+async fn web_sign_in(
+    app: tauri::AppHandle,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let player = app.state::<Player>();
+        player
+            .0
+            .run_mobile_plugin_async("webSignIn", request)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, request);
+        Err("Signing in on a store's page is the phone's".into())
+    }
+}
+
 #[tauri::command]
 async fn steam_sign_out(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
@@ -481,6 +504,7 @@ pub fn run() {
             steam_sign_out,
             install_update,
             pick_files,
+            web_sign_in,
             to_background
         ])
         .run(tauri::generate_context!())

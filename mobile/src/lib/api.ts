@@ -42,6 +42,7 @@ type Command =
   | { do: "picked"; id: number; added: number; failed: string[]; other: string[] }
   | { do: "vn_picked"; id: number; what: "game" | "patch"; added: number; failed: string[]; other: string[] }
   | { do: "steam_signed_in"; account: string; apps: number[] }
+  | { do: "web_signed_in"; store: string; session: Record<string, string> }
   | { do: "game_closed" };
 
 export function command(c: Command): Promise<any> {
