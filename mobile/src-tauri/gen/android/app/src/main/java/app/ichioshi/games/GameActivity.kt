@@ -355,7 +355,9 @@ class GameActivity : Activity() {
             // desktop's corner when shown), and the game's window fills the
             // screen (drawn stretched, its title bar not; touch is mapped
             // back), as GameNative shows games.
-            view.renderer.setUnviewableWMClasses("explorer.exe", "tabtip.exe")
+            view.renderer.setUnviewableWMClasses(
+                *if (steamApp > 0) arrayOf("explorer.exe", "tabtip.exe", "conhost.exe") else arrayOf("explorer.exe", "tabtip.exe"),
+            )
             view.renderer.forceFullscreenWMClass = exeName()
             // Its window handler (window focus, processes; Wine's side talks
             // to it), as GameNative's screen makes it.
@@ -452,6 +454,11 @@ class GameActivity : Activity() {
                 }
                 if (steamApp > 0) launcher.setWorkingDir(SteamWindows.driveC(container))
                 vars.putAll(container.envVars)
+                // Steam's own client: Proton's loader otherwise loads its
+                // stand-in (lsteamclient, which talks to a Linux Steam that
+                // isn't here) in place of Steam's steamclient64.dll, and
+                // Steam stopped: "unable to load native steamclient library".
+                if (steamApp > 0) vars.put("PROTON_DISABLE_LSTEAMCLIENT", "1")
                 launcher.setEnvVars(vars)
                 val started = System.currentTimeMillis()
                 launcher.setTerminationCallback { code ->
@@ -1111,8 +1118,33 @@ class GameActivity : Activity() {
         display?.onResume()
     }
 
+    /**
+     * Steam's own logs (in its folder in the prefix, out of reach) copied
+     * beside the Wine log, "ichioshi-steam-logs": the last 512 KB of each.
+     */
+    private fun copySteamLogs() {
+        if (steamApp <= 0) return
+        try {
+            val container = ContainerManager(this).getContainerById("ichioshi-" + SteamWindows.CONTAINER) ?: return
+            val logs = File(SteamWindows.steamDir(container), "logs")
+            val to = File(logFile?.parentFile ?: return, "ichioshi-steam-logs").apply { mkdirs() }
+            for (f in logs.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".txt") }) {
+                java.io.RandomAccessFile(f, "r").use { r ->
+                    val keep = minOf(r.length(), 512L * 1024)
+                    r.seek(r.length() - keep)
+                    val bytes = ByteArray(keep.toInt())
+                    r.readFully(bytes)
+                    File(to, f.name).writeBytes(bytes)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Steam's logs", e)
+        }
+    }
+
     override fun onDestroy() {
         closing = true
+        copySteamLogs()
         logcat?.destroy()
         try {
             display?.getxServer()?.winHandler?.stop()
