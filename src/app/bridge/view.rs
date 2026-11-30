@@ -672,10 +672,24 @@ mod tests {
                 ..Default::default()
             });
         }
+        // (A store it's sold at.)
+        if let Some(e) = app.vn.library.find_mut(17) {
+            e.releases.push(crate::vn::vndb::Release {
+                id: 11,
+                title: "Lamp Street".into(),
+                official: true,
+                platforms: vec!["win".into()],
+                languages: vec!["en".into()],
+                links: vec![("MangaGamer".into(), "https://store.example/mg/lamp".into())],
+                ..Default::default()
+            });
+        }
         app.page = game_page();
         let v = view(&app, &mut handles);
         let text = v["page"].to_string();
         assert!(text.contains("Lamp Street Other · not yours"), "{text}");
+        let stores = v["page"]["stores"].to_string();
+        assert!(stores.contains("MangaGamer ↗ · English"), "{stores}");
         assert!(
             v["page"]["patches"]
                 .to_string()

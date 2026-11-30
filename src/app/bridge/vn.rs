@@ -510,6 +510,27 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
     if let Some(e) = s.errors.get(&id) {
         game.push(json!({"text": e, "error": true}));
     }
+    // Where it's sold (VNDB's store links).
+    let mut stores: Vec<Value> = Vec::new();
+    let (found, _) = ui.app.vn_stores(id);
+    if !found.is_empty() {
+        stores.push(said(
+            "From VNDB: the stores its releases for computers are sold at.",
+            "muted",
+        ));
+    }
+    for store in found {
+        let what = store.said();
+        let label = if what.is_empty() {
+            format!("{} ↗", store.name)
+        } else {
+            format!("{} ↗ · {what}", store.name)
+        };
+        stores.push(link(ui, &label, store.url));
+    }
+    if let Some(line) = ui.app.vn_stores_18_said(id, "More › Library") {
+        stores.push(said(line, "muted"));
+    }
     // Its patches (VNDB's): each said, with its pages.
     let mut patches: Vec<Value> = Vec::new();
     let found = ui.app.vn_patches(id);
@@ -542,6 +563,7 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
         "library": library,
         "list": list,
         "game": game,
+        "stores": stores,
         "patches": patches,
     })
 }

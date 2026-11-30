@@ -65,6 +65,11 @@
     </div>
   {/each}
 
+  {#if page.stores?.length}
+    <h2>Where to buy</h2>
+    <Form items={page.stores} />
+  {/if}
+
   {#if page.patches?.length}
     <h2>Patches</h2>
     <Form items={page.patches} />

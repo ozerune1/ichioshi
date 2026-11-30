@@ -60,6 +60,107 @@ pub(super) struct PhoneSteam {
     pub(super) apps: Vec<u32>,
 }
 
+/// A store a visual novel is sold at (see vn_stores): its name (VNDB's),
+/// its page, what's sold there (its languages, VNDB's codes; 18+).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Store {
+    pub(super) name: String,
+    pub(super) url: String,
+    pub(super) languages: Vec<String>,
+    pub(super) adult: bool,
+    /// Its place in STORES (the order they're shown in).
+    rank: usize,
+}
+
+impl Store {
+    /// What's sold there, said ("English, Japanese · 18+").
+    pub(super) fn said(&self) -> String {
+        let mut said: Vec<String> = vec![
+            (self.languages.iter())
+                .map(|l| language_name(l))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ];
+        if self.adult {
+            said.push("18+".into());
+        }
+        said.retain(|s| !s.is_empty());
+        said.join(" · ")
+    }
+}
+
+/// The stores VNDB links releases to that sell games for computers (by
+/// VNDB's names for them), in the order shown: the ones Ichioshi signs in
+/// to, then the English publishers' own, then Japan's and the rest.
+const STORES: &[&str] = &[
+    "Steam",
+    "GOG",
+    "MangaGamer",
+    "JAST Store",
+    "Denpasoft",
+    "Johren",
+    "Kagura Games",
+    "Fakku",
+    "DLsite",
+    "Itch.io",
+    "Nutaku",
+    "J-List",
+    "DMM",
+    "DL.Getchu",
+    "Gyutto",
+    "Digiket",
+    "Getchu",
+    "BOOTH",
+    "Melonbooks.com",
+    "Melonbooks.co.jp",
+    "Toranoana",
+    "Animate Games",
+    "Freem!",
+    "Game Jolt",
+];
+
+/// A language's name, by VNDB's code ("ja" → "Japanese", "zh-Hant" →
+/// "Chinese (Traditional)"; one not known: its code).
+pub(super) fn language_name(code: &str) -> String {
+    let name = match code {
+        "zh-Hans" => "Chinese (Simplified)",
+        "zh-Hant" => "Chinese (Traditional)",
+        "pt-br" => "Portuguese (Brazil)",
+        "pt-pt" => "Portuguese",
+        _ => match code.split('-').next().unwrap_or(code) {
+            "en" => "English",
+            "ja" => "Japanese",
+            "zh" => "Chinese",
+            "ko" => "Korean",
+            "es" => "Spanish",
+            "ru" => "Russian",
+            "de" => "German",
+            "fr" => "French",
+            "it" => "Italian",
+            "pt" => "Portuguese",
+            "pl" => "Polish",
+            "uk" => "Ukrainian",
+            "vi" => "Vietnamese",
+            "th" => "Thai",
+            "id" => "Indonesian",
+            "tr" => "Turkish",
+            "ar" => "Arabic",
+            "cs" => "Czech",
+            "hu" => "Hungarian",
+            "nl" => "Dutch",
+            "sv" => "Swedish",
+            "fi" => "Finnish",
+            "ro" => "Romanian",
+            "el" => "Greek",
+            "he" => "Hebrew",
+            "ms" => "Malay",
+            "tl" => "Tagalog",
+            _ => return code.to_owned(),
+        },
+    };
+    name.to_owned()
+}
+
 /// A Steam download for the phone to start: the visual novel's, its app,
 /// the folder.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -617,21 +718,13 @@ impl App {
                 .cmp(&mine_first(b))
                 .then_with(|| b.released.cmp(&a.released))
         });
-        let language = |code: &str| {
-            (LANGUAGES.iter())
-                .find(|(_, c)| {
-                    *c == Some(code)
-                        || c.is_some_and(|c| c.split('-').next() == code.split('-').next())
-                })
-                .map_or(code.to_owned(), |(n, _)| (*n).to_owned())
-        };
         patches
             .into_iter()
             .map(|r| {
                 let mut said: Vec<String> = vec![
                     r.languages
                         .iter()
-                        .map(|l| language(l))
+                        .map(|l| language_name(l))
                         .collect::<Vec<_>>()
                         .join(", "),
                 ];
@@ -676,6 +769,76 @@ impl App {
             )),
             n => Some(format!(
                 "{n} patches are 18+: turn on Show 18+ ({settings}) to see them."
+            )),
+        }
+    }
+
+    /// Where a visual novel is sold, for computers (VNDB's official
+    /// releases' store links): each store's page once, with what's sold there
+    /// (its languages; 18+); Discover's language's first. 18+ releases' only
+    /// with 18+ on; how many pages that leaves out.
+    pub(super) fn vn_stores(&self, id: u32) -> (Vec<Store>, usize) {
+        let mine = self.vn.ask.language.clone().unwrap_or_else(|| "en".into());
+        let mut stores: Vec<Store> = Vec::new();
+        let mut left_out: HashSet<String> = HashSet::new();
+        let releases = (self.vn.releases(id).iter())
+            .filter(|r| r.official && !r.patch)
+            .filter(|r| {
+                r.platforms.is_empty()
+                    || r.platforms
+                        .iter()
+                        .any(|p| matches!(p.as_str(), "win" | "lin" | "mac"))
+            });
+        for r in releases {
+            let adult = r.minage.is_some_and(|m| m >= 18);
+            for (label, url) in &r.links {
+                let Some(rank) = STORES.iter().position(|s| s == label) else {
+                    continue;
+                };
+                if adult && !self.adult_on() {
+                    left_out.insert(url.clone());
+                    continue;
+                }
+                let store = match stores.iter_mut().find(|s| s.url == *url) {
+                    Some(s) => s,
+                    None => {
+                        stores.push(Store {
+                            name: label.clone(),
+                            url: url.clone(),
+                            rank,
+                            ..Default::default()
+                        });
+                        stores.last_mut().expect("just pushed")
+                    }
+                };
+                for l in &r.languages {
+                    if !store.languages.contains(l) {
+                        store.languages.push(l.clone());
+                    }
+                }
+                store.adult |= adult;
+            }
+        }
+        left_out.retain(|u| !stores.iter().any(|s| s.url == *u));
+        let in_mine = |s: &Store| {
+            s.languages
+                .iter()
+                .any(|l| l.split('-').next() == Some(&mine))
+        };
+        stores.sort_by(|a, b| in_mine(b).cmp(&in_mine(a)).then(a.rank.cmp(&b.rank)));
+        (stores, left_out.len())
+    }
+
+    /// The line saying stores are left out for being 18+ (`settings`: where
+    /// Show 18+ is), if any are.
+    pub(super) fn vn_stores_18_said(&self, id: u32, settings: &str) -> Option<String> {
+        match self.vn_stores(id).1 {
+            0 => None,
+            1 => Some(format!(
+                "1 store sells an 18+ version: turn on Show 18+ ({settings}) to see it."
+            )),
+            n => Some(format!(
+                "{n} stores sell 18+ versions: turn on Show 18+ ({settings}) to see them."
             )),
         }
     }

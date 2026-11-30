@@ -7643,7 +7643,19 @@ fn visual_novels_from_vndb_and_gog() {
             ("POST", "/vndb/release") => Resp::html(200, &json!({"results": [
                 {"id": "r5", "title": "Lamp Street", "platforms": ["win", "lin"], "languages": [{"lang": "en"}],
                  "minage": 12, "official": true, "extlinks": [{"name": "gog", "id": "lamp_street"},
-                 {"name": "gogdb", "id": "1207"}, {"name": "steam", "id": "500140"}]},
+                 {"name": "gogdb", "id": "1207"}, {"name": "steam", "id": "500140"},
+                 {"name": "mg", "id": "77", "label": "MangaGamer", "url": "https://store.example/mg/lamp"}]},
+                // (Sold elsewhere too: in Japanese; an 18+ version; for a
+                // console, not shown.)
+                {"id": "r4", "title": "Lamp Street", "platforms": ["win"], "languages": [{"lang": "ja"}],
+                 "minage": 12, "official": true,
+                 "extlinks": [{"name": "dlsite", "id": "x", "label": "DLsite", "url": "https://store.example/dl/lamp"}]},
+                {"id": "r6", "title": "Lamp Street Uncut", "platforms": ["win"], "languages": [{"lang": "en"}],
+                 "minage": 18, "official": true,
+                 "extlinks": [{"name": "jastusa", "id": "x", "label": "JAST Store", "url": "https://store.example/jast/lamp"}]},
+                {"id": "r7", "title": "Lamp Street", "platforms": ["swi"], "languages": [{"lang": "ja"}],
+                 "minage": 12, "official": true,
+                 "extlinks": [{"name": "nintendo_jp", "id": "1", "label": "Nintendo (JP)", "url": "https://store.example/nin/lamp"}]},
                 {"id": "r9", "title": "Lamp Street Spanish Patch", "released": "2024-02-01", "platforms": ["win"],
                  "languages": [{"lang": "es"}], "minage": 12, "official": false, "patch": true,
                  "extlinks": [{"name": "website", "label": "Official website", "url": "https://patches.example/lamp"}]},
@@ -7733,6 +7745,32 @@ fn visual_novels_from_vndb_and_gog() {
         ("VNDB".into(), "https://vndb.org/r9".into())
     );
     assert!(shows(&h, "Patches"));
+    // Where it's sold: Discover's language's first; the 18+ version left
+    // out (said), the console's not shown.
+    h.app.settings.adult = false;
+    let (stores, left_out) = h.app.vn_stores(17);
+    let names: Vec<(&str, String)> = stores.iter().map(|s| (s.name.as_str(), s.said())).collect();
+    assert_eq!(
+        names,
+        [
+            ("MangaGamer", "English".to_owned()),
+            ("DLsite", "Japanese".to_owned())
+        ]
+    );
+    assert_eq!(left_out, 1);
+    assert!(shows(&h, "Where to buy"));
+    assert!(shows(
+        &h,
+        "1 store sells an 18+ version: turn on Show 18+ (Settings › Library) to see it."
+    ));
+    h.app.settings.adult = true;
+    let (stores, left_out) = h.app.vn_stores(17);
+    assert_eq!(left_out, 0);
+    assert_eq!(
+        (stores[1].name.as_str(), stores[1].said()),
+        ("JAST Store", "English · 18+".to_owned())
+    );
+    h.app.settings.adult = false;
     click(&mut h, "Playing");
     wait_until(&mut h, "on the list", |g| {
         g.app.vn.list.get(&17).and_then(|e| e.label) == Some(crate::vn::vndb::Label::Playing)

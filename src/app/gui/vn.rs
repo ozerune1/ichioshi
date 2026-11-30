@@ -333,6 +333,34 @@ impl Gui {
         rest = rest.push(buttons.wrap().vertical_spacing(8));
         rest = rest.push(self.vn_list_box(id));
         rest = rest.push(self.vn_game_box(id));
+        // Where it's sold (VNDB's store links).
+        let (stores, _) = self.app.vn_stores(id);
+        let stores_18 = self.app.vn_stores_18_said(id, "Settings › Library");
+        if !stores.is_empty() || stores_18.is_some() {
+            let mut c = column![section("Where to buy", None)].spacing(10);
+            if !stores.is_empty() {
+                c = c.push(weak(
+                    "From VNDB: the stores its releases for computers are sold at.",
+                ));
+            }
+            for store in stores {
+                c = c.push(
+                    row![
+                        link(
+                            format!("{} ↗", store.name),
+                            Some(open_url(store.url.clone()))
+                        ),
+                        text(store.said()).size(13).color(MUTED),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+            }
+            if let Some(said) = stores_18 {
+                c = c.push(weak(said));
+            }
+            rest = rest.push(c);
+        }
         let patches = self.app.vn_patches(id);
         let adult_said = self.app.vn_patches_18_said(id, "Settings › Library");
         if patches.is_empty()
