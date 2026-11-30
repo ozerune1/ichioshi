@@ -233,6 +233,16 @@ fn poster(ui: &mut Ui, v: &Vn, open: Action) -> Value {
     if let Some(d) = v.developers.first() {
         facts.push(d.clone());
     }
+    // (Played: how long, first.)
+    if let Some((secs, _)) = ui.app.playtime(v.id, false) {
+        facts.insert(
+            0,
+            format!("{} played", crate::app::vn_ui::playtime_short(secs)),
+        );
+    }
+    // (On sale: how much off, where.)
+    let sale = (ui.app.vn_sale(v.id))
+        .and_then(|(store, p)| Some(format!("-{}% at {store} · {}", p.off?, p.now_said())));
     let installed = s.library.find(v.id).is_some_and(|e| e.installed.is_some());
     let cover = (v.cover_safe() || ui.app.adult_on())
         .then(|| v.cover.clone())
@@ -243,7 +253,7 @@ fn poster(ui: &mut Ui, v: &Vn, open: Action) -> Value {
         "cover": cover,
         "score": v.rating.map(|r| r.round() as u32),
         "facts": facts.join(" · "),
-        "airing": s.downloads.get(&v.id).map(|d| format!("Downloading · {:.0}%", d.progress.fraction() * 100.0)),
+        "airing": s.downloads.get(&v.id).map(|d| format!("Downloading · {:.0}%", d.progress.fraction() * 100.0)).or(sale),
         "genres": v.tags.iter().take(3).cloned().collect::<Vec<_>>().join(" · "),
         "status": s.list.get(&v.id).and_then(|e| e.label).map(label),
         "in_library": installed || s.library.find(v.id).is_some(),
@@ -276,7 +286,24 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
         })
         .collect();
     let ask = app.vn_ask();
+    // (On sale: what is, found at the stores first.)
+    let sales = match &s.sales {
+        _ if !s.ask.on_sale => None,
+        None if !s.catalogue_read() => Some(json!({"text": format!(
+            "Reading VNDB's lists of Steam's and GOG's visual novels (the first time: a few minutes; {} so far)…",
+            s.catalogue_count()
+        )})),
+        None | Some((Loaded::Loading, _)) => {
+            Some(json!({"text": "Finding what's on sale at Steam and GOG…"}))
+        }
+        Some((Loaded::Failed(e), _)) => Some(json!({
+            "text": format!("Couldn't find what's on sale: {e} (tried again in a minute)"),
+            "error": true,
+        })),
+        Some((Loaded::Ready(_), _)) => None,
+    };
     let (list, state) = match s.cache.get(&ask).map(|(l, _)| l) {
+        _ if sales.is_some() => (Vec::new(), sales.unwrap_or_default()),
         None | Some(Loaded::Loading) => (Vec::new(), json!({"text": "Asking VNDB…"})),
         Some(Loaded::Failed(e)) => (
             Vec::new(),
@@ -286,9 +313,10 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
                 "retry": ui.act(vn(VnAction::Retry)),
             }),
         ),
-        Some(Loaded::Ready(shelf)) if shelf.items.is_empty() => {
-            (Vec::new(), json!({"text": "Nothing on VNDB for that."}))
-        }
+        Some(Loaded::Ready(shelf)) if shelf.items.is_empty() => (
+            Vec::new(),
+            json!({"text": if s.ask.on_sale { "Nothing on sale for that." } else { "Nothing on VNDB for that." }}),
+        ),
         Some(Loaded::Ready(shelf)) => (
             shelf
                 .items
@@ -483,11 +511,14 @@ fn narrowing(ui: &mut Ui) -> Value {
             a.to_year.is_some(),
             a.min_rating.is_some(),
             a.devstatus.is_some(),
+            a.on_sale,
         ]
         .iter()
         .filter(|b| **b)
         .count();
+    let on_sale = json!({"on": a.on_sale, "id": ui.act(narrow(Narrow::OnSale))});
     json!({
+        "on_sale": on_sale,
         "olang": olang,
         "from": from,
         "to": to,
@@ -797,6 +828,7 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
         "library": library,
         "list": list,
         "game": game,
+        "played": ui.app.playtime(id, true).map(|(secs, last)| crate::app::vn_ui::playtime_said(secs, last)),
         "shops": shops,
         "stores": stores,
         "patches": patches,

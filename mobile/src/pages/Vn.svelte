@@ -49,6 +49,7 @@
   </div>
 
   <h2>Play</h2>
+  {#if page.played}<p class="muted small">{page.played}</p>{/if}
   {#each page.game as g}
     <div class="game">
       {#if g.progress !== undefined}

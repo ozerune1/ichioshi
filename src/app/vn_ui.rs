@@ -265,6 +265,8 @@ pub(super) enum Narrow {
     ToYear(Option<u16>),
     Rating(Option<u8>),
     Devstatus(Option<u8>),
+    /// Only those on sale, or not.
+    OnSale,
     Clear,
 }
 
@@ -419,6 +421,8 @@ struct OwnedKept {
     searched: HashMap<String, (HashSet<String>, HashMap<String, u32>)>,
     /// The details of those you own and your list's (not in the library).
     known: Vec<Vn>,
+    /// Steam's playtime (each app's minutes, when last played).
+    steam_playtime: HashMap<u32, (u32, i64)>,
 }
 
 /// VNDB's lists of Steam's and GOG's games that are visual novels: each
@@ -613,6 +617,15 @@ pub(super) struct VnState {
     pub(super) tags_found: Option<(String, Loaded<Vec<(String, String)>>)>,
     /// Stores' prices (by their page's address), as they said.
     pub(super) prices: HashMap<String, (Loaded<Option<prices::Price>>, Instant)>,
+    /// What's on sale at Steam and GOG (matched to VNDB): each visual
+    /// novel's biggest discount (its store, its price); when it was found.
+    pub(super) sales: Option<(Loaded<HashMap<u32, (&'static str, prices::Price)>>, Instant)>,
+    /// Steam's playtime: each app's minutes, and when last played (Unix
+    /// time); when it was last read.
+    pub(super) steam_playtime: HashMap<u32, (u32, i64)>,
+    steam_playtime_at: Option<Instant>,
+    /// Steam's playtimes wanted from the phone's side (its poll takes it).
+    steam_playtime_wanted: bool,
     /// The visual novels of games you own: Steam's and GOG's, and the
     /// other stores' (each read apart: those are slower).
     pub(super) owned_vns: HashSet<u32>,
@@ -757,6 +770,16 @@ impl VnState {
     }
 
     /// The visual novels of your Steam and GOG games, as matched so far.
+    /// Whether VNDB's lists of Steam's and GOG's games have been read whole.
+    pub(super) fn catalogue_read(&self) -> bool {
+        self.catalogue.done_at > 0 && self.catalogue.next.is_none()
+    }
+
+    /// How far reading VNDB's lists has got: the games read so far.
+    pub(super) fn catalogue_count(&self) -> usize {
+        self.catalogue.steam.len() + self.catalogue.gog.len()
+    }
+
     fn derive_owned(&mut self) {
         let mut steam: HashSet<u32> = HashSet::new();
         for app in &self.steam_owned {
@@ -806,6 +829,7 @@ impl VnState {
                 .filter(|v| self.owned_vns.contains(&v.id) || self.list.contains_key(&v.id))
                 .cloned()
                 .collect(),
+            steam_playtime: self.steam_playtime.clone(),
         };
         match serde_json::to_vec(&kept) {
             Ok(json) => {
@@ -829,6 +853,9 @@ impl VnState {
         };
         if self.accounts.steam.is_some() {
             self.steam_owned.extend(k.steam);
+        }
+        if self.accounts.steam.is_some() || self.accounts.steam_phone.is_some() {
+            self.steam_playtime = k.steam_playtime;
         }
         if self.accounts.gog.is_some() {
             self.gog_owned = k.gog;
@@ -1349,8 +1376,12 @@ pub(super) enum VnMsg {
         state: Box<crate::vn::saves::State>,
         result: Result<Option<crate::vn::saves::Done>, String>,
     },
-    /// A game (started on a computer) closed.
-    Closed(u32),
+    /// A game (started on a computer) closed, after this many seconds.
+    Closed(u32, u64),
+    /// What's on sale (see VnState::sales).
+    Sales(Result<HashMap<u32, (&'static str, prices::Price)>, String>),
+    /// Steam's playtime, as its own record here says.
+    SteamPlaytime(HashMap<u32, (u32, i64)>),
     RunnerReleases(Result<Vec<runners::Release>, String>),
     /// A game's DLC on GOG, and all you own there.
     Dlcs {
@@ -1388,7 +1419,17 @@ pub(super) async fn fresh(
 impl App {
     /// What's asked of VNDB for Discover (18+ ones only with 18+ on).
     pub(super) fn vn_ask(&self) -> Ask {
+        // (On sale: those found on sale, by id.)
+        let sale_ids = match (&self.vn.sales, self.vn.ask.on_sale) {
+            (Some((Loaded::Ready(sales), _)), true) => {
+                let mut ids: Vec<u32> = sales.keys().copied().collect();
+                ids.sort_unstable();
+                ids
+            }
+            _ => Vec::new(),
+        };
         Ask {
+            sale_ids,
             adult: self.adult_on(),
             // (Your list's labels are your user's.)
             user: (!self.vn.ask.labels.is_empty())
@@ -1591,6 +1632,7 @@ impl App {
         }
         self.request_vn_list();
         self.request_owned();
+        self.request_steam_playtime();
         self.request_catalogue();
         self.request_known();
         if !cfg!(target_os = "android")
@@ -1605,6 +1647,13 @@ impl App {
     }
 
     fn request_vns(&mut self) {
+        // (On sale: what is, found first.)
+        if self.vn.ask.on_sale {
+            self.request_sales();
+            if !matches!(self.vn.sales, Some((Loaded::Ready(_), _))) {
+                return;
+            }
+        }
         let ask = self.vn_ask();
         let fresh = |(loaded, at): &(Loaded<Paged<Vn>>, Instant)| match loaded {
             Loaded::Loading => true,
@@ -1618,6 +1667,137 @@ impl App {
             .cache
             .insert(ask.clone(), (Loaded::Loading, Instant::now()));
         self.fetch_vns(ask, 1);
+    }
+
+    /// What's on sale at Steam and GOG (as their stores' searches say:
+    /// their visual novels'), matched to VNDB by its lists of their games
+    /// (read first, when they haven't been yet). Again after an hour.
+    pub(super) fn request_sales(&mut self) {
+        if !self.vn.catalogue_read() {
+            self.request_catalogue();
+            return;
+        }
+        let fresh = |(l, at): &(Loaded<_>, Instant)| match l {
+            Loaded::Loading => true,
+            Loaded::Ready(_) => at.elapsed() < Duration::from_secs(3600),
+            Loaded::Failed(_) => at.elapsed() < Duration::from_secs(60),
+        };
+        if self.vn.sales.as_ref().is_some_and(fresh) {
+            return;
+        }
+        self.vn.sales = Some((Loaded::Loading, Instant::now()));
+        let c = &self.vn.catalogue;
+        let catalogue = (c.steam.clone(), c.gog.clone());
+        let http = self.http.clone();
+        self.spawn(async move {
+            let result = sales(&http, catalogue).await.map_err(|e| format!("{e:#}"));
+            Msg::Vn(VnMsg::Sales(result))
+        });
+    }
+
+    /// A visual novel's sale, when it's on one (its store, its price).
+    pub(super) fn vn_sale(&self, id: u32) -> Option<&(&'static str, prices::Price)> {
+        match &self.vn.sales {
+            Some((Loaded::Ready(sales), _)) => sales.get(&id),
+            _ => None,
+        }
+    }
+
+    /// How long a visual novel's been played: Steam's count for its Steam
+    /// apps, and Ichioshi's for its game started here (not Steam's);
+    /// seconds, and when last (Unix time). Its releases' Steam apps (and
+    /// VNDB's lists', `all`: slower, for its page).
+    pub(super) fn playtime(&self, id: u32, all: bool) -> Option<(u64, i64)> {
+        let mut secs = 0u64;
+        let mut last = 0i64;
+        let mut apps: HashSet<u32> = self.vn.steam_apps(id).into_iter().collect();
+        if let Some(e) = self.vn.library.find(id) {
+            secs += e.played;
+            last = e.last_played;
+            apps.extend(e.installed.as_ref().and_then(|g| g.steam));
+        }
+        if all {
+            apps.extend(
+                (self.vn.catalogue.steam.iter())
+                    .filter(|(_, vns)| vns.contains(&id))
+                    .map(|(a, _)| *a),
+            );
+        }
+        for a in apps {
+            if let Some((minutes, at)) = self.vn.steam_playtime.get(&a) {
+                secs += u64::from(*minutes) * 60;
+                last = last.max(*at);
+            }
+        }
+        (secs > 0).then_some((secs, last))
+    }
+
+    /// A game Ichioshi started (not a Steam one: Steam counts those)
+    /// played this long: added to its time.
+    pub(super) fn record_played(&mut self, id: u32, secs: u64) {
+        let Some(e) = self.vn.library.find_mut(id) else {
+            return;
+        };
+        if secs < 30 || e.installed.as_ref().is_some_and(|g| g.steam.is_some()) {
+            // (A Steam game: Steam's count read again.)
+            self.vn.steam_playtime_at = None;
+            return;
+        }
+        e.played += secs;
+        e.last_played = chrono::Utc::now().timestamp();
+        self.vn.save_library();
+    }
+
+    /// Steam's playtime read again (now and then): on a computer from
+    /// Steam's own record; on the phone asked of Steam (by its side).
+    fn request_steam_playtime(&mut self) {
+        let every = Duration::from_secs(if cfg!(target_os = "android") {
+            3600
+        } else {
+            600
+        });
+        if self
+            .vn
+            .steam_playtime_at
+            .is_some_and(|t| t.elapsed() < every)
+        {
+            return;
+        }
+        if cfg!(target_os = "android") {
+            if self.vn.accounts.steam_phone.is_some() {
+                self.vn.steam_playtime_at = Some(Instant::now());
+                self.vn.steam_playtime_wanted = true;
+            }
+            return;
+        }
+        if self.vn.accounts.steam.is_none() && !steam::present() {
+            return;
+        }
+        self.vn.steam_playtime_at = Some(Instant::now());
+        let account = self.vn.accounts.steam.as_ref().map(|a| a.id);
+        self.spawn(async move {
+            let map = tokio::task::spawn_blocking(move || steam::playtimes(account))
+                .await
+                .unwrap_or_default();
+            Msg::Vn(VnMsg::SteamPlaytime(map))
+        });
+    }
+
+    /// The phone's Steam playtimes (its side asked Steam): {"games": [{"app",
+    /// "minutes", "last"}]}.
+    pub(crate) fn steam_phone_playtime(&mut self, said: &serde_json::Value) {
+        let map: HashMap<u32, (u32, i64)> = (said["games"].as_array().into_iter().flatten())
+            .filter_map(|g| {
+                let app = g["app"].as_u64()? as u32;
+                let minutes = g["minutes"].as_u64().unwrap_or(0) as u32;
+                let last = g["last"].as_i64().unwrap_or(0);
+                (minutes > 0 || last > 0).then_some((app, (minutes, last)))
+            })
+            .collect();
+        if !map.is_empty() {
+            self.vn.steam_playtime = map;
+            self.vn.save_owned();
+        }
     }
 
     /// The next page of Discover's visual novels.
@@ -1861,7 +2041,9 @@ impl App {
                 .is_some_and(|t| Instant::now() < t)
             || !(self.vn.accounts.steam.is_some()
                 || self.vn.accounts.steam_phone.is_some()
-                || self.vn.accounts.gog.is_some())
+                || self.vn.accounts.gog.is_some()
+                // (What's on sale is matched against it too.)
+                || self.vn.ask.on_sale)
         {
             return;
         }
@@ -2309,7 +2491,25 @@ impl App {
                 }
                 self.saves_done(id, job, *state, result);
             }
-            VnMsg::Closed(id) => self.game_closed(id),
+            VnMsg::Closed(id, secs) => {
+                self.record_played(id, secs);
+                self.game_closed(id);
+            }
+            VnMsg::Sales(result) => {
+                self.vn.sales = Some((
+                    match result {
+                        Ok(map) => Loaded::Ready(map),
+                        Err(e) => Loaded::Failed(e),
+                    },
+                    Instant::now(),
+                ));
+            }
+            VnMsg::SteamPlaytime(map) => {
+                if !map.is_empty() {
+                    self.vn.steam_playtime = map;
+                    self.vn.save_owned();
+                }
+            }
             VnMsg::Dlcs {
                 product,
                 tokens,
@@ -2504,6 +2704,7 @@ impl App {
                     Narrow::ToYear(y) => a.to_year = y,
                     Narrow::Rating(r) => a.min_rating = r,
                     Narrow::Devstatus(d) => a.devstatus = d,
+                    Narrow::OnSale => a.on_sale = !a.on_sale,
                     Narrow::Clear => a.clear_narrowing(),
                 }
             }
@@ -3618,6 +3819,7 @@ impl App {
             "active": !self.vn.steam_downloads.is_empty(),
             "start": std::mem::take(&mut self.vn.steam_start),
             "cancel": std::mem::take(&mut self.vn.steam_cancel),
+            "playtime": std::mem::take(&mut self.vn.steam_playtime_wanted),
         })
     }
 
@@ -3757,6 +3959,7 @@ impl App {
                 // When it closes: its saves synced. (Started by Locale
                 // Remulator, which exits once it's started: the game's own
                 // program, waited for.)
+                let started = Instant::now();
                 self.spawn(async move {
                     let _ = tokio::task::spawn_blocking(move || {
                         let _ = child.wait();
@@ -3771,7 +3974,7 @@ impl App {
                         }
                     })
                     .await;
-                    Msg::Vn(VnMsg::Closed(id))
+                    Msg::Vn(VnMsg::Closed(id, started.elapsed().as_secs()))
                 });
             }
             Err(err) => {
@@ -4168,12 +4371,91 @@ impl App {
         self.vn.locales_here = windows_locale::installed();
     }
 
-    /// The phone's runtime closed (its game): its saves synced.
-    pub(crate) fn vn_game_closed(&mut self) {
+    /// The phone's runtime closed (its game, played `played` seconds):
+    /// its time counted, its saves synced.
+    pub(crate) fn vn_game_closed(&mut self, played: u64) {
         if let Some(id) = self.vn.playing.take() {
+            self.record_played(id, played);
             self.game_closed(id);
         }
     }
+}
+
+/// Time played, said: "Played 12 h 5 min · last Nov 30" (the year too
+/// when it's not this one's).
+pub(super) fn playtime_said(secs: u64, last: i64) -> String {
+    let m = secs / 60;
+    let time = match m {
+        0 => "under a minute".to_owned(),
+        1..60 => format!("{m} min"),
+        _ if m.is_multiple_of(60) => format!("{} h", m / 60),
+        _ => format!("{} h {} min", m / 60, m % 60),
+    };
+    let when = (last > 0)
+        .then(|| chrono::DateTime::from_timestamp(last, 0))
+        .flatten()
+        .map(|d| {
+            use chrono::Datelike as _;
+            let d = d.with_timezone(&chrono::Local);
+            if d.year() == chrono::Local::now().year() {
+                d.format("%b %-d").to_string()
+            } else {
+                d.format("%b %-d, %Y").to_string()
+            }
+        });
+    match when {
+        Some(w) => format!("Played {time} · last {w}"),
+        None => format!("Played {time}"),
+    }
+}
+
+/// Hours played, short, for a poster ("12 h"; "40 min" under an hour).
+pub(super) fn playtime_short(secs: u64) -> String {
+    match secs / 60 {
+        m @ 0..60 => format!("{} min", m.max(1)),
+        m => format!("{} h", (m + 30) / 60),
+    }
+}
+
+/// What's on sale at Steam and GOG, matched to VNDB (see VnState::sales)
+/// through VNDB's lists of their games (each app's and slug's).
+async fn sales(
+    http: &reqwest::Client,
+    (by_app, by_slug): (HashMap<u32, Vec<u32>>, HashMap<String, Vec<u32>>),
+) -> anyhow::Result<HashMap<u32, (&'static str, prices::Price)>> {
+    let (steam, gog) = tokio::join!(prices::steam_sales(http), prices::gog_sales(http));
+    if let (Err(e), Err(_)) = (&steam, &gog) {
+        anyhow::bail!("couldn't ask Steam or GOG what's on sale: {e:#}");
+    }
+    let steam = steam.unwrap_or_else(|e| {
+        tracing::warn!("Steam's sales: {e:#}");
+        Vec::new()
+    });
+    let gog = gog.unwrap_or_else(|e| {
+        tracing::warn!("GOG's sales: {e:#}");
+        Vec::new()
+    });
+    // (Each visual novel's biggest discount.)
+    let mut out: HashMap<u32, (&'static str, prices::Price)> = HashMap::new();
+    let mut put = |vn: u32, store: &'static str, price: &prices::Price| {
+        let more_off =
+            (out.get(&vn)).is_none_or(|(_, p)| price.off.unwrap_or(0) > p.off.unwrap_or(0));
+        if more_off {
+            out.insert(vn, (store, price.clone()));
+        }
+    };
+    for (app, price) in &steam {
+        let vns = app.parse::<u32>().ok().and_then(|a| by_app.get(&a));
+        for vn in vns.into_iter().flatten() {
+            put(*vn, "Steam", price);
+        }
+    }
+    for (slug, price) in &gog {
+        for vn in by_slug.get(slug).into_iter().flatten() {
+            put(*vn, "GOG", price);
+        }
+    }
+    Ok(out)
 }
 
 /// A GOG game downloaded into `folder`: Galaxy's build of it for here (or
@@ -4565,5 +4847,101 @@ mod store_filters {
         assert_eq!(ids(&s), [19]);
         s.filter = VnFilter::Library;
         assert!(ids(&s).is_empty());
+    }
+
+    /// Playtime: Steam's count for a visual novel's Steam apps (its
+    /// releases', VNDB's lists' for its page) and Ichioshi's for its game
+    /// started here; a Steam game's time left to Steam; said short and long.
+    #[test]
+    fn playtime_counted_and_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        let root = dir.path().join("vns");
+        let vn = |id: u32| Vn {
+            id,
+            title: "Lamp Street".into(),
+            ..Default::default()
+        };
+        let e = app.vn.library.add(&vn(18), Vec::new(), &root);
+        e.installed = Some(Installed {
+            gog: 5,
+            dir: root.join("game"),
+            ..Default::default()
+        });
+        assert_eq!(app.playtime(18, true), None);
+        app.record_played(18, 10);
+        assert_eq!(
+            app.playtime(18, true),
+            None,
+            "under half a minute: not counted"
+        );
+        app.record_played(18, 3600 + 300);
+        let (secs, last) = app.playtime(18, true).unwrap();
+        assert_eq!(secs, 3900);
+        assert!(last > 0);
+        // (Its Steam app's minutes, from VNDB's lists: on its page.)
+        app.vn.catalogue.steam.insert(700, vec![18]);
+        app.vn.steam_playtime.insert(700, (60, 1_700_000_000));
+        assert_eq!(app.playtime(18, true).map(|p| p.0), Some(3900 + 3600));
+        assert_eq!(app.playtime(18, false).map(|p| p.0), Some(3900));
+        // (A Steam game downloaded on the phone: Steam counts it.)
+        let e = app.vn.library.add(&vn(19), Vec::new(), &root);
+        e.installed = Some(Installed {
+            steam: Some(701),
+            dir: root.join("steam"),
+            ..Default::default()
+        });
+        app.record_played(19, 7200);
+        assert_eq!(app.playtime(19, false), None);
+        app.vn.steam_playtime.insert(701, (125, 0));
+        assert_eq!(app.playtime(19, false), Some((125 * 60, 0)));
+        assert_eq!(playtime_said(125 * 60, 0), "Played 2 h 5 min");
+        assert_eq!(playtime_said(120 * 60, 0), "Played 2 h");
+        assert_eq!(playtime_said(20, 0), "Played under a minute");
+        assert!(playtime_said(45 * 60, 1_700_000_000).starts_with("Played 45 min · last Nov 1"));
+        assert_eq!(playtime_short(150 * 60), "3 h");
+        assert_eq!(playtime_short(40 * 60), "40 min");
+    }
+
+    /// On sale: Discover's ask carries the ids found on sale (sorted), only
+    /// while it's narrowed to them; a sale's discount found for its card.
+    #[test]
+    fn on_sale_in_discover() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        let sales: HashMap<u32, (&'static str, prices::Price)> = [
+            (2002, ("GOG", prices::Price::of(49, Some(999), Some(95.0)))),
+            (
+                17,
+                ("Steam", prices::Price::of(1619, Some(1799), Some(10.0))),
+            ),
+        ]
+        .into();
+        app.vn.sales = Some((Loaded::Ready(sales), Instant::now()));
+        assert!(app.vn_ask().sale_ids.is_empty());
+        app.vn_action(VnAction::Narrow(Narrow::OnSale));
+        assert_eq!(app.vn_ask().sale_ids, [17, 2002]);
+        assert_eq!(
+            app.vn_sale(2002).map(|(s, p)| (*s, p.off)),
+            Some(("GOG", Some(95)))
+        );
+        app.vn_action(VnAction::Narrow(Narrow::OnSale));
+        assert!(!app.vn_ask().on_sale);
     }
 }

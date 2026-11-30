@@ -43,7 +43,7 @@ type Command =
   | { do: "vn_picked"; id: number; what: "game" | "patch"; added: number; failed: string[]; other: string[] }
   | { do: "steam_signed_in"; account: string; apps: number[] }
   | { do: "web_signed_in"; store: string; session: Record<string, string> }
-  | { do: "game_closed" };
+  | { do: "game_closed"; played?: number };
 
 export function command(c: Command): Promise<any> {
   return invoke("command", { command: c });

@@ -273,6 +273,37 @@ object SteamPhone {
     }
 
     /**
+     * Your playtime on Steam (its Player service's owned games): each app's
+     * minutes and when last played (Unix time), those played only, as
+     * {"games": [{"app", "minutes", "last"}]}.
+     */
+    fun playtimes(ctx: Context): org.json.JSONObject {
+        val c = ensureSignedIn(ctx)
+        val unified = c.getHandler(`in`.dragonbra.javasteam.steam.handlers.steamunifiedmessages.SteamUnifiedMessages::class.java)
+            ?: throw IOException("Steam's services aren't there")
+        val player = unified.createService(`in`.dragonbra.javasteam.rpc.service.Player::class.java)
+        val request = `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPlayerSteamclient.CPlayer_GetOwnedGames_Request.newBuilder()
+            .setSteamid(c.steamID!!.convertToUInt64())
+            .setIncludePlayedFreeGames(true)
+            .setIncludeAppinfo(false)
+            .build()
+        val response = player.getOwnedGames(request).toFuture().get(60, TimeUnit.SECONDS)
+        if (response.result != EResult.OK) throw IOException("Steam didn't say your playtime (${response.result})")
+        val games = org.json.JSONArray()
+        for (g in response.body.gamesList) {
+            if (g.playtimeForever == 0 && g.rtimeLastPlayed == 0) continue
+            games.put(
+                org.json.JSONObject()
+                    .put("app", g.appid)
+                    .put("minutes", g.playtimeForever)
+                    .put("last", g.rtimeLastPlayed.toLong() and 0xffffffffL),
+            )
+        }
+        Log.i(TAG, "playtime: ${games.length()} games played")
+        return org.json.JSONObject().put("games", games)
+    }
+
+    /**
      * What Steam's client needs to see a game as installed (its manifest,
      * appmanifest_<id>.acf): its name, its folder's, its build, and each
      * depot's manifest (the public branch's) and size; whose account.

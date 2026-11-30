@@ -77,8 +77,8 @@ export function start() {
   listen<any>("run_game", async (e) => {
     try {
       // (It answers once the game's screen closes: its saves are synced.)
-      await invoke("run_game", { request: e.payload });
-      await command({ do: "game_closed" });
+      const r: any = await invoke("run_game", { request: e.payload });
+      await command({ do: "game_closed", played: r?.played ?? 0 });
     } catch (err) {
       say(String(err));
     }

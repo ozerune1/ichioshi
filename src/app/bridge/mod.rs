@@ -228,6 +228,15 @@ impl Bridge {
         rx.await.map_err(|_| "the app has stopped".to_owned())
     }
 
+    /// Steam's playtimes, as the phone's side asked Steam for them.
+    pub async fn steam_playtime(&self, said: Value) -> Result<(), String> {
+        self.jobs
+            .send(Job::Quiet(Box::new(move |app, _| {
+                app.steam_phone_playtime(&said)
+            })))
+            .map_err(|_| "the app has stopped".to_owned())
+    }
+
     /// What's downloading, for the phone's notification while the app's
     /// in the background: whether anything is, what to say, and how far
     /// along it all is (a percentage; -1: not known).

@@ -190,6 +190,9 @@ pub struct Ask {
     /// whose list (your user: "u7").
     pub labels: Vec<(u8, Choice)>,
     pub user: Option<String>,
+    /// Only those on sale (at Steam or GOG): their ids, as found (sorted).
+    pub on_sale: bool,
+    pub sale_ids: Vec<u32>,
 }
 
 pub use crate::browse::Choice;
@@ -254,6 +257,7 @@ impl Ask {
             || self.min_rating.is_some()
             || self.devstatus.is_some()
             || !self.labels.is_empty()
+            || self.on_sale
     }
 
     /// All its narrowing let go.
@@ -272,6 +276,18 @@ impl Ask {
     /// Its VNDB filters for the narrowing.
     fn narrowing(&self) -> Vec<Value> {
         let mut out = Vec::new();
+        if self.on_sale {
+            out.push(match self.sale_ids.as_slice() {
+                // (None on sale: nothing.)
+                [] => json!(["and", ["id", "=", "v1"], ["id", "!=", "v1"]]),
+                [one] => json!(["id", "=", format!("v{one}")]),
+                ids => json!(
+                    std::iter::once(json!("or"))
+                        .chain(ids.iter().map(|i| json!(["id", "=", format!("v{i}")])))
+                        .collect::<Vec<_>>()
+                ),
+            });
+        }
         if let Some(l) = &self.olang {
             out.push(json!(["olang", "=", l]));
         }
@@ -626,22 +642,18 @@ pub struct Searched {
     pub patches_only: bool,
 }
 
-/// The visual novels of a store's games you own, by their codes there (as
-/// VNDB's links to the store, `link`, have them): VNDB's links first
-/// (`products`: their codes and names); one VNDB doesn't link (a patch sold
-/// for a game from another store, often), by its name, its "patch" words
-/// left out, when VNDB's best match has that title.
-pub async fn of_store(
+/// The visual novels VNDB links to these codes at a store (`link`: its
+/// link's name, "steam", "gog"), by its releases' links; those it doesn't,
+/// left out.
+pub async fn linked(
     http: &reqwest::Client,
     link: &str,
-    products: &[(String, String)],
-    before: &Searched,
-) -> Result<(std::collections::HashMap<String, u32>, Vec<String>)> {
-    let mut searched_now = Vec::new();
+    codes: &[String],
+) -> Result<std::collections::HashMap<String, u32>> {
     let mut out = std::collections::HashMap::new();
-    for chunk in products.chunks(50) {
+    for chunk in codes.chunks(50) {
         let links: Vec<Value> = (chunk.iter())
-            .map(|(code, _)| json!(["extlink", "=", [link, code]]))
+            .map(|code| json!(["extlink", "=", [link, code]]))
             .collect();
         let filters = if links.len() == 1 {
             links[0].clone()
@@ -663,10 +675,14 @@ pub async fn of_store(
                     continue;
                 };
                 for e in r["extlinks"].as_array().into_iter().flatten() {
-                    if e["name"] == link
-                        && let Some(code) = e["id"].as_str()
-                    {
-                        out.entry(code.to_owned()).or_insert(vn);
+                    // (Steam's are numbers.)
+                    let code = match &e["id"] {
+                        Value::String(s) => s.clone(),
+                        Value::Number(n) => n.to_string(),
+                        _ => continue,
+                    };
+                    if e["name"] == link {
+                        out.entry(code).or_insert(vn);
                     }
                 }
             }
@@ -675,6 +691,23 @@ pub async fn of_store(
             }
         }
     }
+    Ok(out)
+}
+
+/// The visual novels of a store's games you own, by their codes there (as
+/// VNDB's links to the store, `link`, have them): VNDB's links first
+/// (`products`: their codes and names); one VNDB doesn't link (a patch sold
+/// for a game from another store, often), by its name, its "patch" words
+/// left out, when VNDB's best match has that title.
+pub async fn of_store(
+    http: &reqwest::Client,
+    link: &str,
+    products: &[(String, String)],
+    before: &Searched,
+) -> Result<(std::collections::HashMap<String, u32>, Vec<String>)> {
+    let mut searched_now = Vec::new();
+    let codes: Vec<String> = products.iter().map(|(c, _)| c.clone()).collect();
+    let mut out = linked(http, link, &codes).await?;
     for (code, name) in products {
         if out.contains_key(code) {
             continue;
@@ -1133,6 +1166,27 @@ mod tests {
         assert!(a.labels.is_empty());
         a.clear_narrowing();
         assert!(!a.narrowed() && a.user.as_deref() == Some("u7"));
+    }
+
+    /// On sale: those found on sale, by id (none found: nothing).
+    #[test]
+    fn on_sale_narrows_by_id() {
+        let mut a = Ask {
+            on_sale: true,
+            ..Default::default()
+        };
+        assert!(a.narrowed());
+        assert_eq!(
+            serde_json::to_string(&a.narrowing()).unwrap(),
+            r#"[["and",["id","=","v1"],["id","!=","v1"]]]"#
+        );
+        a.sale_ids = vec![17, 2002];
+        assert_eq!(
+            serde_json::to_string(&a.narrowing()).unwrap(),
+            r#"[["or",["id","=","v17"],["id","=","v2002"]]]"#
+        );
+        a.clear_narrowing();
+        assert!(!a.on_sale && a.sale_ids.is_empty());
     }
 
     #[test]

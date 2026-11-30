@@ -238,6 +238,113 @@ async fn jast_price(http: &reqwest::Client, url: &str) -> Result<Option<Price>> 
     )))
 }
 
+/// Visual novels on sale at Steam (its store's search: the "Visual Novel"
+/// tag's specials, a hundred a page): each app, and its price.
+pub async fn steam_sales(http: &reqwest::Client) -> Result<Vec<(String, Price)>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    // (Up to 3000: a big sale's.)
+    while start < 3000 {
+        let url = format!(
+            "https://store.steampowered.com/search/results/?query&start={start}&count=100&specials=1&tags=3799&infinite=1&cc=us&l=english"
+        );
+        let v: Value = get(http, &url).await?.json().await?;
+        let page = steam_sale_page(v["results_html"].as_str().unwrap_or_default());
+        let total = v["total_count"].as_u64().unwrap_or(0) as usize;
+        let none = page.is_empty();
+        out.extend(page);
+        start += 100;
+        if none || start >= total {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// A page of Steam's search's results: each app (one app's, not a
+/// bundle's) on sale, and its price ("-10%", "$17.99" before, "$16.19").
+fn steam_sale_page(html: &str) -> Vec<(String, Price)> {
+    let mut out = Vec::new();
+    for part in html.split("data-ds-appid=\"").skip(1) {
+        let Some((app, rest)) = part.split_once('"') else {
+            continue;
+        };
+        if app.contains(',') || app.is_empty() {
+            continue;
+        }
+        // (Its own row only: up to the next result.)
+        let row = rest.split("</a>").next().unwrap_or(rest);
+        let class_text = |class: &str| -> Option<&str> {
+            let at = row.find(&format!("class=\"{class}\""))?;
+            let after = &row[at..];
+            let text = &after[after.find('>')? + 1..];
+            Some(text[..text.find('<')?].trim())
+        };
+        let (Some(was), Some(now)) = (
+            class_text("discount_original_price").and_then(dollars_of),
+            class_text("discount_final_price").and_then(dollars_of),
+        ) else {
+            continue;
+        };
+        let off = class_text("discount_pct").and_then(|p| {
+            p.trim_start_matches('-')
+                .trim_end_matches('%')
+                .parse::<f64>()
+                .ok()
+        });
+        let price = Price::of(now, Some(was), off);
+        if price.off.is_some() {
+            out.push((app.to_owned(), price));
+        }
+    }
+    out
+}
+
+/// Visual novels on sale at GOG (its catalogue's discounted games and
+/// packs, tagged or of the genre "Visual Novel"): each one's slug, and its
+/// price.
+pub async fn gog_sales(http: &reqwest::Client) -> Result<Vec<(String, Price)>> {
+    let mut out: Vec<(String, Price)> = Vec::new();
+    for filter in ["tags=is%3Avisual-novel", "genres=in%3Avisual-novel"] {
+        for page in 1..=40 {
+            let url = format!(
+                "https://catalog.gog.com/v1/catalog?limit=48&discounted=eq%3Atrue&productType=in%3Agame%2Cpack&{filter}&page={page}&countryCode=US&locale=en-US&currencyCode=USD"
+            );
+            let v: Value = get(http, &url).await?.json().await?;
+            for (slug, price) in gog_sale_page(&v) {
+                if !out.iter().any(|(s, _)| *s == slug) {
+                    out.push((slug, price));
+                }
+            }
+            if page as u64 >= v["pages"].as_u64().unwrap_or(0) {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A page of GOG's catalogue: each product's slug and its price (its
+/// final and base money, its discount).
+fn gog_sale_page(v: &Value) -> Vec<(String, Price)> {
+    (v["products"].as_array().into_iter().flatten())
+        .filter_map(|p| {
+            let slug = p["slug"].as_str()?.to_owned();
+            let money = |m: &Value| -> Option<i64> { dollars_of(m["amount"].as_str()?) };
+            let now = money(&p["price"]["finalMoney"])?;
+            let was = money(&p["price"]["baseMoney"]);
+            let off = (p["price"]["discount"].as_str()).and_then(|d| {
+                d.trim_start_matches('-')
+                    .trim_end_matches('%')
+                    .parse::<f64>()
+                    .ok()
+            });
+            let price = Price::of(now, was, off);
+            price.off.is_some().then_some((slug, price))
+        })
+        .collect()
+}
+
 /// "$14.99" as cents.
 fn dollars_of(s: &str) -> Option<i64> {
     let digits: String = s
@@ -376,6 +483,39 @@ mod tests {
         fn drop(&mut self) {
             *BASE.lock().unwrap() = None;
         }
+    }
+
+    /// Steam's search's specials (a page of its results) and GOG's
+    /// catalogue's discounted products, as each gives them.
+    #[test]
+    fn sales_read() {
+        let html = r#"<a href="https://store.steampowered.com/app/700/Lamp_Street/" data-ds-appid="700" data-ds-itemkey="App_700" class="search_result_row">
+            <span class="title">Lamp Street</span>
+            <div class="discount_block search_discount_block" data-price-final="1619" data-discount="10">
+              <div class="discount_pct">-10%</div>
+              <div class="discount_prices"><div class="discount_original_price">$17.99</div><div class="discount_final_price">$16.19</div></div>
+            </div></a>
+          <a href="https://store.steampowered.com/sub/9/" data-ds-packageid="9" data-ds-appid="701,702" class="search_result_row">
+            <div class="discount_pct">-50%</div><div class="discount_original_price">$20.00</div><div class="discount_final_price">$10.00</div></a>
+          <a href="https://store.steampowered.com/app/703/Night_Tide/" data-ds-appid="703" class="search_result_row">
+            <div class="discount_block no_discount"><div class="discount_prices"><div class="discount_final_price">$9.99</div></div></div></a>"#;
+        let page = steam_sale_page(html);
+        assert_eq!(page.len(), 1, "an app's, on sale: {page:?}");
+        assert_eq!(page[0].0, "700");
+        assert_eq!(page[0].1, Price::of(1619, Some(1799), Some(10.0)));
+        let gog = serde_json::json!({"pages": 1, "products": [
+            {"slug": "lamp_street", "price": {"final": "$0.49", "base": "$9.99", "discount": "-95%",
+              "finalMoney": {"amount": "0.49", "currency": "USD"}, "baseMoney": {"amount": "9.99", "currency": "USD"}}},
+            {"slug": "night_tide", "price": {"discount": null,
+              "finalMoney": {"amount": "5.99"}, "baseMoney": {"amount": "5.99"}}}]});
+        let page = gog_sale_page(&gog);
+        assert_eq!(
+            page,
+            vec![(
+                "lamp_street".to_owned(),
+                Price::of(49, Some(999), Some(95.0))
+            )]
+        );
     }
 
     #[test]

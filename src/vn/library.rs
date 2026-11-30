@@ -34,6 +34,11 @@ pub struct VnEntry {
     /// Patches put in its game (from stores: "jast:79:503"), since it was
     /// downloaded (a Steam game's, on a computer: in Steam's folder).
     pub patches: Vec<String>,
+    /// How long it's been played when Ichioshi started it (seconds; not a
+    /// Steam game's, whose Steam counts), and when last (Unix time; 0:
+    /// never).
+    pub played: u64,
+    pub last_played: i64,
 }
 
 /// A game downloaded (from GOG, Steam or JAST) into a visual novel's folder.
@@ -173,6 +178,8 @@ impl VnLibrary {
             locale: Default::default(),
             dlc_off: Vec::new(),
             patches: Vec::new(),
+            played: 0,
+            last_played: 0,
         });
         self.items.last_mut().unwrap()
     }

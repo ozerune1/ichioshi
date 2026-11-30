@@ -63,6 +63,9 @@
         {#if page.vn.chosen}<span class="count">{page.vn.chosen}</span>{/if}
         <span class="caret">{choosing ? "▴" : "▾"}</span>
       </button>
+      <button class="check" onclick={() => press(page.vn.on_sale.id)}>
+        <span class="box" class:on={page.vn.on_sale.on}>{page.vn.on_sale.on ? "✓" : ""}</span>On sale at Steam or GOG
+      </button>
       {#if choosing}
         <div class="choices">
           <div class="filters">

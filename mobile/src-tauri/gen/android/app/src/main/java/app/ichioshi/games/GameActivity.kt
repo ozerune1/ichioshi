@@ -73,6 +73,8 @@ class GameActivity : Activity() {
         /** Its Steam app (0: not Steam's): started through Steam's own
          * Windows client, in the prefix Steam games share (SteamWindows). */
         const val EXTRA_STEAM_APP = "steamApp"
+        /** In its result: how long the game ran (seconds). */
+        const val RESULT_PLAYED = "played"
     }
 
     private lateinit var status: TextView
@@ -103,6 +105,9 @@ class GameActivity : Activity() {
     private val steamApp by lazy { intent.getIntExtra(EXTRA_STEAM_APP, 0) }
     /** The game's process seen running (a Steam game's: Steam started it). */
     @Volatile private var gameSeen = false
+    /** When the game was first seen running, and last (its time played). */
+    @Volatile private var firstSeenAt = 0L
+    @Volatile private var lastSeenAt = 0L
     /** Steam asked to shut down (after the game), when. */
     @Volatile private var shutdownAsked = 0L
     /** Android's keyboard's typing, sent to Wine. */
@@ -705,6 +710,8 @@ class GameActivity : Activity() {
                 if (gameRunning()) {
                     seen = true
                     gameSeen = true
+                    if (firstSeenAt == 0L) firstSeenAt = now
+                    lastSeenAt = now
                     goneSince = 0L
                 } else if (seen) {
                     if (goneSince == 0L) goneSince = now
@@ -1111,6 +1118,13 @@ class GameActivity : Activity() {
                 keys.getEvents(charArrayOf(ch))?.forEach(send)
             }
         }
+    }
+
+    /** Closing: how long the game ran said back (its time counted). */
+    override fun finish() {
+        val played = if (firstSeenAt > 0) (lastSeenAt - firstSeenAt) / 1000 else 0L
+        setResult(RESULT_OK, android.content.Intent().putExtra(RESULT_PLAYED, played))
+        super.finish()
     }
 
     override fun onResume() {

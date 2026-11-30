@@ -323,6 +323,19 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve()
   }
 
+  /** Your Steam playtimes (asked of Steam, off the main thread). */
+  @Command
+  fun steamPlaytime(invoke: Invoke) {
+    val ctx = activity.applicationContext
+    kotlin.concurrent.thread(name = "steam-playtime", isDaemon = true) {
+      try {
+        invoke.resolve(JSObject(app.ichioshi.games.SteamPhone.playtimes(ctx).toString()))
+      } catch (e: Exception) {
+        invoke.reject("Couldn't read your Steam playtime: ${e.message}")
+      }
+    }
+  }
+
   @Command
   fun steamState(invoke: Invoke) {
     invoke.resolve(JSObject(app.ichioshi.games.SteamJobs.state().toString()))
@@ -354,7 +367,9 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
 
   @ActivityCallback
   fun gameClosed(invoke: Invoke, result: androidx.activity.result.ActivityResult) {
-    invoke.resolve()
+    // (How long the game ran, in seconds: its time counted.)
+    val played = result.data?.getLongExtra(app.ichioshi.games.GameActivity.RESULT_PLAYED, 0L) ?: 0L
+    invoke.resolve(JSObject().apply { put("played", played) })
   }
 
   @Command

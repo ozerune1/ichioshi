@@ -126,6 +126,9 @@ dependencies {
     // (Its crypto: JavaSteam loads Bouncy Castle's provider by name, and
     // doesn't bring it.)
     implementation("org.bouncycastle:bcprov-jdk18on:1.87")
+    // Protobuf, JavaSteam's own (only at run time there): its services'
+    // messages (your Steam playtime) built here.
+    implementation("com.google.protobuf:protobuf-java:4.31.1")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")

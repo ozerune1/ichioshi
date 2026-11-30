@@ -109,7 +109,29 @@ impl Gui {
         .spacing(10)
         .align_y(Alignment::Center);
         let ask = self.app.vn_ask();
+        // (On sale: what is, found at the stores first.)
+        let sales = match &s.sales {
+            _ if !s.ask.on_sale => None,
+            None if !s.catalogue_read() => Some(
+                weak(format!(
+                    "Reading VNDB's lists of Steam's and GOG's visual novels (the first time: a few minutes; {} so far)…",
+                    s.catalogue_count()
+                ))
+                .into(),
+            ),
+            None | Some((Loaded::Loading, _)) => {
+                Some(weak("Finding what's on sale at Steam and GOG…").into())
+            }
+            Some((Loaded::Failed(e), _)) => Some(
+                error_text(format!(
+                    "Couldn't find what's on sale: {e} (tried again in a minute)"
+                ))
+                .into(),
+            ),
+            Some((Loaded::Ready(_), _)) => None,
+        };
         let body: Element<'_, Message> = match s.cache.get(&ask).map(|(l, _)| l) {
+            _ if sales.is_some() => sales.unwrap_or_else(|| weak("").into()),
             None | Some(Loaded::Loading) => weak("Asking VNDB…").into(),
             Some(Loaded::Failed(e)) => column![
                 error_text(format!("Couldn't read VNDB: {e}")),
@@ -117,9 +139,12 @@ impl Gui {
             ]
             .spacing(10)
             .into(),
-            Some(Loaded::Ready(shelf)) if shelf.items.is_empty() => {
-                weak("Nothing on VNDB for that.").into()
+            Some(Loaded::Ready(shelf)) if shelf.items.is_empty() => if s.ask.on_sale {
+                weak("Nothing on sale for that.")
+            } else {
+                weak("Nothing on VNDB for that.")
             }
+            .into(),
             Some(Loaded::Ready(shelf)) => {
                 let grid = Row::with_children(shelf.items.iter().map(|v| {
                     self.vn_card(v, vn(VnAction::Open(Box::new(v.clone()), Origin::Discover)))
@@ -205,8 +230,37 @@ impl Gui {
                     .style(move |_| pill(color.scale_alpha(0.92))),
             );
         }
+        // (On sale: how much off.)
+        if let Some((store, p)) = self.app.vn_sale(v.id)
+            && let Some(off) = p.off
+        {
+            badges = badges.push(
+                container(
+                    text(format!("-{off}% {store}"))
+                        .size(11)
+                        .font(SEMI)
+                        .color(Color::WHITE),
+                )
+                .padding([3, 9])
+                .style(move |_| pill(GREEN.scale_alpha(0.92))),
+            );
+        }
+        badges = badges.push(space::vertical());
+        // (Played: how long.)
+        if let Some((secs, _)) = self.app.playtime(v.id, false) {
+            badges = badges.push(
+                container(
+                    text(crate::app::vn_ui::playtime_short(secs))
+                        .size(11)
+                        .font(SEMI)
+                        .color(Color::WHITE),
+                )
+                .padding([3, 8])
+                .style(|_| pill(Color { a: 0.85, ..BG })),
+            );
+        }
         if let Some(r) = v.rating {
-            badges = badges.push(space::vertical()).push(
+            badges = badges.push(
                 container(text(format!("★ {:.0}%", r)).size(11).font(SEMI).color(GOLD))
                     .padding([3, 8])
                     .style(|_| pill(Color { a: 0.85, ..BG })),
@@ -491,6 +545,13 @@ impl Gui {
         let s = &self.app.vn;
         let mut c = column![section("Play", None)].spacing(10);
         let entry = s.library.find(id);
+        if let Some((secs, last)) = self.app.playtime(id, true) {
+            c = c.push(
+                text(crate::app::vn_ui::playtime_said(secs, last))
+                    .size(13)
+                    .color(MUTED),
+            );
+        }
         if let Some(d) = s.downloads.get(&id) {
             let what = d.said();
             c = c.push(
@@ -1391,6 +1452,11 @@ impl Gui {
         };
         let (from_years, to_years) = (years.clone(), years.clone());
         let picks = row![
+            chip(
+                "On sale (Steam, GOG)",
+                a.on_sale,
+                Some(narrow(Narrow::OnSale))
+            ),
             opts(
                 ORIGINAL_LANGUAGES
                     .iter()

@@ -4,7 +4,7 @@
 //! of yours), which are installed here, and installing or starting one
 //! through Steam itself.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -315,6 +315,167 @@ fn roots() -> Vec<PathBuf> {
     out
 }
 
+/// Steam's playtime here (its own record, `userdata/<account>/config/
+/// localconfig.vdf`): each app's minutes and when last played (Unix time),
+/// of the account `id` (a SteamID; none: each account's, the most of
+/// them).
+pub fn playtimes(id: Option<u64>) -> HashMap<u32, (u32, i64)> {
+    playtimes_under(&roots(), id)
+}
+
+pub fn playtimes_under(roots: &[PathBuf], id: Option<u64>) -> HashMap<u32, (u32, i64)> {
+    // (Its folder's name: the account's number, a SteamID's low half.)
+    let account = id.map(|i| (i & 0xffff_ffff).to_string());
+    let mut out: HashMap<u32, (u32, i64)> = HashMap::new();
+    for root in roots {
+        let Ok(users) = std::fs::read_dir(root.join("userdata")) else {
+            continue;
+        };
+        for user in users.flatten() {
+            if account
+                .as_deref()
+                .is_some_and(|a| user.file_name().to_string_lossy() != a)
+            {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(user.path().join("config/localconfig.vdf"))
+            else {
+                continue;
+            };
+            let v = Vdf::parse(&text);
+            let apps = ["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"]
+                .iter()
+                .try_fold(&v, |v, k| v.block(k));
+            for (app, block) in apps.map(|a| a.blocks()).into_iter().flatten() {
+                let Ok(app) = app.parse::<u32>() else {
+                    continue;
+                };
+                let num = |k: &str| {
+                    block
+                        .text(k)
+                        .and_then(|t| t.parse::<i64>().ok())
+                        .unwrap_or(0)
+                };
+                let (minutes, last) = (num("Playtime") as u32, num("LastPlayed"));
+                if minutes == 0 && last == 0 {
+                    continue;
+                }
+                let e = out.entry(app).or_default();
+                *e = (e.0.max(minutes), e.1.max(last));
+            }
+        }
+    }
+    out
+}
+
+/// Valve's KeyValues text (a .vdf): "key" "value", or "key" { … }.
+#[derive(Debug, Default)]
+pub struct Vdf(Vec<(String, VdfValue)>);
+
+#[derive(Debug)]
+pub enum VdfValue {
+    Text(String),
+    Block(Vdf),
+}
+
+impl Vdf {
+    pub fn parse(text: &str) -> Vdf {
+        let mut tokens = vdf_tokens(text).into_iter();
+        Vdf::read(&mut tokens)
+    }
+
+    fn read(tokens: &mut impl Iterator<Item = Option<String>>) -> Vdf {
+        let mut out = Vec::new();
+        while let Some(t) = tokens.next() {
+            // (None: a brace; "}" ends this block, "{" without a key is skipped.)
+            let Some(key) = t else {
+                return Vdf(out);
+            };
+            match tokens.next() {
+                Some(Some(value)) => out.push((key, VdfValue::Text(value))),
+                Some(None) => out.push((key, VdfValue::Block(Vdf::read(tokens)))),
+                None => break,
+            }
+        }
+        Vdf(out)
+    }
+
+    /// A block by its key (any case).
+    pub fn block(&self, key: &str) -> Option<&Vdf> {
+        self.0.iter().find_map(|(k, v)| match v {
+            VdfValue::Block(b) if k.eq_ignore_ascii_case(key) => Some(b),
+            _ => None,
+        })
+    }
+
+    /// A value by its key (any case).
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.0.iter().find_map(|(k, v)| match v {
+            VdfValue::Text(t) if k.eq_ignore_ascii_case(key) => Some(t.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Its blocks, with their keys.
+    pub fn blocks(&self) -> impl Iterator<Item = (&str, &Vdf)> {
+        self.0.iter().filter_map(|(k, v)| match v {
+            VdfValue::Block(b) => Some((k.as_str(), b)),
+            _ => None,
+        })
+    }
+}
+
+/// A .vdf's tokens: its quoted (or bare) strings, and None for each brace
+/// ("{" opening, "}" closing: told apart by where they come).
+fn vdf_tokens(text: &str) -> Vec<Option<String>> {
+    let mut out = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' | '}' => out.push(None),
+            '"' => {
+                let mut s = String::new();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\\' => {
+                            if let Some(n) = chars.next() {
+                                s.push(match n {
+                                    'n' => '\n',
+                                    't' => '\t',
+                                    other => other,
+                                });
+                            }
+                        }
+                        '"' => break,
+                        other => s.push(other),
+                    }
+                }
+                out.push(Some(s));
+            }
+            '/' if chars.peek() == Some(&'/') => {
+                for c in chars.by_ref() {
+                    if c == '\n' {
+                        break;
+                    }
+                }
+            }
+            c if c.is_whitespace() => {}
+            c => {
+                let mut s = String::from(c);
+                while let Some(&n) = chars.peek() {
+                    if n.is_whitespace() || n == '{' || n == '}' || n == '"' {
+                        break;
+                    }
+                    s.push(n);
+                    chars.next();
+                }
+                out.push(Some(s));
+            }
+        }
+    }
+    out
+}
+
 /// Steam's library folders under `root` (its `libraryfolders.vdf`).
 fn library_folders(root: &Path) -> Vec<PathBuf> {
     let mut out = vec![root.to_owned()];
@@ -411,6 +572,63 @@ pub fn store_url(app: u32) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Steam's own record of your playtime (localconfig.vdf): each app's
+    /// minutes and when last played, the account's asked for only.
+    #[test]
+    fn playtime_from_steams_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = |account: &str, text: &str| {
+            let d = dir.path().join("userdata").join(account).join("config");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("localconfig.vdf"), text).unwrap();
+        };
+        config(
+            "22",
+            r#""UserLocalConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"apps"
+				{
+					"700"
+					{
+						"LastPlayed"		"1764500000"
+						"Playtime2wks"		"30"
+						"Playtime"		"754"
+						"cloud" { "last_sync_state" "synchronized" }
+					}
+					"701" { "LastPlayed" "0" }
+					"702"
+					{
+						"Playtime"		"5"
+					}
+				}
+			}
+		}
+	}
+	"friends" { "PersonaName" "a \"quoted\" name" }
+}"#,
+        );
+        config(
+            "33",
+            r#""UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "Apps" { "700" { "Playtime" "9999" } } } } } }"#,
+        );
+        let roots = [dir.path().to_owned()];
+        let mine = playtimes_under(&roots, Some(76561197960265728 + 22));
+        assert_eq!(mine.get(&700), Some(&(754, 1764500000)));
+        assert_eq!(mine.get(&702), Some(&(5, 0)));
+        assert!(!mine.contains_key(&701), "never played");
+        // (No account said: each's, the most.)
+        assert_eq!(
+            playtimes_under(&roots, None).get(&700),
+            Some(&(9999, 1764500000))
+        );
+    }
+
     use super::*;
     use crate::mock_http::{Resp, mock};
 

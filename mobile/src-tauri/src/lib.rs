@@ -268,6 +268,19 @@ fn steam_watch(app: tauri::AppHandle, bridge: Bridge) {
                         ),
                     );
                 }
+                // (Your Steam playtimes, when the core wants them.)
+                if said["playtime"] == true {
+                    match tauri::async_runtime::block_on(
+                        player
+                            .0
+                            .run_mobile_plugin_async::<serde_json::Value>("steamPlaytime", ()),
+                    ) {
+                        Ok(times) => {
+                            let _ = tauri::async_runtime::block_on(bridge.steam_playtime(times));
+                        }
+                        Err(e) => eprintln!("Steam's playtime: {e}"),
+                    }
+                }
                 for id in said["cancel"].as_array().into_iter().flatten() {
                     let _ = tauri::async_runtime::block_on(
                         player.0.run_mobile_plugin_async::<serde_json::Value>(

@@ -78,8 +78,12 @@ pub enum Command {
         #[serde(default)]
         apps: Vec<u32>,
     },
-    /// The runtime's game screen closed (its game's saves are synced).
-    GameClosed,
+    /// The runtime's game screen closed (its game's saves are synced),
+    /// the game having run this many seconds.
+    GameClosed {
+        #[serde(default)]
+        played: u64,
+    },
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -156,7 +160,7 @@ pub(super) fn command(app: &mut App, core: &mut Core, command: Command) -> Value
             }
         }
         Command::SteamSignedIn { account, apps } => app.steam_phone_signed_in(account, apps),
-        Command::GameClosed => app.vn_game_closed(),
+        Command::GameClosed { played } => app.vn_game_closed(played),
     }
     Value::Null
 }
@@ -1023,9 +1027,9 @@ mod tests {
 
         // The game's screen closed: the game it was isn't playing any more.
         let closed: Command = serde_json::from_value(json!({"do": "game_closed"})).unwrap();
-        assert!(matches!(closed, Command::GameClosed));
+        assert!(matches!(closed, Command::GameClosed { played: 0 }));
         app.vn.playing = Some(17);
-        app.vn_game_closed();
+        app.vn_game_closed(0);
         assert_eq!(app.vn.playing, None);
     }
 }
