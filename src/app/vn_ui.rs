@@ -238,6 +238,26 @@ pub(super) struct Download {
     pub(super) progress: Arc<gog::Progress>,
     /// What it's doing ("Asking GOG…", "Downloading").
     pub(super) what: String,
+    /// From Steam (on the phone: its progress a fraction, not bytes).
+    pub(super) steam: bool,
+}
+
+impl Download {
+    /// How it's going, said ("Downloading from GOG · 1.2 GB of 3.4 GB",
+    /// "Downloading from Steam · 42%").
+    pub(super) fn said(&self) -> String {
+        let total = self.progress.total.load(Ordering::Relaxed);
+        let done = self.progress.done.load(Ordering::Relaxed);
+        match (self.steam, total) {
+            (_, 0) => self.what.clone(),
+            (true, _) => format!("{} · {:.0}%", self.what, self.progress.fraction() * 100.0),
+            (false, _) => format!(
+                "Downloading from GOG · {} of {}",
+                super::fmt_bytes(done),
+                super::fmt_bytes(total)
+            ),
+        }
+    }
 }
 
 /// A game for the phone's runtime to start.
@@ -1513,7 +1533,10 @@ impl App {
             // (The phone's sign-in screen is opened by the phone's side.)
             VnAction::SteamPhoneSignIn => {}
             VnAction::SteamPhoneSignOut => {
-                self.vn.accounts.steam_phone = None;
+                // (What you own on Steam: read again, without the phone's.)
+                if let Some(p) = self.vn.accounts.steam_phone.take() {
+                    self.vn.steam_owned.retain(|a| !p.apps.contains(a));
+                }
                 self.vn.stores_at = None;
                 self.vn.save_accounts();
             }
@@ -1731,6 +1754,7 @@ impl App {
             Download {
                 progress: progress.clone(),
                 what: "Asking GOG…".into(),
+                steam: false,
             },
         );
         self.vn.errors.remove(&id);
@@ -1789,6 +1813,7 @@ impl App {
             Download {
                 progress: Arc::new(gog::Progress::default()),
                 what: "Asking Steam…".into(),
+                steam: true,
             },
         );
         self.vn.errors.remove(&id);
@@ -2086,6 +2111,7 @@ impl App {
                 } else {
                     "Taking the DLC out…".into()
                 },
+                steam: false,
             },
         );
         self.vn.errors.remove(&id);

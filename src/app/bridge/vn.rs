@@ -397,11 +397,9 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
     let mut game: Vec<Value> = Vec::new();
     let entry = s.library.find(id);
     if let Some(d) = s.downloads.get(&id) {
-        let total = d.progress.total.load(std::sync::atomic::Ordering::Relaxed);
-        let done = d.progress.done.load(std::sync::atomic::Ordering::Relaxed);
         game.push(json!({
             "progress": d.progress.fraction(),
-            "text": if total == 0 { d.what.clone() } else { format!("Downloading from GOG · {} of {}", fmt_bytes(done), fmt_bytes(total)) },
+            "text": d.said(),
             "cancel": ui.button("Cancel", Some(vn(VnAction::CancelDownload(id)))),
         }));
     } else if let Some(g) = entry.and_then(|e| e.installed.as_ref()) {
@@ -454,9 +452,9 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
             ""
         } else if s.accounts.steam_phone.is_none() {
             if owned {
-                "You own it on Steam: sign in to Steam on this phone (More › Lists) to download and play it here."
+                "You own it on Steam: sign in to Steam (More › Lists) to download and play it here."
             } else {
-                "Own it on Steam? Sign in to Steam on this phone (More › Lists) to download and play it here."
+                "Own it on Steam? Sign in to Steam (More › Lists) to download and play it here."
             }
         } else {
             "Your Steam account on this phone doesn't own it."
@@ -691,45 +689,45 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
             vndb.push(buttons(vec![go], true));
         }
     }
-    let mut steam = vec![heading("Steam", Some("The games you own".into()))];
-    match &a.steam {
-        Some(acc) => {
+    // Steam: one sign-in, to Steam's account itself (its password, then
+    // Steam Guard), for what you own and to download and play it here.
+    // (Steam's page's sign-in, the computer's, isn't offered: it learns
+    // less. One from before is shown, to sign out of.)
+    let mut steam = vec![heading(
+        "Steam",
+        Some("Your games, downloaded and played here".into()),
+    )];
+    let how = "Signs in to your Steam account itself (your password, then Steam Guard): Ichioshi \
+               keeps Steam's sign-in token, not your password.";
+    match (&a.steam_phone, &a.steam) {
+        (Some(p), _) => {
             steam.push(said(
-                format!("Signed in as {} · {} games", acc.name, s.steam_owned.len()),
+                format!("Signed in as {} · {} games", p.account, s.steam_owned.len()),
                 "good",
             ));
-            let typed = s.typed_steam_key.clone();
+            let out = ui.button("Sign out", Some(vn(VnAction::SteamPhoneSignOut)));
+            steam.push(buttons(vec![out], false));
+        }
+        (None, Some(acc)) => {
             steam.push(said(
-                if acc.key.is_some() {
-                    "Your games are read with your Web API key."
-                } else {
-                    "Your games are read from your profile (its game details must be public), or add a Web API key:"
-                },
+                format!(
+                    "Signed in as {} · {} games (what you own, from your profile)",
+                    acc.name,
+                    s.steam_owned.len()
+                ),
+                "good",
+            ));
+            steam.push(said(
+                format!("To download and play them here, sign in to Steam itself. {how}"),
                 "muted",
             ));
-            steam.push(field(
-                ui,
-                "Web API key",
-                "Optional",
-                &typed,
-                true,
-                |app, v| app.vn.typed_steam_key = v,
-            ));
-            let save = ui.button("Save key", Some(vn(VnAction::SteamSetKey)));
+            let go = ui.button("Sign in to Steam", Some(vn(VnAction::SteamPhoneSignIn)));
             let out = ui.button("Sign out", Some(vn(VnAction::SteamSignOut)));
-            steam.push(buttons(vec![save, out], false));
+            steam.push(buttons(vec![go, out], true));
         }
-        None if s.signing_in_steam.is_some() => {
-            steam.push(said("Sign in on Steam's page in your browser…", "muted"));
-            let cancel = ui.button("Cancel", Some(vn(VnAction::SteamCancel)));
-            steam.push(buttons(vec![cancel], false));
-        }
-        None => {
-            steam.push(said(
-                "On Steam's own page: Ichioshi only learns who you are.",
-                "muted",
-            ));
-            let go = ui.button("Sign in with Steam", Some(vn(VnAction::SteamSignIn)));
+        (None, None) => {
+            steam.push(said(how, "muted"));
+            let go = ui.button("Sign in to Steam", Some(vn(VnAction::SteamPhoneSignIn)));
             steam.push(buttons(vec![go], true));
         }
     }
@@ -785,31 +783,7 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
             gog_items.push(buttons(vec![go], true));
         }
     }
-    // Steam on this phone: its own sign-in (to download its games here).
-    let mut phone = vec![heading(
-        "Steam on this phone",
-        Some("To download and play your Steam games here".into()),
-    )];
-    match &a.steam_phone {
-        Some(p) => {
-            phone.push(said(
-                format!("Signed in as {} · {} games", p.account, p.apps.len()),
-                "good",
-            ));
-            let out = ui.button("Sign out", Some(vn(VnAction::SteamPhoneSignOut)));
-            phone.push(buttons(vec![out], false));
-        }
-        None => {
-            phone.push(said(
-                "Signs in to your Steam account itself (your password, then Steam Guard): Ichioshi keeps \
-                 Steam's sign-in token, not your password.",
-                "muted",
-            ));
-            let go = ui.button("Sign in to Steam", Some(vn(VnAction::SteamPhoneSignIn)));
-            phone.push(buttons(vec![go], true));
-        }
-    }
-    let mut out = vec![vndb, steam, phone, gog_items];
+    let mut out = vec![vndb, steam, gog_items];
     if let Some(e) = &s.store_error {
         out.push(vec![said(e.clone(), "error")]);
     }

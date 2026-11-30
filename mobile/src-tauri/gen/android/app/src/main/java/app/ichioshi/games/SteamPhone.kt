@@ -49,6 +49,18 @@ object SteamPhone {
     private var licensed = CompletableFuture<Unit>()
     private val lock = Any()
 
+    init {
+        // Android has a cut-down Bouncy Castle of its own under "BC" (SHA-1
+        // and more taken out of it since Android 9), and JavaSteam asks for
+        // "BC"'s by name (its downloads: "no such algorithm: SHA-1 for
+        // provider BC"): the whole one goes in its place. (Added last, so
+        // nothing else that asks without naming it gets it first.)
+        java.security.Security.removeProvider("BC")
+        java.security.Security.addProvider(org.bouncycastle.jce.provider.BouncyCastleProvider())
+        val sha1 = runCatching { java.security.MessageDigest.getInstance("SHA-1", "BC").algorithm }
+        android.util.Log.i(TAG, "crypto: ${sha1.getOrElse { "no SHA-1 from BC: $it" }}")
+    }
+
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /** The account signed in on this phone (none: not signed in). */

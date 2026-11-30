@@ -160,8 +160,13 @@ fn act(app: &mut App, core: &mut Core, action: Action) {
         Action::Vn(crate::app::vn_ui::VnAction::SteamPhoneSignIn) => {
             (core.emit)("steam_sign_in", Value::Null);
         }
+        // (Signing out of Steam on the phone: of both its sign-ins, the
+        // account's and a profile's from before.)
         Action::Vn(crate::app::vn_ui::VnAction::SteamPhoneSignOut) => {
             app.perform(Action::Vn(crate::app::vn_ui::VnAction::SteamPhoneSignOut));
+            if app.vn.accounts.steam.is_some() {
+                app.perform(Action::Vn(crate::app::vn_ui::VnAction::SteamSignOut));
+            }
             (core.emit)("steam_sign_out", Value::Null);
         }
         // The phone's own runtime starts a Windows game.
@@ -399,6 +404,27 @@ mod tests {
         assert_eq!(v["page"]["list"][0]["title"], "Lamp Street");
         assert_eq!(v["kind"]["key"], "vn");
         assert_eq!(v["kind"]["choices"].as_array().unwrap().len(), 4);
+
+        // Steam in Lists: one sign-in, Steam's account itself (Steam's
+        // page's, the computer's, isn't offered); one from before shown, to
+        // sign out of, with the account's offered.
+        app.page = Page::Settings;
+        let lists = view(&app, &mut handles).to_string();
+        assert!(lists.contains("Sign in to Steam"), "{lists}");
+        assert!(!lists.contains("Sign in with Steam"), "{lists}");
+        assert!(!lists.contains("Steam on this phone"), "{lists}");
+        app.vn.accounts.steam = Some(crate::app::vn_ui::SteamAccount {
+            id: 7,
+            name: "reader".into(),
+            key: None,
+        });
+        let lists = view(&app, &mut handles).to_string();
+        assert!(
+            lists.contains("Signed in as reader · 0 games (what you own, from your profile)")
+                && lists.contains("Sign in to Steam"),
+            "{lists}"
+        );
+        app.vn.accounts.steam = None;
 
         app.vn
             .library

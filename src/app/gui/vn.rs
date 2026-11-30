@@ -464,17 +464,7 @@ impl Gui {
         let mut c = column![section("Play", None)].spacing(10);
         let entry = s.library.find(id);
         if let Some(d) = s.downloads.get(&id) {
-            let total = d.progress.total.load(std::sync::atomic::Ordering::Relaxed);
-            let done = d.progress.done.load(std::sync::atomic::Ordering::Relaxed);
-            let what = if total == 0 {
-                d.what.clone()
-            } else {
-                format!(
-                    "Downloading from GOG · {} of {}",
-                    fmt_bytes(done),
-                    fmt_bytes(total)
-                )
-            };
+            let what = d.said();
             c = c.push(
                 column![
                     text(what).size(13).color(MUTED),
