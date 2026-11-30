@@ -1037,13 +1037,18 @@ impl Gui {
                         .spacing(12)
                         .align_y(Alignment::Center),
                     )
-                    .push(weak(if acc.key.is_some() {
+                    .push(weak(if acc.session.is_some() {
+                        "Your games are read from your session at Steam's store (private ones \
+                         too)."
+                    } else if acc.key.is_some() {
                         "Your games are read with your Web API key."
                     } else {
-                        "Your games are read from your profile (its game details must be public), \
-                         or add a Web API key of yours:"
-                    }))
-                    .push(line(vec![
+                        "Your games are read from your profile, which Steam now lists only with a \
+                         Web API key: sign out and in again on Steam's page (private games too), or \
+                         add a key:"
+                    }));
+                if acc.session.is_none() {
+                    steam = steam.push(line(vec![
                         pasteable(
                             field("Steam Web API key (optional)", &s.typed_steam_key)
                                 .secure(true)
@@ -1063,11 +1068,12 @@ impl Gui {
                         .align_y(Alignment::Center)
                         .into(),
                     ]));
+                }
             }
             None if s.signing_in_steam.is_some() => {
                 steam = steam.push(
                     row![
-                        weak("Sign in on Steam's page in your browser…"),
+                        weak("Sign in on Steam's page (its window, or your browser)…"),
                         secondary("Cancel", Some(vn(VnAction::SteamCancel))),
                     ]
                     .spacing(12)
@@ -1077,8 +1083,12 @@ impl Gui {
             None => {
                 steam = steam.push(
                     row![
-                        secondary("Sign in with Steam", Some(vn(VnAction::SteamSignIn))),
-                        weak("On Steam's own page: Ichioshi only learns who you are."),
+                        secondary("Sign in to Steam", Some(vn(VnAction::SteamSignIn))),
+                        weak(
+                            "On Steam's own page, in Ichioshi's sign-in window: your games are read \
+                             from that session (private ones too); Ichioshi keeps the session, not \
+                             your password."
+                        ),
                     ]
                     .spacing(12)
                     .align_y(Alignment::Center),

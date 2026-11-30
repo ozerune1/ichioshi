@@ -458,6 +458,9 @@ pub(super) struct SteamAccount {
     pub(super) name: String,
     /// A Web API key of yours (for when your profile's games are private).
     pub(super) key: Option<String>,
+    /// Your session at Steam's store (signed in on its page, on a
+    /// computer): what you own read from it, private games too.
+    pub(super) session: Option<crate::web_sign_in::Session>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1244,7 +1247,7 @@ pub(super) enum VnMsg {
         entry: Option<ListEntry>,
         result: Result<(), String>,
     },
-    SteamSignedIn(Result<(u64, String), String>),
+    SteamSignedIn(Result<(u64, String, Option<crate::web_sign_in::Session>), String>),
     GogSignedIn(Result<GogAccount, String>),
     JastSignedIn(Result<JastAccount, String>),
     ItchSignedIn(Result<ItchAccount, String>),
@@ -1670,15 +1673,16 @@ impl App {
         let http = self.http.clone();
         // (Signed in to Steam itself on the phone: its licences say what you
         // own; a profile's list needs a Web API key now.)
-        let steam = (self.vn.accounts.steam.clone())
-            .filter(|s| s.key.is_some() || self.vn.accounts.steam_phone.is_none());
+        let steam = (self.vn.accounts.steam.clone()).filter(|s| {
+            s.key.is_some() || s.session.is_some() || self.vn.accounts.steam_phone.is_none()
+        });
         let gog = self.vn.accounts.gog.clone();
         // Steam's and GOG's (quick).
         self.vn.stores_loading += 1;
         self.spawn(async move {
             let steam = match steam {
                 Some(s) => Some(
-                    steam::owned(&http, s.id, s.key.as_deref())
+                    steam::owned(&http, s.id, s.key.as_deref(), s.session.as_ref())
                         .await
                         .map_err(|e| format!("{e:#}")),
                 ),
@@ -1986,14 +1990,19 @@ impl App {
             VnMsg::SteamSignedIn(result) => {
                 self.vn.signing_in_steam = None;
                 match result {
-                    Ok((id, name)) => {
+                    Ok((id, name, session)) => {
                         self.set_info(format!("Signed in to Steam as {name}"));
                         let key = self.vn.accounts.steam.take().and_then(|s| s.key);
-                        self.vn.accounts.steam = Some(SteamAccount { id, name, key });
+                        self.vn.accounts.steam = Some(SteamAccount {
+                            id,
+                            name,
+                            key,
+                            session,
+                        });
                         self.vn.stores_at = None;
                         self.vn.save_accounts();
                     }
-                    Err(e) if e.contains("cancelled") => {}
+                    Err(e) if e.contains("cancelled") || e == "closed" => {}
                     Err(e) => self.set_error(format!("Couldn't sign in to Steam: {e}")),
                 }
             }
@@ -2517,15 +2526,31 @@ impl App {
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.vn.signing_in_steam = Some(cancel.clone());
                 let (http, ctx) = (self.http.clone(), self.ctx.clone());
+                // (On a computer with the sign-in window: Steam's store's own
+                // page, its session kept, what you own read from it, private
+                // games too. Without it: Steam's identity sign-in in the
+                // browser, your profile's public games.)
+                let window = crate::web_sign_in::window_program().is_some();
                 self.spawn(async move {
+                    use anyhow::Context as _;
                     let result = async {
-                        let id =
-                            steam::sign_in(&http, steam::PORT, &cancel, |url| ctx.open_url(&url))
-                                .await?;
+                        let (id, session) = if window {
+                            let session =
+                                crate::web_sign_in::on_a_computer(&steam::store_page()).await?;
+                            let id = steam::id_of_session(&session)
+                                .context("Steam's page didn't sign you in")?;
+                            (id, Some(session))
+                        } else {
+                            let id = steam::sign_in(&http, steam::PORT, &cancel, |url| {
+                                ctx.open_url(&url)
+                            })
+                            .await?;
+                            (id, None)
+                        };
                         let name = steam::profile_name(&http, id)
                             .await
                             .unwrap_or_else(|_| "Steam".into());
-                        anyhow::Ok((id, name))
+                        anyhow::Ok((id, name, session))
                     }
                     .await
                     .map_err(|e| format!("{e:#}"));

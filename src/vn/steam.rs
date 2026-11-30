@@ -160,9 +160,79 @@ pub async fn profile_name(http: &reqwest::Client, id: u64) -> Result<String> {
         .to_owned())
 }
 
-/// The games you own: with your Web API key, Steam's API; else your
+/// Steam's store's own sign-in page (in Ichioshi's sign-in window): signed
+/// in there, its session reads the games you own, private ones too.
+pub fn store_page() -> crate::web_sign_in::Page {
+    crate::web_sign_in::Page {
+        title: "Sign in to Steam".into(),
+        start: "https://store.steampowered.com/login/?redir=account%2F".into(),
+        done: "store.steampowered.com/account".into(),
+        cookie_urls: vec!["https://store.steampowered.com/".into()],
+    }
+}
+
+/// Whose a store session is: its sign-in cookie's Steam ID
+/// ("steamLoginSecure=7656…%7C%7C…").
+pub fn id_of_session(s: &crate::web_sign_in::Session) -> Option<u64> {
+    let cookies = s.header_for("https://store.steampowered.com/")?;
+    let value = cookies
+        .split(';')
+        .filter_map(|c| c.trim().split_once('='))
+        .find(|(n, _)| *n == "steamLoginSecure")?
+        .1;
+    let digits: String = value.chars().take_while(char::is_ascii_digit).collect();
+    digits
+        .parse()
+        .ok()
+        .filter(|id| *id > 76_561_197_960_265_728)
+}
+
+/// The games you own, as Steam's store has them for your session there
+/// (its own data for you: private ones too).
+async fn owned_by_session(
+    http: &reqwest::Client,
+    s: &crate::web_sign_in::Session,
+) -> Result<Vec<u32>> {
+    let url = "https://store.steampowered.com/dynamicstore/userdata/";
+    let mut req = http.get(format!(
+        "{}/dynamicstore/userdata/",
+        host("store.steampowered.com")
+    ));
+    if let Some(c) = s.header_for(url) {
+        req = req.header(reqwest::header::COOKIE, c);
+    }
+    let v: serde_json::Value = req
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .context("couldn't reach Steam")?
+        .error_for_status()?
+        .json()
+        .await
+        .context("Steam's answer wasn't readable")?;
+    let apps: Vec<u32> = (v["rgOwnedApps"].as_array().into_iter().flatten())
+        .filter_map(|a| a.as_u64().map(|a| a as u32))
+        .collect();
+    // (None at all: the session has run out, Steam's store answering as to
+    // anyone.)
+    if apps.is_empty() {
+        bail!("Steam signed you out of its store: sign in to Steam again (Lists)");
+    }
+    Ok(apps)
+}
+
+/// The games you own: with a session at Steam's store (signed in on its
+/// page), its own data; with your Web API key, Steam's API; else your
 /// profile's list (its game details must be public).
-pub async fn owned(http: &reqwest::Client, id: u64, key: Option<&str>) -> Result<Vec<u32>> {
+pub async fn owned(
+    http: &reqwest::Client,
+    id: u64,
+    key: Option<&str>,
+    session: Option<&crate::web_sign_in::Session>,
+) -> Result<Vec<u32>> {
+    if let Some(s) = session.filter(|s| !s.is_empty()) {
+        return owned_by_session(http, s).await;
+    }
     if let Some(key) = key.filter(|k| !k.trim().is_empty()) {
         let v: serde_json::Value = http
             .get(format!(
@@ -422,6 +492,20 @@ mod tests {
                     "<?xml version=\"1.0\"?><gamesList><games><game><appID>500140</appID></game>\
                      <game><appID>70</appID></game></games></gamesList>",
                 ),
+                ("GET", "/store.steampowered.com/dynamicstore/userdata/") => {
+                    let signed_in = req
+                        .headers
+                        .get("cookie")
+                        .is_some_and(|c| c.contains("steamLoginSecure=76561198000000417%7C%7Ctok"));
+                    Resp::html(
+                        200,
+                        if signed_in {
+                            r#"{"rgOwnedApps":[500140,77,70],"rgOwnedPackages":[]}"#
+                        } else {
+                            r#"{"rgOwnedApps":[],"rgOwnedPackages":[]}"#
+                        },
+                    )
+                }
                 ("GET", "/steamcommunity.com/profiles/76561198000000417") => Resp::html(
                     200,
                     "<?xml version=\"1.0\"?><profile><steamID><![CDATA[Reader]]></steamID></profile>",
@@ -465,8 +549,22 @@ mod tests {
         });
         assert_eq!(id, 76561198000000417);
         assert_eq!(rt.block_on(profile_name(&http, id)).unwrap(), "Reader");
-        let mut games = rt.block_on(owned(&http, id, None)).unwrap();
+        let mut games = rt.block_on(owned(&http, id, None, None)).unwrap();
         games.sort();
         assert_eq!(games, [70, 500140]);
+        // Signed in on Steam's store's page: its session reads what you own
+        // (private games too); one that's run out is said.
+        let session = crate::web_sign_in::Session::from_said(&serde_json::json!({
+            "https://store.steampowered.com/": "sessionid=s; steamLoginSecure=76561198000000417%7C%7Ctok"}));
+        assert_eq!(id_of_session(&session), Some(76561198000000417));
+        let mut games = rt.block_on(owned(&http, id, None, Some(&session))).unwrap();
+        games.sort();
+        assert_eq!(games, [70, 77, 500140]);
+        let gone = crate::web_sign_in::Session::from_said(&serde_json::json!({
+            "https://store.steampowered.com/": "steamLoginSecure=76561198000000417%7C%7Cold"}));
+        let e = rt
+            .block_on(owned(&http, id, None, Some(&gone)))
+            .unwrap_err();
+        assert!(e.to_string().contains("sign in to Steam again"), "{e}");
     }
 }

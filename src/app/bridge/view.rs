@@ -616,6 +616,7 @@ mod tests {
             id: 7,
             name: "reader".into(),
             key: None,
+            session: None,
         });
         let lists = view(&app, &mut handles).to_string();
         assert!(
