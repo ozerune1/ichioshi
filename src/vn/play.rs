@@ -4,12 +4,37 @@
 //! runtime starts it (Wine, an x86 emulator and graphics drivers it
 //! downloads; see mobile).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
 use super::library::Installed;
+use super::locale_remulator;
 use super::runners::{self, Places, Runner};
+use super::windows_locale::{self, Locale};
+
+/// What a game starts with besides itself.
+pub struct Ways<'a> {
+    /// Where Windows games' prefixes go (on Linux and macOS).
+    pub prefixes: &'a Path,
+    /// What runs a Windows game there (Wine or Proton, found in `places`).
+    pub runner: Option<&'a Runner>,
+    pub places: &'a Places,
+    /// Windows' locale picked for it (see windows_locale; none: the
+    /// system's own), and its visual novel's language.
+    pub locale: &'a Locale,
+    pub olang: Option<&'a str>,
+    /// Locale Remulator's folder (on Windows: see locale_remulator).
+    pub remulator: &'a Path,
+}
+
+/// A game's command (not yet run), and, when what it runs hands the game
+/// off and exits (Locale Remulator), the game's program's name: what to
+/// wait for after it, to know when the game's closed.
+pub struct Start {
+    pub command: std::process::Command,
+    pub then_wait_for: Option<String>,
+}
 
 /// The OS here, as GOG calls it.
 pub fn os_here() -> &'static str {
@@ -34,16 +59,11 @@ pub fn builds_wanted() -> &'static [&'static str] {
     }
 }
 
-/// How a game starts here: the command (not yet run). A Windows build
-/// elsewhere runs with `runner` (Wine or Proton, found in `places`), its
-/// `locale` variables set (see windows_locale; none: the system's own).
-pub fn command(
-    game: &Installed,
-    prefixes: &Path,
-    runner: Option<&Runner>,
-    places: &Places,
-    locale: &[(&str, &str)],
-) -> Result<std::process::Command> {
+/// How a game starts here. A Windows build elsewhere runs with the runner
+/// (Wine's or Proton's locale variables set as picked); on Windows, with a
+/// locale picked, through Locale Remulator (installed already: see
+/// locale_remulator).
+pub fn command(game: &Installed, ways: &Ways) -> Result<Start> {
     let exe = game.dir.join(&game.exe);
     if !exe.is_file() {
         bail!(
@@ -58,12 +78,58 @@ pub fn command(
         exe.parent().unwrap_or(&game.dir).to_owned()
     };
     let args: Vec<String> = split_args(&game.args);
+    let remulated = (game.os == "windows" && os_here() == "windows")
+        .then(|| {
+            locale_remulator::profile(
+                ways.locale,
+                ways.olang,
+                locale_remulator::here(),
+                locale_remulator::bias_here(),
+            )
+        })
+        .flatten();
+    if let Some(profile) = remulated {
+        if !locale_remulator::installed(ways.remulator) {
+            bail!("Locale Remulator (for the locale picked) isn't here yet");
+        }
+        let windows =
+            std::env::var_os("SystemRoot").map_or_else(|| "C:\\Windows".into(), PathBuf::from);
+        let missing = locale_remulator::runtime_missing(&windows);
+        if !missing.is_empty() {
+            bail!(
+                "the locale picked needs Microsoft's Visual C++ runtime ({}), which Locale Remulator \
+                 is built with: install it ({}), then play again",
+                missing.join(" and "),
+                missing
+                    .iter()
+                    .map(|m| if *m == "64-bit" {
+                        locale_remulator::RUNTIME_64
+                    } else {
+                        locale_remulator::RUNTIME_32
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            );
+        }
+        let mut c = locale_remulator::command(ways.remulator, &profile, &exe, &args)?;
+        c.current_dir(working);
+        return Ok(Start {
+            command: c,
+            then_wait_for: exe.file_name().map(|n| n.to_string_lossy().into_owned()),
+        });
+    }
     let mut cmd = if game.os == "windows" && os_here() != "windows" {
-        let runner = runner.context(
+        let runner = ways.runner.context(
             "Windows games need Wine or Proton here: install Wine (your system's package \
              manager has it), or download a version in Settings › Player",
         )?;
-        let mut c = runners::command(runner, places, &exe, &prefixes.join(game.gog.to_string()))?;
+        let mut c = runners::command(
+            runner,
+            ways.places,
+            &exe,
+            &ways.prefixes.join(game.gog.to_string()),
+        )?;
+        let locale = windows_locale::variables(ways.locale, ways.olang);
         if !locale.is_empty() {
             // (LC_ALL, if set, would be over them.)
             c.env_remove("LC_ALL");
@@ -82,7 +148,10 @@ pub fn command(
         std::process::Command::new(&exe)
     };
     cmd.args(args).current_dir(working);
-    Ok(cmd)
+    Ok(Start {
+        command: cmd,
+        then_wait_for: None,
+    })
 }
 
 /// A task's arguments, as GOG writes them ("-w \"a b\"").
@@ -131,6 +200,22 @@ pub fn size_of(dir: &Path) -> u64 {
 mod tests {
     use super::*;
 
+    fn ways<'a>(
+        prefixes: &'a Path,
+        runner: Option<&'a Runner>,
+        places: &'a Places,
+        locale: &'a Locale,
+    ) -> Ways<'a> {
+        Ways {
+            prefixes,
+            runner,
+            places,
+            locale,
+            olang: None,
+            remulator: Path::new("/nonexistent"),
+        }
+    }
+
     #[test]
     fn splits_a_games_arguments() {
         assert_eq!(split_args(r#"-w "a b" -x"#), ["-w", "a b", "-x"]);
@@ -154,8 +239,10 @@ mod tests {
             ..Default::default()
         };
         let places = Places::here(dir.path());
-        let status = command(&g, dir.path(), None, &places, &[])
+        let none = Locale::default();
+        let status = command(&g, &ways(dir.path(), None, &places, &none))
             .unwrap()
+            .command
             .status()
             .unwrap();
         assert!(status.success());
@@ -206,7 +293,10 @@ mod tests {
             exe: exe.clone().into(),
             ..Default::default()
         };
-        let mut c = command(&g, &prefixes, Some(runner), &places, &[]).unwrap();
+        let none = Locale::default();
+        let mut c = command(&g, &ways(&prefixes, Some(runner), &places, &none))
+            .unwrap()
+            .command;
         eprintln!(
             "program: {:?} {:?}",
             c.get_program(),
@@ -315,7 +405,7 @@ mod tests {
         let wine = (found.iter())
             .find(|r| r.kind == runners::Kind::Wine && r.source == runners::Source::System)
             .expect("the system's Wine");
-        let said = |locale: &[(&str, &str)]| -> String {
+        let said = |locale: &Locale, olang: Option<&str>| -> String {
             let g = Installed {
                 gog: 1,
                 os: "windows".into(),
@@ -323,21 +413,25 @@ mod tests {
                 exe: probe.file_name().unwrap().into(),
                 ..Default::default()
             };
-            let out = command(&g, &prefixes, Some(wine), &places, locale)
+            let ways = Ways {
+                olang,
+                ..ways(&prefixes, Some(wine), &places, locale)
+            };
+            let out = command(&g, &ways)
                 .unwrap()
+                .command
                 .env("LANG", "en_US.UTF-8")
                 .output()
                 .unwrap();
             String::from_utf8_lossy(&out.stdout).trim().to_owned()
         };
-        use crate::vn::windows_locale::{Locale, variables};
         let pick = |system: Option<&str>, display: Option<&str>| Locale {
             system: system.map(Into::into),
             display: display.map(Into::into),
         };
-        let own = said(&variables(&pick(None, None), Some("ja")));
-        let system = said(&variables(&pick(Some("vn"), None), Some("ja")));
-        let display = said(&variables(&pick(None, Some("ja")), None));
+        let own = said(&pick(None, None), Some("ja"));
+        let system = said(&pick(Some("vn"), None), Some("ja"));
+        let display = said(&pick(None, Some("ja")), None);
         eprintln!(
             "the system's own: {own}\nsystem locale the visual novel's (Japanese): {system}\ndisplay language Japanese: {display}"
         );
@@ -376,7 +470,10 @@ mod tests {
         };
         let places = Places::here(&dir.path().join("own"));
         let prefixes = dir.path().join("prefixes");
-        let err = command(&g, &prefixes, None, &places, &[]).unwrap_err();
+        let none = Locale::default();
+        let err = command(&g, &ways(&prefixes, None, &places, &none))
+            .err()
+            .unwrap();
         assert!(format!("{err:#}").contains("Wine or Proton"), "{err:#}");
 
         let wine = dir.path().join("wine");
@@ -393,16 +490,15 @@ mod tests {
             source: runners::Source::System,
         };
         // (Japan's code page picked for it.)
-        let status = command(
-            &g,
-            &prefixes,
-            Some(&runner),
-            &places,
-            &[("LC_CTYPE", "ja_JP.UTF-8")],
-        )
-        .unwrap()
-        .status()
-        .unwrap();
+        let japanese = Locale {
+            system: Some("ja".into()),
+            display: None,
+        };
+        let status = command(&g, &ways(&prefixes, Some(&runner), &places, &japanese))
+            .unwrap()
+            .command
+            .status()
+            .unwrap();
         assert!(status.success());
         let prefix = prefixes.join("1207");
         assert_eq!(

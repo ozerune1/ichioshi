@@ -486,6 +486,12 @@ impl Gui {
                     c = c.push(r);
                 }
             }
+            // On Windows: its locale (through Locale Remulator, if picked).
+            if game.os == "windows" && cfg!(windows) {
+                for r in self.locale_rows(Some(id)) {
+                    c = c.push(r);
+                }
+            }
             // Its saves, synced with GOG (or how to have them synced).
             if let Some((said, button)) = self.app.saves_line(id) {
                 let mut line = row![weak(said)].spacing(12).align_y(Alignment::Center);
@@ -768,10 +774,15 @@ impl Gui {
         ];
         let mut rows: Vec<Element<'_, Message>> = Vec::new();
         for (label, field, now, settings_now) in parts {
+            let own_name = if cfg!(windows) {
+                "Windows' own"
+            } else {
+                "your system's own"
+            };
             let first = match (game, settings_now) {
-                (None, _) => "Automatic (your system's own)".to_owned(),
+                (None, _) => format!("Automatic ({own_name})"),
                 (Some(_), Some(s)) => format!("Settings' choice ({})", name(&s)),
-                (Some(_), None) => "Settings' choice (your system's own)".to_owned(),
+                (Some(_), None) => format!("Settings' choice ({own_name})"),
             };
             let mut options = vec![Choice {
                 id: None,
@@ -794,10 +805,15 @@ impl Gui {
         }
         if game.is_none() {
             rows.push(
-                weak(
+                weak(if cfg!(windows) {
+                    "Picked, a game runs through Locale Remulator (downloaded the first time), with \
+                     its own code page and locale: Windows stays as it is. A game often starts in \
+                     the display language (else the system locale's); a Japanese game's text, such \
+                     as an old Kirikiri 2 one's, may need Japanese's."
+                } else {
                     "A game often starts in the system locale's language; a Japanese game's text \
-                     may need Japanese's.",
-                )
+                     may need Japanese's."
+                })
                 .into(),
             );
         }
@@ -825,6 +841,16 @@ impl Gui {
             );
         }
         rows
+    }
+
+    /// Settings › Player › Windows games (on Windows): Windows' locale for
+    /// games.
+    pub(super) fn windows_locale_settings(&self) -> Element<'_, Message> {
+        let mut c = column![].spacing(10);
+        for r in self.locale_rows(None) {
+            c = c.push(r);
+        }
+        c.into()
     }
 
     /// Settings › Lists: VNDB (your list), Steam and GOG (what you own).

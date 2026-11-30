@@ -5,6 +5,7 @@
 
 pub mod gog;
 pub mod library;
+pub mod locale_remulator;
 pub mod ludusavi;
 pub mod phone_runtime;
 pub mod play;

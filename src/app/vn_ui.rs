@@ -17,7 +17,9 @@ use super::{App, DeleteTarget, Msg, Origin, Page};
 use crate::media::MediaKind;
 use crate::vn::library::Installed;
 use crate::vn::vndb::{self, Ask, Label, ListEntry, Release, Sort, Vn};
-use crate::vn::{VnLibrary, gog, phone_runtime, play, runners, steam, windows_locale};
+use crate::vn::{
+    VnLibrary, gog, locale_remulator, phone_runtime, play, runners, steam, windows_locale,
+};
 
 /// How long a page of visual novels is kept.
 const KEEP: Duration = Duration::from_secs(15 * 60);
@@ -480,6 +482,11 @@ pub(super) enum VnMsg {
     /// A game (started on a computer) closed.
     Closed(u32),
     RunnerReleases(Result<Vec<runners::Release>, String>),
+    /// Locale Remulator got (on Windows, for a game's locale), to start it.
+    RemulatorReady {
+        id: u32,
+        result: Result<(), String>,
+    },
     RunnerGot(Result<runners::Runner, String>),
 }
 
@@ -864,6 +871,13 @@ impl App {
                 self.saves_done(id, job, *state, result);
             }
             VnMsg::Closed(id) => self.game_closed(id),
+            VnMsg::RemulatorReady { id, result } => match result {
+                Ok(()) => self.start_game(id),
+                Err(e) => {
+                    self.vn.errors.insert(id, e.clone());
+                    self.set_error(format!("Couldn't get Locale Remulator: {e}"));
+                }
+            },
             VnMsg::RunnerReleases(result) => {
                 self.vn.runner_releases = Some(match result {
                     Ok(list) => {
@@ -1354,25 +1368,62 @@ impl App {
             return;
         }
         let title = e.vn.title.clone();
-        let locale = windows_locale::variables(
-            &e.locale.over(&self.vn.settings.locale),
-            e.vn.olang.as_deref(),
-        );
+        let locale = e.locale.over(&self.vn.settings.locale);
+        let olang = e.vn.olang.clone();
+        // On Windows, a locale picked: Locale Remulator, got first.
+        let remulator = self.state_dir.join("locale-remulator");
+        if cfg!(windows)
+            && game.os == "windows"
+            && (locale.system.is_some() || locale.display.is_some())
+            && !locale_remulator::installed(&remulator)
+        {
+            self.set_info("Getting Locale Remulator (for the locale picked)…");
+            let http = self.http.clone();
+            self.spawn(async move {
+                let result = locale_remulator::install(&http, &remulator)
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+                Msg::Vn(VnMsg::RemulatorReady { id, result })
+            });
+            return;
+        }
         // (What's here now: what runs it, Wine or Proton, the one picked.)
         self.look_for_runners(true);
         let places = runners::Places::here(&self.runners_dir());
         let runner = self.vn.runner_for(id).cloned();
-        let started =
-            play::command(&game, &prefixes, runner.as_ref(), &places, &locale).and_then(|mut c| {
-                use anyhow::Context as _;
-                c.spawn().context("couldn't start it")
-            });
+        let ways = play::Ways {
+            prefixes: &prefixes,
+            runner: runner.as_ref(),
+            places: &places,
+            locale: &locale,
+            olang: olang.as_deref(),
+            remulator: &remulator,
+        };
+        let started = play::command(&game, &ways).and_then(|mut s| {
+            use anyhow::Context as _;
+            let child = s.command.spawn().context("couldn't start it")?;
+            Ok((child, s.then_wait_for))
+        });
         match started {
-            Ok(mut child) => {
+            Ok((mut child, then_wait_for)) => {
                 self.set_info(format!("Starting {title}"));
-                // When it closes: its saves synced.
+                // When it closes: its saves synced. (Started by Locale
+                // Remulator, which exits once it's started: the game's own
+                // program, waited for.)
                 self.spawn(async move {
-                    let _ = tokio::task::spawn_blocking(move || child.wait()).await;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = child.wait();
+                        if let Some(name) = then_wait_for {
+                            let s = std::time::Duration::from_secs;
+                            locale_remulator::wait_for(
+                                &name,
+                                s(30),
+                                s(2),
+                                locale_remulator::running,
+                            );
+                        }
+                    })
+                    .await;
                     Msg::Vn(VnMsg::Closed(id))
                 });
             }

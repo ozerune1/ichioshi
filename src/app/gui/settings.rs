@@ -876,6 +876,14 @@ impl Gui {
 
     fn player_settings(&self) -> Element<'_, Message> {
         let player = self.media_player_settings();
+        if cfg!(windows) {
+            let games = group(
+                "Windows games",
+                "Windows' locale for GOG's games, for each alone (a game's page can pick its own).",
+                self.windows_locale_settings(),
+            );
+            return column![player, games].spacing(18).into();
+        }
         if !cfg!(target_os = "linux") {
             return player;
         }
