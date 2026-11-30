@@ -17,7 +17,7 @@ use super::{App, DeleteTarget, Msg, Origin, Page};
 use crate::media::MediaKind;
 use crate::vn::library::Installed;
 use crate::vn::vndb::{self, Ask, Label, ListEntry, Release, Sort, Vn};
-use crate::vn::{VnLibrary, gog, phone_runtime, play, runners, steam};
+use crate::vn::{VnLibrary, gog, phone_runtime, play, runners, steam, windows_locale};
 
 /// How long a page of visual novels is kept.
 const KEEP: Duration = Duration::from_secs(15 * 60);
@@ -85,6 +85,9 @@ pub(super) struct VnSettings {
     /// How the phone's runtime runs Windows games (a game's own picks
     /// over these).
     pub(super) phone: phone_runtime::Options,
+    /// Windows' locale for games (a game's own picks over these; not
+    /// picked: English on the phone, the system's own on a computer).
+    pub(super) locale: windows_locale::Locale,
 }
 
 /// A Wine or Proton build being downloaded.
@@ -192,6 +195,8 @@ pub(super) struct VnState {
     pub(super) runner_pick: Option<runners::Release>,
     pub(super) runner_download: Option<RunnerDownload>,
     pub(super) runner_error: Option<String>,
+    /// The POSIX locales this computer has (Wine can use only those).
+    pub(super) locales_here: Vec<String>,
 }
 
 impl VnState {
@@ -202,10 +207,16 @@ impl VnState {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         let settings_path = state_dir.join("vn-settings.json");
-        let settings = std::fs::read(&settings_path)
+        let mut settings: VnSettings = std::fs::read(&settings_path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        // (0.5.28's language: the locale now.)
+        if let Some(l) = settings.phone.take_old_language()
+            && settings.locale == Default::default()
+        {
+            settings.locale = l;
+        }
         VnState {
             library: VnLibrary::load(state_dir.join("vn-library.json")),
             path,
@@ -413,6 +424,9 @@ pub(super) enum VnAction {
     SetRunner(Option<PathBuf>),
     /// What runs a visual novel's Windows game (none: Settings' choice).
     SetGameRunner(u32, Option<PathBuf>),
+    /// Windows' system locale and display language: Settings' (none) or a
+    /// visual novel's game's (each none: the default, or Settings').
+    SetLocale(Option<u32>, windows_locale::Locale),
     /// The Wine and Proton builds to download, asked of GitHub.
     FindRunners,
     PickRunner(runners::Release),
@@ -1087,6 +1101,16 @@ impl App {
                 self.vn.settings.runner = path;
                 self.vn.save_settings();
             }
+            VnAction::SetLocale(None, l) => {
+                self.vn.settings.locale = l;
+                self.vn.save_settings();
+            }
+            VnAction::SetLocale(Some(id), l) => {
+                if let Some(e) = self.vn.library.find_mut(id) {
+                    e.locale = l;
+                    self.vn.save_library();
+                }
+            }
             VnAction::SetGameRunner(id, path) => {
                 if let Some(e) = self.vn.library.find_mut(id) {
                     e.runner = path;
@@ -1316,7 +1340,10 @@ impl App {
                 args: game.args.clone(),
                 working_dir: game.working_dir.clone(),
                 prefix: prefixes.join(game.gog.to_string()),
-                locale: phone_runtime::locale(o.language, e.vn.olang.as_deref()),
+                locale: windows_locale::phone(
+                    &e.locale.over(&self.vn.settings.locale),
+                    e.vn.olang.as_deref(),
+                ),
                 proton: o.proton.unwrap_or_default(),
                 driver: o.driver.unwrap_or_default(),
                 dxvk: o.dxvk.unwrap_or_default(),
@@ -1327,12 +1354,16 @@ impl App {
             return;
         }
         let title = e.vn.title.clone();
+        let locale = windows_locale::variables(
+            &e.locale.over(&self.vn.settings.locale),
+            e.vn.olang.as_deref(),
+        );
         // (What's here now: what runs it, Wine or Proton, the one picked.)
         self.look_for_runners(true);
         let places = runners::Places::here(&self.runners_dir());
         let runner = self.vn.runner_for(id).cloned();
         let started =
-            play::command(&game, &prefixes, runner.as_ref(), &places).and_then(|mut c| {
+            play::command(&game, &prefixes, runner.as_ref(), &places, &locale).and_then(|mut c| {
                 use anyhow::Context as _;
                 c.spawn().context("couldn't start it")
             });
@@ -1370,6 +1401,7 @@ impl App {
         }
         self.vn.runners_at = Some(Instant::now());
         self.vn.runners = runners::find(&runners::Places::here(&self.runners_dir()));
+        self.vn.locales_here = windows_locale::installed();
     }
 
     /// The phone's runtime closed (its game): its saves synced.

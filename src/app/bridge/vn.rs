@@ -131,27 +131,75 @@ pub(super) fn runtime_options(ui: &mut Ui, game: Option<u32>) -> Vec<Value> {
         "Full screen (Alt+Enter for a game in a window)",
         full,
     ));
-    let language_name = |l: pr::Language| {
-        pr::LANGUAGES
-            .iter()
-            .find(|(x, _)| *x == l)
-            .map_or("", |(_, n)| *n)
-            .to_owned()
-    };
-    let mut langs: Vec<(String, bool, Change)> = vec![(
-        first("language", settings.language.map(language_name)),
-        own.language.is_none(),
-        change(game, |o| o.language = None),
-    )];
-    for (l, name) in pr::LANGUAGES {
-        let l = *l;
-        langs.push((
-            (*name).to_owned(),
-            own.language == Some(l),
-            change(game, move |o| o.language = Some(l)),
-        ));
+    // Windows' locale: its system locale (text encoding) and display
+    // language, each English unless picked.
+    items.extend(locale_options(ui, game, "English"));
+    items
+}
+
+/// Windows' locale for games: Settings' (`game` none; each not picked:
+/// `automatic`) or a game's own (each not picked: Settings').
+pub(super) fn locale_options(ui: &mut Ui, game: Option<u32>, automatic: &str) -> Vec<Value> {
+    use crate::vn::windows_locale::{LOCALES, Locale};
+    fn target(app: &mut crate::app::App, game: Option<u32>) -> Option<&mut Locale> {
+        match game {
+            None => Some(&mut app.vn.settings.locale),
+            Some(id) => app.vn.library.find_mut(id).map(|e| &mut e.locale),
+        }
     }
-    items.push(select(ui, "Windows' language", langs));
+    let settings = ui.app.vn.settings.locale.clone();
+    let own = match game {
+        None => settings.clone(),
+        Some(id) => (ui.app.vn.library.find(id))
+            .map(|e| e.locale.clone())
+            .unwrap_or_default(),
+    };
+    let name = |id: &str| crate::vn::phone_runtime::name_of(LOCALES, id);
+    type Field = fn(&mut Locale) -> &mut Option<String>;
+    let parts: [(&str, Field, Option<String>, Option<String>); 2] = [
+        (
+            "System locale (text encoding, region)",
+            |l| &mut l.system,
+            own.system,
+            settings.system,
+        ),
+        (
+            "Display language (Windows' own)",
+            |l| &mut l.display,
+            own.display,
+            settings.display,
+        ),
+    ];
+    let mut items = Vec::new();
+    for (label, field, now, settings_now) in parts {
+        let first = match (game, settings_now) {
+            (None, _) => format!("Automatic ({automatic})"),
+            (Some(_), Some(s)) => format!("Settings' choice ({})", name(&s)),
+            (Some(_), None) => format!("Settings' choice (automatic: {automatic})"),
+        };
+        let set = move |v: Option<String>| -> Change {
+            Box::new(move |app| {
+                if let Some(l) = target(app, game) {
+                    *field(l) = v.clone();
+                }
+                if game.is_some() {
+                    app.vn.save_library();
+                } else {
+                    app.vn.save_settings();
+                }
+            })
+        };
+        let mut options: Vec<(String, bool, Change)> = vec![(first, now.is_none(), set(None))];
+        for (id, n) in LOCALES {
+            let on = now.as_deref() == Some(*id);
+            options.push(((*n).to_owned(), on, set(Some((*id).to_owned()))));
+        }
+        items.push(select(ui, label, options));
+    }
+    items.push(said(
+        "A game often starts in the system locale's language; a Japanese game's text may need Japanese's.",
+        "muted",
+    ));
     items
 }
 

@@ -12,7 +12,7 @@ use crate::app::discover_ui::Loaded;
 use crate::app::vn_ui::{LANGUAGES, VnAction, VnFilter, VnPage};
 use crate::app::{Action, Origin, fmt_bytes};
 use crate::vn::vndb::{Label, Sort, Vn};
-use crate::vn::{gog, play, runners};
+use crate::vn::{gog, play, runners, windows_locale};
 
 use super::style::*;
 
@@ -482,6 +482,9 @@ impl Gui {
                         p.display()
                     )));
                 }
+                for r in self.locale_rows(Some(id)) {
+                    c = c.push(r);
+                }
             }
             // Its saves, synced with GOG (or how to have them synced).
             if let Some((said, button)) = self.app.saves_line(id) {
@@ -636,6 +639,9 @@ impl Gui {
             dropdown(options, selected, |c| vn(VnAction::SetRunner(c.path()))),
         ])]
         .spacing(10);
+        for r in self.locale_rows(None) {
+            c = c.push(r);
+        }
         if let Some(p) = &s.settings.runner
             && !s.runners.iter().any(|r| &r.path == p)
         {
@@ -722,6 +728,103 @@ impl Gui {
             c = c.push(error_text(e.clone()));
         }
         c.into()
+    }
+
+    /// Windows' system locale and display language for games: Settings'
+    /// (`game` none; each not picked: the system's own) or a game's (each
+    /// not picked: Settings'); and a word if one picked isn't on this
+    /// computer (Wine can't use it then).
+    fn locale_rows(&self, game: Option<u32>) -> Vec<Element<'_, Message>> {
+        use windows_locale::{LOCALES, Locale};
+        #[derive(Clone, PartialEq)]
+        struct Choice {
+            id: Option<String>,
+            label: String,
+        }
+        impl std::fmt::Display for Choice {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(&self.label)
+            }
+        }
+        let s = &self.app.vn;
+        let settings = s.settings.locale.clone();
+        let entry = game.and_then(|id| s.library.find(id));
+        let own = entry.map_or_else(|| settings.clone(), |e| e.locale.clone());
+        let name = |id: &str| crate::vn::phone_runtime::name_of(LOCALES, id);
+        type Field = fn(&mut Locale) -> &mut Option<String>;
+        let parts: [(&str, Field, Option<String>, Option<String>); 2] = [
+            (
+                "System locale (text encoding, region)",
+                |l| &mut l.system,
+                own.system.clone(),
+                settings.system.clone(),
+            ),
+            (
+                "Display language (Windows' own)",
+                |l| &mut l.display,
+                own.display.clone(),
+                settings.display.clone(),
+            ),
+        ];
+        let mut rows: Vec<Element<'_, Message>> = Vec::new();
+        for (label, field, now, settings_now) in parts {
+            let first = match (game, settings_now) {
+                (None, _) => "Automatic (your system's own)".to_owned(),
+                (Some(_), Some(s)) => format!("Settings' choice ({})", name(&s)),
+                (Some(_), None) => "Settings' choice (your system's own)".to_owned(),
+            };
+            let mut options = vec![Choice {
+                id: None,
+                label: first,
+            }];
+            options.extend(LOCALES.iter().map(|(id, n)| Choice {
+                id: Some((*id).to_owned()),
+                label: (*n).to_owned(),
+            }));
+            let selected = options.iter().find(|o| o.id == now).cloned();
+            let base = own.clone();
+            rows.push(line(vec![
+                weak(label).into(),
+                dropdown(options, selected, move |c| {
+                    let mut l = base.clone();
+                    *field(&mut l) = c.id;
+                    vn(VnAction::SetLocale(game, l))
+                }),
+            ]));
+        }
+        if game.is_none() {
+            rows.push(
+                weak(
+                    "A game often starts in the system locale's language; a Japanese game's text \
+                     may need Japanese's.",
+                )
+                .into(),
+            );
+        }
+        // (One picked this computer hasn't: Wine uses English then.)
+        let olang = entry.and_then(|e| e.vn.olang.as_deref());
+        let picked = if game.is_some() {
+            own.over(&settings)
+        } else {
+            settings
+        };
+        let missing: Vec<String> = [picked.system, picked.display]
+            .into_iter()
+            .flatten()
+            .map(|p| windows_locale::posix(&p, olang))
+            .filter(|p| !windows_locale::has(&s.locales_here, p))
+            .map(str::to_owned)
+            .collect();
+        if let Some(p) = missing.first() {
+            rows.push(
+                weak(format!(
+                    "{p} isn't set up on this computer, so Wine can't use it: add it in your \
+                     system's locale settings (on Arch, in /etc/locale.gen, then locale-gen)."
+                ))
+                .into(),
+            );
+        }
+        rows
     }
 
     /// Settings › Lists: VNDB (your list), Steam and GOG (what you own).

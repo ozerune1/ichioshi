@@ -1247,6 +1247,10 @@ fn runner_settings() {
         ..Default::default()
     });
     e.runner = Some("/steam/Proton 10.0".into());
+    e.locale.system = Some("vn".into());
+    e.vn.olang = Some("ko".into());
+    // (This computer has English and Japanese, not Korean: said.)
+    h.app.vn.locales_here = vec!["c.utf8".into(), "en_us.utf8".into(), "ja_jp.utf8".into()];
     h.app.page = Page::Vn(crate::app::vn_ui::VnPage {
         vn,
         origin: crate::app::Origin::Library,

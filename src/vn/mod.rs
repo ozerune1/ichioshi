@@ -12,5 +12,6 @@ pub mod runners;
 pub mod saves;
 pub mod steam;
 pub mod vndb;
+pub mod windows_locale;
 
 pub use library::VnLibrary;

@@ -27,6 +27,8 @@ pub struct VnEntry {
     pub runner: Option<PathBuf>,
     /// How the phone's runtime runs it (each not picked: Settings').
     pub phone: super::phone_runtime::Options,
+    /// Windows' locale for it (each not picked: Settings').
+    pub locale: super::windows_locale::Locale,
 }
 
 /// A game downloaded (from GOG) into a visual novel's folder.
@@ -68,11 +70,19 @@ pub struct VnLibrary {
 
 impl VnLibrary {
     pub fn load(path: PathBuf) -> Self {
-        let items = std::fs::read(&path)
+        let mut items: Vec<VnEntry> = std::fs::read(&path)
             .ok()
             .and_then(|b| serde_json::from_slice::<Saved>(&b).ok())
             .map(|s| s.series)
             .unwrap_or_default();
+        // (0.5.28's language for a game: its locale now.)
+        for e in &mut items {
+            if let Some(l) = e.phone.take_old_language()
+                && e.locale == Default::default()
+            {
+                e.locale = l;
+            }
+        }
         Self { path, items }
     }
 
@@ -107,6 +117,7 @@ impl VnLibrary {
             installed: None,
             runner: None,
             phone: Default::default(),
+            locale: Default::default(),
         });
         self.items.last_mut().unwrap()
     }

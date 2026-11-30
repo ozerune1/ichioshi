@@ -412,7 +412,7 @@ mod tests {
             args: String::new(),
             working_dir: Default::default(),
             prefix: dir.path().join("wine-prefixes/1207"),
-            locale: crate::vn::phone_runtime::locale(None, Some("ja")),
+            locale: crate::vn::windows_locale::phone(&Default::default(), Some("ja")),
             proton: "proton-9.0".into(),
             driver: "system".into(),
             dxvk: String::new(),
@@ -586,6 +586,23 @@ mod tests {
             "Automatic (by the phone's GPU)"
         );
         assert_eq!(app.vn.settings.phone.dxvk.as_deref(), Some("2.7.1"));
+        // Windows' locale: its system locale the visual novel's own.
+        let first = pick(
+            &mut app,
+            &mut core,
+            &mut handles,
+            game_page(),
+            "System locale (text encoding, region)",
+            "The visual novel's own language",
+        );
+        assert_eq!(
+            first["options"][0]["label"],
+            "Settings' choice (automatic: English)"
+        );
+        assert_eq!(
+            app.vn.library.find(17).unwrap().locale.system.as_deref(),
+            Some("vn")
+        );
         app.page = game_page();
         let v = view(&app, &mut handles);
         let dxvk = select_on(&v["page"], "DXVK (Direct3D)");

@@ -1,9 +1,11 @@
 //! How the phone's runtime runs a Windows game: the Proton build, the
-//! graphics driver, DXVK, the screen's size, full screen and Windows'
-//! language. Each is automatic unless picked: in Settings for all games, and
-//! on a game's page for it (Settings' choice otherwise).
+//! graphics driver, DXVK, the screen's size and full screen (Windows'
+//! locale: see windows_locale). Each is automatic unless picked: in Settings
+//! for all games, and on a game's page for it (Settings' choice otherwise).
 
 use serde::{Deserialize, Serialize};
+
+use super::windows_locale::Locale;
 
 /// What's picked (none: automatic, or Settings' choice for a game).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,10 +21,13 @@ pub struct Options {
     pub resolution: Option<String>,
     /// A game opening in a window sent Alt+Enter (full screen).
     pub fullscreen: Option<bool>,
+    /// 0.5.28's "Windows' language": read, and moved into the locale (see
+    /// take_old_language).
+    #[serde(skip_serializing)]
     pub language: Option<Language>,
 }
 
-/// Windows' language (and code page) for a game.
+/// 0.5.28's "Windows' language" for a game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
@@ -68,15 +73,6 @@ pub const RESOLUTIONS: &[(&str, &str)] = &[
     ("720", "720p"),
 ];
 
-pub const LANGUAGES: &[(Language, &str)] = &[
-    (Language::English, "English"),
-    (
-        Language::Text,
-        "English, with the visual novel's text encoding",
-    ),
-    (Language::Original, "The visual novel's own language"),
-];
-
 impl Options {
     /// These, each one not picked taken from `base` (a game's, over
     /// Settings').
@@ -87,8 +83,21 @@ impl Options {
             dxvk: self.dxvk.clone().or_else(|| base.dxvk.clone()),
             resolution: self.resolution.clone().or_else(|| base.resolution.clone()),
             fullscreen: self.fullscreen.or(base.fullscreen),
-            language: self.language.or(base.language),
+            language: None,
         }
+    }
+
+    /// 0.5.28's language picked, as a locale (and gone from here).
+    pub fn take_old_language(&mut self) -> Option<Locale> {
+        let (system, display) = match self.language.take()? {
+            Language::English => ("en", "en"),
+            Language::Text => ("vn", "en"),
+            Language::Original => ("vn", "vn"),
+        };
+        Some(Locale {
+            system: Some(system.into()),
+            display: Some(display.into()),
+        })
     }
 }
 
@@ -110,29 +119,6 @@ pub fn automatic_name(what: &str) -> &'static str {
     }
 }
 
-/// The locale Wine's given (see the phone's GameActivity): one name, or
-/// LC_CTYPE's (Windows' code page) and LC_MESSAGES' (its language).
-pub fn locale(language: Option<Language>, olang: Option<&str>) -> String {
-    let english = wine_locale(Some("en"));
-    match language.unwrap_or(Language::English) {
-        Language::English => english.to_owned(),
-        Language::Text => format!("LC_CTYPE={};LC_MESSAGES={english}", wine_locale(olang)),
-        Language::Original => wine_locale(olang).to_owned(),
-    }
-}
-
-/// The locale for a language ("en", "ja").
-pub fn wine_locale(olang: Option<&str>) -> &'static str {
-    match olang.unwrap_or("") {
-        "ja" => "ja_JP.UTF-8",
-        "ko" => "ko_KR.UTF-8",
-        l if l.starts_with("zh-Hant") => "zh_TW.UTF-8",
-        l if l.starts_with("zh") => "zh_CN.UTF-8",
-        "ru" => "ru_RU.UTF-8",
-        _ => "en_US.UTF-8",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,7 +133,6 @@ mod tests {
         };
         let game = Options {
             proton: Some("proton-10.0-4".into()),
-            language: Some(Language::Text),
             ..Default::default()
         };
         let o = game.over(&settings);
@@ -155,24 +140,23 @@ mod tests {
         assert_eq!(o.driver.as_deref(), Some("system"));
         assert_eq!(o.dxvk, None);
         assert_eq!(o.fullscreen, Some(false));
-        assert_eq!(o.language, Some(Language::Text));
         assert_eq!(name_of(PROTONS, "proton-9.0"), "Proton 9.0");
         assert_eq!(name_of(DXVKS, "9.9"), "9.9");
     }
 
+    /// 0.5.28's language, kept as a locale; not written again.
     #[test]
-    fn windows_language() {
-        // (Automatic: English, a Japanese game's too.)
-        assert_eq!(locale(None, Some("ja")), "en_US.UTF-8");
+    fn the_old_language_moved() {
+        let mut o: Options =
+            serde_json::from_str(r#"{"proton":"proton-9.0","language":"text"}"#).unwrap();
         assert_eq!(
-            locale(Some(Language::Text), Some("ja")),
-            "LC_CTYPE=ja_JP.UTF-8;LC_MESSAGES=en_US.UTF-8"
+            o.take_old_language(),
+            Some(Locale {
+                system: Some("vn".into()),
+                display: Some("en".into())
+            })
         );
-        assert_eq!(locale(Some(Language::Original), Some("ja")), "ja_JP.UTF-8");
-        assert_eq!(
-            locale(Some(Language::Original), Some("zh-Hant")),
-            "zh_TW.UTF-8"
-        );
-        assert_eq!(locale(Some(Language::Original), None), "en_US.UTF-8");
+        assert_eq!(o.take_old_language(), None);
+        assert!(!serde_json::to_string(&o).unwrap().contains("language"));
     }
 }
