@@ -171,6 +171,195 @@ pub struct Ask {
     pub sort: Sort,
     pub language: Option<String>,
     pub adult: bool,
+    /// Its original language (VNDB's code).
+    pub olang: Option<String>,
+    /// Released from, and up to, these years.
+    pub from_year: Option<u16>,
+    pub to_year: Option<u16>,
+    /// Its length (1, very short, to 5, very long), each wanted or not.
+    pub lengths: Vec<(u8, Choice)>,
+    /// Platforms (VNDB's codes: "win"), each wanted or not.
+    pub platforms: Vec<(String, Choice)>,
+    /// Tags (VNDB's: "g96", with their names), each wanted or not.
+    pub tags: Vec<(String, String, Choice)>,
+    /// Rated at least this (10 to 100).
+    pub min_rating: Option<u8>,
+    /// Its development: 0 finished, 1 still being made.
+    pub devstatus: Option<u8>,
+    /// Your VNDB list's labels (their numbers), each wanted or not, and
+    /// whose list (your user: "u7").
+    pub labels: Vec<(u8, Choice)>,
+    pub user: Option<String>,
+}
+
+pub use crate::browse::Choice;
+
+/// Lengths, as VNDB has them (its numbers, their names).
+pub const LENGTHS: [(u8, &str); 5] = [
+    (1, "Very short (< 2 h)"),
+    (2, "Short (2–10 h)"),
+    (3, "Medium (10–30 h)"),
+    (4, "Long (30–50 h)"),
+    (5, "Very long (> 50 h)"),
+];
+
+/// Platforms to narrow by (VNDB's codes, their names).
+pub const PLATFORMS: [(&str, &str); 9] = [
+    ("win", "Windows"),
+    ("lin", "Linux"),
+    ("mac", "macOS"),
+    ("and", "Android"),
+    ("ios", "iOS"),
+    ("swi", "Switch"),
+    ("ps4", "PS4"),
+    ("psv", "PS Vita"),
+    ("web", "Browser"),
+];
+
+/// Tags offered without looking for them (as AniList's genres are), and
+/// the 18+ ones offered with 18+ on.
+pub const COMMON_TAGS: [(&str, &str); 20] = [
+    ("g96", "Romance"),
+    ("g104", "Comedy"),
+    ("g147", "Drama"),
+    ("g19", "Mystery"),
+    ("g7", "Horror"),
+    ("g2", "Fantasy"),
+    ("g105", "Science Fiction"),
+    ("g454", "Slice of Life"),
+    ("g12", "Action"),
+    ("g789", "Thriller"),
+    ("g249", "Time Travel"),
+    ("g47", "School"),
+    ("g596", "Nakige"),
+    ("g693", "Utsuge"),
+    ("g709", "Kinetic Novel"),
+    ("g148", "Multiple Endings"),
+    ("g542", "Otome Game"),
+    ("g97", "Girl x Girl Romance"),
+    ("g98", "Boy x Boy Romance"),
+    ("g134", "Female Protagonist"),
+];
+pub const ADULT_TAGS: [(&str, &str); 1] = [("g214", "Nukige")];
+
+impl Ask {
+    /// Whether it's narrowed beyond its sort and language (and words).
+    pub fn narrowed(&self) -> bool {
+        self.olang.is_some()
+            || self.from_year.is_some()
+            || self.to_year.is_some()
+            || !self.lengths.is_empty()
+            || !self.platforms.is_empty()
+            || !self.tags.is_empty()
+            || self.min_rating.is_some()
+            || self.devstatus.is_some()
+            || !self.labels.is_empty()
+    }
+
+    /// All its narrowing let go.
+    pub fn clear_narrowing(&mut self) {
+        let keep = Ask {
+            words: std::mem::take(&mut self.words),
+            sort: self.sort,
+            language: self.language.take(),
+            adult: self.adult,
+            user: self.user.take(),
+            ..Default::default()
+        };
+        *self = keep;
+    }
+
+    /// Its VNDB filters for the narrowing.
+    fn narrowing(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        if let Some(l) = &self.olang {
+            out.push(json!(["olang", "=", l]));
+        }
+        if let Some(y) = self.from_year {
+            out.push(json!(["released", ">=", format!("{y}-01-01")]));
+        }
+        if let Some(y) = self.to_year {
+            out.push(json!(["released", "<=", format!("{y}-12-31")]));
+        }
+        // Wanted: any of them (a length, a platform); not wanted: none.
+        let any_of = |key: &str, wanted: Vec<Value>| -> Option<Value> {
+            match wanted.len() {
+                0 => None,
+                1 => Some(json!([key, "=", wanted[0]])),
+                _ => Some(json!(
+                    std::iter::once(json!("or"))
+                        .chain(wanted.into_iter().map(|w| json!([key, "=", w])))
+                        .collect::<Vec<_>>()
+                )),
+            }
+        };
+        let (want, not): (Vec<_>, Vec<_>) = self
+            .lengths
+            .iter()
+            .partition(|(_, c)| *c == Choice::Include);
+        out.extend(any_of(
+            "length",
+            want.iter().map(|(n, _)| json!(n)).collect(),
+        ));
+        out.extend(not.iter().map(|(n, _)| json!(["length", "!=", n])));
+        let (want, not): (Vec<_>, Vec<_>) = self
+            .platforms
+            .iter()
+            .partition(|(_, c)| *c == Choice::Include);
+        out.extend(any_of(
+            "platform",
+            want.iter().map(|(p, _)| json!(p)).collect(),
+        ));
+        out.extend(not.iter().map(|(p, _)| json!(["platform", "!=", p])));
+        // Tags: every one wanted, none not.
+        for (id, _, c) in &self.tags {
+            let op = if *c == Choice::Include { "=" } else { "!=" };
+            out.push(json!(["tag", op, id]));
+        }
+        if let Some(r) = self.min_rating {
+            out.push(json!(["rating", ">=", r]));
+        }
+        if let Some(d) = self.devstatus {
+            out.push(json!(["devstatus", "=", d]));
+        }
+        if let Some(user) = &self.user {
+            let (want, not): (Vec<_>, Vec<_>) =
+                self.labels.iter().partition(|(_, c)| *c == Choice::Include);
+            out.extend(any_of(
+                "label",
+                want.iter().map(|(l, _)| json!([user, l])).collect(),
+            ));
+            out.extend(not.iter().map(|(l, _)| json!(["label", "!=", [user, l]])));
+        }
+        out
+    }
+}
+
+/// The next of a three-way choice in a list: off, wanted, not wanted, off.
+pub fn cycle<K: PartialEq + Clone>(list: &mut Vec<(K, Choice)>, key: &K) {
+    match list.iter().position(|(k, _)| k == key) {
+        None => list.push((key.clone(), Choice::Include)),
+        Some(i) if list[i].1 == Choice::Include => list[i].1 = Choice::Exclude,
+        Some(i) => {
+            list.remove(i);
+        }
+    }
+}
+
+/// VNDB's tags whose names have `words` (the most used first; 18+ ones
+/// only when asked).
+pub async fn find_tags(
+    http: &reqwest::Client,
+    words: &str,
+    adult: bool,
+) -> Result<Vec<(String, String)>> {
+    let body = json!({"filters": ["search", "=", words.trim()], "fields": "id, name, category",
+                      "sort": "vn_count", "reverse": true, "results": 12});
+    let v = ask(http, reqwest::Method::POST, "/tag", Some(body), None).await?;
+    Ok((v["results"].as_array().into_iter().flatten())
+        .filter(|t| adult || t["category"] != "ero")
+        .filter_map(|t| Some((t["id"].as_str()?.to_owned(), t["name"].as_str()?.to_owned())))
+        .collect())
 }
 
 const VN_FIELDS: &str = "id, title, alttitle, released, length_minutes, rating, votecount, \
@@ -302,6 +491,7 @@ pub async fn find(http: &reqwest::Client, a: &Ask, page: u32) -> Result<(Vec<Vn>
     if a.sort == Sort::Newest {
         filters.push(json!(["released", "<=", "today"]));
     }
+    filters.extend(a.narrowing());
     // 18+ off: those only released for adults left out (one with an
     // all-ages release stays).
     if !a.adult {
@@ -677,7 +867,7 @@ impl Label {
     }
 
     /// VNDB's label number.
-    fn id(self) -> u64 {
+    pub fn id(self) -> u64 {
         match self {
             Label::Playing => 1,
             Label::Finished => 2,
@@ -818,6 +1008,56 @@ mod tests {
             plain("A [url=/v1]tale[/url] of [b]lamps[/b].[spoiler] It ends.[/spoiler]"),
             "A tale of lamps."
         );
+    }
+
+    /// Discover narrowed: each choice as VNDB's filter (lengths and
+    /// platforms: any wanted, none not; tags: all wanted, none not; your
+    /// list's labels: your user's).
+    #[test]
+    fn discover_narrowed_as_vndbs_filters() {
+        let mut a = Ask {
+            olang: Some("ja".into()),
+            from_year: Some(2010),
+            to_year: Some(2015),
+            min_rating: Some(70),
+            devstatus: Some(0),
+            user: Some("u7".into()),
+            ..Default::default()
+        };
+        assert!(a.narrowed());
+        cycle(&mut a.lengths, &3);
+        cycle(&mut a.lengths, &4);
+        cycle(&mut a.lengths, &5);
+        cycle(&mut a.lengths, &5);
+        cycle(&mut a.platforms, &"win".to_owned());
+        a.tags
+            .push(("g96".into(), "Romance".into(), Choice::Include));
+        a.tags.push(("g7".into(), "Horror".into(), Choice::Exclude));
+        cycle(&mut a.labels, &2);
+        let got = serde_json::to_string(&a.narrowing()).unwrap();
+        assert_eq!(
+            got,
+            serde_json::to_string(&json!([
+                ["olang", "=", "ja"],
+                ["released", ">=", "2010-01-01"],
+                ["released", "<=", "2015-12-31"],
+                ["or", ["length", "=", 3], ["length", "=", 4]],
+                ["length", "!=", 5],
+                ["platform", "=", "win"],
+                ["tag", "=", "g96"],
+                ["tag", "!=", "g7"],
+                ["rating", ">=", 70],
+                ["devstatus", "=", 0],
+                ["label", "=", ["u7", 2]]
+            ]))
+            .unwrap()
+        );
+        // (Round again: let go.)
+        cycle(&mut a.labels, &2);
+        cycle(&mut a.labels, &2);
+        assert!(a.labels.is_empty());
+        a.clear_narrowing();
+        assert!(!a.narrowed() && a.user.as_deref() == Some("u7"));
     }
 
     #[test]

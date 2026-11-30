@@ -219,6 +219,55 @@ pub(super) struct StoreRow {
     pub(super) action: Option<VnAction>,
 }
 
+/// Discover's choices (for visual novels): original languages, least
+/// ratings, development, years (newest first).
+pub(super) const ORIGINAL_LANGUAGES: [(&str, Option<&str>); 8] = [
+    ("Any original language", None),
+    ("Originally Japanese", Some("ja")),
+    ("Originally English", Some("en")),
+    ("Originally Chinese (Simplified)", Some("zh-Hans")),
+    ("Originally Chinese (Traditional)", Some("zh-Hant")),
+    ("Originally Korean", Some("ko")),
+    ("Originally Russian", Some("ru")),
+    ("Originally Spanish", Some("es")),
+];
+pub(super) const RATINGS: [(&str, Option<u8>); 6] = [
+    ("Any rating", None),
+    ("Rated 60+", Some(60)),
+    ("Rated 70+", Some(70)),
+    ("Rated 75+", Some(75)),
+    ("Rated 80+", Some(80)),
+    ("Rated 90+", Some(90)),
+];
+pub(super) const DEVSTATUS: [(&str, Option<u8>); 3] = [
+    ("Finished or not", None),
+    ("Finished", Some(0)),
+    ("Still being made", Some(1)),
+];
+
+pub(super) fn vn_years() -> Vec<u16> {
+    use chrono::Datelike;
+    let now = chrono::Local::now().year() as u16;
+    (1980..=now + 1).rev().collect()
+}
+
+/// A way Discover's visual novels are narrowed: a length, a platform, a
+/// tag or a label of your list's tapped round (wanted, not, off); its
+/// original language, years, least rating, development picked; all let go.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Narrow {
+    Length(u8),
+    Platform(String),
+    Tag(String, String),
+    Label(u8),
+    Olang(Option<String>),
+    FromYear(Option<u16>),
+    ToYear(Option<u16>),
+    Rating(Option<u8>),
+    Devstatus(Option<u8>),
+    Clear,
+}
+
 /// What a store's file is (as the page shows it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FileKind {
@@ -541,6 +590,9 @@ pub(super) struct VnState {
     pub(super) shop_items: HashMap<Shop, Vec<shop::Item>>,
     pub(super) shop_vns: HashMap<Shop, HashMap<String, u32>>,
     pub(super) signing_in_shop: Option<Shop>,
+    /// Discover's tag search: what's typed, and what VNDB found for it.
+    pub(super) tag_query: String,
+    pub(super) tags_found: Option<(String, Loaded<Vec<(String, String)>>)>,
     /// Stores' prices (by their page's address), as they said.
     pub(super) prices: HashMap<String, (Loaded<Option<prices::Price>>, Instant)>,
     /// The visual novels of games you own: Steam's and GOG's, and the
@@ -1067,6 +1119,8 @@ pub(super) enum VnAction {
     ShopSignIn(Shop),
     ShopSignOut(Shop),
     ShopGet(u32, Shop, String),
+    /// Discover narrowed (or let go).
+    Narrow(Narrow),
     /// A file you downloaded yourself (from a store Ichioshi doesn't sign
     /// in to) set up for a visual novel: as its game, or a patch.
     FromFile(u32, FileUse),
@@ -1179,6 +1233,8 @@ pub(super) enum VnMsg {
     },
     /// Stores' prices (by their page's address).
     Prices(HashMap<String, Result<Option<prices::Price>, String>>),
+    /// VNDB's tags found for words (Discover's tag search).
+    TagsFound(String, Result<Vec<(String, String)>, String>),
     /// A JAST game's files (by its product code).
     JastFiles {
         code: String,
@@ -1239,6 +1295,10 @@ impl App {
     pub(super) fn vn_ask(&self) -> Ask {
         Ask {
             adult: self.adult_on(),
+            // (Your list's labels are your user's.)
+            user: (!self.vn.ask.labels.is_empty())
+                .then(|| self.vn.accounts.vndb.as_ref().map(|a| a.user.clone()))
+                .flatten(),
             ..self.vn.ask.clone()
         }
     }
@@ -1424,6 +1484,7 @@ impl App {
         }
         if matches!(self.page, Page::Discover | Page::Results) {
             self.request_vns();
+            self.request_vn_tags();
         }
         if let Page::Vn(p) = &self.page {
             let id = p.vn.id;
@@ -1827,6 +1888,20 @@ impl App {
                 }
             }
             VnMsg::ShopSignedIn { shop, result } => self.shop_signed_in(shop, result),
+            VnMsg::TagsFound(words, result) => {
+                if self
+                    .vn
+                    .tags_found
+                    .as_ref()
+                    .is_some_and(|(w, _)| *w == words)
+                {
+                    let loaded = match result {
+                        Ok(t) => Loaded::Ready(t),
+                        Err(e) => Loaded::Failed(e),
+                    };
+                    self.vn.tags_found = Some((words, loaded));
+                }
+            }
             VnMsg::Prices(found) => {
                 for (url, result) in found {
                     let loaded = match result {
@@ -2243,6 +2318,29 @@ impl App {
             VnAction::Vote(id, vote) => self.vn_list_change(id, None, Some(vote)),
             VnAction::Search => self.vn.ask.words = self.vn.typed.trim().to_owned(),
             VnAction::SetSort(s) => self.vn.ask.sort = s,
+            VnAction::Narrow(n) => {
+                let a = &mut self.vn.ask;
+                match n {
+                    Narrow::Length(l) => vndb::cycle(&mut a.lengths, &l),
+                    Narrow::Platform(p) => vndb::cycle(&mut a.platforms, &p),
+                    Narrow::Label(l) => vndb::cycle(&mut a.labels, &l),
+                    Narrow::Tag(id, name) => match a.tags.iter().position(|(t, _, _)| *t == id) {
+                        None => a.tags.push((id, name, vndb::Choice::Include)),
+                        Some(i) if a.tags[i].2 == vndb::Choice::Include => {
+                            a.tags[i].2 = vndb::Choice::Exclude
+                        }
+                        Some(i) => {
+                            a.tags.remove(i);
+                        }
+                    },
+                    Narrow::Olang(l) => a.olang = l,
+                    Narrow::FromYear(y) => a.from_year = y,
+                    Narrow::ToYear(y) => a.to_year = y,
+                    Narrow::Rating(r) => a.min_rating = r,
+                    Narrow::Devstatus(d) => a.devstatus = d,
+                    Narrow::Clear => a.clear_narrowing(),
+                }
+            }
             VnAction::SetLanguage(l) => self.vn.ask.language = l,
             VnAction::More => self.vn_more(),
             VnAction::Retry => {
@@ -2840,6 +2938,30 @@ impl App {
                 tokens: renewed,
                 result,
             })
+        });
+    }
+
+    /// VNDB's tags for Discover's tag search, as it's typed (two letters
+    /// or more; each search once).
+    fn request_vn_tags(&mut self) {
+        let words = self.vn.tag_query.trim().to_owned();
+        if words.chars().count() < 2
+            || self
+                .vn
+                .tags_found
+                .as_ref()
+                .is_some_and(|(w, _)| *w == words)
+        {
+            return;
+        }
+        self.vn.tags_found = Some((words.clone(), Loaded::Loading));
+        let http = self.http.clone();
+        let adult = self.adult_on();
+        self.spawn(async move {
+            let found = vndb::find_tags(&http, &words, adult)
+                .await
+                .map_err(|e| format!("{e:#}"));
+            Msg::Vn(VnMsg::TagsFound(words, found))
         });
     }
 

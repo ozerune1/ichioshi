@@ -150,6 +150,7 @@ impl Gui {
             search,
         ]
         .push(words)
+        .push(self.vn_narrowing())
         .spacing(10);
         if small {
             return page(column![controls, gap(16.0), body]);
@@ -1329,4 +1330,190 @@ fn price<'a>(p: &crate::vn::prices::Price) -> Element<'a, Message> {
         None => vec![now],
     };
     rich_text(spans).size(13).into()
+}
+
+/// A dropdown's choice: what it says, and its place in its list.
+#[derive(Clone, Debug, PartialEq)]
+struct Opt(String, usize);
+
+impl std::fmt::Display for Opt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A dropdown of `labels`, the `now`th picked, `pick` making a choice's
+/// message.
+fn opts<'a>(
+    labels: Vec<String>,
+    now: usize,
+    pick: impl Fn(usize) -> Message + 'a,
+) -> Element<'a, Message> {
+    let options: Vec<Opt> = labels
+        .into_iter()
+        .enumerate()
+        .map(|(i, l)| Opt(l, i))
+        .collect();
+    let selected = options.get(now).cloned();
+    dropdown(options, selected, move |o: Opt| pick(o.1))
+}
+
+impl Gui {
+    /// Discover's narrowing for visual novels (as anime's: dropdowns, and
+    /// chips tapped round: wanted, not, off): original language, years,
+    /// rating, development; length, platforms, tags (common ones, and found
+    /// by typing), your VNDB list's labels.
+    fn vn_narrowing(&self) -> Element<'_, Message> {
+        use crate::app::vn_ui::{DEVSTATUS, Narrow, ORIGINAL_LANGUAGES, RATINGS, vn_years};
+        use crate::vn::vndb::{ADULT_TAGS, COMMON_TAGS, LENGTHS, PLATFORMS};
+        let s = &self.app.vn;
+        let a = &s.ask;
+        let narrow = |n: Narrow| vn(VnAction::Narrow(n));
+        let years = vn_years();
+        let year_labels = |any: &str| {
+            std::iter::once(any.to_owned())
+                .chain(years.iter().map(u16::to_string))
+                .collect::<Vec<_>>()
+        };
+        let year_at = |y: Option<u16>| {
+            y.and_then(|y| years.iter().position(|x| *x == y))
+                .map_or(0, |i| i + 1)
+        };
+        let (from_years, to_years) = (years.clone(), years.clone());
+        let picks = row![
+            opts(
+                ORIGINAL_LANGUAGES
+                    .iter()
+                    .map(|(l, _)| (*l).to_owned())
+                    .collect(),
+                ORIGINAL_LANGUAGES
+                    .iter()
+                    .position(|(_, c)| *c == a.olang.as_deref())
+                    .unwrap_or(0),
+                move |i| narrow(Narrow::Olang(ORIGINAL_LANGUAGES[i].1.map(str::to_owned))),
+            ),
+            opts(
+                year_labels("From any year"),
+                year_at(a.from_year),
+                move |i| { narrow(Narrow::FromYear(i.checked_sub(1).map(|i| from_years[i]))) }
+            ),
+            opts(year_labels("To any year"), year_at(a.to_year), move |i| {
+                narrow(Narrow::ToYear(i.checked_sub(1).map(|i| to_years[i])))
+            }),
+            opts(
+                RATINGS.iter().map(|(l, _)| (*l).to_owned()).collect(),
+                RATINGS
+                    .iter()
+                    .position(|(_, r)| *r == a.min_rating)
+                    .unwrap_or(0),
+                move |i| narrow(Narrow::Rating(RATINGS[i].1)),
+            ),
+            opts(
+                DEVSTATUS.iter().map(|(l, _)| (*l).to_owned()).collect(),
+                DEVSTATUS
+                    .iter()
+                    .position(|(_, d)| *d == a.devstatus)
+                    .unwrap_or(0),
+                move |i| narrow(Narrow::Devstatus(DEVSTATUS[i].1)),
+            ),
+        ]
+        .spacing(10);
+        let label = |t: &str| text(t.to_owned()).size(13).font(SEMI).color(MUTED);
+        let state = |list: &[(u8, crate::browse::Choice)], k: u8| {
+            list.iter().find(|(x, _)| *x == k).map(|(_, c)| *c)
+        };
+        let mut lengths = Row::new().spacing(8);
+        for (n, name) in LENGTHS {
+            lengths = lengths.push(tri_chip(
+                name,
+                state(&a.lengths, n),
+                narrow(Narrow::Length(n)),
+            ));
+        }
+        let mut platforms = Row::new().spacing(8);
+        for (code, name) in PLATFORMS {
+            let st = a.platforms.iter().find(|(p, _)| p == code).map(|(_, c)| *c);
+            platforms = platforms.push(tri_chip(name, st, narrow(Narrow::Platform(code.into()))));
+        }
+        // Tags: the common ones, then those chosen, then those found by
+        // typing.
+        let common: Vec<(&str, &str)> = (COMMON_TAGS.iter().copied())
+            .chain(self.app.adult_on().then_some(ADULT_TAGS[0]))
+            .collect();
+        let tag_state = |id: &str| a.tags.iter().find(|(t, _, _)| t == id).map(|(_, _, c)| *c);
+        let mut tags = Row::new().spacing(8).align_y(Alignment::Center);
+        for (id, name) in &common {
+            tags = tags.push(tri_chip(
+                name,
+                tag_state(id),
+                narrow(Narrow::Tag((*id).into(), (*name).into())),
+            ));
+        }
+        for (id, name, c) in a
+            .tags
+            .iter()
+            .filter(|(t, _, _)| !common.iter().any(|(i, _)| i == t))
+        {
+            tags = tags.push(tri_chip(
+                name,
+                Some(*c),
+                narrow(Narrow::Tag(id.clone(), name.clone())),
+            ));
+        }
+        tags = tags.push(
+            field("Find a tag (e.g. Twins)…", &s.tag_query)
+                .on_input(|q| edit(move |g| g.app.vn.tag_query = q.clone()))
+                .width(w(240.0)),
+        );
+        let mut found = Row::new().spacing(8);
+        if let Some((_, Loaded::Ready(list))) = &s.tags_found
+            && !s.tag_query.trim().is_empty()
+        {
+            for (id, name) in list.iter().filter(|(id, _)| tag_state(id).is_none()) {
+                let (i, n) = (id.clone(), name.clone());
+                found = found.push(tri_chip(
+                    name,
+                    None,
+                    edit(move |g| {
+                        g.app
+                            .vn_action(VnAction::Narrow(Narrow::Tag(i.clone(), n.clone())));
+                        g.app.vn.tag_query.clear();
+                    }),
+                ));
+            }
+        }
+        let mut c = column![
+            picks.wrap().vertical_spacing(8),
+            label("Length"),
+            lengths.wrap().vertical_spacing(6),
+            label("Platforms"),
+            platforms.wrap().vertical_spacing(6),
+            label("Tags"),
+            tags.wrap().vertical_spacing(6),
+            found.wrap().vertical_spacing(6),
+        ]
+        .spacing(8);
+        if s.accounts.vndb.is_some() {
+            let mut labels = Row::new().spacing(8);
+            for l in Label::ALL {
+                labels = labels.push(tri_chip(
+                    l.name(),
+                    state(&a.labels, l.id() as u8),
+                    narrow(Narrow::Label(l.id() as u8)),
+                ));
+            }
+            c = c
+                .push(label("Your VNDB list"))
+                .push(labels.wrap().vertical_spacing(6));
+        }
+        let mut foot = row![weak(
+            "Tap a choice to want it, again for those without it, again to let it go."
+        )]
+        .spacing(14)
+        .align_y(Alignment::Center);
+        if a.narrowed() {
+            foot = foot.push(link("Clear choices", Some(narrow(Narrow::Clear))));
+        }
+        c.push(foot).into()
+    }
 }

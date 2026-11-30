@@ -320,10 +320,187 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
         "languages": languages,
         "nh_query": ui.field(&s.typed, |app, q| app.vn.typed = q),
         "nh_go": json!({"label": "Search", "id": ui.act(vn(VnAction::Search))}),
+        "vn": narrowing(ui),
         "formats": [], "genres": [], "tags": [], "lists": [],
         "list": list,
         "state": state,
         "more": more,
+    })
+}
+
+/// Discover's narrowing for visual novels (as anime's): dropdowns
+/// (original language, years, rating, development) and chips tapped round
+/// (length, platforms, tags, your VNDB list's labels).
+fn narrowing(ui: &mut Ui) -> Value {
+    use crate::app::vn_ui::{DEVSTATUS, Narrow, ORIGINAL_LANGUAGES, RATINGS, vn_years};
+    use crate::vn::vndb::{ADULT_TAGS, COMMON_TAGS, Choice, LENGTHS, PLATFORMS};
+    let a = ui.app.vn.ask.clone();
+    let adult = ui.app.adult_on();
+    let signed_in = ui.app.vn.accounts.vndb.is_some();
+    let narrow = |n: Narrow| vn(VnAction::Narrow(n));
+    let tri = |ui: &mut Ui, label: &str, state: Option<Choice>, n: Narrow| {
+        json!({
+            "label": label,
+            "state": match state {
+                None => Value::Null,
+                Some(Choice::Include) => json!("in"),
+                Some(Choice::Exclude) => json!("out"),
+            },
+            "id": ui.act(narrow(n)),
+        })
+    };
+    let select = |ui: &mut Ui, items: Vec<(String, bool, Narrow)>| -> Vec<Value> {
+        items
+            .into_iter()
+            .map(|(label, on, n)| json!({"label": label, "on": on, "id": ui.act(narrow(n))}))
+            .collect()
+    };
+    let years = vn_years();
+    let year_items = |any: &str, now: Option<u16>, make: fn(Option<u16>) -> Narrow| {
+        std::iter::once((any.to_owned(), now.is_none(), make(None)))
+            .chain(
+                years
+                    .iter()
+                    .map(|y| (y.to_string(), now == Some(*y), make(Some(*y)))),
+            )
+            .collect::<Vec<_>>()
+    };
+    let olang = select(
+        ui,
+        ORIGINAL_LANGUAGES
+            .iter()
+            .map(|(l, c)| {
+                (
+                    (*l).to_owned(),
+                    *c == a.olang.as_deref(),
+                    Narrow::Olang(c.map(str::to_owned)),
+                )
+            })
+            .collect(),
+    );
+    let from = select(
+        ui,
+        year_items("From any year", a.from_year, Narrow::FromYear),
+    );
+    let to = select(ui, year_items("To any year", a.to_year, Narrow::ToYear));
+    let rating = select(
+        ui,
+        RATINGS
+            .iter()
+            .map(|(l, r)| ((*l).to_owned(), *r == a.min_rating, Narrow::Rating(*r)))
+            .collect(),
+    );
+    let dev = select(
+        ui,
+        DEVSTATUS
+            .iter()
+            .map(|(l, d)| ((*l).to_owned(), *d == a.devstatus, Narrow::Devstatus(*d)))
+            .collect(),
+    );
+    let state = |list: &[(u8, Choice)], k: u8| list.iter().find(|(x, _)| *x == k).map(|(_, c)| *c);
+    let lengths: Vec<Value> = LENGTHS
+        .iter()
+        .map(|(n, name)| tri(ui, name, state(&a.lengths, *n), Narrow::Length(*n)))
+        .collect();
+    let platforms: Vec<Value> = PLATFORMS
+        .iter()
+        .map(|(code, name)| {
+            let st = a.platforms.iter().find(|(p, _)| p == code).map(|(_, c)| *c);
+            tri(ui, name, st, Narrow::Platform((*code).into()))
+        })
+        .collect();
+    let common: Vec<(&str, &str)> = (COMMON_TAGS.iter().copied())
+        .chain(adult.then_some(ADULT_TAGS[0]))
+        .collect();
+    let tag_state = |id: &str| a.tags.iter().find(|(t, _, _)| t == id).map(|(_, _, c)| *c);
+    let mut tags: Vec<Value> = common
+        .iter()
+        .map(|(id, name)| {
+            tri(
+                ui,
+                name,
+                tag_state(id),
+                Narrow::Tag((*id).into(), (*name).into()),
+            )
+        })
+        .collect();
+    for (id, name, c) in a
+        .tags
+        .iter()
+        .filter(|(t, _, _)| !common.iter().any(|(i, _)| i == t))
+    {
+        tags.push(tri(
+            ui,
+            name,
+            Some(*c),
+            Narrow::Tag(id.clone(), name.clone()),
+        ));
+    }
+    let mut found = Vec::new();
+    let typed = ui.app.vn.tag_query.clone();
+    let found_list: Vec<(String, String)> = match &ui.app.vn.tags_found {
+        Some((_, Loaded::Ready(list))) if !typed.trim().is_empty() => list.clone(),
+        _ => Vec::new(),
+    };
+    {
+        for (id, name) in found_list
+            .into_iter()
+            .filter(|(id, _)| tag_state(id).is_none())
+        {
+            let (i, n) = (id.clone(), name.clone());
+            found.push(json!({
+                "label": name,
+                "state": Value::Null,
+                "id": ui.edit(move |app| {
+                    app.vn_action(VnAction::Narrow(Narrow::Tag(i.clone(), n.clone())));
+                    app.vn.tag_query.clear();
+                }),
+            }));
+        }
+    }
+    let labels: Vec<Value> = if signed_in {
+        Label::ALL
+            .iter()
+            .map(|l| {
+                tri(
+                    ui,
+                    l.name(),
+                    state(&a.labels, l.id() as u8),
+                    Narrow::Label(l.id() as u8),
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let chosen = a.lengths.len()
+        + a.platforms.len()
+        + a.tags.len()
+        + a.labels.len()
+        + [
+            a.olang.is_some(),
+            a.from_year.is_some(),
+            a.to_year.is_some(),
+            a.min_rating.is_some(),
+            a.devstatus.is_some(),
+        ]
+        .iter()
+        .filter(|b| **b)
+        .count();
+    json!({
+        "olang": olang,
+        "from": from,
+        "to": to,
+        "rating": rating,
+        "dev": dev,
+        "lengths": lengths,
+        "platforms": platforms,
+        "tags": tags,
+        "tag_query": ui.field(&typed, |app, q| app.vn.tag_query = q),
+        "found_tags": found,
+        "labels": labels,
+        "chosen": chosen,
+        "clear": a.narrowed().then(|| ui.act(narrow(Narrow::Clear))),
     })
 }
 

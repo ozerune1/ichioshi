@@ -588,6 +588,14 @@ mod tests {
         let v = view(&app, &mut handles);
         assert_eq!(v["page"]["nh"], true);
         assert_eq!(v["page"]["list"][0]["title"], "Lamp Street");
+        // (Its narrowing: as anime's, tags and all.)
+        let narrowing = v["page"]["vn"].to_string();
+        assert!(
+            narrowing.contains("Romance")
+                && narrowing.contains("Very long (> 50 h)")
+                && narrowing.contains("From any year"),
+            "{narrowing}"
+        );
         assert_eq!(v["kind"]["key"], "vn");
         assert_eq!(v["kind"]["choices"].as_array().unwrap().len(), 4);
 

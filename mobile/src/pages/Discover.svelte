@@ -56,6 +56,41 @@
       <div class="grow"><Field f={page.nh_query} hint={page.hint ?? "Search: words, tags, artist:name, -word"} /></div>
       <Button b={page.nh_go} kind="secondary" />
     </form>
+    {#if page.vn}
+      <!-- Visual novels: narrowed as anime are (dropdowns; chips tapped round). -->
+      <button class="choose" class:open={choosing} onclick={() => (choosing = !choosing)}>
+        <span>Length, platforms, tags{page.vn.labels.length ? " & your list" : ""}, years…</span>
+        {#if page.vn.chosen}<span class="count">{page.vn.chosen}</span>{/if}
+        <span class="caret">{choosing ? "▴" : "▾"}</span>
+      </button>
+      {#if choosing}
+        <div class="choices">
+          <div class="filters">
+            <Select options={page.vn.olang} label="Original language" />
+            <Select options={page.vn.rating} label="Rating" />
+          </div>
+          <div class="filters">
+            <Select options={page.vn.from} label="From" />
+            <Select options={page.vn.to} label="To" />
+            <Select options={page.vn.dev} label="Development" />
+          </div>
+          <p class="label">Length</p>
+          <TriChips options={page.vn.lengths} />
+          <p class="label">Platforms</p>
+          <TriChips options={page.vn.platforms} />
+          <p class="label">Tags</p>
+          <TriChips options={page.vn.tags} />
+          <Field f={page.vn.tag_query} hint="Find a tag (e.g. Twins)" />
+          {#if page.vn.found_tags.length}<TriChips options={page.vn.found_tags} />{/if}
+          {#if page.vn.labels.length}
+            <p class="label">Your VNDB list</p>
+            <TriChips options={page.vn.labels} />
+          {/if}
+          <p class="faint small">Tap a choice to want it, again for those without it, again to let it go.</p>
+          {#if page.vn.clear}<button class="link" onclick={() => press(page.vn.clear)}>Clear choices</button>{/if}
+        </div>
+      {/if}
+    {/if}
   {/if}
 
   {#if !page.calendar}
