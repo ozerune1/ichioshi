@@ -331,10 +331,106 @@ pub fn patch(file: &Path, game: &Path, starts: &Starts) -> Result<()> {
     let result = if let [only] = installers.as_slice() {
         run_installer(only, game, starts)
     } else {
-        move_over(&root, game)
+        // (What an earlier Ichioshi put in whole, its installer and
+        // readmes too: not the game's.)
+        let leftovers: Vec<PathBuf> = (std::fs::read_dir(&root).into_iter().flatten().flatten())
+            .map(|e| e.path())
+            .filter(|e| e.file_name().is_some_and(|n| same(e, &game.join(n))))
+            .collect();
+        let from = payload(&root, game, &leftovers);
+        if from != root {
+            for e in &leftovers {
+                let Some(n) = e.file_name() else { continue };
+                let there = game.join(n);
+                tracing::info!(
+                    "{} left over from an earlier patch: removed",
+                    there.display()
+                );
+                let _ = if there.is_dir() {
+                    std::fs::remove_dir_all(&there)
+                } else {
+                    std::fs::remove_file(&there)
+                };
+            }
+        }
+        move_over(&from, game)
     };
     let _ = std::fs::remove_dir_all(&unpacked);
     result
+}
+
+/// Where a patch's files are in its unpacked archive (past its wrapper):
+/// its top; or, when a folder in it (one or two down) has more of the
+/// game's names (its folders' and files'), that folder: a patch packaged
+/// with an installer of its own and readmes beside its files, those in
+/// "InstallData" ("plugin", "patch.xp3"…). Never one of the game's own
+/// folders (what's in its "plugin" goes in its "plugin"). `leftovers`: the
+/// archive's top's things already in the game, not counted as the game's.
+fn payload(root: &Path, game: &Path, leftovers: &[PathBuf]) -> PathBuf {
+    let names = |d: &Path| -> Vec<String> {
+        (std::fs::read_dir(d).into_iter().flatten().flatten())
+            .map(|e| e.file_name().to_string_lossy().to_lowercase())
+            .collect()
+    };
+    let left: Vec<String> = (leftovers.iter())
+        .filter_map(|l| l.file_name())
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .collect();
+    let game_names: std::collections::HashSet<String> = (names(game).into_iter())
+        .filter(|n| !left.contains(n))
+        .collect();
+    if game_names.is_empty() {
+        return root.to_owned();
+    }
+    let score = |d: &Path| names(d).iter().filter(|n| game_names.contains(*n)).count();
+    let mut best = (score(root), root.to_owned());
+    let subdirs = |d: &Path| -> Vec<PathBuf> {
+        (std::fs::read_dir(d).into_iter().flatten().flatten())
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect()
+    };
+    let mut todo: Vec<(PathBuf, u32)> = subdirs(root).into_iter().map(|d| (d, 1)).collect();
+    while let Some((d, depth)) = todo.pop() {
+        let own = d.file_name().map(|n| n.to_string_lossy().to_lowercase());
+        if own.is_some_and(|n| game_names.contains(&n)) {
+            continue;
+        }
+        let s = score(&d);
+        if s > best.0 {
+            best = (s, d.clone());
+        }
+        if depth < 2 {
+            todo.extend(subdirs(&d).into_iter().map(|c| (c, depth + 1)));
+        }
+    }
+    best.1
+}
+
+/// Whether `there` is a copy of `here`: a file of the same bytes (the same
+/// size, past 64 MB), or a folder of copies, nothing more.
+fn same(here: &Path, there: &Path) -> bool {
+    if here.is_dir() {
+        if !there.is_dir() {
+            return false;
+        }
+        let list = |d: &Path| -> Vec<std::ffi::OsString> {
+            let mut v: Vec<_> = (std::fs::read_dir(d).into_iter().flatten().flatten())
+                .map(|e| e.file_name())
+                .collect();
+            v.sort();
+            v
+        };
+        let (a, b) = (list(here), list(there));
+        return a == b && a.iter().all(|n| same(&here.join(n), &there.join(n)));
+    }
+    let (Ok(a), Ok(b)) = (std::fs::metadata(here), std::fs::metadata(there)) else {
+        return false;
+    };
+    if !b.is_file() || a.len() != b.len() {
+        return false;
+    }
+    a.len() > 64 << 20 || std::fs::read(here).ok() == std::fs::read(there).ok()
 }
 
 /// Where an unpacked archive's files start: past folders it's wrapped in
@@ -609,6 +705,55 @@ mod tests {
         );
         assert!(game.join("Lamp.exe").is_file());
         assert!(!game.with_extension("patching").exists());
+    }
+
+    /// A patch packaged with an installer of its own and readmes beside its
+    /// files ("InstallData", laid out as the game is): those files put in,
+    /// not the package; and what an earlier Ichioshi put in whole of it
+    /// taken out again.
+    #[test]
+    fn a_patch_with_its_own_installer() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Steam");
+        std::fs::create_dir_all(game.join("plugin")).unwrap();
+        std::fs::write(game.join("plugin/base.dll"), "base").unwrap();
+        std::fs::write(game.join("data.xp3"), "all ages").unwrap();
+        std::fs::write(game.join("lamp.cf"), "config").unwrap();
+        std::fs::write(game.join("Lamp.exe"), "MZ").unwrap();
+        let package = dir.path().join("RJ01207.zip");
+        let files: &[(&str, &[u8])] = &[
+            ("lamp-dlc/InstallData/plugin/extra.dll", b"extra"),
+            ("lamp-dlc/InstallData/adults.xp3", b"restored"),
+            ("lamp-dlc/InstallData/lamp.cf", b"config, restored"),
+            ("lamp-dlc/InstallData/patch.xp3", b"patch"),
+            ("lamp-dlc/Lamp_R18Patch.exe", b"MZ its own installer"),
+            (
+                "lamp-dlc/readme_en.txt",
+                b"put InstallData's files in the game's folder",
+            ),
+        ];
+        zip_of(&package, files);
+        // (As an earlier Ichioshi put it in: the package whole.)
+        for (name, bytes) in files {
+            let to = game.join(name.trim_start_matches("lamp-dlc/"));
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::write(to, bytes).unwrap();
+        }
+        patch(&package, &game, &Starts::Itself).unwrap();
+        assert_eq!(std::fs::read(game.join("adults.xp3")).unwrap(), b"restored");
+        assert_eq!(
+            std::fs::read(game.join("lamp.cf")).unwrap(),
+            b"config, restored"
+        );
+        assert!(game.join("patch.xp3").is_file());
+        assert!(game.join("plugin/extra.dll").is_file() && game.join("plugin/base.dll").is_file());
+        for gone in ["InstallData", "Lamp_R18Patch.exe", "readme_en.txt"] {
+            assert!(!game.join(gone).exists(), "{gone}");
+        }
+        assert!(game.join("data.xp3").is_file() && game.join("Lamp.exe").is_file());
+        // (Put in again: the same.)
+        patch(&package, &game, &Starts::Itself).unwrap();
+        assert!(!game.join("InstallData").exists() && game.join("adults.xp3").is_file());
     }
 
     #[test]
