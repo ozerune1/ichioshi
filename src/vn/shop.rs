@@ -33,6 +33,13 @@ fn cookie_for(s: &Session, shop: Shop, url: &str) -> Option<String> {
     if shop == Shop::Dlsite {
         return s.header_merged();
     }
+    // (Denpasoft's session only to Denpasoft: not to where its files are.)
+    if shop == Shop::Denpasoft {
+        let host = url::Url::parse(url).ok()?.host_str()?.to_owned();
+        if host != "denpasoft.com" && !host.ends_with(".denpasoft.com") {
+            return None;
+        }
+    }
     let c = s.header_for(url);
     if shop == Shop::MangaGamer {
         return Some(match c {
@@ -373,15 +380,49 @@ pub fn mangagamer_page(html: &str) -> Vec<Item> {
 
 /// Your games at Denpasoft: its account's Downloads page (WooCommerce's:
 /// a row a file, with its product's link).
-pub async fn denpasoft_owned(http: &reqwest::Client, s: &Session) -> Result<Vec<Item>> {
-    let html = page_with(
-        http,
+///
+/// Read in a browser (a web view: see web_sign_in::browse): Denpasoft's
+/// bot check (Cloudflare's) turns away anything else, even with the
+/// browser's pass and User-Agent.
+pub async fn denpasoft_owned(s: &Session) -> Result<Vec<Item>> {
+    let got = in_browser(
         s,
-        "https://denpasoft.com/my-account/downloads/",
         Shop::Denpasoft,
+        "https://denpasoft.com/my-account/downloads/",
+        "page",
     )
     .await?;
-    Ok(denpasoft_downloads(&html))
+    if woocommerce_signed_out(&got.html) || got.url.contains("customer-logout") {
+        bail!("Denpasoft signed you out: sign in again (Settings › Lists)");
+    }
+    Ok(denpasoft_downloads(&got.html))
+}
+
+/// A store's page read in a browser with your session there ("page": its
+/// HTML; "download": where a download link really goes).
+async fn in_browser(
+    s: &Session,
+    shop: Shop,
+    url: &str,
+    mode: &str,
+) -> Result<crate::web_sign_in::Browsed> {
+    let got = crate::web_sign_in::browse(crate::web_sign_in::Browse {
+        url: url.to_owned(),
+        mode: mode.to_owned(),
+        cookies: (s.cookies.iter())
+            .filter(|(_, c)| !c.is_empty())
+            .map(|(u, c)| (u.clone(), c.clone()))
+            .collect(),
+        cookie_urls: shop.page().cookie_urls,
+        timeout_secs: 45,
+    })
+    .await
+    .with_context(|| format!("couldn't read {}'s page", shop.name()))?;
+    match got.error.as_str() {
+        "" => Ok(got),
+        "check" => bail!("{}", bot_check_said(shop)),
+        e => bail!("{} didn't give its page: {e}", shop.name()),
+    }
 }
 
 /// Whether a WooCommerce account page is its sign-in form (not your
@@ -793,7 +834,20 @@ pub async fn download_request(
             }
         }
     }
-    let mut req = as_browser(http.get(local(&at)), s);
+    let mut voice = s.clone();
+    if shop == Shop::Denpasoft {
+        // (Its link followed in a browser, past its check, to where the
+        // file really is: fetched from there.)
+        let b = in_browser(s, shop, url, "download").await?;
+        if b.download.is_empty() {
+            bail!("Denpasoft's link led to no file");
+        }
+        at = b.download;
+        if !b.user_agent.is_empty() {
+            voice.user_agent = Some(b.user_agent);
+        }
+    }
+    let mut req = as_browser(http.get(local(&at)), &voice);
     if let Some(c) = with_got(cookie_for(s, shop, &at), &got) {
         req = req.header(reqwest::header::COOKIE, c);
     }
@@ -1034,79 +1088,99 @@ mod tests {
         assert!(!cookie.contains("Domain="), "{cookie}");
     }
 
-    /// Denpasoft with your session: as the browser it's from (its
-    /// User-Agent, Cloudflare's pass with the rest), its Downloads page
-    /// read; its sign-in form: signed out; Cloudflare's check: said so.
+    /// Denpasoft with your session, read in a browser (its check turns
+    /// away anything else): its Downloads page read; its sign-in form:
+    /// signed out; its check not passed: said so; a download link followed
+    /// to where the file is, fetched as the browser, Denpasoft's cookies
+    /// kept to Denpasoft.
     #[test]
-    fn denpasoft_with_your_session() {
-        use crate::mock_http::{Resp, mock};
+    fn denpasoft_in_a_browser() {
+        use crate::web_sign_in::{Browse, Browsed, set_browser};
         let _net = crate::mock_http::mocked();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let ua = "Mozilla/5.0 (Linux; Android 15; wv) Chrome/140";
-        let server = rt.block_on(mock(move |req| {
-            let cookie = req.headers.get("cookie").cloned().unwrap_or_default();
-            let agent = req.headers.get("user-agent").cloned().unwrap_or_default();
-            match (cookie.as_str(), agent == ua) {
-                ("wordpress_logged_in_a=1; cf_clearance=pass", true) => Resp::html(
-                    200,
-                    r#"<nav class="woocommerce-MyAccount-navigation"></nav><table><tr>
+        set_browser(move |b: Browse| {
+            Box::pin(async move {
+                assert_eq!(b.cookie_urls, ["https://denpasoft.com/"]);
+                let session = b.cookies.get("https://denpasoft.com/").cloned();
+                let html = |h: &str| Browsed {
+                    url: b.url.clone(),
+                    html: h.into(),
+                    user_agent: ua.into(),
+                    ..Default::default()
+                };
+                Ok(match (b.mode.as_str(), session.as_deref()) {
+                    (_, Some("blocked=1")) => Browsed {
+                        error: "check".into(),
+                        ..Default::default()
+                    },
+                    ("download", Some(_)) => {
+                        assert!(b.url.contains("download_file=5"), "{}", b.url);
+                        Browsed {
+                            url: b.url.clone(),
+                            download: "https://files.example/night-tide.zip?sig=1".into(),
+                            user_agent: ua.into(),
+                            ..Default::default()
+                        }
+                    }
+                    ("page", Some(_)) => html(
+                        r#"<nav class="woocommerce-MyAccount-navigation"></nav><table><tr>
                     <td class="download-product"><a href="https://denpasoft.com/product/night-tide/">Night Tide</a></td>
                     <td class="download-file"><a href="https://denpasoft.com/?download_file=5&amp;key=k">Night Tide</a></td></tr></table>"#,
-                ),
-                ("wordpress_logged_in_a=1; cf_clearance=pass", false) => Resp {
-                    status: 403,
-                    headers: vec![
-                        ("Server".into(), "cloudflare".into()),
-                        ("cf-mitigated".into(), "challenge".into()),
-                    ],
-                    body: b"<title>Just a moment...</title>".to_vec(),
-                },
-                _ => Resp::html(
-                    200,
-                    r#"<form class="woocommerce-form woocommerce-form-login login" method="post">"#,
-                ),
+                    ),
+                    _ => html(
+                        r#"<form class="woocommerce-form woocommerce-form-login login" method="post">"#,
+                    ),
+                })
+            })
+        });
+        struct Unset;
+        impl Drop for Unset {
+            fn drop(&mut self) {
+                crate::web_sign_in::clear_browser();
             }
-        }));
-        *BASE.lock().unwrap() = Some(server);
-        let _reset = Reset;
-        let http = reqwest::Client::new();
-        let said = |ua: Option<&str>| {
-            let mut s = Session::from_said(&json!({
-                "https://denpasoft.com/": "wordpress_logged_in_a=1; cf_clearance=pass"}));
-            s.user_agent = ua.map(str::to_owned);
-            s
+        }
+        let _unset = Unset;
+        let said = |c: &str| {
+            Session::from_said(&json!({"https://denpasoft.com/": c, "userAgent": "older"}))
         };
-        let owned = rt
-            .block_on(denpasoft_owned(&http, &said(Some(ua))))
-            .unwrap();
+        let me = said("wordpress_logged_in_a=1; cf_clearance=pass");
+        let owned = rt.block_on(denpasoft_owned(&me)).unwrap();
         assert_eq!(owned.len(), 1);
         assert_eq!(owned[0].code, "night-tide");
         let checked = rt
-            .block_on(denpasoft_owned(&http, &said(None)))
+            .block_on(denpasoft_owned(&said("blocked=1")))
             .unwrap_err()
             .to_string();
         assert!(checked.contains("browser check"), "{checked}");
         let out = rt
-            .block_on(denpasoft_owned(&http, &Session::default()))
+            .block_on(denpasoft_owned(&Session::default()))
             .unwrap_err()
             .to_string();
         assert!(out.contains("signed you out"), "{out}");
+        let http = reqwest::Client::new();
         let req = rt
             .block_on(download_request(
                 &http,
-                &said(Some(ua)),
+                &me,
                 Shop::Denpasoft,
                 &owned[0].files[0].url,
             ))
             .unwrap()
             .build()
             .unwrap();
-        assert_eq!(req.headers()["user-agent"], ua);
+        assert_eq!(
+            req.url().as_str(),
+            "https://files.example/night-tide.zip?sig=1"
+        );
+        assert_eq!(
+            req.headers()["user-agent"],
+            ua,
+            "the browser's, as it is now"
+        );
         assert!(
-            req.headers()["cookie"]
-                .to_str()
-                .unwrap()
-                .contains("cf_clearance=pass")
+            req.headers().get("cookie").is_none(),
+            "Denpasoft's session stays with Denpasoft"
         );
     }
 

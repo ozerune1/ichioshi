@@ -2003,7 +2003,7 @@ impl App {
                             shop::johren_owned(&http, &session, s).await?
                         }
                         Shop::Dlsite => shop::dlsite_owned(&http, &session).await?,
-                        Shop::Denpasoft => shop::denpasoft_owned(&http, &session).await?,
+                        Shop::Denpasoft => shop::denpasoft_owned(&session).await?,
                     };
                     let named: Vec<(String, String)> = (items.iter())
                         .map(|i| (i.code.clone(), i.title.clone()))

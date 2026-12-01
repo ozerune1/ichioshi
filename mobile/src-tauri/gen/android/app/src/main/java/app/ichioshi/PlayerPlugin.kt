@@ -18,6 +18,17 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
 
+/** A store's page to read in a web view (BrowserRead): where, "page" or
+ *  "download", the session there, and how long its check may take. */
+@InvokeArg
+class WebReadArgs {
+  var url: String = ""
+  var mode: String = "page"
+  var cookies: Map<String, String> = mapOf()
+  var cookieUrls: Array<String> = arrayOf()
+  var timeoutSecs: Long = 45
+}
+
 /** What to play (from the app's core, through the web UI). */
 @InvokeArg
 class PlayArgs {
@@ -279,6 +290,18 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       put("account", data.getStringExtra(app.ichioshi.games.SteamSignInActivity.EXTRA_ACCOUNT) ?: "")
       put("apps", apps)
     })
+  }
+
+  /** A store's page read in a web view (BrowserRead), for the core: its
+   *  page, or where a download link really goes. */
+  @Command
+  fun webRead(invoke: Invoke) {
+    val args = invoke.parseArgs(WebReadArgs::class.java)
+    Handler(Looper.getMainLooper()).post {
+      app.ichioshi.games.BrowserRead(activity, args.url, args.mode, args.cookies, args.timeoutSecs * 1000) { result ->
+        invoke.resolve(JSObject(result.toString()))
+      }.start()
+    }
   }
 
   /** A store's own sign-in page (WebSignInActivity): its session back. */

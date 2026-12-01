@@ -499,6 +499,25 @@ pub fn run() {
                 },
             );
             let _ = core.set(bridge.clone());
+            // (Stores whose bot check turns away all but a browser: read in
+            // the phone's web view, BrowserRead.)
+            #[cfg(target_os = "android")]
+            {
+                let handle = app.handle().clone();
+                ichioshi::set_browser(move |ask| {
+                    let handle = handle.clone();
+                    Box::pin(async move {
+                        let Some(player) = handle.try_state::<Player>() else {
+                            return Err("the phone's browser isn't ready".to_owned());
+                        };
+                        player
+                            .0
+                            .run_mobile_plugin_async::<ichioshi::Browsed>("webRead", ask)
+                            .await
+                            .map_err(|e| e.to_string())
+                    })
+                });
+            }
             #[cfg(target_os = "android")]
             party_poll(app.handle().clone(), bridge.clone());
             #[cfg(target_os = "android")]

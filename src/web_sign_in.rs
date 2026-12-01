@@ -182,6 +182,117 @@ pub async fn on_a_computer(page: &Page) -> Result<Session> {
     Ok(Session::from_said(&v))
 }
 
+// ── Reading in a browser ────────────────────────────────────────────────
+
+/// A page read in a browser (a web view: the sign-in page's engine), for
+/// a store whose bot check turns away anything else: its page, or where a
+/// download link really goes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Browse {
+    pub url: String,
+    /// "page": its HTML; "download": where the file really is (the address
+    /// it's sent on to, off the store's host, or the download's own).
+    pub mode: String,
+    /// Your session there, put in first (by address, "a=b; c=d").
+    pub cookies: BTreeMap<String, String>,
+    /// The addresses whose cookies come back.
+    pub cookie_urls: Vec<String>,
+    /// How long to wait for the store's check to let it through.
+    pub timeout_secs: u64,
+}
+
+/// What a browser read.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Browsed {
+    /// Where it ended up.
+    pub url: String,
+    pub html: String,
+    /// Where the file really is ("download").
+    pub download: String,
+    pub user_agent: String,
+    /// What went wrong, said ("check": the store's check didn't let it
+    /// through).
+    pub error: String,
+}
+
+type BrowseFn = dyn Fn(
+        Browse,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Browsed, String>> + Send>>
+    + Send
+    + Sync;
+
+/// The phone's browser (its app's web view), set by the phone app; none:
+/// the computer's (the sign-in window, hidden).
+static BROWSER: std::sync::Mutex<Option<std::sync::Arc<BrowseFn>>> = std::sync::Mutex::new(None);
+
+/// One read at a time (a browser's cookies are shared).
+static BROWSING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Sets the browser pages are read in (the phone app's).
+pub fn set_browser(
+    f: impl Fn(
+        Browse,
+    )
+        -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Browsed, String>> + Send>>
+    + Send
+    + Sync
+    + 'static,
+) {
+    *BROWSER.lock().unwrap() = Some(std::sync::Arc::new(f));
+}
+
+/// The browser set aside (tests).
+#[cfg(test)]
+pub fn clear_browser() {
+    *BROWSER.lock().unwrap() = None;
+}
+
+/// Reads a page in a browser (see Browse).
+pub async fn browse(b: Browse) -> Result<Browsed> {
+    let _one = BROWSING.lock().await;
+    let phone = BROWSER.lock().unwrap().clone();
+    let got = match phone {
+        Some(f) => f(b).await.map_err(|e| anyhow::anyhow!(e))?,
+        None => browse_on_a_computer(&b).await?,
+    };
+    Ok(got)
+}
+
+/// On a computer: the sign-in window, hidden (shown if the store's check
+/// wants you), reading the page.
+async fn browse_on_a_computer(b: &Browse) -> Result<Browsed> {
+    let program = window_program()
+        .context("Ichioshi's sign-in window (ichioshi-web) isn't beside the app")?;
+    let out = tokio::process::Command::new(program)
+        .env(
+            "ICHIOSHI_WEB_COOKIES",
+            serde_json::to_string(&b.cookies).unwrap_or_default(),
+        )
+        .env("ICHIOSHI_WEB_READ", &b.mode)
+        .env("ICHIOSHI_WEB_TIMEOUT", b.timeout_secs.to_string())
+        .arg("Ichioshi")
+        .arg(&b.url)
+        .arg("read")
+        .args(&b.cookie_urls)
+        .kill_on_drop(true)
+        .output()
+        .await
+        .context("the sign-in window didn't start")?;
+    if out.status.code() == Some(2) {
+        bail!("closed");
+    }
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        bail!(
+            "the browser couldn't read it: {}",
+            said.lines().last().unwrap_or("it stopped")
+        );
+    }
+    serde_json::from_slice(&out.stdout).context("the browser said nothing readable")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

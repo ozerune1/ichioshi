@@ -12,16 +12,25 @@
 //! that: nothing printed, and it exits with 2.
 //!
 //! ICHIOSHI_WEB_COOKIES, {url: "a=b; c=d"}: cookies put in before it opens
-//! (the session the app has: signing in again).
+//! (the session the app has: signing in again, or reading).
+//!
+//! ICHIOSHI_WEB_READ ("page" or "download"; `done` is then "read"): reads
+//! for the app, hidden (shown only if the store's bot check wants you):
+//! the page once it's past the check, {"url", "html", "userAgent"}; or
+//! where a download link really goes, {"url", "download", "userAgent"}.
+//! Not done in ICHIOSHI_WEB_TIMEOUT seconds: {"error": "check"} (still on
+//! the store's check) or {"error": what}.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use serde_json::{Value, json};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
-use wry::WebViewBuilder;
+use wry::{PageLoadEvent, WebViewBuilder};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -31,6 +40,14 @@ fn main() {
     };
     let (title, start, done) = (title.clone(), start.clone(), done.clone());
     let cookie_urls = cookie_urls.to_vec();
+    let read = std::env::var("ICHIOSHI_WEB_READ")
+        .ok()
+        .filter(|m| m == "page" || m == "download");
+    let timeout = std::env::var("ICHIOSHI_WEB_TIMEOUT")
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .map_or(Duration::from_secs(60), Duration::from_secs);
+    let debug = std::env::var_os("ICHIOSHI_WEB_DEBUG").is_some();
 
     // (Nudged every half second by a thread of its own, to look at the
     // page: tao's own timed wake-ups stop coming on Linux.)
@@ -44,6 +61,7 @@ fn main() {
     let window = match WindowBuilder::new()
         .with_title(&title)
         .with_inner_size(tao::dpi::LogicalSize::new(520.0, 760.0))
+        .with_visible(read.is_none())
         .build(&event_loop)
     {
         Ok(w) => w,
@@ -52,17 +70,45 @@ fn main() {
             std::process::exit(1);
         }
     };
+
     // (The session the app has, put in before the page opens.)
-    let preload: serde_json::Map<String, serde_json::Value> = std::env::var("ICHIOSHI_WEB_COOKIES")
+    let preload: serde_json::Map<String, Value> = std::env::var("ICHIOSHI_WEB_COOKIES")
         .ok()
         .and_then(|j| serde_json::from_str(&j).ok())
         .unwrap_or_default();
     // (The page's title: a bot check's page is never where it's done.)
     let page_title = Rc::new(RefCell::new(String::new()));
     let seen_title = page_title.clone();
+    // (Whether the page has finished loading.)
+    let loaded = Rc::new(Cell::new(false));
+    let seen_load = loaded.clone();
+    // (Reading a download: where the file really is.)
+    let (file_tx, file_rx) = mpsc::channel::<String>();
+    let start_host = host_of(&start);
     let mut builder = WebViewBuilder::new()
         .with_incognito(true)
-        .with_document_title_changed_handler(move |t| *seen_title.borrow_mut() = t);
+        .with_document_title_changed_handler(move |t| *seen_title.borrow_mut() = t)
+        .with_on_page_load_handler(move |event, _| {
+            seen_load.set(matches!(event, PageLoadEvent::Finished));
+        });
+    if read.as_deref() == Some("download") {
+        let to_file = file_tx.clone();
+        let store = start_host.clone();
+        // (Sent on off the store's host: that's the file's address.)
+        builder = builder
+            .with_navigation_handler(move |url| {
+                let off = host_of(&url).is_some_and(|h| Some(&h) != store.as_ref());
+                if off && url.starts_with("http") {
+                    let _ = to_file.send(url);
+                    return false;
+                }
+                true
+            })
+            .with_download_started_handler(move |url, _| {
+                let _ = file_tx.send(url);
+                false
+            });
+    }
     if preload.is_empty() {
         builder = builder.with_url(&start);
     }
@@ -99,7 +145,7 @@ fn main() {
                 let c = wry::cookie::Cookie::build((name.to_owned(), value.to_owned()))
                     .domain(host.clone())
                     .path("/")
-                    .secure(true)
+                    .secure(url.starts_with("https:"))
                     .build();
                 if let Err(e) = webview.set_cookie(&c) {
                     eprintln!("couldn't put a cookie in: {e}");
@@ -112,31 +158,33 @@ fn main() {
         }
     }
 
-    // ("cookie:x": done once a cookie named x… is there.)
-    let cookie_done = done.strip_prefix("cookie:").map(str::to_owned);
     // ("!x": done once the address, having had x in it, no longer has.)
+    let cookie_done = done.strip_prefix("cookie:").map(str::to_owned);
     let (leave, done) = match done.strip_prefix('!') {
         Some(d) => (true, d.to_owned()),
         None => (false, done),
     };
     let mut seen = false;
-    // (Signed in: what's said, once the web view's User-Agent is in, or a
-    // few seconds on without it.)
-    let (ua_tx, ua_rx) = std::sync::mpsc::channel::<String>();
-    let mut said: Option<(serde_json::Value, Instant)> = None;
+    let began = Instant::now();
+    let mut shown = read.is_none();
+    let mut page_since: Option<Instant> = None;
+    // (Done: what's said, once what's asked of the web view is in (its
+    // User-Agent, the page), or a few seconds on without it.)
+    let (asked_tx, asked_rx) = mpsc::channel::<(&'static str, String)>();
+    let mut said: Option<(Value, Instant, usize)> = None;
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
             Event::UserEvent(()) => {
-                if let Some((out, since)) = &mut said {
-                    let ua = ua_rx.try_recv().ok();
-                    if ua.is_none() && since.elapsed() < Duration::from_secs(3) {
+                if let Some((out, since, waiting)) = &mut said {
+                    while let Ok((key, answer)) = asked_rx.try_recv() {
+                        let text = serde_json::from_str::<String>(&answer).unwrap_or_default();
+                        out[key] = Value::String(text);
+                        *waiting = waiting.saturating_sub(1);
+                    }
+                    if *waiting > 0 && since.elapsed() < Duration::from_secs(10) {
                         return;
                     }
-                    let ua = ua
-                        .and_then(|j| serde_json::from_str::<String>(&j).ok())
-                        .unwrap_or_default();
-                    out["userAgent"] = serde_json::Value::String(ua);
                     println!("{out}");
                     *flow = ControlFlow::Exit;
                     return;
@@ -144,8 +192,70 @@ fn main() {
                 let Ok(url) = webview.url() else {
                     return;
                 };
-                if std::env::var_os("ICHIOSHI_WEB_DEBUG").is_some() {
-                    eprintln!("at {url}");
+                if debug {
+                    eprintln!("at {url} ({})", page_title.borrow());
+                }
+                let checking = bot_check(&page_title.borrow());
+                let ask = |what: &[(&'static str, &'static str)]| {
+                    for (key, js) in what {
+                        let tx = asked_tx.clone();
+                        let key = *key;
+                        let asked = webview.evaluate_script_with_callback(js, move |a| {
+                            let _ = tx.send((key, a));
+                        });
+                        if let Err(e) = asked {
+                            eprintln!("couldn't ask the web view: {e}");
+                        }
+                    }
+                };
+                if let Some(mode) = &read {
+                    // (The store's check wanting you: shown.)
+                    if checking && !shown && began.elapsed() > Duration::from_secs(8) {
+                        window.set_title(&format!("{title}: the store's check"));
+                        window.set_visible(true);
+                        shown = true;
+                    }
+                    if began.elapsed() > timeout {
+                        let error = if checking { "check" } else { "it took too long" };
+                        println!("{}", json!({"url": url, "error": error}));
+                        *flow = ControlFlow::Exit;
+                        return;
+                    }
+                    if mode == "download" {
+                        if let Ok(file) = file_rx.try_recv() {
+                            ask(&[("userAgent", "navigator.userAgent")]);
+                            said = Some((
+                                json!({"url": url, "download": file}),
+                                Instant::now(),
+                                1,
+                            ));
+                            return;
+                        }
+                        // (A page, not a file, a while after: said.)
+                        if loaded.get() && !checking && !url.starts_with("about:") {
+                            let since = *page_since.get_or_insert_with(Instant::now);
+                            if since.elapsed() > Duration::from_secs(5) {
+                                let t = page_title.borrow().clone();
+                                println!(
+                                    "{}",
+                                    json!({"url": url, "error": format!("it showed a page, not a file ({t})")})
+                                );
+                                *flow = ControlFlow::Exit;
+                            }
+                        } else {
+                            page_since = None;
+                        }
+                        return;
+                    }
+                    if !loaded.get() || checking || url.starts_with("about:") {
+                        return;
+                    }
+                    ask(&[
+                        ("userAgent", "navigator.userAgent"),
+                        ("html", "document.documentElement.outerHTML"),
+                    ]);
+                    said = Some((json!({"url": url}), Instant::now(), 2));
+                    return;
                 }
                 let has = url.contains(done.as_str());
                 seen |= has;
@@ -161,30 +271,22 @@ fn main() {
                 } else {
                     has
                 };
-                if !signed_in || bot_check(&page_title.borrow()) {
+                // (Not before its page is in: a session put in first would
+                // tell you're signed in before the store's check is passed.)
+                if !signed_in || checking || !loaded.get() {
                     return;
                 }
                 let mut cookies = serde_json::Map::new();
                 for u in &cookie_urls {
-                    let list: Vec<serde_json::Value> = (webview.cookies_for_url(u))
+                    let list: Vec<Value> = (webview.cookies_for_url(u))
                         .unwrap_or_default()
                         .iter()
-                        .map(|c| serde_json::json!([c.name(), c.value()]))
+                        .map(|c| json!([c.name(), c.value()]))
                         .collect();
-                    cookies.insert(u.clone(), serde_json::Value::Array(list));
+                    cookies.insert(u.clone(), Value::Array(list));
                 }
-                let tx = ua_tx.clone();
-                let asked =
-                    webview.evaluate_script_with_callback("navigator.userAgent", move |ua| {
-                        let _ = tx.send(ua);
-                    });
-                if let Err(e) = asked {
-                    eprintln!("couldn't ask the web view its User-Agent: {e}");
-                }
-                said = Some((
-                    serde_json::json!({"url": url, "cookies": cookies}),
-                    Instant::now(),
-                ));
+                ask(&[("userAgent", "navigator.userAgent")]);
+                said = Some((json!({"url": url, "cookies": cookies}), Instant::now(), 1));
             }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
