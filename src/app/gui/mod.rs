@@ -40,6 +40,8 @@ mod series;
 mod servers;
 mod settings;
 mod style;
+#[cfg(not(target_os = "android"))]
+mod subs_overlay;
 #[cfg(test)]
 mod tests;
 mod vn;

@@ -1310,3 +1310,56 @@ fn phone_settings() {
     set_size(1440.0, 900.0);
     super::style::set_width(1440.0);
 }
+
+/// The middle pixel of `view`'s first frame, at 640×360 (1280×720 drawn);
+/// none when it isn't drawn on the GPU (wgpu), as custom shaders need.
+fn first_frame_middle(view: Element<'_, Message>, dir: &Path, name: &str) -> Option<[u8; 4]> {
+    let mut ui = Simulator::with_size(settings(), iced::Size::new(640.0, 360.0), view);
+    let snap = ui.snapshot(&Theme::Dark).unwrap();
+    assert!(snap.matches_image(dir.join(name)).unwrap());
+    // (Saved as "<name>-<renderer>.png".)
+    let saved = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|f| f.to_string_lossy().starts_with(&format!("{name}-")))
+        })?;
+    if !saved.to_string_lossy().ends_with("-wgpu.png") {
+        return None;
+    }
+    let shot = image::open(saved).unwrap().to_rgba8();
+    Some(shot.get_pixel(shot.width() / 2, shot.height() / 2).0)
+}
+
+/// Subtitles show in the very frame they change, however big. (They were
+/// an iced image: one past 2 MiB, a 720p picture's subtitles and up, is
+/// uploaded on another thread and left out until it's there, so each
+/// change left them out a frame or more; signs and karaoke, changing every
+/// frame, flickered. Seen here: such an image's first frame, empty.)
+/// On the GPU only: `ICED_TEST_BACKEND=wgpu WGPU_BACKEND=vulkan`.
+#[test]
+fn subtitles_show_in_the_frame_they_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let (w, h) = (1280u32, 720u32);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for y in 300..420 {
+        for x in 500..780 {
+            let i = ((y * w + x) * 4) as usize;
+            px[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+    }
+    for n in 0..3 {
+        // (A new drawing each time, as each frame of a moving sign is.)
+        let frame = super::subs_overlay::SubsFrame::new((w, h), px.clone());
+        let view = super::subs_overlay::view(&frame);
+        let Some(c) = first_frame_middle(view, dir.path(), &format!("subs-{n}")) else {
+            eprintln!(
+                "skipping: not drawn on the GPU (ICED_TEST_BACKEND=wgpu WGPU_BACKEND=vulkan)"
+            );
+            return;
+        };
+        assert!(c[0] > 200 && c[1] > 200 && c[2] > 200, "drawing {n}: {c:?}");
+    }
+}

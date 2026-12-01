@@ -193,13 +193,7 @@ impl Player {
         // Subtitles (libass), drawn at the picture's size so they sit on it;
         // above the shading, under the controls.
         if let Some(subs) = &self.overlay {
-            layers.push(
-                iced::widget::image(subs.clone())
-                    .width(Fill)
-                    .height(Fill)
-                    .content_fit(ContentFit::Contain)
-                    .into(),
-            );
+            layers.push(super::subs_overlay::view(subs));
         }
         if self.paused() && !self.ended {
             layers.push(
@@ -280,13 +274,7 @@ impl Player {
             .on_move(|_| m(Msg::Moved));
         let mut layers: Vec<Element<'a, Message>> = vec![base.into()];
         if let Some(subs) = &self.overlay {
-            layers.push(
-                iced::widget::image(subs.clone())
-                    .width(Fill)
-                    .height(Fill)
-                    .content_fit(ContentFit::Contain)
-                    .into(),
-            );
+            layers.push(super::subs_overlay::view(subs));
         }
         let show = self.paused()
             || self.ended

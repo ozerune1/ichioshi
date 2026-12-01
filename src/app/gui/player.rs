@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 use std::sync::Arc;
 
 use anyhow::anyhow;
-use iced::widget::image;
 use iced_video_player::Video;
 
 use crate::gst_video::{self, Frames};
@@ -54,7 +53,7 @@ pub struct Player {
     text_subs: Option<Arc<crate::mkv::TextSubtitles>>,
     ass: Option<crate::subs::Renderer>,
     /// What libass drew last, and for which moment and size.
-    pub overlay: Option<image::Handle>,
+    pub overlay: Option<super::subs_overlay::SubsFrame>,
     drawn_for: Option<(i64, (u32, u32), i32)>,
     /// The window's size in pixels (subtitles are drawn at the picture's
     /// size in it).
@@ -309,7 +308,7 @@ impl Player {
             crate::subs::Drawn::Unchanged => {}
             crate::subs::Drawn::Empty => self.overlay = None,
             crate::subs::Drawn::Image(px) => {
-                self.overlay = Some(image::Handle::from_rgba(size.0, size.1, px))
+                self.overlay = Some(super::subs_overlay::SubsFrame::new(size, px))
             }
         }
     }
