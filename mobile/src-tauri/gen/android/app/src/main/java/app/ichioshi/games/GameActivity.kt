@@ -427,10 +427,8 @@ class GameActivity : Activity() {
                 Log.i(TAG, "locale: " + listOf("LC_ALL", "LC_CTYPE", "LC_MESSAGES").filter { vars.has(it) }.joinToString(", ") { "$it=${vars.get(it)}" })
                 // (Each part the game loads, and its crashes: how far it got.
                 // Not with Steam's client, whose browser loads a great many.)
-                // (Steam's: each program it starts, how it went, and every
-                // exception (its code, where): its browser's main thread
-                // overflowed its stack dispatching exceptions.)
-                vars.put("WINEDEBUG", if (steamApp > 0) "fixme-all,+seh,+process,err+module" else "fixme-all,warn+seh,+loaddll")
+                // (Steam's: each program it starts, and how it went.)
+                vars.put("WINEDEBUG", if (steamApp > 0) "fixme-all,warn+seh,+process,err+module,warn+dwrite" else "fixme-all,warn+seh,+loaddll")
                 vars.put("ANDROID_ALSA_SERVER", rootPath + UnixSocketConfig.ALSA_SERVER_PATH)
                 vars.put("ANDROID_ASERVER_USE_SHM", "true")
                 env.addComponent(ALSAServerComponent(UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.ALSA_SERVER_PATH), ALSAClient.Options.fromKeyValueSet(null)))

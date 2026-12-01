@@ -51,6 +51,7 @@ object GameSetup {
         val root = imageFs.rootDir
         drives(container, root, gameDir)
         cjkFonts(container)
+        wineFonts(container, imageFs)
         bareDesktop(container)
         androidLibrariesFirst(imageFs)
         // GameNative's Vulkan wrapper and its libraries, once.
@@ -199,6 +200,49 @@ object GameSetup {
             }
         } catch (e: Exception) {
             Log.w(TAG, "the desktop's settings", e)
+        }
+    }
+
+    /**
+     * Wine's own fonts (Tahoma, its UI font, and the rest, in its data folder)
+     * in its Windows' Fonts folder too, registered there by their file names
+     * as Windows has them. DirectWrite (what browsers and newer programs draw
+     * text with) takes its fonts from that registry key and that folder only,
+     * and Wine registers its own by a path of its own DirectWrite can't open:
+     * without a Tahoma, Steam's browser, asking which font has a plain Latin
+     * character, was told "none" and asked again, until its stack ran out.
+     */
+    private fun wineFonts(container: Container, imageFs: ImageFs) {
+        val from = File(imageFs.winePath ?: return, "share/wine/fonts")
+        if (!from.isDirectory) return
+        // Wine's file, its name in Windows' Fonts, and its registry name.
+        val faces = listOf(
+            Triple("tahoma.ttf", "tahoma.ttf", "Tahoma (TrueType)"),
+            Triple("tahomabd.ttf", "tahomabd.ttf", "Tahoma Bold (TrueType)"),
+            Triple("symbol.ttf", "symbol.ttf", "Symbol (TrueType)"),
+            Triple("wingding.ttf", "wingdings.ttf", "Wingdings (TrueType)"),
+            Triple("webdings.ttf", "webdings.ttf", "Webdings (TrueType)"),
+            Triple("marlett.ttf", "marlett.ttf", "Marlett (TrueType)"),
+        )
+        try {
+            val fonts = File(container.rootDir, ".wine/drive_c/windows/Fonts").apply { mkdirs() }
+            val there = faces.filter { (wine, windows, _) ->
+                val font = File(from, wine)
+                if (!font.isFile) return@filter false
+                val copy = File(fonts, windows)
+                if (copy.length() != font.length()) font.copyTo(copy, overwrite = true)
+                true
+            }
+            File(container.rootDir, ".wine/system.reg").takeIf { it.isFile }?.let { reg ->
+                WineRegistryEditor(reg).use { r ->
+                    r.setCreateKeyIfNotExist(true)
+                    for ((_, windows, name) in there) {
+                        r.setStringValue("Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts", name, windows)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Wine's fonts", e)
         }
     }
 
