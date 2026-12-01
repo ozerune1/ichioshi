@@ -32,7 +32,7 @@ class WebSignInActivity : Activity() {
         const val EXTRA_PRELOAD = "preload"
 
         /** Whether a page's title is a bot check's (Cloudflare's). */
-        fn botCheck(title: String?): Boolean {
+        fun botCheck(title: String?): Boolean {
             val t = (title ?: "").lowercase()
             return listOf("just a moment", "attention required", "one moment, please", "checking your browser")
                 .any { t.contains(it) }
