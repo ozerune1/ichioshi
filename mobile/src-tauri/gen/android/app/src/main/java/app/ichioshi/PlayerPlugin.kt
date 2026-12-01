@@ -100,6 +100,8 @@ class GameArgs {
   var fullscreen: Boolean = true
   // Its Steam app (0: not Steam's).
   var steam_app: Int = 0
+  // Its saves synced with Steam Cloud, not played (a Steam game's).
+  var sync_only: Boolean = false
 }
 
 @InvokeArg
@@ -360,6 +362,7 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       putExtra(app.ichioshi.games.GameActivity.EXTRA_RESOLUTION, args.resolution)
       putExtra(app.ichioshi.games.GameActivity.EXTRA_FULLSCREEN, args.fullscreen)
       putExtra(app.ichioshi.games.GameActivity.EXTRA_STEAM_APP, args.steam_app)
+      putExtra(app.ichioshi.games.GameActivity.EXTRA_SYNC_ONLY, args.sync_only)
     }
     // Answered when the game's screen closes (the game's saves are synced then).
     startActivityForResult(invoke, intent, "gameClosed")

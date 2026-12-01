@@ -565,6 +565,9 @@ pub(super) struct Launch {
     /// Its Steam app, when it's Steam's (0: not): started through Steam's
     /// own Windows client on the phone.
     pub(super) steam_app: u32,
+    /// A Steam game's saves synced with Steam Cloud, not played (Steam
+    /// launches it, the runtime closes it at once; see GameActivity).
+    pub(super) sync_only: bool,
 }
 
 #[derive(Default)]
@@ -1244,6 +1247,9 @@ pub(super) enum VnAction {
     Download(u32),
     CancelDownload(u32),
     Play(u32),
+    /// The phone's: a Steam game's saves synced with Steam Cloud, without
+    /// playing it.
+    SteamSync(u32),
     /// Its files deleted (it stays in the library).
     Uninstall(u32),
     OpenFolder(u32),
@@ -2949,6 +2955,19 @@ impl App {
             }
             VnAction::SteamPhoneDownload(id) => self.steam_phone_download(id),
             VnAction::Play(id) => self.play_with_saves(id),
+            VnAction::SteamSync(id) => {
+                // (The phone's runtime asked to start it, to sync only.)
+                if cfg!(target_os = "android") {
+                    self.start_game(id);
+                }
+                match self.vn.launch.as_mut() {
+                    Some(l) if l.steam_app > 0 => l.sync_only = true,
+                    _ => {
+                        self.vn.launch = None;
+                        self.vn.playing = None;
+                    }
+                }
+            }
             VnAction::SyncAnyway(id, on) => self.sync_anyway(id, on),
             VnAction::SyncSaves(on) => self.sync_saves_setting(on),
             VnAction::SetRunner(path) => {
@@ -3912,6 +3931,7 @@ impl App {
                 resolution: o.resolution.unwrap_or_default(),
                 fullscreen: o.fullscreen.unwrap_or(true),
                 steam_app: game.steam.unwrap_or(0),
+                sync_only: false,
             });
             self.vn.playing = Some(id);
             return;

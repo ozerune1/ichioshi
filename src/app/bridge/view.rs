@@ -244,9 +244,12 @@ fn act(app: &mut App, core: &mut Core, action: Action) {
             }
             (core.emit)("steam_sign_out", Value::Null);
         }
-        // The phone's own runtime starts a Windows game.
-        Action::Vn(crate::app::vn_ui::VnAction::Play(id)) => {
-            app.perform(Action::Vn(crate::app::vn_ui::VnAction::Play(id)));
+        // The phone's own runtime starts a Windows game (or a Steam game, to
+        // sync its saves only).
+        Action::Vn(
+            a @ (crate::app::vn_ui::VnAction::Play(_) | crate::app::vn_ui::VnAction::SteamSync(_)),
+        ) => {
+            app.perform(Action::Vn(a));
             if let Some(launch) = app.vn.launch.take() {
                 (core.emit)("run_game", json!(launch));
             }
@@ -651,7 +654,7 @@ mod tests {
             emit: Arc::new(move |name, v| into.lock().unwrap().push((name.to_owned(), v))),
             rt: rt.handle().clone(),
         };
-        app.vn.launch = Some(Launch {
+        let lamp = Launch {
             title: "Lamp Street".into(),
             dir: dir.path().join("game"),
             exe: "Lamp.exe".into(),
@@ -665,11 +668,13 @@ mod tests {
             resolution: "1080".into(),
             fullscreen: false,
             steam_app: 0,
-        });
+            sync_only: false,
+        };
+        app.vn.launch = Some(lamp.clone());
         act(&mut app, &mut core, Action::Vn(VnAction::Play(17)));
-        let sent = sent.lock().unwrap().clone();
-        let [(name, game)] = &sent[..] else {
-            panic!("{sent:?}")
+        let got = sent.lock().unwrap().clone();
+        let [(name, game)] = &got[..] else {
+            panic!("{got:?}")
         };
         assert_eq!(name, "run_game");
         assert_eq!(game["exe"], "Lamp.exe");
@@ -682,6 +687,30 @@ mod tests {
         assert_eq!(game["dxvk"], "");
         assert_eq!(game["resolution"], "1080");
         assert_eq!(game["fullscreen"], false);
+        assert_eq!(game["sync_only"], false);
+
+        // A Steam game's saves synced, not played: the same launch, said so.
+        sent.lock().unwrap().clear();
+        app.vn.launch = Some(Launch {
+            steam_app: 4242,
+            ..lamp.clone()
+        });
+        act(&mut app, &mut core, Action::Vn(VnAction::SteamSync(17)));
+        let synced = sent.lock().unwrap().clone();
+        let [(name, game)] = &synced[..] else {
+            panic!("{synced:?}")
+        };
+        assert_eq!(name, "run_game");
+        assert_eq!(game["steam_app"], 4242);
+        assert_eq!(game["sync_only"], true);
+        // (Not a Steam game: nothing started.)
+        sent.lock().unwrap().clear();
+        app.vn.launch = Some(Launch {
+            steam_app: 0,
+            ..lamp
+        });
+        act(&mut app, &mut core, Action::Vn(VnAction::SteamSync(17)));
+        assert!(sent.lock().unwrap().is_empty());
 
         // A GOG game: what its page says of its saves.
         app.vn.accounts.gog = Some(crate::app::vn_ui::GogAccount {

@@ -73,6 +73,8 @@ class GameActivity : Activity() {
         /** Its Steam app (0: not Steam's): started through Steam's own
          * Windows client, in the prefix Steam games share (SteamWindows). */
         const val EXTRA_STEAM_APP = "steamApp"
+        /** A Steam game's saves synced with Steam Cloud, not played: see syncOnly. */
+        const val EXTRA_SYNC_ONLY = "syncOnly"
         /** In its result: how long the game ran (seconds). */
         const val RESULT_PLAYED = "played"
     }
@@ -105,6 +107,13 @@ class GameActivity : Activity() {
     private var logFile: File? = null
     /** Its Steam app (0: not a Steam game). */
     private val steamApp by lazy { intent.getIntExtra(EXTRA_STEAM_APP, 0) }
+    /**
+     * Its saves synced with Steam Cloud, not played: Steam downloads them
+     * only as it launches the game, so it's launched, and closed at once
+     * when its process shows (before it touches its saves); Steam uploads
+     * after, as after playing (afterSteamGame). Its time isn't counted.
+     */
+    private val syncOnly by lazy { steamApp > 0 && intent.getBooleanExtra(EXTRA_SYNC_ONLY, false) }
     /** The game's process seen running (a Steam game's: Steam started it). */
     @Volatile private var gameSeen = false
     /** When the game was first seen running, and last (its time played). */
@@ -140,7 +149,7 @@ class GameActivity : Activity() {
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
         }
-        GameService.start(this, intent.getStringExtra(EXTRA_TITLE) ?: "a game")
+        GameService.say(this, intent.getStringExtra(EXTRA_TITLE) ?: "a game", if (syncOnly) "Syncing saves with Steam Cloud…" else null)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN
@@ -595,7 +604,11 @@ class GameActivity : Activity() {
      */
     private fun coverUntilShown(xServer: XServer) {
         val cover = TextView(this).apply {
-            text = "Starting ${intent.getStringExtra(EXTRA_TITLE) ?: "the game"}…"
+            text = if (syncOnly) {
+                "Syncing ${intent.getStringExtra(EXTRA_TITLE) ?: "the game"}'s saves with Steam Cloud…"
+            } else {
+                "Starting ${intent.getStringExtra(EXTRA_TITLE) ?: "the game"}…"
+            }
             setTextColor(android.graphics.Color.LTGRAY)
             setBackgroundColor(android.graphics.Color.BLACK)
             gravity = android.view.Gravity.CENTER
@@ -618,7 +631,8 @@ class GameActivity : Activity() {
                 // (A Steam game: Steam's own windows shown too, its sign-in
                 // and its first update among them.)
                 if (steamApp > 0 && window.className.contains("steam", ignoreCase = true)) uncover(listening = true)
-                if (name.isNotEmpty() && window.className.contains(name, ignoreCase = true)) {
+                // (Syncing: the game's closed as it starts, never shown.)
+                if (!syncOnly && name.isNotEmpty() && window.className.contains(name, ignoreCase = true)) {
                     if (fullScreenWatched.compareAndSet(false, true)) {
                         runOnUiThread { frame.postDelayed({ askFullScreen(xServer) }, 1_500) }
                     }
@@ -730,14 +744,17 @@ class GameActivity : Activity() {
             var goneSince = 0L
             while (!closing) {
                 try {
-                    Thread.sleep(1_000)
+                    // (Syncing: looked for often, to be closed at once.)
+                    Thread.sleep(if (syncOnly && !seen) 200L else 1_000L)
                 } catch (e: InterruptedException) {
                     return@thread
                 }
                 val now = System.currentTimeMillis()
-                if (gameRunning()) {
+                val program = gameProgram()
+                if (program != null) {
                     // (Steam's cloud log from here: its sync after the game.)
                     if (steamApp > 0 && cloudMark < 0) cloudMark = cloudLog?.length() ?: 0L
+                    if (syncOnly && !seen) closeForSync(program)
                     seen = true
                     gameSeen = true
                     if (firstSeenAt == 0L) firstSeenAt = now
@@ -783,6 +800,20 @@ class GameActivity : Activity() {
             if (game) return program
         }
         return null
+    }
+
+    /**
+     * Syncing: the game closed as soon as Steam started it (Steam has
+     * downloaded its saves by then), before it reads or writes them.
+     */
+    private fun closeForSync(program: String) {
+        val exe = program.substringAfterLast('\\')
+        Log.i(TAG, "syncing: Steam started the game ($exe): closing it")
+        try {
+            display?.getxServer()?.winHandler?.exec("taskkill.exe /f /im \"$exe\"")
+        } catch (e: Exception) {
+            Log.w(TAG, "closing the game", e)
+        }
     }
 
     /** Whether Steam's client (steam.exe) runs. */
@@ -1347,7 +1378,7 @@ class GameActivity : Activity() {
 
     /** Closing: how long the game ran said back (its time counted). */
     override fun finish() {
-        val played = if (firstSeenAt > 0) (lastSeenAt - firstSeenAt) / 1000 else 0L
+        val played = if (firstSeenAt > 0 && !syncOnly) (lastSeenAt - firstSeenAt) / 1000 else 0L
         setResult(RESULT_OK, android.content.Intent().putExtra(RESULT_PLAYED, played))
         super.finish()
     }

@@ -613,11 +613,17 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
         }));
     } else if let Some(g) = entry.and_then(|e| e.installed.as_ref()) {
         let windows = g.os == "windows" && play::os_here() != "windows";
+        let mut buttons = vec![ui.button("▶  Play", Some(vn(VnAction::Play(id))))];
+        // (A Steam game's saves synced with Steam Cloud without playing.)
+        if g.steam.is_some() {
+            buttons.push(ui.button(
+                "⇅  Sync saves with Steam",
+                Some(vn(VnAction::SteamSync(id))),
+            ));
+        }
+        buttons.push(ui.button("Delete its files", Some(vn(VnAction::Uninstall(id)))));
         game.push(json!({
-            "buttons": [
-                ui.button("▶  Play", Some(vn(VnAction::Play(id)))),
-                ui.button("Delete its files", Some(vn(VnAction::Uninstall(id)))),
-            ],
+            "buttons": buttons,
             "text": format!("From {} · {}{}", g.source_name(), fmt_bytes(g.bytes),
                 if windows { " · run by Ichioshi's Windows runtime" } else { "" }),
         }));
