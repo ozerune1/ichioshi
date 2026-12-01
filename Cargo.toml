@@ -5,7 +5,7 @@ members = [".", "mobile/src-tauri", "installer", "web"]
 
 [package]
 name = "ichioshi"
-version = "0.5.55"
+version = "0.5.56"
 edition = "2024"
 
 [dependencies]
