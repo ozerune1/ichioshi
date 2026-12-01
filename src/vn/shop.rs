@@ -43,6 +43,38 @@ fn cookie_for(s: &Session, shop: Shop, url: &str) -> Option<String> {
     c
 }
 
+/// A request as the browser your session is from (its User-Agent: a bot
+/// check's pass, Cloudflare's, holds only for it).
+fn as_browser(req: reqwest::RequestBuilder, s: &Session) -> reqwest::RequestBuilder {
+    match &s.user_agent {
+        Some(ua) => req.header(reqwest::header::USER_AGENT, ua),
+        None => req,
+    }
+}
+
+/// Whether an answer is a bot check's (Cloudflare's: its challenge, or its
+/// block), not the store's.
+fn bot_check(resp: &reqwest::Response) -> bool {
+    let h = resp.headers();
+    let said = |name: &str| {
+        (h.get(name))
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_lowercase)
+    };
+    let cloudflare = said("server").is_some_and(|s| s.contains("cloudflare"));
+    said("cf-mitigated").is_some_and(|m| m.contains("challenge"))
+        || (cloudflare && matches!(resp.status().as_u16(), 403 | 429 | 503))
+}
+
+/// What to say when a store's bot check stopped Ichioshi.
+pub fn bot_check_said(shop: Shop) -> String {
+    format!(
+        "{0}'s browser check (Cloudflare's) stopped Ichioshi: tap \"Sign in again\" by {0} \
+         (Settings › Lists)",
+        shop.name()
+    )
+}
+
 /// A store read with your session there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -169,6 +201,7 @@ impl Shop {
             start: start.into(),
             done: done.into(),
             cookie_urls: cookies.iter().map(|c| (*c).to_owned()).collect(),
+            preload: Default::default(),
         }
     }
 }
@@ -231,7 +264,7 @@ fn text_of(html: &str) -> String {
 /// A page read with your session (the store's address's cookies); signed
 /// out (sent to its sign-in page): said so.
 async fn page_with(http: &reqwest::Client, s: &Session, url: &str, shop: Shop) -> Result<String> {
-    let mut req = http.get(local(url)).timeout(Duration::from_secs(60));
+    let mut req = as_browser(http.get(local(url)), s).timeout(Duration::from_secs(60));
     if let Some(c) = cookie_for(s, shop, url) {
         req = req.header(reqwest::header::COOKIE, c);
     }
@@ -239,6 +272,9 @@ async fn page_with(http: &reqwest::Client, s: &Session, url: &str, shop: Shop) -
         .send()
         .await
         .with_context(|| format!("couldn't reach {}", shop.name()))?;
+    if bot_check(&resp) {
+        bail!("{}", bot_check_said(shop));
+    }
     let at = resp.url().to_string();
     if at.contains("login") || at.contains("verify") {
         bail!(
@@ -535,7 +571,7 @@ const GAMES: &[&str] = &[
 
 async fn play_get(http: &reqwest::Client, s: &Session, path: &str) -> Result<reqwest::Response> {
     let url = format!("{PLAY}{path}");
-    let mut req = http.get(local(&url)).timeout(Duration::from_secs(60));
+    let mut req = as_browser(http.get(local(&url)), s).timeout(Duration::from_secs(60));
     if let Some(c) = cookie_for(s, Shop::Dlsite, &url) {
         req = req.header(reqwest::header::COOKIE, c);
     }
@@ -559,8 +595,7 @@ pub async fn dlsite_owned(http: &reqwest::Client, s: &Session) -> Result<Vec<Ite
     let mut out = Vec::new();
     for chunk in worknos.chunks(50) {
         let url = format!("{PLAY}content/works");
-        let mut req = http
-            .post(local(&url))
+        let mut req = as_browser(http.post(local(&url)), s)
             .json(&json!(chunk))
             .timeout(Duration::from_secs(60));
         if let Some(c) = cookie_for(s, Shop::Dlsite, &url) {
@@ -609,7 +644,7 @@ async fn sends_to(
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let mut req = http.get(local(url)).timeout(Duration::from_secs(60));
+    let mut req = as_browser(http.get(local(url)), s).timeout(Duration::from_secs(60));
     if let Some(c) = with_got(cookie_for(s, Shop::Dlsite, url), got) {
         req = req.header(reqwest::header::COOKIE, c);
     }
@@ -758,7 +793,7 @@ pub async fn download_request(
             }
         }
     }
-    let mut req = http.get(local(&at));
+    let mut req = as_browser(http.get(local(&at)), s);
     if let Some(c) = with_got(cookie_for(s, shop, &at), &got) {
         req = req.header(reqwest::header::COOKIE, c);
     }
@@ -906,8 +941,11 @@ mod tests {
             let path = req.target.split('?').next().unwrap().to_owned();
             match path.as_str() {
                 "/play.dlsite.com/api/v3/content/sales" => {
-                    // (DLsite's whole session, Cloudflare's left out.)
-                    assert_eq!(cookie, "dl=d; play_session=p; __DLsite_SID=w");
+                    // (DLsite's whole session.)
+                    assert_eq!(
+                        cookie,
+                        "dl=d; play_session=p; cf_clearance=no; __DLsite_SID=w"
+                    );
                     Resp::html(
                         200,
                         r#"[{"workno":"RJ01207","sales_date":"2024"},{"workno":"RJ01300"}]"#,
@@ -994,6 +1032,82 @@ mod tests {
             "{cookie}"
         );
         assert!(!cookie.contains("Domain="), "{cookie}");
+    }
+
+    /// Denpasoft with your session: as the browser it's from (its
+    /// User-Agent, Cloudflare's pass with the rest), its Downloads page
+    /// read; its sign-in form: signed out; Cloudflare's check: said so.
+    #[test]
+    fn denpasoft_with_your_session() {
+        use crate::mock_http::{Resp, mock};
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ua = "Mozilla/5.0 (Linux; Android 15; wv) Chrome/140";
+        let server = rt.block_on(mock(move |req| {
+            let cookie = req.headers.get("cookie").cloned().unwrap_or_default();
+            let agent = req.headers.get("user-agent").cloned().unwrap_or_default();
+            match (cookie.as_str(), agent == ua) {
+                ("wordpress_logged_in_a=1; cf_clearance=pass", true) => Resp::html(
+                    200,
+                    r#"<nav class="woocommerce-MyAccount-navigation"></nav><table><tr>
+                    <td class="download-product"><a href="https://denpasoft.com/product/night-tide/">Night Tide</a></td>
+                    <td class="download-file"><a href="https://denpasoft.com/?download_file=5&amp;key=k">Night Tide</a></td></tr></table>"#,
+                ),
+                ("wordpress_logged_in_a=1; cf_clearance=pass", false) => Resp {
+                    status: 403,
+                    headers: vec![
+                        ("Server".into(), "cloudflare".into()),
+                        ("cf-mitigated".into(), "challenge".into()),
+                    ],
+                    body: b"<title>Just a moment...</title>".to_vec(),
+                },
+                _ => Resp::html(
+                    200,
+                    r#"<form class="woocommerce-form woocommerce-form-login login" method="post">"#,
+                ),
+            }
+        }));
+        *BASE.lock().unwrap() = Some(server);
+        let _reset = Reset;
+        let http = reqwest::Client::new();
+        let said = |ua: Option<&str>| {
+            let mut s = Session::from_said(&json!({
+                "https://denpasoft.com/": "wordpress_logged_in_a=1; cf_clearance=pass"}));
+            s.user_agent = ua.map(str::to_owned);
+            s
+        };
+        let owned = rt
+            .block_on(denpasoft_owned(&http, &said(Some(ua))))
+            .unwrap();
+        assert_eq!(owned.len(), 1);
+        assert_eq!(owned[0].code, "night-tide");
+        let checked = rt
+            .block_on(denpasoft_owned(&http, &said(None)))
+            .unwrap_err()
+            .to_string();
+        assert!(checked.contains("browser check"), "{checked}");
+        let out = rt
+            .block_on(denpasoft_owned(&http, &Session::default()))
+            .unwrap_err()
+            .to_string();
+        assert!(out.contains("signed you out"), "{out}");
+        let req = rt
+            .block_on(download_request(
+                &http,
+                &said(Some(ua)),
+                Shop::Denpasoft,
+                &owned[0].files[0].url,
+            ))
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(req.headers()["user-agent"], ua);
+        assert!(
+            req.headers()["cookie"]
+                .to_str()
+                .unwrap()
+                .contains("cf_clearance=pass")
+        );
     }
 
     #[test]

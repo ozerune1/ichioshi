@@ -1119,8 +1119,9 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
         if ui.app.vn.accounts.shops.contains_key(&shop) {
             let n = ui.app.vn.shop_items.get(&shop).map_or(0, Vec::len);
             items.push(said(format!("Signed in · {n} games"), "good"));
+            let again = ui.button("Sign in again", Some(vn(VnAction::ShopSignIn(shop))));
             let out = ui.button("Sign out", Some(vn(VnAction::ShopSignOut(shop))));
-            items.push(buttons(vec![out], false));
+            items.push(buttons(vec![again, out], false));
         } else {
             items.push(said(
                 "Signs in on its own page: Ichioshi keeps that session, not your password.",

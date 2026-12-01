@@ -1,9 +1,10 @@
 //! Signing in to a store on its own page (its captcha and all): on a
 //! computer in Ichioshi's sign-in window (ichioshi-web, beside the app: the
 //! system's web view), on the phone in its own (the phone app's). What
-//! comes back is the store's session: its cookies, by address. Cloudflare's
-//! own cookies are never kept: Ichioshi doesn't stand in for the browser
-//! that passed its check.
+//! comes back is the store's session: its cookies, by address (a bot
+//! check's pass among them, Cloudflare's), and the browser's User-Agent,
+//! which Ichioshi then speaks with to that store (a check's pass holds only
+//! for the browser that earned it).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -13,7 +14,9 @@ use serde::{Deserialize, Serialize};
 
 /// A store's sign-in page: where it starts, what's in the address once
 /// you're signed in ("!login": once it has left the pages with "login" in
-/// their address; "cookie:x": once a cookie named x… is set), and the addresses whose cookies are its session.
+/// their address; "cookie:x": once a cookie named x… is set), and the
+/// addresses whose cookies are its session. Never done on a bot check's
+/// page ("Just a moment…"): once it's past it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
@@ -21,13 +24,36 @@ pub struct Page {
     pub start: String,
     pub done: String,
     pub cookie_urls: Vec<String>,
+    /// Cookies put in before it opens (by address, "a=b; c=d"): the
+    /// session you have, so signing in again is only getting past its
+    /// check again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub preload: BTreeMap<String, String>,
 }
 
-/// A store's session: its cookies, by address ("name=value; ..." each).
+impl Page {
+    /// Opened with the session you have, when it can tell you're signed
+    /// in from its cookies ("cookie:x"; one telling by the address would
+    /// never see you sign in).
+    pub fn with_session(mut self, s: Option<&Session>) -> Page {
+        if let Some(s) = s.filter(|_| self.done.starts_with("cookie:")) {
+            self.preload = (s.cookies.iter())
+                .filter(|(_, c)| !c.is_empty())
+                .map(|(u, c)| (u.clone(), c.clone()))
+                .collect();
+        }
+        self
+    }
+}
+
+/// A store's session: its cookies, by address ("name=value; ..." each),
+/// and the User-Agent of the browser they're from (said to the store with
+/// them).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
     pub cookies: BTreeMap<String, String>,
+    pub user_agent: Option<String>,
 }
 
 impl Session {
@@ -47,11 +73,19 @@ impl Session {
     }
 
     /// From what a sign-in window said: {"cookies": {url: [[name, value],
-    /// ...]}} (the computer's), or {url: "a=b; c=d"} (the phone's).
+    /// ...]}, "userAgent": ...} (the computer's), or {url: "a=b; c=d",
+    /// "userAgent": ...} (the phone's).
     pub fn from_said(v: &serde_json::Value) -> Session {
         let mut cookies = BTreeMap::new();
         let all = v.get("cookies").unwrap_or(v);
+        let user_agent = (v["userAgent"].as_str())
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(str::to_owned);
         for (url, list) in all.as_object().into_iter().flatten() {
+            if url == "userAgent" {
+                continue;
+            }
             let pairs: Vec<(String, String)> = match list {
                 serde_json::Value::Array(a) => a
                     .iter()
@@ -68,13 +102,15 @@ impl Session {
             };
             let header = pairs
                 .into_iter()
-                .filter(|(n, _)| !cloudflares(n))
                 .map(|(n, v)| format!("{n}={v}"))
                 .collect::<Vec<_>>()
                 .join("; ");
             cookies.insert(url.clone(), header);
         }
-        Session { cookies }
+        Session {
+            cookies,
+            user_agent,
+        }
     }
 
     /// All its addresses' cookies together (a store whose session is on
@@ -95,11 +131,6 @@ impl Session {
     }
 }
 
-/// Whether a cookie is Cloudflare's own (its check's pass): never kept.
-pub fn cloudflares(name: &str) -> bool {
-    name == "cf_clearance" || name.starts_with("__cf") || name.starts_with("_cf")
-}
-
 /// Where the sign-in window is: beside this program.
 pub fn window_program() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -118,6 +149,10 @@ pub async fn on_a_computer(page: &Page) -> Result<Session> {
     let program = window_program()
         .context("Ichioshi's sign-in window (ichioshi-web) isn't beside the app")?;
     let out = tokio::process::Command::new(program)
+        .env(
+            "ICHIOSHI_WEB_COOKIES",
+            serde_json::to_string(&page.preload).unwrap_or_default(),
+        )
         .arg(&page.title)
         .arg(&page.start)
         .arg(&page.done)
@@ -152,30 +187,62 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_session_from_either_window_without_cloudflares() {
-        let computer = serde_json::json!({"url": "https://store.example/mypage", "cookies": {
+    fn a_session_from_either_window() {
+        let ua = "Mozilla/5.0 (Linux; Android 15) Chrome/140";
+        let computer = serde_json::json!({"url": "https://store.example/mypage", "userAgent": ua,
+            "cookies": {
             "https://store.example/": [["PHPSESSID", "abc"], ["cf_clearance", "pass"], ["remember", "1"]],
             "https://play.store.example/": []}});
         let s = Session::from_said(&computer);
         assert_eq!(
             s.header_for("https://store.example/library?page=2")
                 .as_deref(),
-            Some("PHPSESSID=abc; remember=1")
+            Some("PHPSESSID=abc; cf_clearance=pass; remember=1")
         );
+        assert_eq!(s.user_agent.as_deref(), Some(ua));
         assert_eq!(
             s.header_for("https://play.store.example/api").as_deref(),
             None
         );
-        let phone =
-            serde_json::json!({"https://store.example/": "PHPSESSID=abc; __cf_bm=x; remember=1"});
+        let phone = serde_json::json!({"https://store.example/":
+            "PHPSESSID=abc; cf_clearance=pass; remember=1", "userAgent": ua});
+        let p = Session::from_said(&phone);
         assert_eq!(
-            Session::from_said(&phone).cookies,
+            p.cookies,
             s.cookies
                 .clone()
                 .into_iter()
                 .filter(|(_, c)| !c.is_empty())
                 .collect()
         );
+        assert_eq!(p.user_agent.as_deref(), Some(ua));
         assert!(Session::default().is_empty());
+    }
+
+    /// Signing in again opens with your session, when the page tells
+    /// you're signed in by a cookie (by the address: it never could).
+    #[test]
+    fn signing_in_again_opens_with_your_session() {
+        let page = |done: &str| Page {
+            title: "Sign in".into(),
+            start: "https://store.example/account/".into(),
+            done: done.into(),
+            cookie_urls: vec!["https://store.example/".into()],
+            preload: BTreeMap::new(),
+        };
+        let s = Session::from_said(&serde_json::json!({
+            "https://store.example/": "wordpress_logged_in_x=1; cf_clearance=old"}));
+        let again = page("cookie:wordpress_logged_in_").with_session(Some(&s));
+        assert_eq!(
+            again.preload["https://store.example/"],
+            "wordpress_logged_in_x=1; cf_clearance=old"
+        );
+        assert!(page("!login").with_session(Some(&s)).preload.is_empty());
+        assert!(
+            page("cookie:x").with_session(None).preload.is_empty(),
+            "a first sign-in: nothing"
+        );
+        let said = serde_json::to_value(page("!login")).unwrap();
+        assert!(said.get("preload").is_none(), "{said}");
     }
 }

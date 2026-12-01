@@ -5,12 +5,18 @@
 //! `ichioshi-web <title> <start> <done> <cookie url>...`: opens `start`;
 //! once the page's address has `done` in it (signed in; "!login": once it
 //! has left the pages with "login" in their address; "cookie:x": once
-//! one of the cookie urls has a cookie whose name starts with x), prints what the
-//! app needs, a line of JSON — {"url": the page's address, "cookies":
-//! {cookie url: [[name, value], ...]}} — and closes. Closed before that:
-//! nothing printed, and it exits with 2.
+//! one of the cookie urls has a cookie whose name starts with x; never on a
+//! bot check's page, "Just a moment…"), prints what the app needs, a line
+//! of JSON — {"url": the page's address, "cookies": {cookie url: [[name,
+//! value], ...]}, "userAgent": the web view's} — and closes. Closed before
+//! that: nothing printed, and it exits with 2.
+//!
+//! ICHIOSHI_WEB_COOKIES, {url: "a=b; c=d"}: cookies put in before it opens
+//! (the session the app has: signing in again).
 
-use std::time::Duration;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
@@ -46,7 +52,20 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let builder = WebViewBuilder::new().with_url(&start).with_incognito(true);
+    // (The session the app has, put in before the page opens.)
+    let preload: serde_json::Map<String, serde_json::Value> = std::env::var("ICHIOSHI_WEB_COOKIES")
+        .ok()
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default();
+    // (The page's title: a bot check's page is never where it's done.)
+    let page_title = Rc::new(RefCell::new(String::new()));
+    let seen_title = page_title.clone();
+    let mut builder = WebViewBuilder::new()
+        .with_incognito(true)
+        .with_document_title_changed_handler(move |t| *seen_title.borrow_mut() = t);
+    if preload.is_empty() {
+        builder = builder.with_url(&start);
+    }
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     let webview = builder.build(&window);
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -68,6 +87,30 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if !preload.is_empty() {
+        for (url, header) in &preload {
+            let Some(host) = host_of(url) else {
+                continue;
+            };
+            for pair in header.as_str().unwrap_or_default().split(';') {
+                let Some((name, value)) = pair.trim().split_once('=') else {
+                    continue;
+                };
+                let c = wry::cookie::Cookie::build((name.to_owned(), value.to_owned()))
+                    .domain(host.clone())
+                    .path("/")
+                    .secure(true)
+                    .build();
+                if let Err(e) = webview.set_cookie(&c) {
+                    eprintln!("couldn't put a cookie in: {e}");
+                }
+            }
+        }
+        if let Err(e) = webview.load_url(&start) {
+            eprintln!("couldn't open the page: {e}");
+            std::process::exit(1);
+        }
+    }
 
     // ("cookie:x": done once a cookie named x… is there.)
     let cookie_done = done.strip_prefix("cookie:").map(str::to_owned);
@@ -77,10 +120,27 @@ fn main() {
         None => (false, done),
     };
     let mut seen = false;
+    // (Signed in: what's said, once the web view's User-Agent is in, or a
+    // few seconds on without it.)
+    let (ua_tx, ua_rx) = std::sync::mpsc::channel::<String>();
+    let mut said: Option<(serde_json::Value, Instant)> = None;
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
             Event::UserEvent(()) => {
+                if let Some((out, since)) = &mut said {
+                    let ua = ua_rx.try_recv().ok();
+                    if ua.is_none() && since.elapsed() < Duration::from_secs(3) {
+                        return;
+                    }
+                    let ua = ua
+                        .and_then(|j| serde_json::from_str::<String>(&j).ok())
+                        .unwrap_or_default();
+                    out["userAgent"] = serde_json::Value::String(ua);
+                    println!("{out}");
+                    *flow = ControlFlow::Exit;
+                    return;
+                }
                 let Ok(url) = webview.url() else {
                     return;
                 };
@@ -101,7 +161,7 @@ fn main() {
                 } else {
                     has
                 };
-                if !signed_in {
+                if !signed_in || bot_check(&page_title.borrow()) {
                     return;
                 }
                 let mut cookies = serde_json::Map::new();
@@ -113,8 +173,18 @@ fn main() {
                         .collect();
                     cookies.insert(u.clone(), serde_json::Value::Array(list));
                 }
-                println!("{}", serde_json::json!({"url": url, "cookies": cookies}));
-                *flow = ControlFlow::Exit;
+                let tx = ua_tx.clone();
+                let asked =
+                    webview.evaluate_script_with_callback("navigator.userAgent", move |ua| {
+                        let _ = tx.send(ua);
+                    });
+                if let Err(e) = asked {
+                    eprintln!("couldn't ask the web view its User-Agent: {e}");
+                }
+                said = Some((
+                    serde_json::json!({"url": url, "cookies": cookies}),
+                    Instant::now(),
+                ));
             }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
@@ -123,4 +193,26 @@ fn main() {
             _ => {}
         }
     });
+}
+
+/// An address's host.
+fn host_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let host = host.split(':').next()?;
+    (!host.is_empty()).then(|| host.to_owned())
+}
+
+/// Whether a page's title is a bot check's (Cloudflare's "Just a moment…").
+fn bot_check(title: &str) -> bool {
+    let t = title.to_lowercase();
+    [
+        "just a moment",
+        "attention required",
+        "one moment, please",
+        "checking your browser",
+    ]
+    .iter()
+    .any(|w| t.contains(w))
 }

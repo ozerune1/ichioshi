@@ -1347,6 +1347,14 @@ impl Gui {
                 b = b.push(
                     row![
                         weak(format!("Signed in · {n} games")),
+                        secondary(
+                            if s.signing_in_shop == Some(shop) {
+                                "Signing in, in its window…"
+                            } else {
+                                "Sign in again"
+                            },
+                            (s.signing_in_shop.is_none()).then(|| vn(VnAction::ShopSignIn(shop))),
+                        ),
                         secondary("Sign out", Some(vn(VnAction::ShopSignOut(shop)))),
                     ]
                     .spacing(12)

@@ -2904,8 +2904,11 @@ impl App {
                     return;
                 }
                 self.vn.signing_in_shop = Some(shop);
+                // (Signed in already: again, with that session; a store
+                // that tells by its cookies is then only its check again.)
+                let page = shop.page().with_session(self.vn.accounts.shops.get(&shop));
                 self.spawn(async move {
-                    let result = crate::web_sign_in::on_a_computer(&shop.page())
+                    let result = crate::web_sign_in::on_a_computer(&page)
                         .await
                         .map_err(|e| format!("{e:#}"));
                     Msg::Vn(VnMsg::ShopSignedIn { shop, result })
@@ -3611,7 +3614,15 @@ impl App {
                 let mut paths = Vec::new();
                 for f in &files {
                     let req = shop::download_request(&http, &session, s, &f.url).await?;
-                    paths.push(fetch_to(req, &store, progress.clone()).await?);
+                    // (Refused: most likely the store's browser check.)
+                    let got = fetch_to(req, &store, progress.clone()).await.map_err(|e| {
+                        if format!("{e:#}").contains("403") {
+                            anyhow::anyhow!("{e:#}. {}", shop::bot_check_said(s))
+                        } else {
+                            e
+                        }
+                    });
+                    paths.push(got?);
                 }
                 // (A game's serial number, kept beside it.)
                 if let Some(serial) = serial {

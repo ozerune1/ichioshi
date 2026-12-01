@@ -168,6 +168,7 @@ pub fn store_page() -> crate::web_sign_in::Page {
         start: "https://store.steampowered.com/login/?redir=account%2F".into(),
         done: "store.steampowered.com/account".into(),
         cookie_urls: vec!["https://store.steampowered.com/".into()],
+        preload: Default::default(),
     }
 }
 

@@ -54,6 +54,7 @@ class WebSignInArgs {
   var start: String = ""
   var done: String = ""
   var cookieUrls: Array<String> = arrayOf()
+  var preload: Map<String, String> = mapOf()
 }
 
 /** A series' "Add files…": what it takes, and the folder they go in. */
@@ -289,6 +290,7 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       putExtra(app.ichioshi.games.WebSignInActivity.EXTRA_START, args.start)
       putExtra(app.ichioshi.games.WebSignInActivity.EXTRA_DONE, args.done)
       putExtra(app.ichioshi.games.WebSignInActivity.EXTRA_COOKIE_URLS, args.cookieUrls)
+      putExtra(app.ichioshi.games.WebSignInActivity.EXTRA_PRELOAD, org.json.JSONObject(args.preload).toString())
     }
     startActivityForResult(invoke, intent, "webSignedIn")
   }

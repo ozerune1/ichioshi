@@ -7739,7 +7739,7 @@ fn visual_novels_from_vndb_and_gog() {
                 {"id":9003,"filename":"lamp-voices-patch.zip","type":"default","p_windows":true}]}"#),
             ("GET", "/itch/uploads/9003/download") => Resp::binary(200, itch_patch.clone()),
             ("GET", "/mg/www.mangagamer.com/mypage_index.php") => {
-                assert!(req.headers.get("cookie").is_some_and(|c| c == "PHPSESSID=s; agechk=true"));
+                assert!(req.headers.get("cookie").is_some_and(|c| c == "PHPSESSID=s; cf_clearance=no; agechk=true"));
                 Resp::html(200, r#"<table><tr><td><a href="detail.php?product_code=1300">Lamp Street 18+ Patch (download)</a></td>
                     <td><input type="button" value="Download" onclick="S3_download('y');location.href='download_s3.php?product_code=1300&amp;series=1'"></td></tr></table>"#)
             }

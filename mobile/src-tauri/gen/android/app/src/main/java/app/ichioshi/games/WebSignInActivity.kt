@@ -14,10 +14,13 @@ import org.json.JSONObject
  * the stores Ichioshi reads with your session there (MangaGamer, Johren,
  * DLsite, Denpasoft): once the page's address has EXTRA_DONE in it (signed
  * in; "!x": once it has left the pages with x in their address; "cookie:x":
- * once one of EXTRA_COOKIE_URLS has a cookie whose name starts with x), the
- * session's cookies for each of EXTRA_COOKIE_URLS go back to the app (as
- * JSON: {url: "name=value; ..."}), and the page closes. Nothing is kept here
- * after: its cookies are cleared before and after.
+ * once one of EXTRA_COOKIE_URLS has a cookie whose name starts with x; never
+ * on a bot check's page, "Just a moment…"), the session's cookies for each
+ * of EXTRA_COOKIE_URLS go back to the app with the web view's User-Agent
+ * (as JSON: {url: "name=value; ...", "userAgent": ...}), and the page
+ * closes. EXTRA_PRELOAD ({url: "name=value; ..."}): cookies put in before
+ * it opens (the session the app has: signing in again). Nothing is kept
+ * here after: its cookies are cleared before and after.
  */
 class WebSignInActivity : Activity() {
     companion object {
@@ -26,6 +29,14 @@ class WebSignInActivity : Activity() {
         const val EXTRA_DONE = "done"
         const val EXTRA_COOKIE_URLS = "cookie_urls"
         const val EXTRA_SESSION = "session"
+        const val EXTRA_PRELOAD = "preload"
+
+        /** Whether a page's title is a bot check's (Cloudflare's). */
+        fn botCheck(title: String?): Boolean {
+            val t = (title ?: "").lowercase()
+            return listOf("just a moment", "attention required", "one moment, please", "checking your browser")
+                .any { t.contains(it) }
+        }
     }
 
     private lateinit var web: WebView
@@ -42,9 +53,13 @@ class WebSignInActivity : Activity() {
         val done = doneSpec.removePrefix("!")
         var seen = false
         val cookieUrls = intent.getStringArrayExtra(EXTRA_COOKIE_URLS) ?: arrayOf(start)
+        val preload = try {
+            JSONObject(intent.getStringExtra(EXTRA_PRELOAD) ?: "{}")
+        } catch (e: Exception) {
+            JSONObject()
+        }
         val cookies = CookieManager.getInstance()
         cookies.setAcceptCookie(true)
-        cookies.removeAllCookies(null)
         web = WebView(this)
         cookies.setAcceptThirdPartyCookies(web, true)
         web.settings.javaScriptEnabled = true
@@ -53,6 +68,7 @@ class WebSignInActivity : Activity() {
             override fun onPageFinished(view: WebView, url: String) {
                 val has = url.contains(done)
                 seen = seen || has
+                if (botCheck(view.title)) return
                 val signedIn = when {
                     cookieDone != null -> !url.startsWith("about:") && cookieUrls.any { u ->
                         (cookies.getCookie(u) ?: "").split(";").any { it.trim().startsWith(cookieDone) }
@@ -65,6 +81,7 @@ class WebSignInActivity : Activity() {
                 cookies.flush()
                 val session = JSONObject()
                 for (u in cookieUrls) session.put(u, cookies.getCookie(u) ?: "")
+                session.put("userAgent", view.settings.userAgentString ?: "")
                 setResult(RESULT_OK, Intent().putExtra(EXTRA_SESSION, session.toString()))
                 finish()
             }
@@ -78,7 +95,17 @@ class WebSignInActivity : Activity() {
             insets
         }
         setContentView(frame)
-        web.loadUrl(start)
+        // (Cleared first, then the session the app has put in, then the
+        // page: in that order, clearing being done in the background.)
+        cookies.removeAllCookies {
+            for (u in preload.keys()) {
+                for (pair in preload.optString(u).split(";")) {
+                    if (pair.contains("=")) cookies.setCookie(u, pair.trim())
+                }
+            }
+            cookies.flush()
+            web.loadUrl(start)
+        }
     }
 
     @Deprecated("Back goes back in the page first.")

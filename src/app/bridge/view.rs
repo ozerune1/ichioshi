@@ -196,7 +196,8 @@ fn act(app: &mut App, core: &mut Core, action: Action) {
         Action::Vn(crate::app::vn_ui::VnAction::ShopSignIn(shop)) => {
             (core.emit)(
                 "web_sign_in",
-                json!({"store": shop.key(), "page": shop.page()}),
+                json!({"store": shop.key(),
+                    "page": shop.page().with_session(app.vn.accounts.shops.get(&shop))}),
             );
         }
         // A visual novel's game or patch from a file: the phone's own picker
@@ -539,7 +540,7 @@ mod tests {
             app.vn.accounts.shops[&crate::vn::shop::Shop::Dlsite]
                 .header_for("https://play.dlsite.com/api")
                 .as_deref(),
-            Some("play_session=p")
+            Some("play_session=p; __cf_bm=x")
         );
         // (Not one it takes: said.)
         command(
