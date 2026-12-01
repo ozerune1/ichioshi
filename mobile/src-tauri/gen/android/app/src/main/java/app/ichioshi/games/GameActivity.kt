@@ -116,6 +116,11 @@ class GameActivity : Activity() {
     @SuppressLint("SetTextI18n")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // (Back on newer Android: through its dispatcher.)
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
+        }
+        GameService.start(this, intent.getStringExtra(EXTRA_TITLE) ?: "a game")
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN
@@ -472,13 +477,13 @@ class GameActivity : Activity() {
                     val ran = System.currentTimeMillis() - started
                     when {
                         closing -> {}
-                        // Steam's client closed: after the game (back to
-                        // Ichioshi), or before it started (said).
+                        // Steam's client closed: after the game or when asked
+                        // (back to Ichioshi), or before it started (said).
                         // (Steam restarts itself after updating: still running,
                         // so waited for.)
                         steamApp > 0 -> whenSteamGone {
                             val secs = (System.currentTimeMillis() - started) / 1000
-                            if (gameSeen) runOnUiThread { finish() } else fail("Steam closed after $secs seconds, before the game started.", null)
+                            if (gameSeen || shutdownAsked != 0L) runOnUiThread { finish() } else fail("Steam closed after $secs seconds, before the game started.", null)
                         }
                         // Played, and closed: back to Ichioshi.
                         code == 0 && ran > 60_000 -> runOnUiThread { finish() }
@@ -782,11 +787,11 @@ class GameActivity : Activity() {
      * saves first; the player closes when it has (Wine's ended), or after
      * two minutes anyway.
      */
-    private fun steamShutdown() {
+    private fun steamShutdown(said: String = "Saving to Steam Cloud…") {
         if (shutdownAsked != 0L) return
         shutdownAsked = System.currentTimeMillis()
-        Log.i(TAG, "the game exited: asking Steam to shut down (its cloud saves synced first)")
-        runOnUiThread { coverWith("Saving to Steam Cloud…") }
+        Log.i(TAG, "asking Steam to shut down ($said): it saves what it keeps (cloud saves, your sign-in, EULAs) first")
+        runOnUiThread { coverWith(said) }
         try {
             display?.getxServer()?.winHandler?.exec("cmd.exe /c ${SteamWindows.SHUTDOWN_BAT}")
         } catch (e: Exception) {
@@ -1166,8 +1171,25 @@ class GameActivity : Activity() {
         }
     }
 
+    /**
+     * Back, a Steam game's: Steam asked to shut down first (killed, it keeps
+     * nothing of the session: your sign-in, an EULA you accepted, cloud
+     * saves); again: closed at once.
+     */
+    private fun back() {
+        if (steamApp > 0 && environment != null && shutdownAsked == 0L && steamRunning()) {
+            thread(name = "ichioshi-steam-close", isDaemon = true) { steamShutdown("Closing Steam (saving what it keeps)…") }
+            return
+        }
+        finish()
+    }
+
+    @Deprecated("Back on Android 12 and older")
+    override fun onBackPressed() = back()
+
     override fun onDestroy() {
         closing = true
+        GameService.stop(this)
         copySteamLogs()
         logcat?.destroy()
         try {

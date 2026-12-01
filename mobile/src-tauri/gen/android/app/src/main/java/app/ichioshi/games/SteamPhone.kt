@@ -66,6 +66,14 @@ object SteamPhone {
     /** The account signed in on this phone (none: not signed in). */
     fun account(c: Context): String? = prefs(c).getString("account", null)
 
+    /** The account signed in on this phone and its refresh token (Steam's own client takes it too). */
+    fun signedIn(c: Context): Pair<String, String>? {
+        val p = prefs(c)
+        val account = p.getString("account", null) ?: return null
+        val refresh = p.getString("refresh", null) ?: return null
+        return account to refresh
+    }
+
     /** Connected to Steam (once; again if it dropped). */
     private fun connect(): SteamClient {
         synchronized(lock) {

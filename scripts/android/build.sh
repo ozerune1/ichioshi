@@ -28,6 +28,12 @@ fi
 # (Goldberg's Steam library is no longer put in: Steam games run through
 # Steam's own client, got from Valve on the phone.)
 rm -rf src-tauri/gen/android/app/src/main/assets/goldberg
+# Ichioshi's Steam sign-in helper, run in Steam's Wine prefix on the phone
+# (android-native/steam_login.c): a Windows program, built with zig.
+ZIG=${ZIG:-$HOME/.local/share/ichioshi-windows/zig-x86_64-linux-0.15.2/zig}
+mkdir -p src-tauri/gen/android/app/src/main/assets/steam
+"$ZIG" cc -target x86_64-windows-gnu -O2 -s -o src-tauri/gen/android/app/src/main/assets/steam/steam-login.exe \
+    android-native/steam_login.c -lcrypt32
 # Ichioshi's exec shim for the game runtime (programs in the app's data
 # started through the system's linker): built for ARM phones.
 mkdir -p src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a
