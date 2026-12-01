@@ -3,13 +3,14 @@
 # over HTTP) with the system's GStreamer moved away, so only what's in the
 # app is used; a picture of its window; and an in-app update from a
 # stand-in release. The disk image and the updater's archive are kept as
-# the run's artifacts.
+# the run's artifacts. Run by release.yml for each release (and by a push
+# to the mac-build branch, or by hand).
 name: macOS
 
 on:
   push:
     branches: [mac-build]
-    tags: ["v*"]
+  workflow_call:
   workflow_dispatch:
 
 permissions:

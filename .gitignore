@@ -4,3 +4,4 @@ __pycache__/
 # (Goldberg's DLLs, unpacked by scripts/android/build.sh.)
 mobile/src-tauri/gen/android/app/src/main/assets/goldberg/
 mobile/src-tauri/gen/android/app/src/main/assets/steam/
+mobile/src-tauri/gen/android/.kotlin/

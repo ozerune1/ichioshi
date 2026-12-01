@@ -1,0 +1,325 @@
+# Releases, built and published here (no one's computer needed).
+#
+# A new version on main (scripts/bump-version.sh X.Y.Z, merged) is built for
+# every system, checked, and published as release vX.Y.Z (the tag made at
+# that commit), with .github/release-notes/X.Y.Z.md as its notes:
+#   Ichioshi-linux-x86_64.{tar.gz,deb,rpm,pkg.tar.zst}
+#   Ichioshi-windows-x86_64.zip, Ichioshi-windows-x86_64-setup.exe
+#   Ichioshi-android-arm64.apk
+#   Ichioshi-macos-universal.{dmg,tar.gz} (added when the Mac build is done;
+#   GitHub's Macs are scarce: if it's cancelled, "Re-run failed jobs")
+# The in-app updater picks these by name: they mustn't change.
+#
+# Run by hand ("Run workflow"): builds and checks on any branch; publishes
+# only from main, and only a version not released yet.
+#
+# Secrets: ICHIOSHI_{ANILIST,MAL}_CLIENT_{ID,SECRET} (the API clients built
+# in), ANDROID_KEYSTORE_BASE64 + ANDROID_KEYSTORE_PASSWORD (the key every
+# APK is signed with, so each installs over the last).
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish it (from main, a version not released yet)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: never
+  # The APK's signing certificate (SHA-256): an APK signed with another key
+  # can't update the app, so it isn't published.
+  APK_CERT_SHA256: 3fe132350cdec7af32f8a1484fd595fbe13510352f573748e34756dc98fd2092
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      build: ${{ steps.v.outputs.build }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANTED: ${{ github.event_name == 'push' || inputs.publish }}
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          released=false
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$v" >/dev/null 2>&1 && released=true
+          # A push: only a new version. By hand: always built.
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$released" = true ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$WANTED" = true ] && [ "$released" = false ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "v$v: released already $released; event $GITHUB_EVENT_NAME on $GITHUB_REF"
+
+  linux:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages
+        run: scripts/dev-setup.sh --no-npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - name: Zig
+        run: scripts/ci/zig.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux
+          cache-on-failure: true
+      - name: Build
+        env:
+          ICHIOSHI_ANILIST_CLIENT_ID: ${{ secrets.ICHIOSHI_ANILIST_CLIENT_ID }}
+          ICHIOSHI_ANILIST_CLIENT_SECRET: ${{ secrets.ICHIOSHI_ANILIST_CLIENT_SECRET }}
+          ICHIOSHI_MAL_CLIENT_ID: ${{ secrets.ICHIOSHI_MAL_CLIENT_ID }}
+          ICHIOSHI_MAL_CLIENT_SECRET: ${{ secrets.ICHIOSHI_MAL_CLIENT_SECRET }}
+        run: |
+          sh scripts/linux/build.sh 2>&1 | tee build.log
+          grep -q 'AniList yes, MyAnimeList yes' build.log || { echo "::error::the API clients aren't built in"; exit 1; }
+      - name: Packages (deb, rpm, Arch; in their systems' containers)
+        run: sh scripts/linux/packages.sh
+      - name: Check
+        run: |
+          v=${{ needs.version.outputs.version }}
+          t=$(mktemp -d)
+          tar -xzf dist/Ichioshi-linux-x86_64.tar.gz -C "$t"
+          test "$("$t/Ichioshi/ichioshi" --version)" = "Ichioshi $v"
+          test "$(dpkg-deb -f dist/Ichioshi-linux-x86_64.deb Version)" = "$v"
+          tar -I zstd -xOf dist/Ichioshi-linux-x86_64.pkg.tar.zst .PKGINFO | grep -qx "pkgver = $v-1"
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          retention-days: 7
+          path: |
+            dist/Ichioshi-linux-x86_64.tar.gz
+            dist/Ichioshi-linux-x86_64.deb
+            dist/Ichioshi-linux-x86_64.rpm
+            dist/Ichioshi-linux-x86_64.pkg.tar.zst
+
+  windows:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - name: Zig
+        run: scripts/ci/zig.sh
+      - name: GStreamer for Windows (MSYS2's packages), kept between runs
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/ichioshi-windows/msys2
+          key: msys2-${{ hashFiles('scripts/windows/fetch-gstreamer.py') }}
+      - name: GStreamer for Windows, fetched
+        run: |
+          [ -d ~/.local/share/ichioshi-windows/msys2/ucrt64/bin ] ||
+            python3 scripts/windows/fetch-gstreamer.py ~/.local/share/ichioshi-windows/msys2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows
+          cache-on-failure: true
+      - name: Build
+        env:
+          ICHIOSHI_ANILIST_CLIENT_ID: ${{ secrets.ICHIOSHI_ANILIST_CLIENT_ID }}
+          ICHIOSHI_ANILIST_CLIENT_SECRET: ${{ secrets.ICHIOSHI_ANILIST_CLIENT_SECRET }}
+          ICHIOSHI_MAL_CLIENT_ID: ${{ secrets.ICHIOSHI_MAL_CLIENT_ID }}
+          ICHIOSHI_MAL_CLIENT_SECRET: ${{ secrets.ICHIOSHI_MAL_CLIENT_SECRET }}
+        run: |
+          sh scripts/windows/build.sh 2>&1 | tee build.log
+          grep -q 'AniList yes, MyAnimeList yes' build.log || { echo "::error::the API clients aren't built in"; exit 1; }
+      - name: Check
+        run: |
+          v=${{ needs.version.outputs.version }}
+          python3 - "$v" <<'PY'
+          import sys, zipfile
+          v = sys.argv[1].encode()
+          z = zipfile.ZipFile("dist/Ichioshi-windows-x86_64.zip")
+          exe = [n for n in z.namelist() if n.lower().endswith("ichioshi.exe")]
+          assert exe and v in z.read(exe[0]), "the zip's Ichioshi.exe isn't this version"
+          assert v in open("dist/Ichioshi-windows-x86_64-setup.exe", "rb").read(), "setup.exe isn't this version"
+          print("ok:", exe[0])
+          PY
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          retention-days: 7
+          path: |
+            dist/Ichioshi-windows-x86_64.zip
+            dist/Ichioshi-windows-x86_64-setup.exe
+
+  android:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Zig
+        run: scripts/ci/zig.sh
+      - name: Android SDK and NDK
+        run: scripts/ci/android-sdk.sh
+      - name: The signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          [ -n "$KEYSTORE" ] && [ -n "$PASSWORD" ] || { echo "::warning::no signing key: the APK is signed with a new one (not publishable)"; exit 0; }
+          d=~/.local/share/ichioshi-android
+          mkdir -p "$d" && chmod 700 "$d"
+          (umask 077
+           printf '%s' "$KEYSTORE" | base64 -d > "$d/ichioshi.keystore"
+           printf 'password=%s\n' "$PASSWORD" > "$d/keystore.properties")
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-android
+          cache-on-failure: true
+      - name: Build
+        env:
+          ICHIOSHI_ANILIST_CLIENT_ID: ${{ secrets.ICHIOSHI_ANILIST_CLIENT_ID }}
+          ICHIOSHI_ANILIST_CLIENT_SECRET: ${{ secrets.ICHIOSHI_ANILIST_CLIENT_SECRET }}
+          ICHIOSHI_MAL_CLIENT_ID: ${{ secrets.ICHIOSHI_MAL_CLIENT_ID }}
+          ICHIOSHI_MAL_CLIENT_SECRET: ${{ secrets.ICHIOSHI_MAL_CLIENT_SECRET }}
+        run: |
+          sh scripts/android/build.sh 2>&1 | tee build.log
+          grep -q 'AniList yes, MyAnimeList yes' build.log || { echo "::error::the API clients aren't built in"; exit 1; }
+          mv dist/Ichioshi-android.apk dist/Ichioshi-android-arm64.apk
+      - name: Check
+        run: |
+          v=${{ needs.version.outputs.version }}
+          apk=dist/Ichioshi-android-arm64.apk
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n1)
+          "$bt/aapt2" dump badging "$apk" | head -n1
+          "$bt/aapt2" dump badging "$apk" | grep -q "versionName='$v'"
+          ! "$bt/aapt2" dump badging "$apk" | grep -q application-debuggable
+          python3 - "$apk" <<'PY'
+          import sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          dex = b"".join(z.read(n) for n in z.namelist() if n.startswith("classes"))
+          hooks = [h for h in (b"TEMP-PHONE-TEST", b"ichioshi-direct-exec", b"ichioshi-keep-view", b"ichioshi-touch-test") if h in dex]
+          assert not hooks, f"test hooks in the APK: {hooks}"
+          assert "assets/steam/steam-login.exe" in z.namelist(), "no Steam sign-in helper"
+          print("ok")
+          PY
+          cert=$("$bt/apksigner" verify --print-certs "$apk" | sed -n 's/.*SHA-256 digest: //p' | head -n1)
+          if [ "$cert" = "$APK_CERT_SHA256" ]; then
+            echo "signed with the app's key"
+          else
+            echo "signed with another key ($cert)" | tee unsigned.txt
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          retention-days: 7
+          path: |
+            dist/Ichioshi-android-arm64.apk
+            unsigned.txt
+          if-no-files-found: warn
+
+  mac:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    uses: ./.github/workflows/macos.yml
+    secrets: inherit
+
+  publish:
+    needs: [version, linux, windows, android]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # (The tags and history: notes from the commits since the last.)
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          if [ -f dist/unsigned.txt ]; then
+            echo "::error::the APK isn't signed with the app's key (the ANDROID_KEYSTORE_* secrets): not published"
+            exit 1
+          fi
+          notes=.github/release-notes/$V.md
+          if [ ! -f "$notes" ]; then
+            notes=$(mktemp)
+            last=$(git describe --tags --abbrev=0 2>/dev/null || true)
+            { echo "## Changes"; echo
+              git log --no-merges --format='- %s' ${last:+"$last..HEAD"} | grep -v '^- Ichioshi [0-9]' | head -n 40
+            } > "$notes"
+          fi
+          gh release create "v$V" --target "$GITHUB_SHA" --title "Ichioshi $V" --notes-file "$notes" \
+            dist/Ichioshi-linux-x86_64.tar.gz dist/Ichioshi-linux-x86_64.deb dist/Ichioshi-linux-x86_64.rpm \
+            dist/Ichioshi-linux-x86_64.pkg.tar.zst dist/Ichioshi-windows-x86_64.zip \
+            dist/Ichioshi-windows-x86_64-setup.exe dist/Ichioshi-android-arm64.apk
+
+  mac-assets:
+    needs: [version, publish, mac]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Ichioshi-macos
+          path: mac
+      - name: Added to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          dmg=$(find mac -name Ichioshi-macos-universal.dmg | head -n1)
+          tgz=$(find mac -name Ichioshi-macos-universal.tar.gz | head -n1)
+          [ -n "$dmg" ] && [ -n "$tgz" ]
+          gh release upload "v$V" "$dmg" "$tgz" --clobber -R "$GITHUB_REPOSITORY"
