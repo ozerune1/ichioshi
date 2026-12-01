@@ -21,10 +21,16 @@ class GameService : Service() {
         private const val CHANNEL = "playing"
         private const val ID = 8
         const val EXTRA_TITLE = "title"
+        const val EXTRA_TEXT = "text"
 
-        fun start(context: Context, title: String) {
+        fun start(context: Context, title: String) = say(context, title, null)
+
+        /** Its notification's line changed (none: as while playing). */
+        fun say(context: Context, title: String, text: String?) {
             try {
-                context.startForegroundService(Intent(context, GameService::class.java).putExtra(EXTRA_TITLE, title))
+                context.startForegroundService(
+                    Intent(context, GameService::class.java).putExtra(EXTRA_TITLE, title).putExtra(EXTRA_TEXT, text),
+                )
             } catch (e: Exception) {
                 android.util.Log.w("IchioshiGame", "the game's service", e)
             }
@@ -56,7 +62,7 @@ class GameService : Service() {
         val note = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle("Playing $title")
-            .setContentText("Ichioshi keeps it running while you're in other apps")
+            .setContentText(intent.getStringExtra(EXTRA_TEXT) ?: "Ichioshi keeps it running while you're in other apps")
             .setOngoing(true)
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .build()

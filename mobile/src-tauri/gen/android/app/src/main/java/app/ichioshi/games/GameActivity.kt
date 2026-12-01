@@ -110,6 +110,21 @@ class GameActivity : Activity() {
     @Volatile private var lastSeenAt = 0L
     /** Steam asked to shut down (after the game), when. */
     @Volatile private var shutdownAsked = 0L
+    /** Waiting for Steam to upload the game's saves (after it ended), since when. */
+    @Volatile private var savingSince = 0L
+    /** The game asked to close (Back), when. */
+    @Volatile private var gameCloseAsked = 0L
+    /** Steam's cloud log's length when the game started: what Steam did after, read from there. */
+    @Volatile private var cloudMark = -1L
+    /** Steam's logs' folder (a Steam game's). */
+    private val steamLogs by lazy {
+        if (steamApp <= 0) null
+        else ContainerManager(this).getContainerById("ichioshi-" + SteamWindows.CONTAINER)?.let { File(SteamWindows.steamDir(it), "logs") }
+    }
+    /** The cover over the display (its line, and its button to stop waiting), while one shows. */
+    private var cover: LinearLayout? = null
+    private var coverLine: TextView? = null
+    private var coverSkip: TextView? = null
     /** Android's keyboard's typing, sent to Wine. */
     private var keyInput: KeyInput? = null
 
@@ -716,6 +731,8 @@ class GameActivity : Activity() {
                 }
                 val now = System.currentTimeMillis()
                 if (gameRunning()) {
+                    // (Steam's cloud log from here: its sync after the game.)
+                    if (steamApp > 0 && cloudMark < 0) cloudMark = steamLogs?.let { File(it, "cloud_log.txt").length() } ?: 0L
                     seen = true
                     gameSeen = true
                     if (firstSeenAt == 0L) firstSeenAt = now
@@ -725,7 +742,7 @@ class GameActivity : Activity() {
                     if (goneSince == 0L) goneSince = now
                     else if (now - goneSince >= 2_000) {
                         if (steamApp > 0) {
-                            steamShutdown()
+                            afterSteamGame()
                             return@thread
                         }
                         Log.i(TAG, "the game exited: closing the player")
@@ -738,21 +755,29 @@ class GameActivity : Activity() {
     }
 
     /** Whether a game's (a Windows program's from outside C:\windows) process runs. */
-    private fun gameRunning(): Boolean {
-        val pids = File("/proc").list { _, name -> name.all { it.isDigit() } } ?: return false
-        return pids.any { pid ->
+    private fun gameRunning(): Boolean = gameProgram() != null
+
+    /** A running game's program (its Windows path; none: no game runs). */
+    private fun gameProgram(): String? {
+        val pids = File("/proc").list { _, name -> name.all { it.isDigit() } } ?: return null
+        for (pid in pids) {
             val args = try {
                 File("/proc/$pid/cmdline").readText().split('\u0000')
             } catch (e: Exception) {
-                return@any false
+                continue
             }
             // (Wine's programs run through the system's linker.)
             val program = (if (args.firstOrNull()?.endsWith("linker64") == true) args.getOrNull(1) else args.firstOrNull()) ?: ""
             val p = program.lowercase()
-            // (A Steam game's: in Steam's library, as Steam started it.)
-            if (steamApp > 0) return@any "\\steamapps\\common\\" in p || p.startsWith("d:\\")
-            Regex("^[A-Za-z]:\\\\").containsMatchIn(program) && !p.startsWith("c:\\windows\\")
+            val game = if (steamApp > 0) {
+                // (A Steam game's: in Steam's library, as Steam started it.)
+                "\\steamapps\\common\\" in p || p.startsWith("d:\\")
+            } else {
+                Regex("^[A-Za-z]:\\\\").containsMatchIn(program) && !p.startsWith("c:\\windows\\")
+            }
+            if (game) return program
         }
+        return null
     }
 
     /** Whether Steam's client (or the game) still runs. */
@@ -782,16 +807,105 @@ class GameActivity : Activity() {
         }
     }
 
+    /** How Steam's upload of the game's saves went. */
+    private enum class Cloud { UPLOADED, CONFLICT, FAILED, NOT_SEEN, SKIPPED }
+
     /**
-     * After a Steam game: Steam asked to shut down, which syncs its cloud
-     * saves first; the player closes when it has (Wine's ended), or after
+     * A Steam game ended: Steam uploads its saves to Steam Cloud when it
+     * sees that (its cloud log says when it has), and only then is it asked
+     * to shut down. Shut down (or killed) first, it uploads nothing: the
+     * saves would wait on the phone for its next start. Back doesn't stop
+     * this; "Close without waiting" does.
+     */
+    private fun afterSteamGame() {
+        if (savingSince != 0L || shutdownAsked != 0L) return
+        savingSince = System.currentTimeMillis()
+        Log.i(TAG, "the game exited: waiting for Steam to upload its saves")
+        runOnUiThread { coverWith("Saving to Steam Cloud…", skip = true) }
+        GameService.say(this, intent.getStringExtra(EXTRA_TITLE) ?: "a game", "Saving to Steam Cloud…")
+        val cloud = waitForCloud()
+        Log.i(TAG, "Steam Cloud, after the game: $cloud (in ${(System.currentTimeMillis() - savingSince) / 1000} s)")
+        when (cloud) {
+            Cloud.SKIPPED -> {}
+            Cloud.UPLOADED -> steamShutdown("Saved to Steam Cloud. Closing Steam…")
+            Cloud.CONFLICT -> steamShutdown("Steam Cloud has other saves for it (from another device): Steam asks which to keep next time. Closing Steam…")
+            Cloud.FAILED -> steamShutdown("Steam couldn't upload the saves (it tries again next time). Closing Steam…")
+            Cloud.NOT_SEEN -> steamShutdown("Closing Steam…")
+        }
+    }
+
+    /**
+     * Steam's sync after the game, read from its cloud log (from where it
+     * was when the game started): up to 90 seconds for it to start (Steam,
+     * emulated, can be slow to see the game end), then up to five minutes
+     * for the upload.
+     */
+    private fun waitForCloud(): Cloud {
+        val log = steamLogs?.let { File(it, "cloud_log.txt") } ?: return Cloud.NOT_SEEN
+        var at = maxOf(cloudMark, 0L)
+        val since = System.currentTimeMillis()
+        var started = 0L
+        val pending = StringBuilder()
+        while (!closing && shutdownAsked == 0L) {
+            val now = System.currentTimeMillis()
+            if (started == 0L && now - since > 90_000) return Cloud.NOT_SEEN
+            if (started != 0L && now - started > 300_000) return Cloud.FAILED
+            try {
+                val length = log.length()
+                // (A new log: Steam started again.)
+                if (length < at) at = 0
+                if (length > at) {
+                    java.io.RandomAccessFile(log, "r").use { r ->
+                        r.seek(at)
+                        val bytes = ByteArray(minOf(length - at, 1L shl 20).toInt())
+                        r.readFully(bytes)
+                        at += bytes.size
+                        pending.append(String(bytes, Charsets.UTF_8))
+                    }
+                    while (true) {
+                        val end = pending.indexOf("\n")
+                        if (end < 0) break
+                        val line = pending.substring(0, end).trimEnd('\r')
+                        pending.delete(0, end + 1)
+                        when (SteamCloudLog.event(line, steamApp)) {
+                            SteamCloudLog.Event.STARTED -> if (started == 0L) {
+                                started = now
+                                Log.i(TAG, "Steam Cloud: syncing after the game")
+                            }
+                            SteamCloudLog.Event.UPLOADING -> {
+                                if (started == 0L) started = now
+                                runOnUiThread { if (shutdownAsked == 0L) coverWith("Uploading your saves to Steam Cloud…", skip = true) }
+                            }
+                            SteamCloudLog.Event.UPLOADED -> return Cloud.UPLOADED
+                            SteamCloudLog.Event.CONFLICT -> return Cloud.CONFLICT
+                            SteamCloudLog.Event.FAILED -> return Cloud.FAILED
+                            null -> {}
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Steam's cloud log", e)
+            }
+            try {
+                Thread.sleep(500)
+            } catch (e: InterruptedException) {
+                return Cloud.SKIPPED
+            }
+        }
+        return Cloud.SKIPPED
+    }
+
+    /**
+     * Steam asked to shut down (it saves what it keeps: your sign-in, EULAs
+     * you accepted); the player closes when it has (Wine's ended), or after
      * two minutes anyway.
      */
-    private fun steamShutdown(said: String = "Saving to Steam Cloud…") {
+    private fun steamShutdown(said: String) {
         if (shutdownAsked != 0L) return
         shutdownAsked = System.currentTimeMillis()
-        Log.i(TAG, "asking Steam to shut down ($said): it saves what it keeps (cloud saves, your sign-in, EULAs) first")
+        Log.i(TAG, "asking Steam to shut down ($said)")
         runOnUiThread { coverWith(said) }
+        GameService.say(this, intent.getStringExtra(EXTRA_TITLE) ?: "a game", "Closing Steam…")
         try {
             display?.getxServer()?.winHandler?.exec("cmd.exe /c ${SteamWindows.SHUTDOWN_BAT}")
         } catch (e: Exception) {
@@ -808,16 +922,49 @@ class GameActivity : Activity() {
         }
     }
 
-    /** A black cover with a line over the display (as before the game shows). */
-    private fun coverWith(text: String) {
-        val cover = TextView(this).apply {
-            this.text = text
-            setTextColor(android.graphics.Color.LTGRAY)
-            setBackgroundColor(android.graphics.Color.BLACK)
-            gravity = android.view.Gravity.CENTER
-            textSize = 16f
+    /**
+     * A black cover with a line over the display (as before the game shows;
+     * touches stop there), its line changed when it's already there; with
+     * `skip`, a button to stop waiting for Steam Cloud.
+     */
+    private fun coverWith(text: String, skip: Boolean = false) {
+        if (cover == null) {
+            val line = TextView(this).apply {
+                setTextColor(android.graphics.Color.LTGRAY)
+                gravity = android.view.Gravity.CENTER
+                textSize = 16f
+                setPadding(96, 0, 96, 0)
+            }
+            val button = TextView(this).apply {
+                this.text = "Close without waiting"
+                setTextColor(android.graphics.Color.rgb(0x9b, 0x8c, 0xff))
+                gravity = android.view.Gravity.CENTER
+                textSize = 14f
+                setPadding(64, 48, 64, 48)
+                setOnClickListener {
+                    Log.i(TAG, "not waiting for Steam Cloud")
+                    thread(name = "ichioshi-steam-close", isDaemon = true) { steamShutdown("Closing Steam…") }
+                }
+            }
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = android.view.Gravity.CENTER
+                setBackgroundColor(android.graphics.Color.BLACK)
+                isClickable = true
+                addView(line)
+                addView(button)
+            }
+            frame.addView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            cover = box
+            coverLine = line
+            coverSkip = button
         }
-        frame.addView(cover, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        coverLine?.text = text
+        coverSkip?.visibility = if (skip) View.VISIBLE else View.GONE
+    }
+
+    private fun toast(text: String) = runOnUiThread {
+        android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()
     }
 
     /**
@@ -1172,16 +1319,42 @@ class GameActivity : Activity() {
     }
 
     /**
-     * Back, a Steam game's: Steam asked to shut down first (killed, it keeps
-     * nothing of the session: your sign-in, an EULA you accepted, cloud
-     * saves); again: closed at once.
+     * Back, a Steam game's. The game running: asked to close (as its
+     * window's close button does: it may ask whether to quit), then Steam's
+     * upload of its saves waited for (afterSteamGame); again: made to close.
+     * Steam uploading the saves: waited for (killed, Steam uploads nothing).
+     * Steam alone (before the game): asked to shut down (it saves your
+     * sign-in, EULAs you accepted). Steam shutting down: closed at once.
      */
     private fun back() {
-        if (steamApp > 0 && environment != null && shutdownAsked == 0L && steamRunning()) {
-            thread(name = "ichioshi-steam-close", isDaemon = true) { steamShutdown("Closing Steam (saving what it keeps)…") }
-            return
+        if (steamApp <= 0 || environment == null) return finish()
+        thread(name = "ichioshi-back", isDaemon = true) {
+            val game = gameProgram()
+            when {
+                shutdownAsked != 0L -> runOnUiThread { finish() }
+                savingSince != 0L -> toast("Saving your game to Steam Cloud first: Ichioshi closes when it's done.")
+                game != null -> closeGame(game)
+                steamRunning() -> steamShutdown("Closing Steam (saving what it keeps)…")
+                else -> runOnUiThread { finish() }
+            }
         }
-        finish()
+    }
+
+    /**
+     * The game asked to close (Windows' taskkill: WM_CLOSE to its windows);
+     * asked again, made to (Steam still uploads the saves it wrote).
+     */
+    private fun closeGame(program: String) {
+        val exe = program.substringAfterLast('\\')
+        val force = gameCloseAsked != 0L
+        gameCloseAsked = System.currentTimeMillis()
+        Log.i(TAG, "Back: asking the game ($exe) to close" + if (force) ", at once" else "")
+        toast(if (force) "Closing the game…" else "Asking the game to close… (Back again closes it at once)")
+        try {
+            display?.getxServer()?.winHandler?.exec("taskkill.exe " + (if (force) "/f " else "") + "/im \"$exe\"")
+        } catch (e: Exception) {
+            Log.w(TAG, "closing the game", e)
+        }
     }
 
     @Deprecated("Back on Android 12 and older")
