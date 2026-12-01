@@ -51,4 +51,23 @@ class SteamWindowsTest {
         assertEquals("MZ", java.io.File(to, "bin/cef/cef.win64/steamwebhelper.exe").readText())
         assertTrue(!java.io.File(dir, "outside.txt").exists())
     }
+
+    /** A 64-bit program's stack (its header's) raised, once; read back the same. */
+    @Test
+    fun raisesAProgramsStack() {
+        val exe = java.io.File.createTempFile("helper", ".exe")
+        val head = java.nio.ByteBuffer.allocate(512).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        head.put(0, 'M'.code.toByte()).put(1, 'Z'.code.toByte())
+        head.putInt(0x3c, 0x80)
+        head.putInt(0x80, 0x4550)
+        head.putShort(0x80 + 4, 0x8664.toShort())
+        head.putShort(0x80 + 24, 0x20b.toShort())
+        head.putLong(0x80 + 24 + 72, 1L shl 20)
+        exe.writeBytes(head.array())
+        assertTrue(SteamWindows.raiseStackReserve(exe, 16L shl 20))
+        val after = java.nio.ByteBuffer.wrap(exe.readBytes()).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertEquals(16L shl 20, after.getLong(0x80 + 24 + 72))
+        assertTrue(!SteamWindows.raiseStackReserve(exe, 16L shl 20))
+        assertEquals(0x8664, after.getShort(0x80 + 4).toInt() and 0xffff)
+    }
 }

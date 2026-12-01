@@ -106,6 +106,7 @@ object SteamWindows {
         } catch (e: Exception) {
             if (installed(container)) {
                 Log.w(TAG, "Steam's client list (offline?): as it is", e)
+                browserStack(steam)
                 return
             }
             throw java.io.IOException("Couldn't get Steam's client from Valve: ${e.message}", e)
@@ -150,9 +151,60 @@ object SteamWindows {
             done += p.size
         }
         File(packageDir, "$CLIENT_LIST.manifest").writeText(listText)
+        browserStack(steam)
         // (Steam's updater, on a phone, keeps to its 32-bit client: off.)
         File(steam, "steam.cfg").writeText("BootStrapperInhibitAll=enable\r\nBootStrapperForceSelfUpdate=disable\r\n")
         if (wanted.isNotEmpty()) Log.i(TAG, "Steam's 64-bit client: ${wanted.size} packages put in (${total / 1_048_576} MB)")
+    }
+
+    /**
+     * Steam's browser's main thread given 16 MB of stack, not its 1 MB: run
+     * through the x64 emulator (FEX, which runs on the same stack) it ran
+     * out right after making Steam's window ("stack overflow" in its main
+     * thread), and Steam waited for it forever.
+     */
+    private fun browserStack(steam: File) {
+        val helper = File(steam, "bin/cef/cef.win64/steamwebhelper.exe")
+        if (!helper.isFile) return
+        try {
+            if (raiseStackReserve(helper, 16L shl 20)) Log.i(TAG, "Steam's browser: its stack raised to 16 MB")
+        } catch (e: Exception) {
+            Log.w(TAG, "Steam's browser's stack", e)
+        }
+    }
+
+    /**
+     * A Windows program's main thread's stack (its header's
+     * SizeOfStackReserve) raised to at least `bytes`: whether it was.
+     */
+    fun raiseStackReserve(exe: File, bytes: Long): Boolean {
+        java.io.RandomAccessFile(exe, "rw").use { r ->
+            fun u16(at: Long): Int { r.seek(at); return java.lang.Short.reverseBytes(r.readShort()).toInt() and 0xffff }
+            fun u32(at: Long): Long { r.seek(at); return Integer.reverseBytes(r.readInt()).toLong() and 0xffffffffL }
+            val pe = u32(0x3c)
+            if (u32(pe) != 0x4550L) return false // "PE\0\0"
+            val opt = pe + 24
+            val at = opt + 72
+            return when (u16(opt)) {
+                // PE32+ (64-bit): 8 bytes.
+                0x20b -> {
+                    r.seek(at)
+                    val now = java.lang.Long.reverseBytes(r.readLong())
+                    if (now >= bytes) return false
+                    r.seek(at)
+                    r.writeLong(java.lang.Long.reverseBytes(bytes))
+                    true
+                }
+                // PE32: 4 bytes.
+                0x10b -> {
+                    if (u32(at) >= bytes) return false
+                    r.seek(at)
+                    r.writeInt(Integer.reverseBytes(bytes.toInt()))
+                    true
+                }
+                else -> false
+            }
+        }
     }
 
     /** A package of Steam's client: its zip, its size, its SHA-256. */
