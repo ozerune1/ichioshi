@@ -10,7 +10,7 @@ set -eu
 cd "$(dirname "$0")/.."
 sudo=""
 [ "$(id -u)" = 0 ] || sudo="sudo"
-packages="build-essential pkg-config cmake clang curl unzip xz-utils zstd python3
+packages="build-essential pkg-config cmake clang curl unzip xz-utils zstd libarchive-tools python3
     libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
     libass-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev glib-networking
