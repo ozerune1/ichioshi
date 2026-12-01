@@ -349,6 +349,9 @@ pub(crate) mod tests {
 
     /// A clip with one subtitle line, 2–6 s (SRT or ASS).
     pub(crate) fn one_line(dir: &Path, kind: &str) -> Option<std::path::PathBuf> {
+        // (Its folder made: written into one that isn't there, it was
+        // none, and the tests using it returned at once, passing.)
+        std::fs::create_dir_all(dir).ok()?;
         let sub = dir.join(format!("line.{kind}"));
         let text = if kind == "srt" {
             "1\n00:00:02,000 --> 00:00:06,000\nHELLO THERE\n".to_owned()

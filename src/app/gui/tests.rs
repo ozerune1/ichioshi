@@ -424,13 +424,27 @@ fn shows_the_line_a_seek_lands_in() {
     let mut h = harness(base.path(), &state);
     send(&mut h, [play(9, 1)]);
     load_subs(&mut h);
+    // (Playing: the picture's size known, the subtitles drawn for it. Its
+    // one subtitle track has no language: no preference picks it.)
+    wait(&mut h, "playing", |g| {
+        g.player.as_ref().unwrap().position() > 0.2
+    });
+    let track = super::player_types::TrackChoice {
+        index: Some(0),
+        label: "SRT".into(),
+    };
+    send(&mut h, [Message::Player(player::Msg::Subs(track))]);
     let overlay = |h: &Harness| h.player.as_ref().unwrap().overlay.is_some();
     assert!(!overlay(&h), "nothing before 2 s");
     h.player.as_mut().unwrap().seek_to(3.5, true);
     assert!(overlay(&h), "the 2–6 s line, at 3.5 s");
     h.player.as_mut().unwrap().seek_to(7.0, true);
     assert!(!overlay(&h), "gone after 6 s");
-    // A delay moves it: 3 seconds later, it's on at 7 s.
+    // A delay moves it: 3 seconds later, it's on at 7 s. (Once there: a
+    // seek's under way, the picture's where it was.)
+    wait(&mut h, "at 7 s", |g| {
+        g.player.as_ref().unwrap().position() >= 6.9
+    });
     send(&mut h, [Message::Player(player::Msg::SubDelay(3000))]);
     assert!(overlay(&h));
 }
@@ -1362,4 +1376,64 @@ fn subtitles_show_in_the_frame_they_change() {
         };
         assert!(c[0] > 200 && c[1] > 200 && c[2] > 200, "drawing {n}: {c:?}");
     }
+}
+
+/// The pointer hides with the controls (over the picture), and comes back
+/// with them when the mouse moves.
+#[test]
+#[ignore = "needs GStreamer and ffmpeg"]
+fn the_pointer_hides_with_the_controls() {
+    if !crate::gst_video::available() {
+        eprintln!("skipping: no GStreamer");
+        return;
+    }
+    let base = tempfile::tempdir().unwrap();
+    let Some(sample) = crate::gst_video::tests::one_line(&base.path().join("sample"), "srt") else {
+        return;
+    };
+    let state = one_series(base.path(), &[("Show - 01.mkv", &sample)]);
+    let mut h = harness(base.path(), &state);
+    send(&mut h, [play(9, 1)]);
+    wait(&mut h, "playing", |g| {
+        g.player.as_ref().unwrap().position() > 0.2
+    });
+    // What the pointer is over the picture, the mouse just moved there.
+    let pointer = |h: &Harness| {
+        use iced::advanced::renderer::Headless;
+        let mut renderer = h
+            ._rt_handle()
+            .block_on(iced::Renderer::new(INTER, iced::Pixels(16.0), None))
+            .unwrap();
+        let (w, hh) = SIZE.with(std::cell::Cell::get);
+        let mut ui = iced_runtime::UserInterface::build(
+            h.view(),
+            iced::Size::new(w, hh),
+            iced_runtime::user_interface::Cache::default(),
+            &mut renderer,
+        );
+        let at = iced::Point::new(w / 2.0, hh / 3.0);
+        let (state, _) = ui.update(
+            &[iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                position: at,
+            })],
+            iced::mouse::Cursor::Available(at),
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut Vec::new(),
+        );
+        match state {
+            iced_runtime::user_interface::State::Updated {
+                mouse_interaction, ..
+            } => mouse_interaction,
+            iced_runtime::user_interface::State::Outdated => panic!("outdated"),
+        }
+    };
+    let hidden = iced::mouse::Interaction::Hidden;
+    assert!(h.player.as_ref().unwrap().controls_shown());
+    assert_ne!(pointer(&h), hidden, "the controls up: the pointer shows");
+    std::thread::sleep(Duration::from_millis(2700));
+    assert!(!h.player.as_ref().unwrap().controls_shown());
+    assert_eq!(pointer(&h), hidden, "the controls gone: so is the pointer");
+    send(&mut h, [Message::Player(player::Msg::Moved)]);
+    assert_ne!(pointer(&h), hidden, "moved: both back");
 }

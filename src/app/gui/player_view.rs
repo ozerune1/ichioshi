@@ -185,6 +185,12 @@ impl Player {
             .on_double_click(m(Msg::Fullscreen))
             .on_move(|_| m(Msg::Moved));
         let show = self.controls_shown();
+        // (The pointer goes with the controls: moving it brings both back.)
+        let base = if show {
+            base
+        } else {
+            base.interaction(iced::mouse::Interaction::Hidden)
+        };
         let mut layers: Vec<Element<'a, Message>> = vec![base.into()];
         if show {
             layers.push(column![scrim(true, 140.0), space::vertical(), scrim(false, 220.0)].into());
@@ -272,13 +278,19 @@ impl Player {
             .on_press(m(Msg::TogglePause))
             .on_double_click(m(Msg::Pip))
             .on_move(|_| m(Msg::Moved));
+        let show = self.paused()
+            || self.ended
+            || self.active.elapsed() < std::time::Duration::from_millis(2000);
+        // (The pointer goes with the controls: moving it brings both back.)
+        let base = if show {
+            base
+        } else {
+            base.interaction(iced::mouse::Interaction::Hidden)
+        };
         let mut layers: Vec<Element<'a, Message>> = vec![base.into()];
         if let Some(subs) = &self.overlay {
             layers.push(super::subs_overlay::view(subs));
         }
-        let show = self.paused()
-            || self.ended
-            || self.active.elapsed() < std::time::Duration::from_millis(2000);
         if show {
             let playing = !(self.paused() || self.ended);
             let play = button(

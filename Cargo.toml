@@ -5,7 +5,7 @@ members = [".", "mobile/src-tauri", "installer", "web"]
 
 [package]
 name = "ichioshi"
-version = "0.5.60"
+version = "0.5.61"
 edition = "2024"
 
 [dependencies]
@@ -103,6 +103,8 @@ required-features = ["gui"]
 
 [dev-dependencies]
 iced_test = "0.14"
+# (What the pointer looks like over a view, in tests.)
+iced_runtime = "0.14"
 rcgen = "0.14"
 tokio = { version = "1", features = ["test-util"] }
 # (Making 7z archives for tests.)
