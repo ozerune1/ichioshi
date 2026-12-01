@@ -11,8 +11,10 @@ import java.nio.file.Files
 
 /**
  * Steam's own Windows client, in one Wine prefix shared by every Steam game
- * (so it's signed in to once): installed from Valve the first time
- * (SteamSetup.exe, which then updates itself), each game downloaded through
+ * (so it's signed in to once): its 64-bit client, installed and kept up to
+ * date by Ichioshi from Valve's own list of its packages (Steam's updater,
+ * on a phone, keeps to its last 32-bit client, whose browser doesn't start;
+ * so it's turned off), each game downloaded through
  * Ichioshi linked into its library (steamapps/common/<its folder>, with
  * Steam's manifest of what's installed), and started by it (-applaunch).
  * Steam's own checks (its DRM too), playtime and cloud saves are then
@@ -24,7 +26,9 @@ object SteamWindows {
 
     /** The shared prefix's container id (after "ichioshi-"). */
     const val CONTAINER = "steam"
-    private const val SETUP_URL = "https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe"
+    /** Valve's list of the 64-bit client's packages, and where they are. */
+    private const val CLIENT_HOST = "https://client-update.steamstatic.com/"
+    private const val CLIENT_LIST = "steam_client_win64"
 
     /** Steam's program, as Windows sees it. */
     const val STEAM_EXE = "C:\\Program Files (x86)\\Steam\\steam.exe"
@@ -43,7 +47,22 @@ object SteamWindows {
 
     fun steamDir(container: Container) = File(driveC(container), "Program Files (x86)/Steam")
 
-    fun installed(container: Container) = File(steamDir(container), "steam.exe").isFile
+    /** Steam's 64-bit client is there (its steam.exe an x64 program). */
+    fun installed(container: Container): Boolean {
+        val exe = File(steamDir(container), "steam.exe")
+        if (!exe.isFile) return false
+        return try {
+            java.io.RandomAccessFile(exe, "r").use { r ->
+                r.seek(0x3c)
+                val pe = Integer.reverseBytes(r.readInt()).toLong()
+                r.seek(pe + 4)
+                // (IMAGE_FILE_MACHINE_AMD64, little-endian.)
+                java.lang.Short.reverseBytes(r.readShort()).toInt() and 0xffff == 0x8664
+            }
+        } catch (e: Exception) {
+            false
+        }
+    }
 
     /**
      * Made ready before Wine starts: Steam's installer (the first time), the
@@ -52,24 +71,175 @@ object SteamWindows {
     fun prepare(ctx: Context, container: Container, appId: Int, gameDir: File, say: (String, Float?) -> Unit) {
         restoreSteamLibraries(gameDir)
         val ours = File(driveC(container), "ichioshi").apply { mkdirs() }
-        if (!installed(container)) {
-            val setup = File(ours, "SteamSetup.exe")
-            if (!setup.isFile || setup.length() == 0L) {
-                say("Getting Steam (the first time)…", null)
-                download(SETUP_URL, setup) { f -> say("Getting Steam (the first time)…", f) }
-            }
-        }
+        File(ours, "SteamSetup.exe").delete()
+        client(ctx, container, say)
         say("Putting the game in Steam's library…", null)
         link(ctx, container, appId, gameDir)
         File(ours, "steam-run.bat").writeText(
             listOf(
                 "@echo off",
-                "if not exist \"$STEAM_EXE\" C:\\ichioshi\\SteamSetup.exe /S",
                 "\"$STEAM_EXE\" $FLAGS -applaunch %1",
                 "",
             ).joinToString("\r\n"),
         )
         File(ours, "steam-shutdown.bat").writeText("@echo off\r\n\"$STEAM_EXE\" -shutdown\r\n")
+    }
+
+    /**
+     * Steam's 64-bit client, as Valve's list of its packages says: the
+     * packages new or changed since (by their SHA-256) downloaded, checked
+     * and unpacked into Steam's folder; Steam's own updater turned off
+     * (steam.cfg). Offline with it installed: as it is.
+     */
+    private fun client(ctx: Context, container: Container, say: (String, Float?) -> Unit) {
+        val steam = steamDir(container).apply { mkdirs() }
+        val packageDir = File(steam, "package").apply { mkdirs() }
+        val kept = File(packageDir, "ichioshi-installed.json")
+        val had = try {
+            JSONObject(kept.readText())
+        } catch (e: Exception) {
+            JSONObject()
+        }
+        val listText = try {
+            say("Checking Steam's client…", null)
+            fetchText(CLIENT_HOST + CLIENT_LIST)
+        } catch (e: Exception) {
+            if (installed(container)) {
+                Log.w(TAG, "Steam's client list (offline?): as it is", e)
+                return
+            }
+            throw java.io.IOException("Couldn't get Steam's client from Valve: ${e.message}", e)
+        }
+        val list = clientPackages(listText)
+        if (list.isEmpty()) throw java.io.IOException("Valve's list of Steam's packages was empty")
+        // (Those not put in, or changed since; all of them over a 32-bit
+        // client from before.)
+        val wanted = list.filter { (name, p) -> !installed(container) || had.optString(name) != p.sha2 }
+        val total = wanted.sumOf { it.second.size }.coerceAtLeast(1)
+        var done = 0L
+        val first = !installed(container)
+        val what = if (first) "Getting Steam (the first time)" else "Updating Steam"
+        val cache = File(ctx.cacheDir, "steam-client").apply { mkdirs() }
+        for ((name, p) in wanted) {
+            val zip = File(cache, p.file)
+            say("$what: ${done / 1_048_576} of ${total / 1_048_576} MB…", done.toFloat() / total)
+            download(CLIENT_HOST + p.file, zip) { f -> f?.let { say("$what: ${(done + (it * p.size).toLong()) / 1_048_576} of ${total / 1_048_576} MB…", (done + it * p.size) / total) } }
+            val sha = java.security.MessageDigest.getInstance("SHA-256").let { md ->
+                zip.inputStream().use { input ->
+                    val buf = ByteArray(1 shl 16)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        md.update(buf, 0, n)
+                    }
+                }
+                md.digest().joinToString("") { "%02x".format(it) }
+            }
+            if (sha != p.sha2) {
+                zip.delete()
+                throw java.io.IOException("Steam's package $name didn't download right (its checksum)")
+            }
+            say("$what: unpacking…", done.toFloat() / total)
+            if (unzip(zip, steam) == 0) {
+                zip.delete()
+                throw java.io.IOException("Steam's package $name had nothing in it Ichioshi could unpack")
+            }
+            zip.delete()
+            had.put(name, p.sha2)
+            kept.writeText(had.toString())
+            done += p.size
+        }
+        File(packageDir, "$CLIENT_LIST.manifest").writeText(listText)
+        // (Steam's updater, on a phone, keeps to its 32-bit client: off.)
+        File(steam, "steam.cfg").writeText("BootStrapperInhibitAll=enable\r\nBootStrapperForceSelfUpdate=disable\r\n")
+        if (wanted.isNotEmpty()) Log.i(TAG, "Steam's 64-bit client: ${wanted.size} packages put in (${total / 1_048_576} MB)")
+    }
+
+    /** A package of Steam's client: its zip, its size, its SHA-256. */
+    data class ClientPackage(val file: String, val size: Long, val sha2: String)
+
+    /**
+     * Valve's list of the client's packages (KeyValues text): each package's
+     * own zip (a block's "file", "size", "sha2"; not its regions' variants
+     * nested in it).
+     */
+    fun clientPackages(text: String): List<Pair<String, ClientPackage>> {
+        // (Its tokens: a quoted string, or a brace: null.)
+        val tokens: List<String?> = Regex("\"((?:[^\"\\\\]|\\\\.)*)\"|[{}]").findAll(text)
+            .map { m -> m.groups[1]?.value }
+            .toList()
+        var i = 0
+        /** A block's own values, past its "{" (nested blocks read and left out), to its "}". */
+        fun block(): Map<String, Any> {
+            val out = mutableMapOf<String, Any>()
+            while (i < tokens.size) {
+                val key = tokens[i++] ?: return out
+                if (i >= tokens.size) break
+                val v = tokens[i++]
+                out[key] = v ?: block()
+            }
+            return out
+        }
+        // (The first block: "win64" { … }.)
+        while (i < tokens.size && tokens[i] != null) i++
+        if (i >= tokens.size) return emptyList()
+        i++
+        return block().mapNotNull { (name, v) ->
+            val p = v as? Map<*, *> ?: return@mapNotNull null
+            val file = p["file"] as? String ?: return@mapNotNull null
+            name to ClientPackage(file, (p["size"] as? String)?.toLongOrNull() ?: 0L, p["sha2"] as? String ?: "")
+        }
+    }
+
+    /**
+     * A zip's files unpacked under `to` (none outside it): how many. (Steam's
+     * have a header of Valve's before the zip's first entry: skipped.)
+     */
+    fun unzip(zip: File, to: File): Int {
+        val root = to.canonicalPath
+        val input = java.io.BufferedInputStream(zip.inputStream(), 1 shl 16)
+        input.mark(1 shl 16)
+        val head = ByteArray(1 shl 16)
+        var got = 0
+        while (got < head.size) {
+            val n = input.read(head, got, head.size - got)
+            if (n < 0) break
+            got += n
+        }
+        val start = (0..got - 4).firstOrNull { i ->
+            head[i] == 'P'.code.toByte() && head[i + 1] == 'K'.code.toByte() && head[i + 2] == 3.toByte() && head[i + 3] == 4.toByte()
+        } ?: 0
+        input.reset()
+        input.skip(start.toLong())
+        var count = 0
+        java.util.zip.ZipInputStream(input).use { z ->
+            while (true) {
+                val e = z.nextEntry ?: break
+                val name = e.name.replace('\\', '/')
+                val out = File(to, name)
+                if (!out.canonicalPath.startsWith(root)) continue
+                if (e.isDirectory || name.endsWith("/")) {
+                    out.mkdirs()
+                    continue
+                }
+                out.parentFile?.mkdirs()
+                out.outputStream().use { z.copyTo(it) }
+                count++
+            }
+        }
+        return count
+    }
+
+    private fun fetchText(url: String): String {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 30_000
+        c.readTimeout = 60_000
+        try {
+            if (c.responseCode !in 200..299) throw java.io.IOException("Valve's server answered ${c.responseCode}")
+            return c.inputStream.bufferedReader().readText()
+        } finally {
+            c.disconnect()
+        }
     }
 
     /** A file from the web, with how far along it is (0..1, when its size is said). */
@@ -79,7 +249,7 @@ object SteamWindows {
         c.connectTimeout = 30_000
         c.readTimeout = 60_000
         try {
-            if (c.responseCode !in 200..299) throw java.io.IOException("Valve's server answered ${c.responseCode} for Steam's installer")
+            if (c.responseCode !in 200..299) throw java.io.IOException("Valve's server answered ${c.responseCode}")
             val total = c.contentLengthLong
             var got = 0L
             c.inputStream.use { input ->
@@ -97,7 +267,7 @@ object SteamWindows {
         } finally {
             c.disconnect()
         }
-        if (!part.renameTo(to)) throw java.io.IOException("couldn't keep Steam's installer")
+        if (!part.renameTo(to)) throw java.io.IOException("couldn't keep ${to.name}")
     }
 
     /**

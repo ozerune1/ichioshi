@@ -427,7 +427,8 @@ class GameActivity : Activity() {
                 Log.i(TAG, "locale: " + listOf("LC_ALL", "LC_CTYPE", "LC_MESSAGES").filter { vars.has(it) }.joinToString(", ") { "$it=${vars.get(it)}" })
                 // (Each part the game loads, and its crashes: how far it got.
                 // Not with Steam's client, whose browser loads a great many.)
-                vars.put("WINEDEBUG", if (steamApp > 0) "fixme-all,warn+seh" else "fixme-all,warn+seh,+loaddll")
+                // (Steam's: each program it starts, and how it went.)
+                vars.put("WINEDEBUG", if (steamApp > 0) "fixme-all,warn+seh,+process,err+module" else "fixme-all,warn+seh,+loaddll")
                 vars.put("ANDROID_ALSA_SERVER", rootPath + UnixSocketConfig.ALSA_SERVER_PATH)
                 vars.put("ANDROID_ASERVER_USE_SHM", "true")
                 env.addComponent(ALSAServerComponent(UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.ALSA_SERVER_PATH), ALSAClient.Options.fromKeyValueSet(null)))
@@ -519,6 +520,8 @@ class GameActivity : Activity() {
             while (!closing && System.currentTimeMillis() - started < 120_000) {
                 Thread.sleep(5_000)
                 if (System.currentTimeMillis() - lastOutput < 20_000) continue
+                // (A Steam game: Steam's own logs copied out now too.)
+                copySteamLogs()
                 val lines = mutableListOf("ichioshi: Wine said nothing for 20 seconds; its processes:")
                 for (pid in com.winlator.core.ProcessHelper.listRunningWineProcesses().distinct()) {
                     fun read(dir: File, name: String) = try {
@@ -1142,6 +1145,13 @@ class GameActivity : Activity() {
             val container = ContainerManager(this).getContainerById("ichioshi-" + SteamWindows.CONTAINER) ?: return
             val logs = File(SteamWindows.steamDir(container), "logs")
             val to = File(logFile?.parentFile ?: return, "ichioshi-steam-logs").apply { mkdirs() }
+            // (What's in its browser's folder: whether its program's there.)
+            val cef = File(SteamWindows.steamDir(container), "bin/cef")
+            File(to, "ichioshi-steam-browser-files.txt").writeText(
+                cef.walkTopDown().maxDepth(2).filter { it.isFile && (it.name.endsWith(".exe") || it.name.endsWith(".dll")) }
+                    .joinToString("\n") { "${it.relativeTo(cef).path}\t${it.length()}" }
+                    .ifEmpty { "(nothing under bin/cef)" },
+            )
             for (f in logs.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".txt") }) {
                 java.io.RandomAccessFile(f, "r").use { r ->
                     val keep = minOf(r.length(), 512L * 1024)
