@@ -255,7 +255,7 @@ jobs:
           if [ "$cert" = "$APK_CERT_SHA256" ]; then
             echo "signed with the app's key"
           else
-            echo "signed with another key ($cert)" | tee unsigned.txt
+            echo "signed with another key ($cert)" | tee dist/unsigned.txt
           fi
       - uses: actions/upload-artifact@v4
         with:
@@ -263,7 +263,7 @@ jobs:
           retention-days: 7
           path: |
             dist/Ichioshi-android-arm64.apk
-            unsigned.txt
+            dist/unsigned.txt
           if-no-files-found: warn
 
   mac:
