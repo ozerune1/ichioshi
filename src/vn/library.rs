@@ -106,6 +106,7 @@ impl Installed {
             Some("johren") => "Johren",
             Some("mangagamer") => "MangaGamer",
             Some("dlsite") => "DLsite",
+            Some("denpasoft") => "Denpasoft",
             Some("file") => "a file",
             Some(_) => "a store",
             None => "GOG",

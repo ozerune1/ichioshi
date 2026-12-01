@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 /// A store's sign-in page: where it starts, what's in the address once
 /// you're signed in ("!login": once it has left the pages with "login" in
-/// their address), and the addresses whose cookies are its session.
+/// their address; "cookie:x": once a cookie named x… is set), and the addresses whose cookies are its session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {

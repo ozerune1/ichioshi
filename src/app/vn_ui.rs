@@ -204,6 +204,7 @@ impl StoreBox {
             "Johren" => "From Johren",
             "MangaGamer" => "From MangaGamer",
             "DLsite" => "From DLsite",
+            "Denpasoft" => "From Denpasoft",
             "Johren 18+" => "From Johren 18+",
             _ => "From a store",
         }
@@ -1024,6 +1025,7 @@ impl VnState {
                         Shop::MangaGamer => &r.mangagamer,
                         Shop::Johren | Shop::Johren18 => &r.johren,
                         Shop::Dlsite => &r.dlsite,
+                        Shop::Denpasoft => &r.denpasoft,
                     };
                     code.as_deref() == Some(i.code.as_str())
                 });
@@ -1230,7 +1232,7 @@ pub(super) enum VnAction {
     ItchSignIn,
     ItchSignOut,
     ItchGet(u32, u64, u64),
-    /// A store signed in to on its own page (MangaGamer, Johren, DLsite):
+    /// A store signed in to on its own page (MangaGamer, Johren, DLsite, Denpasoft):
     /// signing in, out; a visual novel's game there (its code) got: the
     /// game set up, or (a patch) put in its game.
     ShopSignIn(Shop),
@@ -2001,6 +2003,7 @@ impl App {
                             shop::johren_owned(&http, &session, s).await?
                         }
                         Shop::Dlsite => shop::dlsite_owned(&http, &session).await?,
+                        Shop::Denpasoft => shop::denpasoft_owned(&http, &session).await?,
                     };
                     let named: Vec<(String, String)> = (items.iter())
                         .map(|i| (i.code.clone(), i.title.clone()))
@@ -3595,7 +3598,7 @@ impl App {
         self.spawn(async move {
             let result = async {
                 let (files, serial) = match s {
-                    Shop::MangaGamer => (item.files.clone(), None),
+                    Shop::MangaGamer | Shop::Denpasoft => (item.files.clone(), None),
                     Shop::Johren | Shop::Johren18 => {
                         (shop::johren_files(&http, &session, s, &item).await?, None)
                     }

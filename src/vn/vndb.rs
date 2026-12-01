@@ -126,6 +126,8 @@ pub struct Release {
     pub mangagamer: Option<String>,
     pub johren: Option<String>,
     pub dlsite: Option<String>,
+    /// Its Denpasoft product (its page's slug, "lamp-street").
+    pub denpasoft: Option<String>,
     /// Its links (a patch's page, its stores): their labels ("Official
     /// website") and addresses.
     pub links: Vec<(String, String)>,
@@ -592,6 +594,7 @@ fn release_of(r: &Value) -> Option<Release> {
         mangagamer: link("mg"),
         johren: link("johren"),
         dlsite: link("dlsite"),
+        denpasoft: link("denpa"),
         links: (r["extlinks"].as_array().into_iter().flatten())
             .filter_map(|e| {
                 let url = e["url"].as_str()?;

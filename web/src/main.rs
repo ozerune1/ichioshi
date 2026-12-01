@@ -4,7 +4,8 @@
 //!
 //! `ichioshi-web <title> <start> <done> <cookie url>...`: opens `start`;
 //! once the page's address has `done` in it (signed in; "!login": once it
-//! has left the pages with "login" in their address), prints what the
+//! has left the pages with "login" in their address; "cookie:x": once
+//! one of the cookie urls has a cookie whose name starts with x), prints what the
 //! app needs, a line of JSON — {"url": the page's address, "cookies":
 //! {cookie url: [[name, value], ...]}} — and closes. Closed before that:
 //! nothing printed, and it exits with 2.
@@ -68,6 +69,8 @@ fn main() {
         }
     };
 
+    // ("cookie:x": done once a cookie named x… is there.)
+    let cookie_done = done.strip_prefix("cookie:").map(str::to_owned);
     // ("!x": done once the address, having had x in it, no longer has.)
     let (leave, done) = match done.strip_prefix('!') {
         Some(d) => (true, d.to_owned()),
@@ -86,7 +89,14 @@ fn main() {
                 }
                 let has = url.contains(done.as_str());
                 seen |= has;
-                let signed_in = if leave {
+                let signed_in = if let Some(prefix) = &cookie_done {
+                    !url.starts_with("about:")
+                        && cookie_urls.iter().any(|u| {
+                            (webview.cookies_for_url(u).unwrap_or_default())
+                                .iter()
+                                .any(|c| c.name().starts_with(prefix.as_str()))
+                        })
+                } else if leave {
                     seen && !has && !url.starts_with("about:")
                 } else {
                     has

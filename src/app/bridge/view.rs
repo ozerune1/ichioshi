@@ -191,7 +191,7 @@ fn act(app: &mut App, core: &mut Core, action: Action) {
                 );
             }
         }
-        // A store's own sign-in page (MangaGamer, Johren, DLsite): the
+        // A store's own sign-in page (MangaGamer, Johren, DLsite, Denpasoft): the
         // phone's; its session comes back (web_signed_in).
         Action::Vn(crate::app::vn_ui::VnAction::ShopSignIn(shop)) => {
             (core.emit)(

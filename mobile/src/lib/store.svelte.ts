@@ -94,7 +94,7 @@ export function start() {
       say(String(err));
     }
   });
-  // A store's own sign-in page (MangaGamer, Johren, DLsite): its session
+  // A store's own sign-in page (MangaGamer, Johren, DLsite, Denpasoft): its session
   // goes to the core.
   listen<any>("web_sign_in", async (e) => {
     try {

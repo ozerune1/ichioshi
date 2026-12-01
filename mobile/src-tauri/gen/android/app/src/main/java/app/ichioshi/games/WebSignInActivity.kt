@@ -12,8 +12,9 @@ import org.json.JSONObject
 /**
  * A store's own sign-in page (its captcha and all, as in a browser), for
  * the stores Ichioshi reads with your session there (MangaGamer, Johren,
- * DLsite): once the page's address has EXTRA_DONE in it (signed in; "!x":
- * once it has left the pages with x in their address), the
+ * DLsite, Denpasoft): once the page's address has EXTRA_DONE in it (signed
+ * in; "!x": once it has left the pages with x in their address; "cookie:x":
+ * once one of EXTRA_COOKIE_URLS has a cookie whose name starts with x), the
  * session's cookies for each of EXTRA_COOKIE_URLS go back to the app (as
  * JSON: {url: "name=value; ..."}), and the page closes. Nothing is kept here
  * after: its cookies are cleared before and after.
@@ -36,6 +37,7 @@ class WebSignInActivity : Activity() {
         title = intent.getStringExtra(EXTRA_TITLE) ?: "Sign in"
         val start = intent.getStringExtra(EXTRA_START) ?: return finish()
         val doneSpec = intent.getStringExtra(EXTRA_DONE) ?: return finish()
+        val cookieDone = if (doneSpec.startsWith("cookie:")) doneSpec.removePrefix("cookie:") else null
         val leave = doneSpec.startsWith("!")
         val done = doneSpec.removePrefix("!")
         var seen = false
@@ -51,7 +53,13 @@ class WebSignInActivity : Activity() {
             override fun onPageFinished(view: WebView, url: String) {
                 val has = url.contains(done)
                 seen = seen || has
-                val signedIn = if (leave) seen && !has && !url.startsWith("about:") else has
+                val signedIn = when {
+                    cookieDone != null -> !url.startsWith("about:") && cookieUrls.any { u ->
+                        (cookies.getCookie(u) ?: "").split(";").any { it.trim().startsWith(cookieDone) }
+                    }
+                    leave -> seen && !has && !url.startsWith("about:")
+                    else -> has
+                }
                 if (finished || !signedIn) return
                 finished = true
                 cookies.flush()

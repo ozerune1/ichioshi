@@ -1,7 +1,8 @@
 //! The stores Ichioshi reads with your session there, signed in on their
 //! own pages (web_sign_in): MangaGamer (its Game Library page), Johren (your
 //! profile, and each game's page; its 18+ side apart) and DLsite (its Play
-//! API, as DLsite's own apps use it). The games you own there, and their
+//! API, as DLsite's own apps use it) and Denpasoft (its WooCommerce
+//! account's Downloads page). The games you own there, and their
 //! files (a game's parts, or a patch's), downloaded with your session.
 
 use std::time::Duration;
@@ -51,10 +52,17 @@ pub enum Shop {
     /// Johren's 18+ side (johren.games), signed in to apart.
     Johren18,
     Dlsite,
+    Denpasoft,
 }
 
 impl Shop {
-    pub const ALL: [Shop; 4] = [Shop::MangaGamer, Shop::Johren, Shop::Johren18, Shop::Dlsite];
+    pub const ALL: [Shop; 5] = [
+        Shop::MangaGamer,
+        Shop::Johren,
+        Shop::Johren18,
+        Shop::Dlsite,
+        Shop::Denpasoft,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -62,6 +70,7 @@ impl Shop {
             Shop::Johren => "Johren",
             Shop::Johren18 => "Johren 18+",
             Shop::Dlsite => "DLsite",
+            Shop::Denpasoft => "Denpasoft",
         }
     }
 
@@ -72,6 +81,7 @@ impl Shop {
             Shop::Johren => "johren",
             Shop::Johren18 => "johren18",
             Shop::Dlsite => "dlsite",
+            Shop::Denpasoft => "denpasoft",
         }
     }
 
@@ -85,6 +95,7 @@ impl Shop {
             Shop::MangaGamer => "mg",
             Shop::Johren | Shop::Johren18 => "johren",
             Shop::Dlsite => "dlsite",
+            Shop::Denpasoft => "denpa",
         }
     }
 
@@ -102,12 +113,17 @@ impl Shop {
             Shop::Dlsite => {
                 "Your DLsite library's games (as DLsite Play lists them), downloaded and set up here."
             }
+            Shop::Denpasoft => {
+                "Your Denpasoft account's downloads (its games and patches), downloaded and set up \
+                 here."
+            }
         }
     }
 
-    /// Whether it's only shown with 18+ on.
+    /// Whether it's only shown with 18+ on (Denpasoft sells only 18+
+    /// games).
     pub fn adult(self) -> bool {
-        self == Shop::Johren18
+        matches!(self, Shop::Johren18 | Shop::Denpasoft)
     }
 
     /// Its own sign-in page, and when you're signed in.
@@ -138,6 +154,14 @@ impl Shop {
                     "https://www.dlsite.com/",
                     "https://download.dlsite.com/",
                 ],
+            ),
+            // (WooCommerce's sign-in form sends you back to the page it was
+            // on, the same address: signed in once WordPress's sign-in
+            // cookie is there.)
+            Shop::Denpasoft => (
+                "https://denpasoft.com/my-account/downloads/",
+                "cookie:wordpress_logged_in_",
+                &["https://denpasoft.com/"],
             ),
         };
         Page {
@@ -225,7 +249,12 @@ async fn page_with(http: &reqwest::Client, s: &Session, url: &str, shop: Shop) -
     if !resp.status().is_success() {
         bail!("{} didn't give its page ({})", shop.name(), resp.status());
     }
-    Ok(resp.text().await?)
+    let html = resp.text().await?;
+    // (WooCommerce shows its sign-in form at the page's own address.)
+    if shop == Shop::Denpasoft && woocommerce_signed_out(&html) {
+        bail!("Denpasoft signed you out: sign in again (Settings › Lists)");
+    }
+    Ok(html)
 }
 
 // ── MangaGamer ──────────────────────────────────────────────────────────
@@ -299,6 +328,76 @@ pub fn mangagamer_page(html: &str) -> Vec<Item> {
         };
         if let Some(i) = items.iter_mut().find(|i| i.code == code[1]) {
             i.files.push(File { name, url });
+        }
+    }
+    items
+}
+
+// ── Denpasoft ───────────────────────────────────────────────────────────
+
+/// Your games at Denpasoft: its account's Downloads page (WooCommerce's:
+/// a row a file, with its product's link).
+pub async fn denpasoft_owned(http: &reqwest::Client, s: &Session) -> Result<Vec<Item>> {
+    let html = page_with(
+        http,
+        s,
+        "https://denpasoft.com/my-account/downloads/",
+        Shop::Denpasoft,
+    )
+    .await?;
+    Ok(denpasoft_downloads(&html))
+}
+
+/// Whether a WooCommerce account page is its sign-in form (not your
+/// account's).
+pub fn woocommerce_signed_out(html: &str) -> bool {
+    html.contains("woocommerce-form-login") && !html.contains("woocommerce-MyAccount-navigation")
+}
+
+/// A WooCommerce Downloads page's products (by their pages' slugs, as
+/// VNDB links Denpasoft's) and each one's files (its rows' links).
+pub fn denpasoft_downloads(html: &str) -> Vec<Item> {
+    let row = regex::Regex::new(r"(?is)<tr\b[^>]*>(.*?)</tr>").unwrap();
+    let product = regex::Regex::new(
+        r#"(?is)<td[^>]*download-product[^>]*>.*?<a[^>]*href="([^"]*/product/([^/"?#]+)/?[^"]*)"[^>]*>(.*?)</a>"#,
+    )
+    .unwrap();
+    let file = regex::Regex::new(
+        r#"(?is)<td[^>]*download-file[^>]*>.*?<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#,
+    )
+    .unwrap();
+    let mut items: Vec<Item> = Vec::new();
+    for r in row.captures_iter(html) {
+        let (Some(p), Some(f)) = (product.captures(&r[1]), file.captures(&r[1])) else {
+            continue;
+        };
+        let code = p[2].to_lowercase();
+        let url = f[1].replace("&amp;", "&").replace("&#038;", "&");
+        let url = if url.starts_with("http") {
+            url
+        } else {
+            format!("https://denpasoft.com/{}", url.trim_start_matches('/'))
+        };
+        let mut name = text_of(&f[2]);
+        if name.is_empty() {
+            name = "Download".into();
+        }
+        let i = match items.iter().position(|i| i.code == code) {
+            Some(i) => i,
+            None => {
+                items.push(Item {
+                    page: format!("https://denpasoft.com/product/{code}/"),
+                    title: text_of(&p[3])
+                        .replace("&#8211;", "–")
+                        .replace("&#8217;", "’"),
+                    code,
+                    files: Vec::new(),
+                });
+                items.len() - 1
+            }
+        };
+        if !items[i].files.iter().any(|x| x.url == url) {
+            items[i].files.push(File { name, url });
         }
     }
     items
@@ -698,6 +797,49 @@ mod tests {
         );
         assert!(items[1].is_patch() && !items[0].is_patch());
         assert!(is_patch_name("Lamp Street vol.1 R18 DLC for Steam"));
+    }
+
+    /// WooCommerce's Downloads table (its order-downloads template): a row
+    /// a file, its product's link and the file's; a product's files kept
+    /// together, under its slug.
+    #[test]
+    fn denpasoft_downloads_page() {
+        let html = r#"<nav class="woocommerce-MyAccount-navigation"></nav>
+        <table class="woocommerce-table woocommerce-table--order-downloads shop_table">
+          <thead><tr><th class="download-product">Product</th><th class="download-file">Download</th></tr></thead>
+          <tr><td class="download-product" data-title="Product"><a href="https://denpasoft.com/product/lamp-street/">Lamp Street &#8211; Deluxe</a></td>
+              <td class="download-remaining">&infin;</td>
+              <td class="download-file" data-title="Download"><a href="https://denpasoft.com/?download_file=11&#038;order=wc_order_a&#038;email=me%40example.com&#038;key=k1" class="woocommerce-MyAccount-downloads-file button alt">Lamp Street Part 1</a></td></tr>
+          <tr><td class="download-product" data-title="Product"><a href="https://denpasoft.com/product/lamp-street/">Lamp Street &#8211; Deluxe</a></td>
+              <td class="download-file" data-title="Download"><a href="/?download_file=11&amp;order=wc_order_a&amp;key=k2" class="woocommerce-MyAccount-downloads-file button alt">Lamp Street Part 2</a></td></tr>
+          <tr><td class="download-product"><a href="https://denpasoft.com/product/night-tide-patch/">Night Tide 18+ Patch</a></td>
+              <td class="download-file"><a href="https://denpasoft.com/?download_file=12&amp;key=k3"></a></td></tr>
+        </table>"#;
+        assert!(!woocommerce_signed_out(html));
+        assert!(woocommerce_signed_out(
+            r#"<form class="woocommerce-form woocommerce-form-login login" method="post">"#
+        ));
+        let items = denpasoft_downloads(html);
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            (items[0].code.as_str(), items[0].title.as_str()),
+            ("lamp-street", "Lamp Street – Deluxe")
+        );
+        assert_eq!(items[0].files.len(), 2);
+        assert_eq!(
+            items[0].files[0].url,
+            "https://denpasoft.com/?download_file=11&order=wc_order_a&email=me%40example.com&key=k1"
+        );
+        assert_eq!(
+            items[0].files[1],
+            File {
+                name: "Lamp Street Part 2".into(),
+                url: "https://denpasoft.com/?download_file=11&order=wc_order_a&key=k2".into()
+            }
+        );
+        assert_eq!(items[1].files[0].name, "Download");
+        assert!(items[1].is_patch() && !items[0].is_patch());
+        assert_eq!(Shop::of_key("denpasoft"), Some(Shop::Denpasoft));
         assert!(is_patch_name("Lamp Street Add-on Scenes") && !is_patch_name("Lamp Street Deluxe"));
     }
 
