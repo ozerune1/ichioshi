@@ -41,6 +41,9 @@ object SteamWindows {
     /** Ichioshi's scripts in the prefix (no spaces in their path: WinHandler's exec splits at the first). */
     const val RUN_BAT = "C:\\ichioshi\\steam-run.bat"
     const val SHUTDOWN_BAT = "C:\\ichioshi\\steam-shutdown.bat"
+    /** Steam closed at once (stuck, it ignores -shutdown); steam-run.bat then starts it again, while steam-again is there. */
+    const val KILL_BAT = "C:\\ichioshi\\steam-kill.bat"
+    private const val AGAIN = "C:\\ichioshi\\steam-again"
 
     /**
      * Steam's browser (its windows are pages) drawn without the GPU, in
@@ -87,11 +90,29 @@ object SteamWindows {
                 "@echo off",
                 // (Ichioshi's sign-in, protected as Steam keeps it, first.)
                 "if exist $LOGIN_IN $LOGIN_EXE $LOGIN_IN \"$LOCAL_VDF\"",
+                "if exist $AGAIN del $AGAIN",
                 "\"$STEAM_EXE\" $FLAGS -applaunch %1",
+                // (Steam closed for Ichioshi to start it again, without
+                // the game: it then uploads what it didn't after it.)
+                ":again",
+                "if not exist $AGAIN exit /b",
+                "del $AGAIN",
+                "timeout /t 3 /nobreak >nul",
+                "\"$STEAM_EXE\" $FLAGS",
+                "goto again",
                 "",
             ).joinToString("\r\n"),
         )
         File(ours, "steam-shutdown.bat").writeText("@echo off\r\n\"$STEAM_EXE\" -shutdown\r\n")
+        File(ours, "steam-kill.bat").writeText(
+            listOf(
+                "@echo off",
+                "taskkill /f /im steam.exe",
+                "taskkill /f /im gameoverlayui64.exe",
+                "taskkill /f /im steamwebhelper.exe",
+                "",
+            ).joinToString("\r\n"),
+        )
     }
 
     /**

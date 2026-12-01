@@ -18,10 +18,25 @@ class SteamCloudLogTest {
             [2026-01-02 10:00:01] [AppID 4242] HTTP upload for file 'save01.dat' beginning . . .
             [2026-01-02 10:00:02] [AppID 4242] Upload complete, result OK
         """
-        assertEquals(
-            listOf(Event.STARTED, Event.STARTED, Event.UPLOADING, Event.UPLOADING, Event.UPLOADED),
-            read(log),
-        )
+        assertEquals(listOf(Event.UPLOAD_STARTED, Event.UPLOADING, Event.UPLOADING, Event.UPLOADED), read(log))
+    }
+
+    @Test
+    fun anUploadAsSteamStartsAfterAMissedOne() {
+        val log = """
+            [2026-01-02 10:00:00] [AppID 4242] Starting sync (eval,)
+            [2026-01-02 10:00:00] [AppID 4242] AutoCloud detected incomplete sync after previous run
+            [2026-01-02 10:00:00] [AppID 4242] Running AutoCloud on exit. Looking for new and updated files
+            [2026-01-02 10:00:00] [AppID 4242] Need to upload file save01.dat
+            [2026-01-02 10:00:00] [AppID 4242] Eval complete
+            [2026-01-02 10:00:01] [AppID 4242] Starting sync (up,)
+            [2026-01-02 10:00:01] [AppID 4242] Upload batch initiated, ID: 1, ChangeNumber: 2, App Build ID: 3
+            [2026-01-02 10:00:02] [AppID 4242] Upload complete, result OK
+            [2026-01-02 10:00:03] [AppID 4242] Starting sync (AC Launch,down,)
+            [2026-01-02 10:00:03] [AppID 4242] Download complete in build list
+        """
+        assertEquals(listOf(Event.UPLOADING, Event.EVALUATED, Event.UPLOAD_STARTED, Event.UPLOADED), read(log))
+        assertEquals(listOf(Event.FAILED), read("[2026-01-02 10:00:02] [AppID 4242] Job Canceled"))
     }
 
     @Test

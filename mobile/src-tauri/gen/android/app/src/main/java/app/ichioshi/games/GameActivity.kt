@@ -120,11 +120,12 @@ class GameActivity : Activity() {
     @Volatile private var steamStalledAt = 0L
     /** Steam's cloud log's length when the game started: what Steam did after, read from there. */
     @Volatile private var cloudMark = -1L
-    /** Steam's logs' folder (a Steam game's). */
-    private val steamLogs by lazy {
-        if (steamApp <= 0) null
-        else ContainerManager(this).getContainerById("ichioshi-" + SteamWindows.CONTAINER)?.let { File(SteamWindows.steamDir(it), "logs") }
+    /** Steam's Wine prefix (a Steam game's), its logs' folder, and its cloud log. */
+    private val steamContainer by lazy {
+        if (steamApp <= 0) null else ContainerManager(this).getContainerById("ichioshi-" + SteamWindows.CONTAINER)
     }
+    private val steamLogs by lazy { steamContainer?.let { File(SteamWindows.steamDir(it), "logs") } }
+    private val cloudLog by lazy { steamLogs?.let { File(it, "cloud_log.txt") } }
     /** The cover over the display (its line, and its button to stop waiting), while one shows. */
     private var cover: LinearLayout? = null
     private var coverLine: TextView? = null
@@ -736,7 +737,7 @@ class GameActivity : Activity() {
                 val now = System.currentTimeMillis()
                 if (gameRunning()) {
                     // (Steam's cloud log from here: its sync after the game.)
-                    if (steamApp > 0 && cloudMark < 0) cloudMark = steamLogs?.let { File(it, "cloud_log.txt").length() } ?: 0L
+                    if (steamApp > 0 && cloudMark < 0) cloudMark = cloudLog?.length() ?: 0L
                     seen = true
                     gameSeen = true
                     if (firstSeenAt == 0L) firstSeenAt = now
@@ -784,6 +785,18 @@ class GameActivity : Activity() {
         return null
     }
 
+    /** Whether Steam's client (steam.exe) runs. */
+    private fun steamClientRunning(): Boolean {
+        val pids = File("/proc").list { _, name -> name.all { it.isDigit() } } ?: return false
+        return pids.any { pid ->
+            try {
+                "\\steam\\steam.exe" in File("/proc/$pid/cmdline").readText().lowercase()
+            } catch (e: Exception) {
+                false
+            }
+        }
+    }
+
     /** Whether Steam's client (or the game) still runs. */
     private fun steamRunning(): Boolean {
         val pids = File("/proc").list { _, name -> name.all { it.isDigit() } } ?: return false
@@ -812,58 +825,86 @@ class GameActivity : Activity() {
     }
 
     /** How Steam's upload of the game's saves went. */
-    private enum class Cloud { UPLOADED, CONFLICT, FAILED, NOT_SEEN, STALLED, SKIPPED }
+    private enum class Cloud { UPLOADED, UP_TO_DATE, CONFLICT, FAILED, NOT_SEEN, SKIPPED }
 
     /**
-     * A Steam game ended: Steam uploads its saves to Steam Cloud when it
-     * sees that (its cloud log says when it has), and only then is it asked
-     * to shut down. Shut down (or killed) first, it uploads nothing: the
-     * saves would wait on the phone for its next start. Back doesn't stop
-     * this; "Close without waiting" does.
+     * A Steam game ended: its saves uploaded to Steam Cloud, then Steam
+     * asked to shut down (shut down or killed first, it uploads nothing).
+     * Steam uploads them when it sees the game end; on the phone it doesn't
+     * always (a game that crashed as it closed left Steam spinning: no
+     * upload, and no shutdown when asked). Then it's restarted, without the
+     * game: starting, Steam uploads what its last run didn't ("incomplete
+     * sync after previous run"), which it does reliably. Its cloud log says
+     * how each went. Back doesn't stop this; "Close without waiting" does.
      */
     private fun afterSteamGame() {
         if (savingSince != 0L || shutdownAsked != 0L) return
         savingSince = System.currentTimeMillis()
+        val title = intent.getStringExtra(EXTRA_TITLE) ?: "a game"
         Log.i(TAG, "the game exited: waiting for Steam to upload its saves")
         runOnUiThread { coverWith("Saving to Steam Cloud…", skip = true) }
-        GameService.say(this, intent.getStringExtra(EXTRA_TITLE) ?: "a game", "Saving to Steam Cloud…")
-        val cloud = waitForCloud()
+        GameService.say(this, title, "Saving to Steam Cloud…")
+        var cloud = waitForCloud(maxOf(cloudMark, 0L), startWithin = 30_000, restarted = false)
+        if (cloud == Cloud.NOT_SEEN && !closing && shutdownAsked == 0L) {
+            val from = cloudLog?.length() ?: 0L
+            if (restartSteam()) {
+                runOnUiThread { coverWith("Steam didn't upload the saves when the game closed: restarting it to upload them…", skip = true) }
+                cloud = waitForCloud(from, startWithin = 150_000, restarted = true)
+            }
+        }
         Log.i(TAG, "Steam Cloud, after the game: $cloud (in ${(System.currentTimeMillis() - savingSince) / 1000} s)")
         when (cloud) {
             Cloud.SKIPPED -> {}
             Cloud.UPLOADED -> steamShutdown("Saved to Steam Cloud. Closing Steam…")
+            Cloud.UP_TO_DATE -> steamShutdown("Steam Cloud is up to date. Closing Steam…")
             Cloud.CONFLICT -> steamShutdown("Steam Cloud has other saves for it (from another device): Steam asks which to keep next time. Closing Steam…")
             Cloud.FAILED -> steamShutdown("Steam couldn't upload the saves (it tries again next time). Closing Steam…")
-            Cloud.NOT_SEEN -> steamShutdown("Closing Steam…")
-            // (Stuck, Steam won't shut down either: closed.)
-            Cloud.STALLED -> {
-                shutdownAsked = System.currentTimeMillis()
-                runOnUiThread { coverWith("Steam stopped responding, so it didn't upload the saves. It uploads them the next time you play.") }
-                Thread.sleep(5_000)
-                runOnUiThread { if (!closing) finish() }
-            }
+            Cloud.NOT_SEEN -> steamShutdown("Steam didn't upload the saves (it does the next time you play). Closing Steam…")
         }
     }
 
     /**
-     * Steam's sync after the game, read from its cloud log (from where it
-     * was when the game started): up to 90 seconds for it to start (Steam,
-     * emulated, can be slow to see the game end), then up to five minutes
-     * for the upload.
+     * Steam closed (it ignores being asked, stuck as it is) and started
+     * again without the game, by Ichioshi's script that started it (it
+     * starts Steam again while C:\ichioshi\steam-again is there).
      */
-    private fun waitForCloud(): Cloud {
-        val log = steamLogs?.let { File(it, "cloud_log.txt") } ?: return Cloud.NOT_SEEN
-        var at = maxOf(cloudMark, 0L)
+    private fun restartSteam(): Boolean {
+        val container = steamContainer ?: return false
+        return try {
+            File(SteamWindows.driveC(container), "ichioshi/steam-again").writeText("")
+            steamStalledAt = 0L
+            Log.i(TAG, "Steam didn't upload after the game: restarting it, without the game")
+            display?.getxServer()?.winHandler?.exec("cmd.exe /c ${SteamWindows.KILL_BAT}")
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "restarting Steam", e)
+            false
+        }
+    }
+
+    /**
+     * Steam's upload of the game's saves, read from its cloud log (from
+     * `from`): up to `startWithin` for it to start, then five minutes for
+     * the upload. After the game, Steam saying it had stalled ends the wait
+     * early (not started). Restarted, Steam first evaluates the game's
+     * files: nothing to upload when no upload starts 10 seconds after.
+     */
+    private fun waitForCloud(from: Long, startWithin: Long, restarted: Boolean): Cloud {
+        val log = cloudLog ?: return Cloud.NOT_SEEN
+        var at = from
         val since = System.currentTimeMillis()
         var started = 0L
+        var evaluated = 0L
         val pending = StringBuilder()
         while (!closing && shutdownAsked == 0L) {
             val now = System.currentTimeMillis()
-            if (started == 0L && now - since > 90_000) return Cloud.NOT_SEEN
-            // Steam said it had stalled (after the game) and still hasn't
-            // started: stuck (as when its service crashed).
-            if (started == 0L && steamStalledAt > savingSince - 15_000 && now - steamStalledAt > 20_000) return Cloud.STALLED
-            if (started != 0L && now - started > 300_000) return Cloud.FAILED
+            if (started == 0L) {
+                if (now - since > startWithin) return Cloud.NOT_SEEN
+                if (!restarted && steamStalledAt > savingSince - 15_000 && now - steamStalledAt > 5_000) return Cloud.NOT_SEEN
+                if (restarted && evaluated != 0L && now - evaluated > 10_000) return Cloud.UP_TO_DATE
+            } else if (now - started > 300_000) {
+                return Cloud.FAILED
+            }
             try {
                 val length = log.length()
                 // (A new log: Steam started again.)
@@ -882,14 +923,13 @@ class GameActivity : Activity() {
                         val line = pending.substring(0, end).trimEnd('\r')
                         pending.delete(0, end + 1)
                         when (SteamCloudLog.event(line, steamApp)) {
-                            SteamCloudLog.Event.STARTED -> if (started == 0L) {
+                            SteamCloudLog.Event.UPLOAD_STARTED -> if (started == 0L) {
                                 started = now
-                                Log.i(TAG, "Steam Cloud: syncing after the game")
+                                Log.i(TAG, "Steam Cloud: uploading")
                             }
-                            SteamCloudLog.Event.UPLOADING -> {
-                                if (started == 0L) started = now
+                            SteamCloudLog.Event.EVALUATED -> if (evaluated == 0L) evaluated = now
+                            SteamCloudLog.Event.UPLOADING ->
                                 runOnUiThread { if (shutdownAsked == 0L) coverWith("Uploading your saves to Steam Cloud…", skip = true) }
-                            }
                             SteamCloudLog.Event.UPLOADED -> return Cloud.UPLOADED
                             SteamCloudLog.Event.CONFLICT -> return Cloud.CONFLICT
                             SteamCloudLog.Event.FAILED -> return Cloud.FAILED
@@ -926,10 +966,23 @@ class GameActivity : Activity() {
             Log.w(TAG, "asking Steam to shut down", e)
         }
         thread(name = "ichioshi-steam-exit", isDaemon = true) {
-            // (Steam stuck, as it said: it won't; 15 seconds.)
+            // Steam's client gone (2 seconds): shut down. (What's left of
+            // its browser can keep Wine up: closed with it.)
+            var goneSince = 0L
             while (!closing) {
+                val now = System.currentTimeMillis()
+                if (steamClientRunning()) {
+                    goneSince = 0L
+                } else if (goneSince == 0L) {
+                    goneSince = now
+                } else if (now - goneSince >= 2_000) {
+                    Log.i(TAG, "Steam has shut down: closing the player")
+                    runOnUiThread { if (!closing) finish() }
+                    return@thread
+                }
+                // (Steam stuck, as it said: it won't; 15 seconds.)
                 val limit = if (steamStalledAt > 0L) 15_000L else 120_000L
-                if (System.currentTimeMillis() - shutdownAsked >= limit) break
+                if (now - shutdownAsked >= limit) break
                 Thread.sleep(1_000)
             }
             if (!closing) {
