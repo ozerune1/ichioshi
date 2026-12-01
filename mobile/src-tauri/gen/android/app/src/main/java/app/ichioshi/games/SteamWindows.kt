@@ -81,6 +81,7 @@ object SteamWindows {
         say("Putting the game in Steam's library…", null)
         link(ctx, container, appId, gameDir)
         passSignIn(ctx, container)
+        serviceOff(container)
         File(ours, "steam-run.bat").writeText(
             listOf(
                 "@echo off",
@@ -418,6 +419,31 @@ object SteamWindows {
             Log.i(TAG, "Steam's client: Ichioshi's sign-in passed on")
         } catch (e: Exception) {
             Log.w(TAG, "passing the sign-in to Steam's client", e)
+        }
+    }
+
+    /**
+     * Steam's Windows service ("Steam Client Service": 32-bit, run by Wine's
+     * service manager) turned off. In Wine it never works (it can't load its
+     * own DLL: "Failed to load Steam Service (GLE 126)" in its log), and the
+     * stub left running crashed when a game ended, Steam's client stalling
+     * on it after: it never saw the game end (no Steam Cloud upload) and
+     * never shut down. Steam runs as administrator in Wine: it doesn't need
+     * it (it runs without it when there's none).
+     */
+    private fun serviceOff(container: Container) {
+        val reg = File(container.rootDir, ".wine/system.reg").takeIf { it.isFile } ?: return
+        try {
+            com.winlator.core.WineRegistryEditor(reg).use { r ->
+                val key = "System\\ControlSet001\\Services\\Steam Client Service"
+                val start = r.getDwordValue(key, "Start") ?: return
+                if (start != 4) {
+                    r.setDwordValue(key, "Start", 4)
+                    Log.i(TAG, "Steam's Windows service: off (it was $start)")
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "turning Steam's Windows service off", e)
         }
     }
 

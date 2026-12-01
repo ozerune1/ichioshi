@@ -90,6 +90,8 @@ class GameActivity : Activity() {
     @Volatile private var lastOutput = 0L
     private val listen = com.winlator.core.Callback<String> { line ->
         lastOutput = System.currentTimeMillis()
+        // (Steam's client saying it's stuck: see waitForCloud.)
+        if (steamApp > 0 && "appears to have stalled" in line) steamStalledAt = lastOutput
         synchronized(lastLines) {
             if (line.isNotBlank()) {
                 lastLines.addLast(line.take(300))
@@ -114,6 +116,8 @@ class GameActivity : Activity() {
     @Volatile private var savingSince = 0L
     /** The game asked to close (Back), when. */
     @Volatile private var gameCloseAsked = 0L
+    /** Steam's client said it had stalled, when. */
+    @Volatile private var steamStalledAt = 0L
     /** Steam's cloud log's length when the game started: what Steam did after, read from there. */
     @Volatile private var cloudMark = -1L
     /** Steam's logs' folder (a Steam game's). */
@@ -808,7 +812,7 @@ class GameActivity : Activity() {
     }
 
     /** How Steam's upload of the game's saves went. */
-    private enum class Cloud { UPLOADED, CONFLICT, FAILED, NOT_SEEN, SKIPPED }
+    private enum class Cloud { UPLOADED, CONFLICT, FAILED, NOT_SEEN, STALLED, SKIPPED }
 
     /**
      * A Steam game ended: Steam uploads its saves to Steam Cloud when it
@@ -831,6 +835,13 @@ class GameActivity : Activity() {
             Cloud.CONFLICT -> steamShutdown("Steam Cloud has other saves for it (from another device): Steam asks which to keep next time. Closing Steam…")
             Cloud.FAILED -> steamShutdown("Steam couldn't upload the saves (it tries again next time). Closing Steam…")
             Cloud.NOT_SEEN -> steamShutdown("Closing Steam…")
+            // (Stuck, Steam won't shut down either: closed.)
+            Cloud.STALLED -> {
+                shutdownAsked = System.currentTimeMillis()
+                runOnUiThread { coverWith("Steam stopped responding, so it didn't upload the saves. It uploads them the next time you play.") }
+                Thread.sleep(5_000)
+                runOnUiThread { if (!closing) finish() }
+            }
         }
     }
 
@@ -849,6 +860,9 @@ class GameActivity : Activity() {
         while (!closing && shutdownAsked == 0L) {
             val now = System.currentTimeMillis()
             if (started == 0L && now - since > 90_000) return Cloud.NOT_SEEN
+            // Steam said it had stalled (after the game) and still hasn't
+            // started: stuck (as when its service crashed).
+            if (started == 0L && steamStalledAt > savingSince - 15_000 && now - steamStalledAt > 20_000) return Cloud.STALLED
             if (started != 0L && now - started > 300_000) return Cloud.FAILED
             try {
                 val length = log.length()
@@ -912,11 +926,14 @@ class GameActivity : Activity() {
             Log.w(TAG, "asking Steam to shut down", e)
         }
         thread(name = "ichioshi-steam-exit", isDaemon = true) {
-            while (!closing && System.currentTimeMillis() - shutdownAsked < 120_000) {
+            // (Steam stuck, as it said: it won't; 15 seconds.)
+            while (!closing) {
+                val limit = if (steamStalledAt > 0L) 15_000L else 120_000L
+                if (System.currentTimeMillis() - shutdownAsked >= limit) break
                 Thread.sleep(1_000)
             }
             if (!closing) {
-                Log.i(TAG, "Steam didn't shut down in two minutes: closing the player")
+                Log.i(TAG, "Steam didn't shut down: closing the player")
                 runOnUiThread { if (!closing) finish() }
             }
         }
