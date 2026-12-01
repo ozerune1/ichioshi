@@ -3863,7 +3863,7 @@ dependencies = [
 
 [[package]]
 name = "ichioshi"
-version = "0.5.60"
+version = "0.5.61"
 dependencies = [
  "aes 0.8.4",
  "anyhow",
@@ -3877,6 +3877,7 @@ dependencies = [
  "gstreamer-app",
  "gstreamer-video",
  "iced",
+ "iced_runtime",
  "iced_test",
  "iced_video_player",
  "iced_winit",
@@ -3920,7 +3921,7 @@ dependencies = [
 
 [[package]]
 name = "ichioshi-mobile"
-version = "0.5.60"
+version = "0.5.61"
 dependencies = [
  "ichioshi",
  "serde_json",
