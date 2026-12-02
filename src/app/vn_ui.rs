@@ -819,6 +819,7 @@ impl VnState {
 
     /// What you own, kept (shown at once on the next run).
     pub(super) fn save_owned(&self) {
+        let demos = self.demo_vns();
         let kept = OwnedKept {
             steam: self.steam_owned.iter().copied().collect(),
             gog: self.gog_owned.clone(),
@@ -832,7 +833,11 @@ impl VnState {
             more: self.owned_more.iter().copied().collect(),
             searched: self.title_searched.clone(),
             known: (self.known.values())
-                .filter(|v| self.owned_vns.contains(&v.id) || self.list.contains_key(&v.id))
+                .filter(|v| {
+                    self.owned_vns.contains(&v.id)
+                        || demos.contains(&v.id)
+                        || self.list.contains_key(&v.id)
+                })
                 .cloned()
                 .collect(),
             steam_playtime: self.steam_playtime.clone(),
@@ -988,6 +993,27 @@ impl VnState {
         apps
     }
 
+    /// The visual novels you have a store's demo of and don't own: in your
+    /// lists (All, the store's), said as demos, but not owned.
+    pub(super) fn demo_vns(&self) -> HashSet<u32> {
+        let mut out = HashSet::new();
+        for (shop, items) in &self.shop_items {
+            for i in items.iter().filter(|i| i.is_demo()) {
+                if let Some(id) = self.shop_vns.get(shop).and_then(|m| m.get(&i.code))
+                    && !self.owned_vns.contains(id)
+                {
+                    out.insert(*id);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether you have only its demo (a store's), not its game.
+    pub(super) fn only_demo(&self, id: u32) -> bool {
+        !self.owned(id) && self.demo_vns().contains(&id)
+    }
+
     /// Whether you own its game (on Steam or GOG).
     pub(super) fn owned(&self, id: u32) -> bool {
         self.owned_vns.contains(&id)
@@ -1097,15 +1123,18 @@ impl VnState {
             out.extend(beyond(&mut self.list.keys().filter(|id| on(id))));
             return out;
         }
+        // (A store's demo: listed, said as one, though not owned.)
+        let demos = self.demo_vns();
         let owned = |id: &u32| {
             self.owned_vns.contains(id)
+                || demos.contains(id)
                 || self
                     .library
                     .find(*id)
                     .is_some_and(|e| e.installed.is_some())
         };
         let mut out: Vec<(u32, &Vn)> = library.filter(|(id, _)| owned(id)).collect();
-        out.extend(beyond(&mut self.owned_vns.iter()));
+        out.extend(beyond(&mut self.owned_vns.iter().chain(demos.iter())));
         out.retain(|(id, _)| match self.filter {
             VnFilter::Library | VnFilter::All | VnFilter::Label(_) => true,
             VnFilter::Steam => {
@@ -1120,10 +1149,7 @@ impl VnState {
             }
             VnFilter::Jast => !self.jast_products(*id).is_empty(),
             VnFilter::Itch => !self.itch_games(*id).is_empty(),
-            // (A demo isn't the game: not owned.)
-            VnFilter::Shop(s) => {
-                (self.shop_games(*id).iter()).any(|(x, i)| *x == s && !i.is_demo())
-            }
+            VnFilter::Shop(s) => self.shop_games(*id).iter().any(|(x, _)| *x == s),
         });
         out
     }
@@ -2099,7 +2125,9 @@ impl App {
         if self.vn.known_retry_at.is_some_and(|t| Instant::now() < t) {
             return;
         }
+        let demos = self.vn.demo_vns();
         let wanted: Vec<u32> = (self.vn.list.keys().chain(self.vn.owned_vns.iter()))
+            .chain(demos.iter())
             .filter(|id| self.vn.library.find(**id).is_none())
             .filter(|id| !self.vn.known.contains_key(id) && !self.vn.known_asked.contains(id))
             .copied()
@@ -4888,11 +4916,10 @@ mod tests {
 mod store_filters {
     use super::*;
 
-    /// A store's demo (Denpasoft's free one) isn't the game: shown on its
-    /// visual novel's page as a demo, to download as one, but not owned
-    /// (not under "Owned on Denpasoft"); and downloaded, it's said as a
-    /// demo, and the game from another store asks for its files to go
-    /// first.
+    /// A store's demo (Denpasoft's free one) isn't the game: listed (All,
+    /// the store's) and said as a demo, not owned; on its visual novel's
+    /// page, a demo to download as one; and downloaded, said as a demo,
+    /// the game from another store asking for its files to go first.
     #[test]
     fn a_demo_isnt_the_game() {
         let dir = tempfile::tempdir().unwrap();
@@ -4935,9 +4962,16 @@ mod store_filters {
         );
         app.vn.owned_more = [19].into();
         app.vn.derive_owned();
+        let ids = |s: &VnState| s.shown().iter().map(|(id, _)| *id).collect::<Vec<_>>();
         app.vn.filter = VnFilter::Shop(Shop::Denpasoft);
-        let ids: Vec<u32> = app.vn.shown().iter().map(|(id, _)| *id).collect();
-        assert_eq!(ids, [19], "the demo's isn't owned");
+        assert_eq!(ids(&app.vn), [18, 19], "the demo's listed too");
+        app.vn.filter = VnFilter::All;
+        assert_eq!(ids(&app.vn), [18, 19]);
+        assert!(
+            !app.vn.owned(18) && app.vn.only_demo(18),
+            "a demo, not owned"
+        );
+        assert!(app.vn.owned(19) && !app.vn.only_demo(19));
 
         let rows = |app: &App, id: u32| -> Vec<(String, Option<String>)> {
             (app.vn_store_boxes(id).into_iter())

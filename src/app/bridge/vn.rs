@@ -240,6 +240,10 @@ fn poster(ui: &mut Ui, v: &Vn, open: Action) -> Value {
             format!("{} played", crate::app::vn_ui::playtime_short(secs)),
         );
     }
+    // (Only its demo: said first.)
+    if s.only_demo(v.id) {
+        facts.insert(0, "Demo".to_owned());
+    }
     // (On sale: how much off, where.)
     let sale = (ui.app.vn_sale(v.id))
         .and_then(|(store, p)| Some(format!("-{}% at {store} · {}", p.off?, p.now_said())));

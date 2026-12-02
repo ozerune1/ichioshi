@@ -258,12 +258,14 @@ impl Item {
 /// the game): "Demo" as a word ("Lamp Street Demo", "lamp-street-demo",
 /// "LampStreet_Demo.rar"; not "Demon"), a trial version, 体験版.
 pub fn is_demo_name(name: &str) -> bool {
+    static DEMO: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)(^|[^\p{L}\p{N}])(demo|free trial|trial (version|edition|ver))([^\p{L}\p{N}]|$)",
+        )
+        .unwrap()
+    });
     let words = name.replace(['-', '_', '.'], " ");
-    let demo = regex::Regex::new(
-        r"(?i)(^|[^\p{L}\p{N}])(demo|free trial|trial (version|edition|ver))([^\p{L}\p{N}]|$)",
-    )
-    .unwrap();
-    demo.is_match(&words) || name.contains("体験版") || name.contains("お試し版")
+    DEMO.is_match(&words) || name.contains("体験版") || name.contains("お試し版")
 }
 
 /// A name without its "Demo" ("Lamp Street (Free Demo)": "Lamp Street").
@@ -698,98 +700,193 @@ pub fn woocommerce_signed_out(html: &str) -> bool {
 }
 
 /// A page's games and their files, as WooCommerce lists downloads
-/// (its Downloads page, an order's page) or as any page links them: each
-/// download link (WooCommerce's, "?download_file=<the product's number>",
-/// or a link to an archive or installer) under the product whose page is
-/// linked just before it (by its slug, as VNDB links Denpasoft's), or,
-/// with none, under its product's number.
+/// (its Downloads page, an order's page) or as any page links them.
+///
+/// Each download link (WooCommerce's, "?download_file=<the product's
+/// number>", or a link to an archive or installer) goes with the product
+/// linked in the same part of the page: the nearest element around it
+/// that has a product link, whichever comes first in it, the link or the
+/// file (a row, a card, a list item). An element that also holds another
+/// product's download is past its own: there, a WooCommerce file with no
+/// product of its own is said by its product's number, never put under
+/// the next game's (a plain archive link, the product linked last before
+/// it). Files of different products never go together; a part with
+/// several products' links and no other product's file (a list under
+/// headings) takes the one linked last before the file.
 pub fn denpasoft_downloads(html: &str) -> Vec<Item> {
+    use std::collections::HashMap;
     let product_id = regex::Regex::new(r"[?&]download_file=(\d+)").unwrap();
     let slug_of = regex::Regex::new(r"/product/([^/?#]+)").unwrap();
-    let links = links_of(html, "https://denpasoft.com/");
-    // (Each product's name: the first of its links that says one, not
-    // "Write a review", a picture or its page's reviews.)
-    let mut names: std::collections::HashMap<String, String> = Default::default();
-    for (url, inner) in &links {
-        let Ok(u) = url::Url::parse(url) else {
-            continue;
-        };
-        if let Some(slug) = slug_of.captures(&u.path().to_lowercase())
-            && u.fragment().is_none()
-            && let Some(name) = product_name(inner)
-        {
-            names.entry(slug[1].to_owned()).or_insert(name);
-        }
+    let base = url::Url::parse("https://denpasoft.com/").unwrap();
+    let doc = dom_query::Document::from(html);
+    let anchors = doc.select("a[href]");
+
+    // Each link: what it is, and the elements around it.
+    enum What {
+        Product { slug: String, name: Option<String> },
+        File { id: Option<String>, name: String },
+        Other,
     }
-    let mut items: Vec<Item> = Vec::new();
-    // (The product linked last, whether it was linked since the last
-    // file, and the product number of the last file.)
-    let mut product: Option<(String, String)> = None;
-    let mut fresh = false;
-    let mut last_id: Option<String> = None;
-    for (url, inner) in links {
-        let Ok(u) = url::Url::parse(&url) else {
+    struct Link {
+        url: String,
+        what: What,
+        around: Vec<dom_query::NodeId>,
+    }
+    let mut links: Vec<Link> = Vec::new();
+    for a in anchors.nodes() {
+        let Some(href) = a.attr("href") else {
             continue;
         };
-        let path = u.path().to_lowercase();
-        if let Some(slug) = slug_of.captures(&path)
-            && !url.contains("download_file=")
-        {
-            let slug = slug[1].to_owned();
-            let title = (names.get(&slug).cloned()).unwrap_or_else(|| name_of_slug(&slug));
-            product = Some((slug, title));
-            fresh = true;
+        let Ok(u) = base.join(href.trim()) else {
             continue;
-        }
+        };
+        let url = u.to_string();
+        let path = u.path().to_lowercase();
+        let text = text_of(&a.text());
         let id = product_id.captures(&url).map(|c| c[1].to_owned());
         let archive = [".zip", ".7z", ".rar", ".exe"]
             .iter()
             .any(|e| path.ends_with(e));
-        if id.is_none() && !archive {
-            continue;
-        }
-        // (A file of another product than the last, with no product linked
-        // since: its own number, not the last product's.)
-        if !fresh && id.is_some() && last_id.is_some() && id != last_id {
-            product = None;
-        }
-        fresh = false;
-        last_id = id.clone().or(last_id);
-        let mut name = text_of(&inner);
-        if name.is_empty() {
-            name = "Download".into();
-        }
-        let (code, title) = match (&product, &id) {
-            (Some((slug, title)), _) => (slug.clone(), title.clone()),
-            (None, Some(id)) => (format!("product-{id}"), name.clone()),
-            (None, None) => (
-                path.rsplit('/').next().unwrap_or("file").to_owned(),
-                name.clone(),
-            ),
-        };
-        let i = match items.iter().position(|i| i.code == code) {
-            Some(i) => i,
-            None => {
-                let page = if code.starts_with("product-") {
-                    "https://denpasoft.com/my-account/downloads/".to_owned()
+        let what = if id.is_some() || archive {
+            What::File {
+                id,
+                name: if text.is_empty() {
+                    "Download".into()
                 } else {
-                    format!("https://denpasoft.com/product/{code}/")
-                };
-                items.push(Item {
-                    page,
-                    title: if title.is_empty() {
-                        code.clone()
-                    } else {
-                        title
-                    },
-                    code,
-                    files: Vec::new(),
-                });
-                items.len() - 1
+                    text
+                },
             }
+        } else if let Some(slug) = slug_of.captures(&path) {
+            What::Product {
+                slug: slug[1].to_owned(),
+                name: u
+                    .fragment()
+                    .is_none()
+                    .then(|| product_name(&a.inner_html()))
+                    .flatten(),
+            }
+        } else {
+            What::Other
         };
-        if !items[i].files.iter().any(|x| x.url == url) {
-            items[i].files.push(File { name, url });
+        let around = a.ancestors_it(None).map(|n| n.id).collect();
+        links.push(Link { url, what, around });
+    }
+    // (Each product's name: the first of its links that says one.)
+    let mut names: HashMap<String, String> = HashMap::new();
+    for l in &links {
+        if let What::Product {
+            slug,
+            name: Some(name),
+        } = &l.what
+        {
+            names.entry(slug.clone()).or_insert_with(|| name.clone());
+        }
+    }
+    let inside = |l: &Link, el: &dom_query::NodeId| l.around.contains(el);
+
+    // Each file's product: by what's around it.
+    let mut items: Vec<Item> = Vec::new();
+    // (Which item each product number went to, and each slug's number.)
+    let mut by_id: HashMap<String, usize> = HashMap::new();
+    let mut slug_ids: HashMap<String, String> = HashMap::new();
+    for (k, l) in links.iter().enumerate() {
+        let What::File { id, name } = &l.what else {
+            continue;
+        };
+        let mut slug: Option<String> = None;
+        for el in &l.around {
+            let here: Vec<(usize, &Link)> = (links.iter().enumerate())
+                .filter(|(_, x)| inside(x, el))
+                .collect();
+            let others = here.iter().any(|(_, x)| {
+                matches!(&x.what, What::File { id: Some(other), .. } if Some(other) != id.as_ref())
+            });
+            let products: Vec<(usize, &str)> = (here.iter())
+                .filter_map(|(j, x)| match &x.what {
+                    What::Product { slug, .. } => Some((*j, slug.as_str())),
+                    _ => None,
+                })
+                .collect();
+            let mut distinct: Vec<&str> = products.iter().map(|(_, s)| *s).collect();
+            distinct.sort_unstable();
+            distinct.dedup();
+            if distinct.len() == 1 && !others {
+                slug = Some(distinct[0].to_owned());
+                break;
+            }
+            if distinct.len() > 1 && !others {
+                // (Several products' links here, none another's file: the
+                // one linked last before it, else first after it.)
+                slug = (products.iter().rev())
+                    .find(|(j, _)| *j < k)
+                    .or_else(|| products.iter().find(|(j, _)| *j > k))
+                    .map(|(_, s)| (*s).to_owned());
+                break;
+            }
+            if others {
+                break;
+            }
+        }
+        // (A plain link to an archive, no product's number, in a part of
+        // the page with others': the product linked last before it, as a
+        // list under headings has it. WooCommerce's own links, numbered,
+        // aren't guessed at: by their number.)
+        if slug.is_none() && id.is_none() {
+            slug = (links[..k].iter().rev()).find_map(|x| match &x.what {
+                What::Product { slug, .. } => Some(slug.clone()),
+                _ => None,
+            });
+        }
+        // (A product number already given to another slug's files: this
+        // file's own product, said by its number.)
+        if let (Some(s), Some(id)) = (&slug, id) {
+            match slug_ids.get(s) {
+                Some(theirs) if theirs != id => slug = None,
+                _ => {
+                    slug_ids.insert(s.clone(), id.clone());
+                }
+            }
+        }
+        let code = match (&slug, id) {
+            (Some(s), _) => s.clone(),
+            (None, Some(id)) => format!("product-{id}"),
+            (None, None) => (l.url.split(['?', '#']).next().unwrap_or_default())
+                .rsplit('/')
+                .next()
+                .unwrap_or("file")
+                .to_owned(),
+        };
+        let at = match id.as_ref().and_then(|id| by_id.get(id)) {
+            Some(i) => *i,
+            None => match items.iter().position(|i| i.code == code) {
+                Some(i) => i,
+                None => {
+                    let title = match &slug {
+                        Some(s) => names.get(s).cloned().unwrap_or_else(|| name_of_slug(s)),
+                        None => name.clone(),
+                    };
+                    let page = match &slug {
+                        Some(s) => format!("https://denpasoft.com/product/{s}/"),
+                        None => "https://denpasoft.com/my-account/downloads/".to_owned(),
+                    };
+                    items.push(Item {
+                        code,
+                        title,
+                        page,
+                        files: Vec::new(),
+                    });
+                    items.len() - 1
+                }
+            },
+        };
+        if let Some(id) = id {
+            by_id.insert(id.clone(), at);
+        }
+        if !items[at].files.iter().any(|f| f.url == l.url) {
+            items[at].files.push(File {
+                name: name.clone(),
+                url: l.url.clone(),
+            });
         }
     }
     items
@@ -1246,6 +1343,61 @@ mod tests {
         assert_eq!(Shop::of_key("denpasoft"), Some(Shop::Denpasoft));
         assert!(is_patch_name("Lamp Street Add-on Scenes") && !is_patch_name("Lamp Street Deluxe"));
     }
+    /// Each game's download ahead of its own name and "Write a review"
+    /// (the next game's links after it): every file with its own game, a
+    /// demo with the demo, the full game with the full game, never the
+    /// one before's; and with nothing around each game to tell them apart,
+    /// its files said by their product's number, not put under another's.
+    #[test]
+    fn denpasoft_downloads_ahead_of_their_names() {
+        let cards = r#"<div class="downloads">
+          <div class="entry">
+            <a class="button" href="https://denpasoft.com/?download_file=31&amp;key=a">LampStreet_Demo.rar</a>
+            <h4><a href="https://denpasoft.com/product/lamp-street-demo/">Lamp Street Demo</a></h4>
+            <a href="https://denpasoft.com/product/lamp-street-demo/">Write a review</a>
+          </div>
+          <div class="entry">
+            <a class="button" href="https://denpasoft.com/?download_file=32&amp;key=b">NightTide.rar</a>
+            <h4><a href="https://denpasoft.com/product/night-tide/">Night Tide</a></h4>
+            <a href="https://denpasoft.com/product/night-tide/">Write a review</a>
+          </div></div>"#;
+        let items = denpasoft_downloads(cards);
+        let got: Vec<(&str, &str, &str)> = (items.iter())
+            .map(|i| (i.code.as_str(), i.title.as_str(), i.files[0].name.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "lamp-street-demo",
+                    "Lamp Street Demo",
+                    "LampStreet_Demo.rar"
+                ),
+                ("night-tide", "Night Tide", "NightTide.rar")
+            ]
+        );
+        assert!(items[0].is_demo() && !items[1].is_demo());
+        assert!(items.iter().all(|i| i.files.len() == 1));
+
+        let flat = r#"<div>
+            <a href="/?download_file=31&amp;key=a">LampStreet_Demo.rar</a>
+            <a href="/product/lamp-street-demo/">Lamp Street Demo</a>
+            <a href="/?download_file=32&amp;key=b">NightTide.rar</a>
+            <a href="/product/night-tide/">Night Tide</a></div>"#;
+        let items = denpasoft_downloads(flat);
+        let got: Vec<(&str, &str)> = (items.iter())
+            .map(|i| (i.code.as_str(), i.files[0].name.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("product-31", "LampStreet_Demo.rar"),
+                ("product-32", "NightTide.rar")
+            ]
+        );
+        assert!(items[0].is_demo() && !items[1].is_demo());
+    }
+
     /// A demo told from the game by its name, its slug or its file's name
     /// ("Demon" and "Trial" in a title aren't), its "Demo" left out to find
     /// its visual novel; and a product named by its page's own link, not

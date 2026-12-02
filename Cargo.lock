@@ -3873,13 +3873,14 @@ dependencies = [
 
 [[package]]
 name = "ichioshi"
-version = "0.5.66"
+version = "0.5.67"
 dependencies = [
  "aes 0.8.4",
  "anyhow",
  "base64 0.23.1",
  "chrono",
  "dirs",
+ "dom_query 0.29.0",
  "fancy-regex",
  "flate2",
  "glob",
@@ -3932,7 +3933,7 @@ dependencies = [
 
 [[package]]
 name = "ichioshi-mobile"
-version = "0.5.66"
+version = "0.5.67"
 dependencies = [
  "ichioshi",
  "serde_json",

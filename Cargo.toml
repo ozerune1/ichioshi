@@ -5,7 +5,7 @@ members = [".", "mobile/src-tauri", "installer", "web"]
 
 [package]
 name = "ichioshi"
-version = "0.5.66"
+version = "0.5.67"
 edition = "2024"
 
 [dependencies]
@@ -26,6 +26,8 @@ nzb-nntp = "=0.2.26"
 nzb-rs = "=0.6.0"
 par2-rs = "=0.13.1"
 regex = "1"
+# (A store's page read as a tree: what's in the same row or card as what.)
+dom_query = { version = "0.29", default-features = false }
 glob = "0.3"
 md-5 = "0.11"
 reqwest = { version = "0.13", features = ["json", "query", "form", "multipart"] }

@@ -218,6 +218,8 @@ impl Gui {
             Some(("Installed", GREEN))
         } else if s.owned(v.id) {
             Some(("Owned", ACCENT))
+        } else if s.only_demo(v.id) {
+            Some(("Demo", ACCENT))
         } else if s.library.find(v.id).is_some() {
             Some(("In library", GREEN))
         } else {
