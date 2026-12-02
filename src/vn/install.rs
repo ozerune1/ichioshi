@@ -405,10 +405,74 @@ pub fn patch(file: &Path, game: &Path, starts: &Starts) -> Result<()> {
                 };
             }
         }
-        move_over(&from, game)
+        // (A Kirikiri patch, .xp3 files: where Kirikiri reads them, beside
+        // the game's program. Laid out as the game is ("data/x.xp3"): as
+        // it is. At its top: beside the program. In a folder of its own
+        // ("Lamp Patch/" with unencrypted.xp3, version.dll, unencrypted/):
+        // that folder's contents beside the program.)
+        match folder_with(&from, "xp3") {
+            Some(xp3s) => {
+                let rel = xp3s
+                    .strip_prefix(&from)
+                    .map(Path::to_owned)
+                    .unwrap_or_default();
+                // (That folder put in whole by an earlier Ichioshi: a copy
+                // of it, not the game's; taken out.)
+                let there = game.join(&rel);
+                if !rel.as_os_str().is_empty() && there.is_dir() && same(&xp3s, &there) {
+                    tracing::info!(
+                        "{} left over from an earlier patch: removed",
+                        there.display()
+                    );
+                    let _ = std::fs::remove_dir_all(&there);
+                }
+                if rel.as_os_str().is_empty() {
+                    move_over(&from, &kirikiri_home(game))
+                } else if there.is_dir() {
+                    move_over(&from, game)
+                } else {
+                    move_over(&xp3s, &kirikiri_home(game))
+                }
+            }
+            None => move_over(&from, game),
+        }
     };
     let _ = std::fs::remove_dir_all(&unpacked);
     result
+}
+
+/// The folder nearest the top of `root` (it, or one down to three) with
+/// files of this extension in it.
+fn folder_with(root: &Path, ext: &str) -> Option<PathBuf> {
+    let has = |d: &Path| {
+        (std::fs::read_dir(d).into_iter().flatten().flatten()).any(|e| {
+            let p = e.path();
+            p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext))
+        })
+    };
+    let mut level = vec![root.to_owned()];
+    for _ in 0..4 {
+        let mut found: Vec<PathBuf> = level.iter().filter(|d| has(d)).cloned().collect();
+        found.sort();
+        if let Some(d) = found.into_iter().next() {
+            return Some(d);
+        }
+        level = (level.iter())
+            .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+    }
+    None
+}
+
+/// Where a Kirikiri game reads its .xp3 files: its program's folder, else
+/// the folder of its own (data.xp3), else its top.
+fn kirikiri_home(game: &Path) -> PathBuf {
+    guess_exe(game, "")
+        .and_then(|exe| Some(game.join(exe.parent()?)))
+        .or_else(|| folder_with(game, "xp3"))
+        .unwrap_or_else(|| game.to_owned())
 }
 
 /// Where a patch's files are in its unpacked archive (past its wrapper):
@@ -855,6 +919,57 @@ mod tests {
             std::fs::read_to_string(out.join("sub/a.txt")).unwrap(),
             "seven"
         );
+    }
+
+    /// A Kirikiri patch (its folder with .xp3 files, a version.dll and a
+    /// folder beside them, under a folder of its own and a readme): that
+    /// folder's contents beside the game's own .xp3 files, where its
+    /// program is (inside the game's own folder), not at the game's top.
+    #[test]
+    fn a_kirikiri_patch_beside_its_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Game");
+        for (p, body) in [
+            ("Lamp Street/LampStreet.exe", "MZ game"),
+            ("Lamp Street/data.xp3", "XP3 data"),
+            ("Lamp Street/savedata/x.ksd", "save"),
+        ] {
+            let f = game.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, body).unwrap();
+        }
+        let file = dir.path().join("lamp-patch.zip");
+        zip_of(
+            &file,
+            &[
+                ("Readme.txt", b"put these in the game".as_slice()),
+                ("Lamp Street Patch/unencrypted.xp3", b"XP3 patch"),
+                ("Lamp Street Patch/version.dll", b"MZ dll"),
+                ("Lamp Street Patch/unencrypted/scenario.ks", b"text"),
+            ],
+        );
+        patch(&file, &game, &Starts::Under(&|_| bail!("unused"))).unwrap();
+        let home = game.join("Lamp Street");
+        assert_eq!(
+            std::fs::read(home.join("unencrypted.xp3")).unwrap(),
+            b"XP3 patch"
+        );
+        assert_eq!(std::fs::read(home.join("version.dll")).unwrap(), b"MZ dll");
+        assert!(home.join("unencrypted/scenario.ks").is_file());
+        assert!(home.join("data.xp3").is_file() && home.join("savedata/x.ksd").is_file());
+        assert!(!game.join("Lamp Street Patch").exists() && !game.join("unencrypted.xp3").exists());
+        assert!(!home.join("Readme.txt").exists(), "only the .xp3 folder's");
+
+        // (Put in whole before, by an earlier Ichioshi: that copy taken
+        // out, the patch beside the program again.)
+        let whole = game.join("Lamp Street Patch");
+        std::fs::create_dir_all(whole.join("unencrypted")).unwrap();
+        std::fs::write(whole.join("unencrypted.xp3"), "XP3 patch").unwrap();
+        std::fs::write(whole.join("version.dll"), "MZ dll").unwrap();
+        std::fs::write(whole.join("unencrypted/scenario.ks"), "text").unwrap();
+        patch(&file, &game, &Starts::Under(&|_| bail!("unused"))).unwrap();
+        assert!(!whole.exists());
+        assert!(home.join("unencrypted.xp3").is_file() && home.join("version.dll").is_file());
     }
 
     /// A Ren'Py game's launcher, not its copies under lib (which, started
