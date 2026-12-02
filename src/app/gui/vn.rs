@@ -766,9 +766,27 @@ impl Gui {
     /// narrowed down to it); your VNDB list's labels.
     pub(super) fn vn_library_page(&self) -> Element<'_, Message> {
         let s = &self.app.vn;
-        let mut tabs = Row::new().spacing(6);
-        for (label, f) in s.library_filters(self.app.adult_on()) {
-            tabs = tabs.push(chip(label, s.filter == f, Some(vn(VnAction::SetFilter(f)))));
+        // (Its groups as chips; the chosen one's choices, when it has
+        // several, picked from beside them.)
+        let mut tabs = Row::new().spacing(6).align_y(Alignment::Center);
+        let mut choices = Vec::new();
+        for g in s.library_filters(self.app.adult_on()) {
+            let on = g.on(s.filter);
+            tabs = tabs.push(chip(
+                g.name,
+                on,
+                Some(vn(VnAction::SetFilter(g.chosen(s.filter)))),
+            ));
+            if on && g.choices.len() > 1 {
+                choices = g.choices;
+            }
+        }
+        if !choices.is_empty() {
+            let now = (choices.iter().position(|(_, f)| *f == s.filter)).unwrap_or_default();
+            let (labels, filters): (Vec<String>, Vec<_>) = choices.into_iter().unzip();
+            tabs = tabs.push(opts(labels, now, move |i| {
+                vn(VnAction::SetFilter(filters[i]))
+            }));
         }
         let shown = s.shown();
         let small = compact();

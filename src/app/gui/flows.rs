@@ -8017,31 +8017,49 @@ fn visual_novels_from_vndb_and_gog() {
     // The library: what you added (it), not your list's other one.
     click(&mut h, "Library");
     wait_for(&mut h, "Lamp Street");
-    assert!(!shows(&h, "Night Tide") && shows(&h, "Finished"));
+    assert!(!shows(&h, "Night Tide") && shows(&h, "VNDB list"));
     save(&h, &out, "4-library");
-    // All: every game you own (it); not your list's other one, which you
-    // don't own: that's under its label.
-    click(&mut h, "All");
+    // Owned: every game you own (it), at every store; not your list's
+    // other one, which you don't own: that's under its label.
+    let groups = h.app.vn.library_filters(false);
+    let names: Vec<&str> = groups.iter().map(|g| g.name).collect();
+    assert_eq!(names, ["Library", "Owned", "VNDB list"]);
+    click(&mut h, "Owned");
     wait_for(&mut h, "Lamp Street");
+    assert_eq!(h.app.vn.filter, crate::app::vn_ui::VnFilter::All);
     assert!(!shows(&h, "Night Tide"));
-    click(&mut h, "Finished");
-    assert!(!shows(&h, "Lamp Street") && shows(&h, "Night Tide"));
-    // A store's: All narrowed down to it.
-    let names: Vec<String> = (h.app.vn.library_filters(false).into_iter())
-        .map(|(n, _)| n)
-        .collect();
+    save(&h, &out, "4-owned");
+    // Your list: its first label's; its others, chosen beside it.
+    click(&mut h, "VNDB list");
     assert_eq!(
-        names[..6],
-        ["Library", "All", "GOG", "JAST", "itch.io", "MangaGamer"]
+        h.app.vn.filter,
+        crate::app::vn_ui::VnFilter::Label(crate::vn::vndb::Label::Playing)
     );
-    for store in ["GOG", "JAST", "itch.io", "MangaGamer"] {
-        click(&mut h, store);
+    let pick = |h: &mut Harness, f: crate::app::vn_ui::VnFilter| {
+        h.app
+            .perform(Action::Vn(crate::app::vn_ui::VnAction::SetFilter(f)));
+        let _ = h.update(Message::Tick);
+    };
+    pick(
+        &mut h,
+        crate::app::vn_ui::VnFilter::Label(crate::vn::vndb::Label::Finished),
+    );
+    assert!(!shows(&h, "Lamp Street") && shows(&h, "Night Tide"));
+    // A store's: Owned narrowed down to it (the stores you're signed in
+    // to, chosen beside Owned).
+    let stores: Vec<&str> = groups[1].choices.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        stores[..5],
+        ["All stores", "GOG", "JAST", "itch.io", "MangaGamer"]
+    );
+    for (store, f) in groups[1].choices.iter().skip(1).take(4) {
+        pick(&mut h, *f);
         assert!(
             shows(&h, "Lamp Street") && !shows(&h, "Night Tide"),
             "{store}"
         );
     }
-    assert!(!shows(&h, "Steam"), "not signed in to Steam");
+    assert!(!stores.contains(&"Steam"), "not signed in to Steam");
 
     h.app.page = Page::Settings;
     let _ = h.update(Message::Tick);

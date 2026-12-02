@@ -7,6 +7,8 @@
   let { page }: { page: any } = $props();
 
   let search = $state("");
+  // The chosen group, when it has choices to pick from.
+  let picking = $derived(page.filters.find((f: any) => f.on && f.choices?.length > 1));
   let shown = $derived(
     page.list.filter((v: any) => !search || v.title.toLowerCase().includes(search.toLowerCase())),
   );
@@ -14,11 +16,24 @@
 
 <div class="page">
   {#each page.errors as e}<p class="error small">{e}</p>{/each}
-  {#if page.filters.length > 1}
+  <!-- Its groups as chips (Library, Owned, VNDB list); the chosen one's
+       choices (a store, a label), when it has several, beside them. -->
+  {#if page.filters.length > 1 || picking}
     <div class="chips">
       {#each page.filters as f}
         <button class="chip" class:on={f.on} onclick={() => press(f.id)}>{f.label}</button>
       {/each}
+      {#if picking}
+        <select
+          class="pick"
+          onchange={(e) => {
+            const id = picking.choices[(e.target as HTMLSelectElement).selectedIndex]?.id;
+            if (id) press(id);
+          }}
+        >
+          {#each picking.choices as c}<option selected={c.on}>{c.label}</option>{/each}
+        </select>
+      {/if}
     </div>
   {/if}
   {#if !page.list.length}
@@ -47,7 +62,12 @@
   .error { color: var(--red); }
   .small { font-size: 13px; }
   .search { width: 100%; margin: 10px 0 4px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }
-  .chips { display: flex; gap: 8px; overflow-x: auto; margin: 4px 0 4px; padding-bottom: 2px; }
+  .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 4px; }
+  .pick {
+    flex: 1 1 110px; min-width: 0; max-width: 200px; font: inherit; font-size: 13px; padding: 6px 28px 6px 12px;
+    border-radius: 999px; border: 1px solid var(--line); color: var(--text); appearance: none;
+    background: var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23999' stroke-width='1.5' fill='none'/%3E%3C/svg%3E") no-repeat right 12px center;
+  }
   .chip { flex: none; font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); }
   .chip.on { background: var(--accent-gradient); color: white; border-color: transparent; }
   .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px 10px; margin-top: 14px; }

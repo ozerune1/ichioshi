@@ -556,6 +556,29 @@ pub(super) enum VnFilter {
     Shop(Shop),
 }
 
+/// A group of the library's filters (see VnState::library_filters): its
+/// name, its filters (each's name).
+pub(super) struct FilterGroup {
+    pub(super) name: &'static str,
+    pub(super) choices: Vec<(String, VnFilter)>,
+}
+
+impl FilterGroup {
+    /// Whether the filter shown is one of its.
+    pub(super) fn on(&self, shown: VnFilter) -> bool {
+        self.choices.iter().any(|(_, f)| *f == shown)
+    }
+
+    /// The filter its chip chooses: the one shown when it's one of its
+    /// (as it was), else its first.
+    pub(super) fn chosen(&self, shown: VnFilter) -> VnFilter {
+        (self.choices.iter())
+            .find(|(_, f)| *f == shown)
+            .or(self.choices.first())
+            .map_or(shown, |(_, f)| *f)
+    }
+}
+
 /// A game being downloaded.
 pub(super) struct Download {
     pub(super) progress: Arc<gog::Progress>,
@@ -1250,15 +1273,13 @@ impl VnState {
         out
     }
 
-    /// The library page's filters, in order: Library, All, the stores
-    /// you're signed in to (narrowing All down to one), then your VNDB
-    /// list's labels.
-    pub(super) fn library_filters(&self, adult_on: bool) -> Vec<(String, VnFilter)> {
-        let mut out = vec![
-            ("Library".to_owned(), VnFilter::Library),
-            ("All".to_owned(), VnFilter::All),
-        ];
+    /// The library's filters, in groups, each shown as one chip (a group
+    /// of several: its choices beside it): your library; the games you own
+    /// (at every store you're signed in to, or one's); your VNDB list's
+    /// labels.
+    pub(super) fn library_filters(&self, adult_on: bool) -> Vec<FilterGroup> {
         let a = &self.accounts;
+        let mut owned = vec![("All stores".to_owned(), VnFilter::All)];
         let stores = [
             (
                 a.steam.is_some() || a.steam_phone.is_some(),
@@ -1271,18 +1292,31 @@ impl VnState {
         ];
         for (signed_in, name, f) in stores {
             if signed_in {
-                out.push((name.to_owned(), f));
+                owned.push((name.to_owned(), f));
             }
         }
         for shop in Shop::ALL {
             if a.shops.contains_key(&shop) && (!shop.adult() || adult_on) {
-                out.push((shop.name().to_owned(), VnFilter::Shop(shop)));
+                owned.push((shop.name().to_owned(), VnFilter::Shop(shop)));
             }
         }
+        let mut out = vec![
+            FilterGroup {
+                name: "Library",
+                choices: vec![("Library".to_owned(), VnFilter::Library)],
+            },
+            FilterGroup {
+                name: "Owned",
+                choices: owned,
+            },
+        ];
         if a.vndb.is_some() {
-            for l in Label::ALL {
-                out.push((l.name().to_owned(), VnFilter::Label(l)));
-            }
+            out.push(FilterGroup {
+                name: "VNDB list",
+                choices: (Label::ALL.iter())
+                    .map(|l| (l.name().to_owned(), VnFilter::Label(*l)))
+                    .collect(),
+            });
         }
         out
     }

@@ -855,12 +855,24 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
 pub(super) fn library(ui: &mut Ui) -> Value {
     let app = ui.app;
     let s = &app.vn;
+    // (Its groups as chips; the chosen one's choices, when it has several,
+    // to pick from beside them.)
     let filters: Vec<Value> = (s.library_filters(app.adult_on()).into_iter())
-        .map(|(label, f)| {
+        .map(|g| {
+            let choices: Vec<Value> = (g.choices.iter())
+                .map(|(label, f)| {
+                    json!({
+                        "label": label,
+                        "on": s.filter == *f,
+                        "id": ui.act(vn(VnAction::SetFilter(*f))),
+                    })
+                })
+                .collect();
             json!({
-                "label": label,
-                "on": s.filter == f,
-                "id": ui.act(vn(VnAction::SetFilter(f))),
+                "label": g.name,
+                "on": g.on(s.filter),
+                "id": ui.act(vn(VnAction::SetFilter(g.chosen(s.filter)))),
+                "choices": choices,
             })
         })
         .collect();
