@@ -77,6 +77,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          # (Gradle's downloads kept between runs: Maven Central answers
+          # GitHub's shared machines "429 Too Many Requests" now and then.)
+          cache: gradle
+          cache-dependency-path: |
+            mobile/src-tauri/gen/android/**/*.gradle*
+            mobile/src-tauri/gen/android/**/gradle-wrapper.properties
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

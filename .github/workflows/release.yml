@@ -203,6 +203,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          # (Gradle's downloads kept between runs: Maven Central answers
+          # GitHub's shared machines "429 Too Many Requests" now and then.)
+          cache: gradle
+          cache-dependency-path: |
+            mobile/src-tauri/gen/android/**/*.gradle*
+            mobile/src-tauri/gen/android/**/gradle-wrapper.properties
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -237,7 +243,14 @@ jobs:
           ICHIOSHI_MAL_CLIENT_ID: ${{ secrets.ICHIOSHI_MAL_CLIENT_ID }}
           ICHIOSHI_MAL_CLIENT_SECRET: ${{ secrets.ICHIOSHI_MAL_CLIENT_SECRET }}
         run: |
-          sh scripts/android/build.sh 2>&1 | tee build.log
+          # (Maven Central's "429 Too Many Requests": tried again, up to
+          # three times, a minute apart.)
+          for n in 1 2 3; do
+            sh scripts/android/build.sh 2>&1 | tee build.log && break
+            grep -q "status code 429\|Too Many Requests\|Could not resolve" build.log && [ "$n" -lt 3 ] || exit 1
+            echo "Maven Central refused a download: trying again in a minute ($n of 3)"
+            sleep 60
+          done
           grep -q 'AniList yes, MyAnimeList yes' build.log || { echo "::error::the API clients aren't built in"; exit 1; }
           mv dist/Ichioshi-android.apk dist/Ichioshi-android-arm64.apk
       - name: Check
