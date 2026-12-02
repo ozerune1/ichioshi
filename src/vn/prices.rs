@@ -150,55 +150,90 @@ pub fn priced(store: &str, url: &str) -> bool {
 }
 
 /// The prices of `pages` (none for a page whose store said none, or
-/// couldn't be asked): Steam's asked together.
+/// couldn't be asked), all at once: Steam's together (steam_page_prices),
+/// each other's on its own (price_of): for tests; the app asks each
+/// apart, to show each as it comes.
+///
 /// `sessions`: your sessions at stores you're signed in to (by host, the
 /// Cookie header), sent with their pages (Johren 18+'s, past its gate).
+#[cfg(test)]
 pub async fn prices(
     http: &reqwest::Client,
     pages: &[Page],
     gog_ids: &HashMap<String, u64>,
     sessions: &HashMap<String, String>,
 ) -> HashMap<String, Result<Option<Price>, String>> {
+    let steam: Vec<Page> = pages
+        .iter()
+        .filter(|p| p.store == "Steam")
+        .cloned()
+        .collect();
+    let mut out = steam_page_prices(http, &steam).await;
+    for p in pages.iter().filter(|p| p.store != "Steam") {
+        out.insert(p.url.clone(), price_of(http, p, gog_ids, sessions).await);
+    }
+    out
+}
+
+/// Steam's pages' prices, asked together.
+pub async fn steam_page_prices(
+    http: &reqwest::Client,
+    pages: &[Page],
+) -> HashMap<String, Result<Option<Price>, String>> {
     let mut out = HashMap::new();
     let steam: Vec<(String, u32)> = (pages.iter())
-        .filter(|p| p.store == "Steam")
         .filter_map(|p| Some((p.url.clone(), steam_app(&p.url)?)))
         .collect();
-    if !steam.is_empty() {
-        match steam_prices(http, &steam.iter().map(|(_, a)| *a).collect::<Vec<_>>()).await {
-            Ok(found) => {
-                for (url, app) in &steam {
-                    out.insert(url.clone(), Ok(found.get(app).cloned()));
-                }
+    if steam.is_empty() {
+        return out;
+    }
+    match steam_prices(http, &steam.iter().map(|(_, a)| *a).collect::<Vec<_>>()).await {
+        Ok(found) => {
+            for (url, app) in &steam {
+                out.insert(url.clone(), Ok(found.get(app).cloned()));
             }
-            Err(e) => {
-                for (url, _) in &steam {
-                    out.insert(url.clone(), Err(format!("{e:#}")));
-                }
+        }
+        Err(e) => {
+            for (url, _) in &steam {
+                out.insert(url.clone(), Err(format!("{e:#}")));
             }
         }
     }
-    for p in pages.iter().filter(|p| p.store != "Steam") {
-        let got = match p.store.as_str() {
-            "GOG" => match gog_ids.get(&p.url) {
-                Some(id) => gog_price(http, *id).await,
-                None => Ok(None),
-            },
-            "JAST Store" => jast_price(http, &p.url).await,
-            "Itch.io" => itch_price(http, &p.url).await,
-            "DLsite" => dlsite_price(http, &p.url).await,
-            "MangaGamer" => mangagamer_price(http, &p.url).await,
-            // (Its 18+ side's pages: as any store's, with your session.)
-            "Johren" => match johren_price(http, &p.url).await {
-                Ok(None) => page_price(http, &p.url, sessions).await,
-                got => got,
-            },
-            "Denpasoft" => denpasoft_price(&p.url).await,
-            _ => page_price(http, &p.url, sessions).await,
-        };
-        out.insert(p.url.clone(), got.map_err(|e| format!("{e:#}")));
-    }
     out
+}
+
+/// A store's page's price (not Steam's: see steam_page_prices).
+pub async fn price_of(
+    http: &reqwest::Client,
+    p: &Page,
+    gog_ids: &HashMap<String, u64>,
+    sessions: &HashMap<String, String>,
+) -> Result<Option<Price>, String> {
+    let got = match p.store.as_str() {
+        "GOG" => match gog_ids.get(&p.url) {
+            Some(id) => gog_price(http, *id).await,
+            None => Ok(None),
+        },
+        "JAST Store" => jast_price(http, &p.url).await,
+        "Itch.io" => itch_price(http, &p.url).await,
+        // (Its info API, else its work's page.)
+        "DLsite" => match dlsite_price(http, &p.url).await {
+            Ok(None) | Err(_) => page_price(http, &p.url, sessions).await,
+            got => got,
+        },
+        "MangaGamer" => match mangagamer_price(http, &p.url).await {
+            Ok(None) => page_price(http, &p.url, sessions).await,
+            got => got,
+        },
+        // (Its 18+ side's pages: as any store's, with your session.)
+        "Johren" => match johren_price(http, &p.url).await {
+            Ok(None) => page_price(http, &p.url, sessions).await,
+            got => got,
+        },
+        "Denpasoft" => denpasoft_price(&p.url).await,
+        _ => page_price(http, &p.url, sessions).await,
+    };
+    got.map_err(|e| format!("{e:#}"))
 }
 
 async fn get(http: &reqwest::Client, url: &str) -> Result<reqwest::Response> {
@@ -615,15 +650,21 @@ async fn page_price(
     }
     // (An age check where its product should be: answered "Yes", and the
     // page asked for again with what that set.)
-    if let Some(step) = age_gate(&html, url) {
-        let set = gate_cookies(&step, &jar).await?;
+    if let Some(step) = age_gate(&html, url)
+        && let Ok(set) = gate_cookies(&step, &jar).await
+    {
         jar.extend(set);
         let again = page_get(http, url, &jar).await?;
-        if again.status().is_success() {
-            return Ok(price_in(url, &again.text().await?));
+        if again.status().is_success()
+            && let Some(p) = price_in(url, &again.text().await?)
+        {
+            return Ok(Some(p));
         }
     }
-    Ok(None)
+    // (None in what it sent: a page that puts its price in as it runs,
+    // read in the browser, quietly, after the quick ones.)
+    let html = in_browser(url, "page", &jar).await?;
+    Ok(price_in(url, &html))
 }
 
 /// A product page asked for as a browser would, with these cookies.
@@ -644,15 +685,76 @@ async fn page_get(http: &reqwest::Client, url: &str, jar: &[String]) -> Result<r
 /// A page's price: what it gives machines, else (Johren's, MangaGamer's
 /// own pages) what it shows.
 fn price_in(url: &str, html: &str) -> Option<Price> {
-    structured_price(html).or_else(|| {
-        if url.contains("johren.") {
-            johren_page_price(html)
-        } else if url.contains("mangagamer.com") {
-            mangagamer_page_price(html)
-        } else {
-            None
+    structured_price(html)
+        .or_else(|| {
+            if url.contains("johren.") {
+                johren_page_price(html)
+            } else if url.contains("mangagamer.com") {
+                mangagamer_page_price(html)
+            } else {
+                None
+            }
+        })
+        .or_else(|| shown_price(html))
+}
+
+/// An amount of money in text, and its currency ("$34.99", "USD 12.99",
+/// "¥3,980", "3,980円", "€9.99", "£7.50"), in its smallest unit.
+fn money_in(text: &str) -> Option<Price> {
+    static MONEY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?:(?P<usd>US\s?\$|\$|USD\s?)\s?(?P<u>[0-9][0-9,]*(?:\.[0-9]{1,2})?))|(?:(?:¥|￥|JPY\s?)\s?(?P<y>[0-9][0-9,]*))|(?:(?P<y2>[0-9][0-9,]*)\s?円)|(?:€\s?(?P<e>[0-9][0-9.,]*))|(?:£\s?(?P<g>[0-9][0-9.,]*))",
+        )
+        .unwrap()
+    });
+    let c = MONEY.captures(text)?;
+    let (amount, currency) = if let Some(m) = c.name("u") {
+        (m.as_str(), "USD")
+    } else if let Some(m) = c.name("y").or(c.name("y2")) {
+        (m.as_str(), "JPY")
+    } else if let Some(m) = c.name("e") {
+        (m.as_str(), "EUR")
+    } else {
+        (c.name("g")?.as_str(), "GBP")
+    };
+    let now = amount_of(&Value::String(amount.replace(',', "")), currency)?;
+    Some(Price::of(now, None, None).in_currency(currency))
+}
+
+/// The price a page shows (its last resort: nothing given to machines):
+/// the first element named for a price ("price", "Price" in its class or
+/// id) holding an amount of money; an amount struck through in it, the
+/// price before a sale.
+pub fn shown_price(html: &str) -> Option<Price> {
+    let doc = dom_query::Document::from(html);
+    let named = doc.select(
+        r#"[class*="price"], [class*="Price"], [class*="PRICE"], [id*="price"], [id*="Price"]"#,
+    );
+    for el in named.iter() {
+        // (Points and the like aren't money: only amounts with a currency.)
+        let struck = el
+            .select("del, s, strike, [class*=\"old\"], [class*=\"regular\"], [class*=\"before\"]");
+        let was = struck.iter().find_map(|s| money_in(&s.text()));
+        let mut text = el.text().to_string();
+        for s in struck.iter() {
+            text = text.replacen(&*s.text(), " ", 1);
         }
-    })
+        let Some(now) = money_in(&text) else {
+            if let Some(w) = was {
+                return Some(w);
+            }
+            continue;
+        };
+        let was = was.filter(|w| w.currency == now.currency).map(|w| w.now);
+        return Some(
+            Price::of(now.now, was, None).in_currency(if now.currency.is_empty() {
+                "USD"
+            } else {
+                &now.currency
+            }),
+        );
+    }
+    None
 }
 
 /// How an age check's "Yes" is answered: its link followed, or its form
@@ -1462,5 +1564,67 @@ mod tests {
             said("https://walled.example/lamp/").as_deref(),
             Some("$4.99")
         );
+    }
+
+    /// The price a page shows, its last resort: the first element named
+    /// for a price with money in it (a struck-through amount, before a
+    /// sale); yen as Japanese stores write it; points aren't money.
+    #[test]
+    fn prices_pages_show() {
+        let sale = r#"<div class="product-price"><del>$34.95</del> <b>$15.72</b> -55%</div>"#;
+        let p = shown_price(sale).unwrap();
+        assert_eq!((p.now, p.was, p.off), (1572, Some(3495), Some(55)));
+        let yen = r#"<div class="work_buy"><span class="price">3,980円</span><span class="point">398pt</span></div>"#;
+        assert_eq!(shown_price(yen).unwrap().now_said(), "¥3,980");
+        assert_eq!(
+            shown_price(r#"<p id="priceBox">USD 12.99</p>"#)
+                .unwrap()
+                .now_said(),
+            "$12.99"
+        );
+        assert_eq!(shown_price(r#"<p class="price-points">300pt</p>"#), None);
+        assert_eq!(shown_price("<p>$5 off your next order</p>"), None);
+    }
+
+    /// A page whose price isn't in what it sends (put in as it runs):
+    /// read in the browser, quietly, for it.
+    #[test]
+    fn a_price_put_in_as_the_page_runs() {
+        use crate::web_sign_in::{Browse, Browsed, set_browser};
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(mock(|req| match req.target.split('?').next().unwrap() {
+            "/lazy.example/lamp/" => Resp::html(200, r#"<div id="app">Loading…</div>"#),
+            other => panic!("unexpected {other}"),
+        }));
+        *BASE.lock().unwrap() = Some(server);
+        let _reset = Reset;
+        set_browser(|b: Browse| {
+            Box::pin(async move {
+                assert!(b.quiet && b.url == "https://lazy.example/lamp/");
+                Ok(Browsed {
+                    url: b.url.clone(),
+                    html: r#"<div id="app"><span class="price">$34.99</span></div>"#.into(),
+                    ..Default::default()
+                })
+            })
+        });
+        struct Unset;
+        impl Drop for Unset {
+            fn drop(&mut self) {
+                crate::web_sign_in::clear_browser();
+            }
+        }
+        let _unset = Unset;
+        let http = reqwest::Client::new();
+        let p = Page {
+            store: "Fakku".into(),
+            url: "https://lazy.example/lamp/".into(),
+        };
+        let got = rt
+            .block_on(price_of(&http, &p, &HashMap::new(), &HashMap::new()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.now_said(), "$34.99");
     }
 }

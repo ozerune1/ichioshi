@@ -3462,12 +3462,29 @@ impl App {
                 }
             }
         }
-        let http = self.http.clone();
-        self.spawn(async move {
-            Msg::Vn(VnMsg::Prices(
-                prices::prices(&http, &pages, &gog_ids, &sessions).await,
-            ))
-        });
+        // (Each store asked apart, all at once: each price shown as it
+        // comes, the quick ones first; Steam's together.)
+        let steam: Vec<prices::Page> = (pages.iter())
+            .filter(|p| p.store == "Steam")
+            .cloned()
+            .collect();
+        if !steam.is_empty() {
+            let http = self.http.clone();
+            self.spawn(async move {
+                Msg::Vn(VnMsg::Prices(
+                    prices::steam_page_prices(&http, &steam).await,
+                ))
+            });
+        }
+        let gog_ids = std::sync::Arc::new(gog_ids);
+        let sessions = std::sync::Arc::new(sessions);
+        for p in pages.into_iter().filter(|p| p.store != "Steam") {
+            let (http, gog_ids, sessions) = (self.http.clone(), gog_ids.clone(), sessions.clone());
+            self.spawn(async move {
+                let got = prices::price_of(&http, &p, &gog_ids, &sessions).await;
+                Msg::Vn(VnMsg::Prices(HashMap::from([(p.url, got)])))
+            });
+        }
     }
 
     /// A store's price, as known (none: not asked, none said, or failed).
