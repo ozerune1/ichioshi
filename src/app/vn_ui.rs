@@ -205,6 +205,9 @@ impl StoreBox {
             "MangaGamer" => "From MangaGamer",
             "DLsite" => "From DLsite",
             "Denpasoft" => "From Denpasoft",
+            "Kagura Games" => "From Kagura Games",
+            "Sekai Project" => "From Sekai Project",
+            "Nutaku" => "From Nutaku",
             "Johren 18+" => "From Johren 18+",
             _ => "From a store",
         }
@@ -1060,6 +1063,10 @@ impl VnState {
                         Shop::Johren | Shop::Johren18 => &r.johren,
                         Shop::Dlsite => &r.dlsite,
                         Shop::Denpasoft => &r.denpasoft,
+                        Shop::KaguraGames => &r.kagura,
+                        Shop::Nutaku => &r.nutaku,
+                        // (Not linked by VNDB: by name only.)
+                        Shop::SekaiProject => &None,
                     };
                     code.as_deref() == Some(i.code.as_str())
                 });
@@ -2040,7 +2047,10 @@ impl App {
                             shop::johren_owned(&http, &session, s).await?
                         }
                         Shop::Dlsite => shop::dlsite_owned(&http, &session).await?,
-                        Shop::Denpasoft => shop::denpasoft_owned(&session).await?,
+                        Shop::Denpasoft | Shop::KaguraGames | Shop::SekaiProject => {
+                            shop::woocommerce_owned(&session, s).await?
+                        }
+                        Shop::Nutaku => shop::nutaku_owned(&http, &session).await?,
                     };
                     // (A demo found by its game's name, without "Demo".)
                     let named: Vec<(String, String)> = (items.iter())
@@ -3707,7 +3717,10 @@ impl App {
         self.spawn(async move {
             let result = async {
                 let (files, serial) = match s {
-                    Shop::MangaGamer | Shop::Denpasoft => (item.files.clone(), None),
+                    Shop::MangaGamer | Shop::Denpasoft | Shop::KaguraGames | Shop::SekaiProject => {
+                        (item.files.clone(), None)
+                    }
+                    Shop::Nutaku => (shop::nutaku_files(&http, &session, &item).await?, None),
                     Shop::Johren | Shop::Johren18 => {
                         (shop::johren_files(&http, &session, s, &item).await?, None)
                     }

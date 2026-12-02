@@ -33,10 +33,11 @@ fn cookie_for(s: &Session, shop: Shop, url: &str) -> Option<String> {
     if shop == Shop::Dlsite {
         return s.header_merged();
     }
-    // (Denpasoft's session only to Denpasoft: not to where its files are.)
-    if shop == Shop::Denpasoft {
+    // (A WooCommerce store's session only to it: not to where its files
+    // are.)
+    if let Some(base) = shop.woocommerce() {
         let host = url::Url::parse(url).ok()?.host_str()?.to_owned();
-        if host != "denpasoft.com" && !host.ends_with(".denpasoft.com") {
+        if !same_site(&host, base) {
             return None;
         }
     }
@@ -92,16 +93,44 @@ pub enum Shop {
     Johren18,
     Dlsite,
     Denpasoft,
+    KaguraGames,
+    SekaiProject,
+    Nutaku,
+}
+
+/// Whether a host is a site's (its own, or one of its subdomains):
+/// "www.kaguragames.com" of "https://www.kaguragames.com".
+fn same_site(host: &str, base: &str) -> bool {
+    let site = url::Url::parse(base)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    let bare = site.trim_start_matches("www.");
+    host == site || host == bare || host.ends_with(&format!(".{bare}"))
 }
 
 impl Shop {
-    pub const ALL: [Shop; 5] = [
+    pub const ALL: [Shop; 8] = [
         Shop::MangaGamer,
         Shop::Johren,
         Shop::Johren18,
         Shop::Dlsite,
         Shop::Denpasoft,
+        Shop::KaguraGames,
+        Shop::SekaiProject,
+        Shop::Nutaku,
     ];
+
+    /// A WooCommerce store's site (its account's Downloads page read the
+    /// same way for each): Denpasoft's, Kagura Games', Sekai Project's.
+    pub fn woocommerce(self) -> Option<&'static str> {
+        match self {
+            Shop::Denpasoft => Some("https://denpasoft.com"),
+            Shop::KaguraGames => Some("https://www.kaguragames.com"),
+            Shop::SekaiProject => Some("https://sekaiproject.com"),
+            _ => None,
+        }
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -110,6 +139,9 @@ impl Shop {
             Shop::Johren18 => "Johren 18+",
             Shop::Dlsite => "DLsite",
             Shop::Denpasoft => "Denpasoft",
+            Shop::KaguraGames => "Kagura Games",
+            Shop::SekaiProject => "Sekai Project",
+            Shop::Nutaku => "Nutaku",
         }
     }
 
@@ -121,6 +153,9 @@ impl Shop {
             Shop::Johren18 => "johren18",
             Shop::Dlsite => "dlsite",
             Shop::Denpasoft => "denpasoft",
+            Shop::KaguraGames => "kagura",
+            Shop::SekaiProject => "sekai",
+            Shop::Nutaku => "nutaku",
         }
     }
 
@@ -128,13 +163,17 @@ impl Shop {
         Shop::ALL.into_iter().find(|s| s.key() == key)
     }
 
-    /// VNDB's name for its links.
+    /// VNDB's name for its links ("title:…" for a store VNDB doesn't
+    /// link: its games found by their names only).
     pub fn vndb_link(self) -> &'static str {
         match self {
             Shop::MangaGamer => "mg",
             Shop::Johren | Shop::Johren18 => "johren",
             Shop::Dlsite => "dlsite",
             Shop::Denpasoft => "denpa",
+            Shop::KaguraGames => "kagura",
+            Shop::SekaiProject => "title:sekai",
+            Shop::Nutaku => "nutaku",
         }
     }
 
@@ -156,13 +195,24 @@ impl Shop {
                 "Your Denpasoft account's downloads (its games and patches), downloaded and set up \
                  here."
             }
+            Shop::KaguraGames => {
+                "Your Kagura Games account's downloads (its games and patches), downloaded and set \
+                 up here."
+            }
+            Shop::SekaiProject => {
+                "Your Sekai Project account's downloads, downloaded and set up here."
+            }
+            Shop::Nutaku => {
+                "Your Nutaku game library's PC games, downloaded and set up here (browser and \
+                 phone-app games stay on Nutaku)."
+            }
         }
     }
 
-    /// Whether it's only shown with 18+ on (Denpasoft sells only 18+
-    /// games).
+    /// Whether it's only shown with 18+ on (Denpasoft and Nutaku sell only
+    /// 18+ games).
     pub fn adult(self) -> bool {
-        matches!(self, Shop::Johren18 | Shop::Denpasoft)
+        matches!(self, Shop::Johren18 | Shop::Denpasoft | Shop::Nutaku)
     }
 
     /// Its own sign-in page, and when you're signed in.
@@ -201,6 +251,23 @@ impl Shop {
                 "https://denpasoft.com/my-account/downloads/",
                 "cookie:wordpress_logged_in_",
                 &["https://denpasoft.com/"],
+            ),
+            Shop::KaguraGames => (
+                "https://www.kaguragames.com/my-account/downloads/",
+                "cookie:wordpress_logged_in_",
+                &["https://www.kaguragames.com/"],
+            ),
+            Shop::SekaiProject => (
+                "https://sekaiproject.com/my-account/downloads/",
+                "cookie:wordpress_logged_in_",
+                &["https://sekaiproject.com/"],
+            ),
+            // (Its own form, or Google's: signed in once back on Nutaku,
+            // past its login pages.)
+            Shop::Nutaku => (
+                "https://www.nutaku.net/login/",
+                "!login@www.nutaku.net",
+                &["https://www.nutaku.net/"],
             ),
         };
         Page {
@@ -370,8 +437,11 @@ async fn page_with(http: &reqwest::Client, s: &Session, url: &str, shop: Shop) -
     }
     let html = resp.text().await?;
     // (WooCommerce shows its sign-in form at the page's own address.)
-    if shop == Shop::Denpasoft && woocommerce_signed_out(&html) {
-        bail!("Denpasoft signed you out: sign in again (Settings › Lists)");
+    if shop.woocommerce().is_some() && woocommerce_signed_out(&html) {
+        bail!(
+            "{} signed you out: sign in again (Settings › Lists)",
+            shop.name()
+        );
     }
     Ok(html)
 }
@@ -464,19 +534,23 @@ pub fn mangagamer_page(html: &str) -> Vec<Item> {
 /// browser's pass and User-Agent. Nothing found: what each page read
 /// looked like is said (its address, title and links counted: never its
 /// content), to find where Denpasoft keeps your games.
-pub async fn denpasoft_owned(s: &Session) -> Result<Vec<Item>> {
-    const START: &str = "https://denpasoft.com/my-account/downloads/";
-    let first = in_browser(s, Shop::Denpasoft, START, "page").await?;
+pub async fn woocommerce_owned(s: &Session, shop: Shop) -> Result<Vec<Item>> {
+    let base = shop.woocommerce().context("not a WooCommerce store")?;
+    let start = format!("{base}/my-account/downloads/");
+    let first = in_browser(s, shop, &start, "page").await?;
     if woocommerce_signed_out(&first.html) || first.url.contains("customer-logout") {
-        bail!("Denpasoft signed you out: sign in again (Settings › Lists)");
+        bail!(
+            "{} signed you out: sign in again (Settings › Lists)",
+            shop.name()
+        );
     }
-    let mut items = denpasoft_downloads(&first.html);
+    let mut items = woocommerce_downloads(&first.html, base);
     if !items.is_empty() {
         return Ok(items);
     }
     let mut read = vec![page_outline(&first.url, &first.html, true)];
-    let mut seen = vec![START.to_owned(), first.url.clone()];
-    let mut next: std::collections::VecDeque<String> = account_pages(&first.html).into();
+    let mut seen = vec![start.clone(), first.url.clone()];
+    let mut next: std::collections::VecDeque<String> = account_pages(&first.html, base).into();
     let mut left = 4;
     while left > 0 {
         let Some(url) = next.pop_front() else {
@@ -487,14 +561,14 @@ pub async fn denpasoft_owned(s: &Session) -> Result<Vec<Item>> {
         }
         seen.push(url.clone());
         left -= 1;
-        let got = match in_browser(s, Shop::Denpasoft, &url, "page").await {
+        let got = match in_browser(s, shop, &url, "page").await {
             Ok(got) => got,
             Err(e) => {
                 read.push(format!("{} ({e:#})", path_of(&url)));
                 continue;
             }
         };
-        for found in denpasoft_downloads(&got.html) {
+        for found in woocommerce_downloads(&got.html, base) {
             match items.iter_mut().find(|i| i.code == found.code) {
                 Some(i) => {
                     for f in found.files {
@@ -508,12 +582,17 @@ pub async fn denpasoft_owned(s: &Session) -> Result<Vec<Item>> {
         }
         read.push(page_outline(&got.url, &got.html, false));
         // (An orders page: its orders' own pages, the newest first.)
-        next.extend(order_pages(&got.html).into_iter().take(3));
+        next.extend(order_pages(&got.html, base).into_iter().take(3));
     }
     if items.is_empty() {
-        tracing::warn!("Denpasoft: no games in what was read: {}", read.join(" | "));
+        tracing::warn!(
+            "{}: no games in what was read: {}",
+            shop.name(),
+            read.join(" | ")
+        );
         bail!(
-            "found no games in your Denpasoft account. Read: {}",
+            "found no games in your {} account. Read: {}",
+            shop.name(),
             read.join(" | ")
         );
     }
@@ -546,15 +625,14 @@ fn links_of(html: &str, base: &str) -> Vec<(String, String)> {
 
 /// The pages of your account its menu has that might list your games:
 /// a library, your games, downloads, orders, purchases.
-pub fn account_pages(html: &str) -> Vec<String> {
+pub fn account_pages(html: &str, base: &str) -> Vec<String> {
     let wanted = regex::Regex::new(r"(?i)librar|game|download|order|purchase").unwrap();
     let mut out: Vec<String> = Vec::new();
-    for (url, _) in links_of(html, "https://denpasoft.com/") {
+    for (url, _) in links_of(html, &format!("{base}/")) {
         let Ok(u) = url::Url::parse(&url) else {
             continue;
         };
-        let on_site =
-            (u.host_str()).is_some_and(|h| h == "denpasoft.com" || h.ends_with(".denpasoft.com"));
+        let on_site = (u.host_str()).is_some_and(|h| same_site(h, base));
         let path = u.path().trim_end_matches('/');
         let last = path.rsplit('/').next().unwrap_or_default();
         if !on_site
@@ -564,11 +642,7 @@ pub fn account_pages(html: &str) -> Vec<String> {
         {
             continue;
         }
-        let page = format!(
-            "https://{}{}/",
-            u.host_str().unwrap_or("denpasoft.com"),
-            path
-        );
+        let page = format!("https://{}{}/", u.host_str().unwrap_or_default(), path);
         if !out.contains(&page) {
             out.push(page);
         }
@@ -577,9 +651,9 @@ pub fn account_pages(html: &str) -> Vec<String> {
 }
 
 /// An orders page's orders (their own pages).
-pub fn order_pages(html: &str) -> Vec<String> {
+pub fn order_pages(html: &str, base: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for (url, _) in links_of(html, "https://denpasoft.com/") {
+    for (url, _) in links_of(html, &format!("{base}/")) {
         if url.contains("/my-account/view-order/") {
             let page = url.split(['?', '#']).next().unwrap_or(&url).to_owned();
             if !out.contains(&page) {
@@ -714,11 +788,11 @@ pub fn woocommerce_signed_out(html: &str) -> bool {
 /// it). Files of different products never go together; a part with
 /// several products' links and no other product's file (a list under
 /// headings) takes the one linked last before the file.
-pub fn denpasoft_downloads(html: &str) -> Vec<Item> {
+pub fn woocommerce_downloads(html: &str, site: &str) -> Vec<Item> {
     use std::collections::HashMap;
     let product_id = regex::Regex::new(r"[?&]download_file=(\d+)").unwrap();
     let slug_of = regex::Regex::new(r"/product/([^/?#]+)").unwrap();
-    let base = url::Url::parse("https://denpasoft.com/").unwrap();
+    let base = url::Url::parse(&format!("{site}/")).unwrap();
     let doc = dom_query::Document::from(html);
     let anchors = doc.select("a[href]");
 
@@ -867,8 +941,8 @@ pub fn denpasoft_downloads(html: &str) -> Vec<Item> {
                         None => name.clone(),
                     };
                     let page = match &slug {
-                        Some(s) => format!("https://denpasoft.com/product/{s}/"),
-                        None => "https://denpasoft.com/my-account/downloads/".to_owned(),
+                        Some(s) => format!("{site}/product/{s}/"),
+                        None => format!("{site}/my-account/downloads/"),
                     };
                     items.push(Item {
                         code,
@@ -891,6 +965,107 @@ pub fn denpasoft_downloads(html: &str) -> Vec<Item> {
         }
     }
     items
+}
+
+// ── Nutaku ──────────────────────────────────────────────────────────────
+
+/// Your games at Nutaku: its game library (/members/mygames/), each game
+/// by its page's slug (as VNDB links Nutaku's), its name from its link's
+/// text or picture. Nothing there: what the page looked like, said.
+pub async fn nutaku_owned(http: &reqwest::Client, s: &Session) -> Result<Vec<Item>> {
+    let url = "https://www.nutaku.net/members/mygames/";
+    let html = page_with(http, s, url, Shop::Nutaku).await?;
+    let items = nutaku_library(&html);
+    if items.is_empty() {
+        let read = page_outline(url, &html, false);
+        tracing::warn!("Nutaku: no games in its library page: {read}");
+        bail!("found no games in your Nutaku library. Read: {read}");
+    }
+    Ok(items)
+}
+
+/// A Nutaku library page's games: its links to games' pages
+/// (/games/<slug>/), not to its lists of games (genres, tags), each once.
+pub fn nutaku_library(html: &str) -> Vec<Item> {
+    let game = regex::Regex::new(r"^/(?:[a-z]{2}/)?games/([a-z0-9][a-z0-9-]*)/?$").unwrap();
+    let lists = ["genre", "tag", "platform", "directory"];
+    let doc = dom_query::Document::from(html);
+    let base = url::Url::parse("https://www.nutaku.net/").unwrap();
+    // (Its own part of the page, past its menus: its main, else its body.)
+    let main = doc.select("main");
+    let area = if main.exists() {
+        main
+    } else {
+        doc.select("body")
+    };
+    let mut items: Vec<Item> = Vec::new();
+    for a in area.select("a[href]").iter() {
+        let Some(href) = a.attr("href") else {
+            continue;
+        };
+        let Ok(u) = base.join(href.trim()) else {
+            continue;
+        };
+        if !u.host_str().is_some_and(|h| h.ends_with("nutaku.net")) {
+            continue;
+        }
+        let Some(c) = game.captures(u.path()) else {
+            continue;
+        };
+        let code = c[1].to_owned();
+        if lists.contains(&code.as_str()) {
+            continue;
+        }
+        let mut title = text_of(&a.text());
+        if title.is_empty() {
+            title = (a.select("img").attr("alt").or(a.attr("title")))
+                .map(|t| text_of(&t))
+                .unwrap_or_default();
+        }
+        match items.iter_mut().find(|i| i.code == code) {
+            Some(i) if i.title.is_empty() => i.title = title,
+            Some(_) => {}
+            None => items.push(Item {
+                page: format!("https://www.nutaku.net/games/{code}/"),
+                code,
+                title,
+                files: Vec::new(),
+            }),
+        }
+    }
+    for i in &mut items {
+        if i.title.is_empty() {
+            i.title = name_of_slug(&i.code);
+        }
+    }
+    items
+}
+
+/// A Nutaku game's files: its page's downloads (for the computer), as
+/// any page's are read (see johren_page_files).
+pub async fn nutaku_files(http: &reqwest::Client, s: &Session, item: &Item) -> Result<Vec<File>> {
+    let html = page_with(http, s, &item.page, Shop::Nutaku).await?;
+    let files: Vec<File> = johren_page_files(&html, "https://www.nutaku.net", &item.page)
+        .into_iter()
+        // (Its phone app's file, Nutaku's own store app: not the game's for
+        // a computer.)
+        .filter(|f| {
+            let u = f.url.to_lowercase();
+            !u.ends_with(".apk") && !u.contains("nutakuclient")
+        })
+        .collect();
+    if files.is_empty() {
+        tracing::info!(
+            "Nutaku: no download on {}'s page: {}",
+            item.code,
+            page_outline(&item.page, &html, false)
+        );
+        bail!(
+            "its Nutaku page has no download for a computer (it may be played in the browser or \
+             Nutaku's own app)"
+        );
+    }
+    Ok(files)
 }
 
 // ── Johren ──────────────────────────────────────────────────────────────
@@ -1248,12 +1423,12 @@ pub async fn download_request(
         }
     }
     let mut voice = s.clone();
-    if shop == Shop::Denpasoft {
+    if shop.woocommerce().is_some() {
         // (Its link followed in a browser, past its check, to where the
         // file really is: fetched from there.)
         let b = in_browser(s, shop, url, "download").await?;
         if b.download.is_empty() {
-            bail!("Denpasoft's link led to no file");
+            bail!("{}'s link led to no file", shop.name());
         }
         at = b.download;
         if !b.user_agent.is_empty() {
@@ -1321,7 +1496,7 @@ mod tests {
         assert!(woocommerce_signed_out(
             r#"<form class="woocommerce-form woocommerce-form-login login" method="post">"#
         ));
-        let items = denpasoft_downloads(html);
+        let items = woocommerce_downloads(html, "https://denpasoft.com");
         assert_eq!(items.len(), 2);
         assert_eq!(
             (items[0].code.as_str(), items[0].title.as_str()),
@@ -1344,6 +1519,136 @@ mod tests {
         assert_eq!(Shop::of_key("denpasoft"), Some(Shop::Denpasoft));
         assert!(is_patch_name("Lamp Street Add-on Scenes") && !is_patch_name("Lamp Street Deluxe"));
     }
+    /// The WooCommerce stores read alike: Kagura Games' Downloads page,
+    /// its products' pages on its own site; each store's session sent only
+    /// to its own site (www. or not), not to where its files are.
+    #[test]
+    fn woocommerce_stores_alike() {
+        use crate::web_sign_in::{Browse, Browsed, set_browser};
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        set_browser(|b: Browse| {
+            Box::pin(async move {
+                assert_eq!(b.url, "https://www.kaguragames.com/my-account/downloads/");
+                assert_eq!(b.cookie_urls, ["https://www.kaguragames.com/"]);
+                Ok(Browsed {
+                    url: b.url.clone(),
+                    html: r#"<nav class="woocommerce-MyAccount-navigation"></nav><table><tr>
+                      <td><a href="https://www.kaguragames.com/product/night-tide/">Night Tide</a></td>
+                      <td><a href="https://www.kaguragames.com/?download_file=9&amp;key=k">NightTide.zip</a></td></tr></table>"#
+                        .into(),
+                    ..Default::default()
+                })
+            })
+        });
+        struct Unset;
+        impl Drop for Unset {
+            fn drop(&mut self) {
+                crate::web_sign_in::clear_browser();
+            }
+        }
+        let _unset = Unset;
+        let me =
+            Session::from_said(&json!({"https://www.kaguragames.com/": "wordpress_logged_in_k=1"}));
+        let owned = rt
+            .block_on(woocommerce_owned(&me, Shop::KaguraGames))
+            .unwrap();
+        assert_eq!(owned.len(), 1);
+        assert_eq!(
+            (owned[0].code.as_str(), owned[0].page.as_str()),
+            (
+                "night-tide",
+                "https://www.kaguragames.com/product/night-tide/"
+            )
+        );
+        assert!(same_site(
+            "www.kaguragames.com",
+            "https://www.kaguragames.com"
+        ));
+        assert!(same_site("kaguragames.com", "https://www.kaguragames.com"));
+        assert!(same_site("dl.sekaiproject.com", "https://sekaiproject.com"));
+        assert!(!same_site("files.example", "https://sekaiproject.com"));
+        assert!(
+            cookie_for(
+                &me,
+                Shop::KaguraGames,
+                "https://www.kaguragames.com/?download_file=9"
+            )
+            .is_some()
+        );
+        assert_eq!(
+            cookie_for(&me, Shop::KaguraGames, "https://files.example/night.zip"),
+            None
+        );
+        assert_eq!(Shop::of_key("sekai"), Some(Shop::SekaiProject));
+        assert!(Shop::SekaiProject.vndb_link().starts_with("title:"));
+        assert!(!Shop::KaguraGames.adult() && Shop::Nutaku.adult());
+    }
+
+    /// Nutaku's game library: its games' links in its main part (not its
+    /// menus' genres and tags), each once, named by its picture when its
+    /// link has no words.
+    #[test]
+    fn nutaku_library_read() {
+        let html = r#"<header><a href="/games/">Games</a><a href="/games/genre/tag/platform/os/">PC Games</a>
+            <a href="/games/hot-pick/">Hot pick</a></header>
+          <main><h1>My Games</h1>
+            <div class="card"><a href="https://www.nutaku.net/games/lamp-street/"><img alt="Lamp Street" src="x.jpg"></a>
+              <a href="/games/lamp-street/">Lamp Street</a></div>
+            <div class="card"><a href="/en/games/night-tide/"><img src="y.jpg"></a></div>
+            <a href="/games/genre/">All genres</a></main>"#;
+        let items = nutaku_library(html);
+        let got: Vec<(&str, &str)> = items
+            .iter()
+            .map(|i| (i.code.as_str(), i.title.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [("lamp-street", "Lamp Street"), ("night-tide", "Night Tide")]
+        );
+        assert_eq!(items[0].page, "https://www.nutaku.net/games/lamp-street/");
+    }
+
+    /// A Nutaku game's files: its page's download for a computer, not its
+    /// phone app's (nor Nutaku's own store app); none: said so.
+    #[test]
+    fn nutaku_game_files() {
+        use crate::mock_http::{Resp, mock};
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(mock(|req| {
+            let cookie = req.headers.get("cookie").cloned().unwrap_or_default();
+            assert!(cookie.contains("NUTAKUID=me"), "{cookie}");
+            match req.target.split('?').next().unwrap() {
+                "/www.nutaku.net/games/lamp-street/" => Resp::html(200, r#"<a class="btn" href="https://dl.nutaku.example/lamp/LampStreet_v1.2.zip">Download for Windows</a>
+                    <a href="https://dl.nutaku.example/lamp/LampStreet.apk">Download Android App</a>
+                    <a href="https://cdn-updater.nutaku.net/android/live/nutakuclientlatest.apk">Install Android Store</a>"#),
+                "/www.nutaku.net/games/night-tide/" => Resp::html(200, r#"<a href="/games/night-tide/play/">Play now</a>"#),
+                other => panic!("unexpected {other}"),
+            }
+        }));
+        *BASE.lock().unwrap() = Some(server);
+        let _reset = Reset;
+        let http = reqwest::Client::new();
+        let me = Session::from_said(&json!({"https://www.nutaku.net/": "NUTAKUID=me"}));
+        let item = |code: &str| Item {
+            code: code.into(),
+            title: code.into(),
+            page: format!("https://www.nutaku.net/games/{code}/"),
+            files: Vec::new(),
+        };
+        let files = rt
+            .block_on(nutaku_files(&http, &me, &item("lamp-street")))
+            .unwrap();
+        let urls: Vec<&str> = files.iter().map(|f| f.url.as_str()).collect();
+        assert_eq!(urls, ["https://dl.nutaku.example/lamp/LampStreet_v1.2.zip"]);
+        let none = rt
+            .block_on(nutaku_files(&http, &me, &item("night-tide")))
+            .unwrap_err()
+            .to_string();
+        assert!(none.contains("no download for a computer"), "{none}");
+    }
+
     /// Each game's download ahead of its own name and "Write a review"
     /// (the next game's links after it): every file with its own game, a
     /// demo with the demo, the full game with the full game, never the
@@ -1362,7 +1667,7 @@ mod tests {
             <h4><a href="https://denpasoft.com/product/night-tide/">Night Tide</a></h4>
             <a href="https://denpasoft.com/product/night-tide/">Write a review</a>
           </div></div>"#;
-        let items = denpasoft_downloads(cards);
+        let items = woocommerce_downloads(cards, "https://denpasoft.com");
         let got: Vec<(&str, &str, &str)> = (items.iter())
             .map(|i| (i.code.as_str(), i.title.as_str(), i.files[0].name.as_str()))
             .collect();
@@ -1385,7 +1690,7 @@ mod tests {
             <a href="/product/lamp-street-demo/">Lamp Street Demo</a>
             <a href="/?download_file=32&amp;key=b">NightTide.rar</a>
             <a href="/product/night-tide/">Night Tide</a></div>"#;
-        let items = denpasoft_downloads(flat);
+        let items = woocommerce_downloads(flat, "https://denpasoft.com");
         let got: Vec<(&str, &str)> = (items.iter())
             .map(|i| (i.code.as_str(), i.files[0].name.as_str()))
             .collect();
@@ -1437,7 +1742,7 @@ mod tests {
           <td><a href="/?download_file=3&amp;key=a">LampStreet_Demo.rar</a></td></tr>
           <tr><td><a href="https://denpasoft.com/product/night-tide/">Write a review</a></td>
           <td><a href="/?download_file=4&amp;key=b">Download</a></td></tr></table>"#;
-        let items = denpasoft_downloads(page);
+        let items = woocommerce_downloads(page, "https://denpasoft.com");
         let named: Vec<(&str, &str)> = (items.iter())
             .map(|i| (i.code.as_str(), i.title.as_str()))
             .collect();
@@ -1466,7 +1771,7 @@ mod tests {
             <h3><a href="https://denpasoft.com/product/night-tide/">Night Tide</a></h3>
             <ul><li><a href="/?download_file=7&amp;key=a">Night Tide (Windows)</a></li></ul>
           </div>"#;
-        let items = denpasoft_downloads(list);
+        let items = woocommerce_downloads(list, "https://denpasoft.com");
         let codes: Vec<&str> = items.iter().map(|i| i.code.as_str()).collect();
         assert_eq!(codes, ["lamp-street", "night-tide"]);
         assert_eq!(items[0].files.len(), 2);
@@ -1484,7 +1789,7 @@ mod tests {
           <tr><td><a href="/product/night-tide/">Night Tide</a></td><td><a href="/?download_file=12&amp;key=b">Game</a></td></tr>
           <tr><td><a href="/product/lamp-street/">Lamp Street</a></td><td><a href="/?download_file=11&amp;key=c">Part 2</a></td></tr>
         </table>"#;
-        let items = denpasoft_downloads(again);
+        let items = woocommerce_downloads(again, "https://denpasoft.com");
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].files.len(), 2, "{items:?}");
 
@@ -1492,11 +1797,11 @@ mod tests {
           <tr><td>Lamp Street</td><td><a href="/?download_file=11&amp;key=a">Lamp Street</a></td></tr>
           <tr><td>Night Tide</td><td><a href="/?download_file=12&amp;key=b">Night Tide</a></td></tr>
         </table>"#;
-        let items = denpasoft_downloads(unnamed);
+        let items = woocommerce_downloads(unnamed, "https://denpasoft.com");
         let codes: Vec<&str> = items.iter().map(|i| i.code.as_str()).collect();
         assert_eq!(codes, ["product-11", "product-12"]);
         assert_eq!(items[1].title, "Night Tide");
-        assert!(denpasoft_downloads("<p>nothing here</p>").is_empty());
+        assert!(woocommerce_downloads("<p>nothing here</p>", "https://denpasoft.com").is_empty());
     }
 
     /// The account's pages worth reading (from its menu), an orders page's
@@ -1516,7 +1821,7 @@ mod tests {
           <a href="https://denpasoft.com/my-account/view-order/42/">#42</a>
           <a href="https://files.example/get/download?id=3">x</a></body></html>"#;
         assert_eq!(
-            account_pages(page),
+            account_pages(page, "https://denpasoft.com"),
             [
                 "https://denpasoft.com/my-account/orders/",
                 "https://denpasoft.com/my-account/downloads/",
@@ -1524,7 +1829,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            order_pages(page),
+            order_pages(page, "https://denpasoft.com"),
             ["https://denpasoft.com/my-account/view-order/42/"]
         );
         let said = page_outline("https://denpasoft.com/my-account/downloads/", page, true);
@@ -1750,16 +2055,18 @@ mod tests {
             Session::from_said(&json!({"https://denpasoft.com/": c, "userAgent": "older"}))
         };
         let me = said("wordpress_logged_in_a=1; cf_clearance=pass");
-        let owned = rt.block_on(denpasoft_owned(&me)).unwrap();
+        let owned = rt
+            .block_on(woocommerce_owned(&me, Shop::Denpasoft))
+            .unwrap();
         assert_eq!(owned.len(), 1);
         assert_eq!(owned[0].code, "night-tide");
         let checked = rt
-            .block_on(denpasoft_owned(&said("blocked=1")))
+            .block_on(woocommerce_owned(&said("blocked=1"), Shop::Denpasoft))
             .unwrap_err()
             .to_string();
         assert!(checked.contains("browser check"), "{checked}");
         let out = rt
-            .block_on(denpasoft_owned(&Session::default()))
+            .block_on(woocommerce_owned(&Session::default(), Shop::Denpasoft))
             .unwrap_err()
             .to_string();
         assert!(out.contains("signed you out"), "{out}");
@@ -1834,7 +2141,9 @@ mod tests {
         }
         let _unset = Unset;
         let me = Session::from_said(&json!({"https://denpasoft.com/": "wordpress_logged_in_a=1"}));
-        let owned = rt.block_on(denpasoft_owned(&me)).unwrap();
+        let owned = rt
+            .block_on(woocommerce_owned(&me, Shop::Denpasoft))
+            .unwrap();
         assert_eq!(owned.len(), 1);
         assert_eq!(owned[0].code, "night-tide");
         assert_eq!(
@@ -1848,7 +2157,10 @@ mod tests {
         let none = Session::from_said(
             &json!({"https://denpasoft.com/": "wordpress_logged_in_a=1; empty=1"}),
         );
-        let said = rt.block_on(denpasoft_owned(&none)).unwrap_err().to_string();
+        let said = rt
+            .block_on(woocommerce_owned(&none, Shop::Denpasoft))
+            .unwrap_err()
+            .to_string();
         assert!(said.starts_with("found no games in your Denpasoft account. Read: /my-account/downloads/ \"Downloads\""), "{said}");
         assert!(said.contains("says there are none"), "{said}");
         assert!(said.contains("| /my-account/orders/ \"Orders\""), "{said}");

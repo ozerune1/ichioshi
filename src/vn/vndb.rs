@@ -133,6 +133,9 @@ pub struct Release {
     pub dlsite: Option<String>,
     /// Its Denpasoft product (its page's slug, "lamp-street").
     pub denpasoft: Option<String>,
+    /// Its Kagura Games product and Nutaku game (their pages' slugs).
+    pub kagura: Option<String>,
+    pub nutaku: Option<String>,
     /// Its links (a patch's page, its stores): their labels ("Official
     /// website") and addresses.
     pub links: Vec<(String, String)>,
@@ -617,6 +620,8 @@ fn release_of(r: &Value) -> Option<Release> {
         johren: link("johren"),
         dlsite: link("dlsite"),
         denpasoft: link("denpa"),
+        kagura: link("kagura"),
+        nutaku: link("nutaku"),
         links: (r["extlinks"].as_array().into_iter().flatten())
             .filter_map(|e| {
                 let url = e["url"].as_str()?;
@@ -732,7 +737,12 @@ pub async fn of_store(
 ) -> Result<(std::collections::HashMap<String, u32>, Vec<String>)> {
     let mut searched_now = Vec::new();
     let codes: Vec<String> = products.iter().map(|(c, _)| c.clone()).collect();
-    let mut out = linked(http, link, &codes).await?;
+    // (A store VNDB doesn't link, "title:…": its games found by name only.)
+    let mut out = if link.starts_with("title:") {
+        std::collections::HashMap::new()
+    } else {
+        linked(http, link, &codes).await?
+    };
     for (code, name) in products {
         if out.contains_key(code) {
             continue;

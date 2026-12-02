@@ -4,7 +4,8 @@
 //!
 //! `ichioshi-web <title> <start> <done> <cookie url>...`: opens `start`;
 //! once the page's address has `done` in it (signed in; "!login": once it
-//! has left the pages with "login" in their address; "cookie:x": once
+//! has left the pages with "login" in their address, "!login@host": for
+//! that host's pages; "cookie:x": once
 //! one of the cookie urls has a cookie whose name starts with x; never on a
 //! bot check's page, "Just a moment…"), prints what the app needs, a line
 //! of JSON — {"url": the page's address, "cookies": {cookie url: [[name,
@@ -166,6 +167,12 @@ fn main() {
         Some(d) => (true, d.to_owned()),
         None => (false, done),
     };
+    // ("!x@host": left x's pages for that host's, not another's on the way
+    // (Google's sign-in, say).)
+    let (done, back_on) = match done.split_once('@') {
+        Some((d, host)) if leave => (d.to_owned(), Some(host.to_owned())),
+        _ => (done, None),
+    };
     let mut seen = false;
     let began = Instant::now();
     let mut shown = read.is_none();
@@ -269,7 +276,9 @@ fn main() {
                                 .any(|c| c.name().starts_with(prefix.as_str()))
                         })
                 } else if leave {
-                    seen && !has && !url.starts_with("about:")
+                    seen && !has
+                        && !url.starts_with("about:")
+                        && back_on.as_ref().is_none_or(|h| host_of(&url).as_ref() == Some(h))
                 } else {
                     has
                 };

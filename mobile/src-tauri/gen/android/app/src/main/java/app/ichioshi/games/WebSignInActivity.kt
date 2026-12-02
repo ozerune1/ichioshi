@@ -50,7 +50,10 @@ class WebSignInActivity : Activity() {
         val doneSpec = intent.getStringExtra(EXTRA_DONE) ?: return finish()
         val cookieDone = if (doneSpec.startsWith("cookie:")) doneSpec.removePrefix("cookie:") else null
         val leave = doneSpec.startsWith("!")
-        val done = doneSpec.removePrefix("!")
+        // ("!x@host": left x's pages for that host's, not another's on the
+        // way (Google's sign-in, say).)
+        val backOn = if (leave && '@' in doneSpec) doneSpec.substringAfter('@') else null
+        val done = doneSpec.removePrefix("!").substringBefore('@')
         var seen = false
         val cookieUrls = intent.getStringArrayExtra(EXTRA_COOKIE_URLS) ?: arrayOf(start)
         val preload = try {
@@ -73,7 +76,8 @@ class WebSignInActivity : Activity() {
                     cookieDone != null -> !url.startsWith("about:") && cookieUrls.any { u ->
                         (cookies.getCookie(u) ?: "").split(";").any { it.trim().startsWith(cookieDone) }
                     }
-                    leave -> seen && !has && !url.startsWith("about:")
+                    leave -> seen && !has && !url.startsWith("about:") &&
+                        (backOn == null || android.net.Uri.parse(url).host == backOn)
                     else -> has
                 }
                 if (finished || !signedIn) return
