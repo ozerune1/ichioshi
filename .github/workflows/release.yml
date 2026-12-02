@@ -85,8 +85,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: System packages
-        # (A stalled mirror ends the step, not the job's two hours.)
-        timeout-minutes: 15
+        # (Its apt tries, each four minutes, three times: then ended, not
+        # the job's two hours.)
+        timeout-minutes: 25
         run: scripts/dev-setup.sh --no-npm
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@v2

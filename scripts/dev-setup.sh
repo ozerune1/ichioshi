@@ -23,12 +23,23 @@ done
 if [ -n "$missing" ]; then
     echo "installing:$missing"
     # (A mirror that stops answering: given up on after 30 s and tried
-    # again, not waited on for the job's whole time.)
+    # again. A machine's apt that stalls for good (GitHub's, now and then:
+    # a minute on one, forever on the next): each try given 4 minutes,
+    # three tries, what a stopped one left half-done set right between.)
     net="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3"
+    tries() {
+        for n in 1 2 3; do
+            # shellcheck disable=SC2086
+            timeout 240 "$@" && return 0
+            echo "apt stalled or failed (try $n of 3): trying again" >&2
+            $sudo dpkg --configure -a >/dev/null 2>&1 || true
+        done
+        return 1
+    }
     # shellcheck disable=SC2086
-    $sudo apt-get $net update -qq
+    tries $sudo apt-get $net update -q
     # shellcheck disable=SC2086
-    DEBIAN_FRONTEND=noninteractive $sudo apt-get $net install -y -qq --no-install-recommends $missing >/dev/null
+    tries $sudo env DEBIAN_FRONTEND=noninteractive apt-get $net install -y -q --no-install-recommends $missing
 fi
 if [ "${1:-}" != "--no-npm" ] && [ ! -d mobile/node_modules ]; then
     (cd mobile && npm ci --no-audit --no-fund)
