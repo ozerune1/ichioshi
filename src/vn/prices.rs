@@ -20,6 +20,11 @@
 //!   followed), your session there sent when you're signed in; a page
 //!   refused (Cloudflare's check, or any other), read in a browser,
 //!   quietly.
+//!
+//! What's on sale (Discover's "On sale"): Steam's and GOG's searches of
+//! their visual novels, DLsite's search, the WooCommerce stores' Store API
+//! (Denpasoft, Kagura Games, Sekai Project), Nutaku's and FAKKU's
+//! catalogues sorted by discount.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -438,6 +443,295 @@ fn gog_sale_page(v: &Value) -> Vec<(String, Price)> {
         .collect()
 }
 
+/// A game on sale at a store: its code there (as VNDB's links to the
+/// store have it: a slug, DLsite's work number), its name, its price.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnSale {
+    pub code: String,
+    pub name: String,
+    pub price: Price,
+}
+
+/// Games on sale at a WooCommerce store (Denpasoft, Kagura Games, Sekai
+/// Project: `site`, its address), as its Store API lists them (a hundred
+/// a page); turned away (Cloudflare's check), read in a browser.
+pub async fn woocommerce_sales(http: &reqwest::Client, site: &str) -> Result<Vec<OnSale>> {
+    let mut out = Vec::new();
+    for page in 1..=5 {
+        let url = format!(
+            "{site}/wp-json/wc/store/v1/products?on_sale=true&per_page=100&page={page}&_fields=slug,name,on_sale,prices"
+        );
+        let text = match get(http, &url).await {
+            Ok(resp) => resp.text().await?,
+            Err(_) => in_browser(&url, "page", &[]).await?,
+        };
+        let (sales, listed) =
+            store_api_sales(&text).context("its store didn't list what's on sale")?;
+        out.extend(sales);
+        if listed < 100 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// A WooCommerce Store API page of products (as it answers, or as a
+/// browser shows it): those on sale, and how many it listed.
+pub fn store_api_sales(page: &str) -> Option<(Vec<OnSale>, usize)> {
+    let v = json_of_page(page)?;
+    let list = v.as_array()?;
+    let mut out = Vec::new();
+    for product in list {
+        let Some(slug) = product["slug"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(price) = store_api_product_price(product) else {
+            continue;
+        };
+        if price.off.is_none() {
+            continue;
+        }
+        // (Its name as HTML has it: "&#8211;" and the like.)
+        let name = dom_query::Document::from(product["name"].as_str().unwrap_or_default())
+            .select("body")
+            .text()
+            .trim()
+            .to_owned();
+        out.push(OnSale {
+            code: slug.to_owned(),
+            name,
+            price,
+        });
+    }
+    Some((out, list.len()))
+}
+
+/// JSON as a store answered it, or as a browser shows it (its page's
+/// text).
+fn json_of_page(page: &str) -> Option<Value> {
+    if let Ok(v) = serde_json::from_str(page.trim()) {
+        return Some(v);
+    }
+    let text = dom_query::Document::from(page)
+        .select("body")
+        .text()
+        .to_string();
+    serde_json::from_str(text.trim()).ok()
+}
+
+/// Nutaku's games for computers on sale (one page of them, as its
+/// catalogue lists them).
+pub async fn nutaku_sales(http: &reqwest::Client) -> Result<Vec<OnSale>> {
+    let url = "https://www.nutaku.net/games/genre/tag/pc/os/dev/pub/lang/on-sale/price/features/status/ranking/";
+    Ok(nutaku_sale_page(&get(http, url).await?.text().await?))
+}
+
+/// Nutaku's catalogue's cards: each game's slug, its name, its price now
+/// and before ("$ 16.99", "$ 25.00"), its percent off ("32% off").
+fn nutaku_sale_page(html: &str) -> Vec<OnSale> {
+    let doc = dom_query::Document::from(html);
+    let mut out = Vec::new();
+    for card in doc.select("div.card-game a.card").iter() {
+        let href = card.attr("href").unwrap_or_default().to_string();
+        let Some(slug) = href
+            .split("/games/")
+            .nth(1)
+            .map(|r| r.trim_matches('/'))
+            .filter(|s| !s.is_empty() && !s.contains('/'))
+        else {
+            continue;
+        };
+        let old = card.select(".old-price").text().to_string();
+        let shown = card.select(".price").text().to_string();
+        let (Some(was), Some(now)) = (dollars_of(&old), dollars_of(&shown.replace(&old, "")))
+        else {
+            continue;
+        };
+        let off = card
+            .select(".discount-tag")
+            .text()
+            .split('%')
+            .next()
+            .and_then(|p| p.trim().parse::<f64>().ok());
+        let price = Price::of(now, Some(was), off);
+        if price.off.is_some() {
+            out.push(OnSale {
+                code: slug.to_owned(),
+                name: card.select(".general-title").text().trim().to_owned(),
+                price,
+            });
+        }
+    }
+    out
+}
+
+/// FAKKU's games on sale: its games sorted by discount (those on sale,
+/// all on its first page so far), page after page until one has none on
+/// sale or isn't there.
+pub async fn fakku_sales(http: &reqwest::Client) -> Result<Vec<OnSale>> {
+    let mut out: Vec<OnSale> = Vec::new();
+    for page in 1..=10 {
+        let html = match page {
+            1 => get(http, "https://www.fakku.net/games/sort_discount").await?,
+            n => match get(
+                http,
+                &format!("https://www.fakku.net/games/sort_discount+page_{n}"),
+            )
+            .await
+            {
+                Ok(resp) => resp,
+                Err(_) => break,
+            },
+        };
+        let found = fakku_sale_page(&html.text().await?);
+        if found.is_empty() {
+            break;
+        }
+        for s in found {
+            if !out.iter().any(|o| o.code == s.code) {
+                out.push(s);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A page of FAKKU's games: each card's game (its slug, its name) and,
+/// on sale, its price before (crossed out) and now.
+fn fakku_sale_page(html: &str) -> Vec<OnSale> {
+    let doc = dom_query::Document::from(html);
+    let mut out = Vec::new();
+    for card in doc.select("div.content-card").iter() {
+        let Some(link) = card
+            .select("a[href^='/games/']")
+            .iter()
+            .find_map(|a| a.attr("href").map(|h| h.to_string()))
+        else {
+            continue;
+        };
+        let slug = link
+            .trim_start_matches("/games/")
+            .trim_matches('/')
+            .to_owned();
+        if slug.is_empty() || slug.contains('/') {
+            continue;
+        }
+        // (Its badge: the price before, crossed out, then now's.)
+        let parts: Vec<String> = card
+            .select(".js-purchase-product > div")
+            .iter()
+            .map(|d| d.text().trim().to_owned())
+            .collect();
+        let crossed = card
+            .select(".js-purchase-product > div")
+            .iter()
+            .position(|d| d.has_class("line-through"));
+        let Some(at) = crossed else {
+            continue;
+        };
+        let (Some(was), Some(now)) = (
+            dollars_of(&parts[at]),
+            parts.get(at + 1).and_then(|t| dollars_of(t)),
+        ) else {
+            continue;
+        };
+        let price = Price::of(now, Some(was), None);
+        if price.off.is_none() {
+            continue;
+        }
+        let name = card
+            .select(&format!("a[href='{link}'][title]"))
+            .attr("title")
+            .map(|t| t.to_string())
+            .unwrap_or_default();
+        out.push(OnSale {
+            code: slug,
+            name,
+            price,
+        });
+    }
+    out
+}
+
+/// Visual novels on sale at DLsite: its adventure games and digital
+/// novels with a discount (DLsite's search: those in English, then the
+/// most popular in any language), their prices from its product info (in
+/// dollars, by its own conversion).
+pub async fn dlsite_sales(http: &reqwest::Client) -> Result<Vec<OnSale>> {
+    const SEARCH: &str = "https://www.dlsite.com/maniax/fsr/ajax/=/language/jp/work_type%5B0%5D/ADV/work_type%5B1%5D/DNV/is_discount/1";
+    let mut listed: Vec<(String, String)> = Vec::new();
+    for (filter, pages) in [("/options%5B0%5D/ENG", 10), ("", 2)] {
+        for page in 1..=pages {
+            let url = format!("{SEARCH}{filter}/per_page/100/page/{page}/show_type/1/order/trend");
+            let v: Value = get(http, &url).await?.json().await?;
+            for (id, name) in dlsite_sale_page(v["search_result"].as_str().unwrap_or_default()) {
+                if !listed.iter().any(|(i, _)| *i == id) {
+                    listed.push((id, name));
+                }
+            }
+            let count = v["page_info"]["count"].as_u64().unwrap_or(0);
+            if page * 100 >= count {
+                break;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for chunk in listed.chunks(100) {
+        let ids: Vec<&str> = chunk.iter().map(|(i, _)| i.as_str()).collect();
+        let info = format!(
+            "https://www.dlsite.com/maniax/product/info/ajax?product_id={}",
+            ids.join(",")
+        );
+        let v: Value = get(http, &info).await?.json().await?;
+        for (id, name) in chunk {
+            if let Some(price) = dlsite_info_price(&v[id.as_str()])
+                && price.off.is_some()
+            {
+                out.push(OnSale {
+                    code: id.clone(),
+                    name: name.clone(),
+                    price,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// DLsite's search's results: each work listed (its number, its name)
+/// whose price now is less than its usual one.
+fn dlsite_sale_page(html: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for part in html.split("data-product_id=\"").skip(1) {
+        let Some((id, rest)) = part.split_once('"') else {
+            continue;
+        };
+        // (Its own element's attributes only.)
+        let tag = rest.split('>').next().unwrap_or_default();
+        let attr = |name: &str| -> Option<String> {
+            let at = tag.find(&format!("{name}=\""))? + name.len() + 2;
+            let value = &tag[at..];
+            Some(value[..value.find('"')?].to_owned())
+        };
+        let (Some(price), Some(usual)) = (
+            attr("data-price").and_then(|p| p.parse::<u64>().ok()),
+            attr("data-official_price").and_then(|p| p.parse::<u64>().ok()),
+        ) else {
+            continue;
+        };
+        if price >= usual || out.iter().any(|(i, _)| i == id) {
+            continue;
+        }
+        let name = dom_query::Document::from(attr("data-work_name").unwrap_or_default())
+            .select("body")
+            .text()
+            .trim()
+            .to_owned();
+        out.push((id.to_owned(), name));
+    }
+    out
+}
+
 /// "$14.99" as cents.
 fn dollars_of(s: &str) -> Option<i64> {
     let digits: String = s
@@ -495,12 +789,16 @@ async fn dlsite_price(http: &reqwest::Client, url: &str) -> Result<Option<Price>
             break;
         }
     }
-    let w = &found;
+    Ok(dlsite_info_price(&found))
+}
+
+/// A work's price as DLsite's product info gives it: in dollars, by its
+/// own conversion of its yen (now, before a sale, the percent off).
+fn dlsite_info_price(w: &Value) -> Option<Price> {
     let (Some(price), Some(usd)) = (w["price"].as_f64(), w["currency_price"]["USD"].as_f64())
     else {
-        return Ok(None);
+        return None;
     };
-    // (In dollars, by DLsite's own conversion of its yen.)
     let rate = if price > 0.0 { usd / price } else { 0.0 };
     let now = (usd * 100.0).round() as i64;
     let was = (w["official_price"].as_f64())
@@ -508,7 +806,7 @@ async fn dlsite_price(http: &reqwest::Client, url: &str) -> Result<Option<Price>
         .map(|o| (o * rate * 100.0).round() as i64);
     let mut p = Price::of(now, was, w["discount_rate"].as_f64());
     p.about = true;
-    Ok(Some(p))
+    Some(p)
 }
 
 /// MangaGamer's product page: its all-ages one, else its 18+ one (past its
@@ -1071,17 +1369,14 @@ async fn denpasoft_price(url: &str) -> Result<Option<Price>> {
 /// A WooCommerce Store API answer's first product's price (as a browser
 /// shows the JSON: its text), in its currency's smallest unit.
 pub fn store_api_price(html: &str) -> Option<Price> {
-    let text = dom_query::Document::from(html)
-        .select("body")
-        .text()
-        .to_string();
-    let json = if text.trim().is_empty() {
-        html.to_owned()
-    } else {
-        text
-    };
-    let v: Value = serde_json::from_str(json.trim()).ok()?;
+    let v = json_of_page(html)?;
     let product = v.as_array().and_then(|a| a.first()).unwrap_or(&v);
+    store_api_product_price(product)
+}
+
+/// A Store API product's price (its "prices": in its currency's minor
+/// unit, now and its regular one).
+fn store_api_product_price(product: &Value) -> Option<Price> {
     let prices = product.get("prices")?;
     let number = |k: &str| -> Option<i64> {
         match prices.get(k)? {
@@ -1155,6 +1450,115 @@ mod tests {
                 Price::of(49, Some(999), Some(95.0))
             )]
         );
+    }
+
+    /// The other stores' lists of what's on sale, as each gives them:
+    /// only those on sale kept, with their code there and price.
+    #[test]
+    fn store_sales_read() {
+        let nutaku = r#"<div class="games-list"><div class="card-game "><a href="https://www.nutaku.net/games/lamp-street/" class="card flx-column" data-projectId="1">
+            <img alt="Lamp Street" /><span class="container"><span class="general-title">Lamp Street</span>
+            <span class="flx"><span class="price fnt-medium col-green"> $ 16.99 <span class="old-price">$ 25.00</span></span></span></span>
+            <span class="discount-tag flx-c"><span class="text txt-up"><span>32%&nbsp;</span><span>off</span></span></span></a></div>
+            <div class="card-game "><a href="https://www.nutaku.net/games/night-tide/" class="card flx-column">
+            <span class="general-title">Night Tide</span><span class="price"> $ 9.99 </span></a></div></div>"#;
+        assert_eq!(
+            nutaku_sale_page(nutaku),
+            vec![OnSale {
+                code: "lamp-street".into(),
+                name: "Lamp Street".into(),
+                price: Price::of(1699, Some(2500), Some(32.0)),
+            }]
+        );
+        let fakku = r#"<div class="grid-container js-filter-content">
+            <div id="content-1" class="content-card col-games group relative h-min">
+              <div class="squircle"><a href="/games/lamp-street-english"><div class="absolute">On Sale</div><img alt="Lamp Street" /></a>
+                <div class="rounded-md group/price-badge"><div class="js-purchase-product flex" data-variants="1">
+                  <div class="flex-1 self-center text-white/70 line-through lg:text-sm">
+                    $16.99</div>
+                  <div class="flex-1 self-center text-white lg:text-sm">
+                    $1.36</div>
+                  <div class="ml-[2px] flex h-9 w-9"><svg class="icon-cart-add"></svg></div></div></div></div>
+              <div class="mt-3 flex"><a class="truncate" href="/games/lamp-street-english" title="Lamp Street">Lamp Street</a></div>
+            </div>
+            <div id="content-2" class="content-card col-games">
+              <a href="/games/night-tide-english"><img alt="Night Tide" /></a>
+              <div class="js-purchase-product flex"><div class="flex-1 text-white">$9.99</div><div class="ml-[2px]"></div></div>
+              <a href="/games/night-tide-english" title="Night Tide">Night Tide</a>
+            </div></div>"#;
+        assert_eq!(
+            fakku_sale_page(fakku),
+            vec![OnSale {
+                code: "lamp-street-english".into(),
+                name: "Lamp Street".into(),
+                price: Price::of(136, Some(1699), None),
+            }]
+        );
+        let dlsite = r#"<tr data-component="search-result-item" data-list_item_product_id="VJ01000001">
+            <div hidden class="ga4_event_item_VJ01000001"data-product_id="VJ01000001"data-work_name="Lamp Street &amp; Friends"data-maker_id="VG1"data-work_type="ADV"data-price="825"data-official_price="1650"></div>
+            <a data-component="search-result-title-link" href="https://www.dlsite.com/maniax/work/=/product_id/VJ01000001.html">Lamp Street</a></tr>
+            <tr><div hidden data-product_id="RJ01000002"data-work_name="Night Tide"data-price="1800"data-official_price="1800"></div>
+            <span data-product_id="RJ01000002">favourite</span></tr>"#;
+        assert_eq!(
+            dlsite_sale_page(dlsite),
+            vec![("VJ01000001".to_owned(), "Lamp Street & Friends".to_owned())]
+        );
+        let info = serde_json::json!({"price": 825, "official_price": 1650, "discount_rate": 50,
+                                      "currency_price": {"USD": 5.14}});
+        let p = dlsite_info_price(&info).unwrap();
+        assert_eq!(
+            (p.now, p.was, p.off, p.about),
+            (514, Some(1028), Some(50), true)
+        );
+        // (WooCommerce's Store API: as answered, and as a browser shows it.)
+        let api = r#"[{"name":"Lamp Street &#8211; Deluxe","slug":"lamp-street","on_sale":true,
+            "prices":{"price":"3599","regular_price":"3999","sale_price":"3599","currency_code":"USD","currency_minor_unit":2}},
+            {"name":"Night Tide","slug":"night-tide","on_sale":false,
+            "prices":{"price":"999","regular_price":"999","currency_code":"USD","currency_minor_unit":2}}]"#;
+        let want = vec![OnSale {
+            code: "lamp-street".into(),
+            name: "Lamp Street – Deluxe".into(),
+            price: Price::of(3599, Some(3999), None),
+        }];
+        assert_eq!(store_api_sales(api), Some((want.clone(), 2)));
+        let shown = format!(
+            "<html><body><pre>{}</pre></body></html>",
+            api.replace('&', "&amp;")
+        );
+        assert_eq!(store_api_sales(&shown), Some((want, 2)));
+        assert_eq!(
+            store_api_sales("<html><body>Just a moment...</body></html>"),
+            None
+        );
+    }
+
+    /// The stores' own lists of what's on sale, asked for real (those a
+    /// browser needn't read).
+    #[tokio::test]
+    #[ignore = "asks the stores"]
+    async fn store_sales_asked() {
+        let http = reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (X11; Linux x86_64) Chrome/141.0 Safari/537.36")
+            .build()
+            .unwrap();
+        let dlsite = dlsite_sales(&http).await.unwrap();
+        let nutaku = nutaku_sales(&http).await.unwrap();
+        let fakku = fakku_sales(&http).await.unwrap();
+        let sekai = woocommerce_sales(&http, "https://sekaiproject.com").await;
+        eprintln!(
+            "DLsite {}, Nutaku {}, FAKKU {}, Sekai Project {:?}",
+            dlsite.len(),
+            nutaku.len(),
+            fakku.len(),
+            sekai.as_ref().map(Vec::len)
+        );
+        for list in [&dlsite, &nutaku, &fakku] {
+            assert!(!list.is_empty());
+            assert!(
+                list.iter()
+                    .all(|s| s.price.off.is_some() && !s.code.is_empty())
+            );
+        }
     }
 
     #[test]

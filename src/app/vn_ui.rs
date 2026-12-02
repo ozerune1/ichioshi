@@ -442,8 +442,40 @@ struct OwnedKept {
 pub(super) struct Catalogue {
     steam: HashMap<u32, Vec<u32>>,
     gog: HashMap<String, Vec<u32>>,
+    /// The other stores' (CATALOGUE_STORES, by VNDB's links' names): each
+    /// game's code there, and its visual novels.
+    stores: HashMap<String, HashMap<String, Vec<u32>>>,
+    /// Those of them read whole since Steam's and GOG's were last.
+    stores_read: Vec<String>,
+    /// Games on sale at stores whose lists aren't read (DLsite's: too
+    /// long), matched to VNDB one by one as they're found (by its links'
+    /// names, each code's visual novels; none: not on VNDB), so each is
+    /// asked about once (again when the lists are read again).
+    matched: HashMap<String, HashMap<String, Vec<u32>>>,
     next: Option<(String, u32)>,
     done_at: i64,
+}
+
+/// The other stores whose games VNDB's lists are read for (by its links'
+/// names), after Steam's and GOG's, for what's on sale there (once it's
+/// looked at): those with a few hundred.
+const CATALOGUE_STORES: [&str; 4] = ["denpa", "kagura", "nutaku", "fakku"];
+
+impl Catalogue {
+    /// The next of CATALOGUE_STORES to read, from its start (none: all
+    /// read).
+    fn next_store(&self) -> Option<(String, u32)> {
+        (CATALOGUE_STORES.iter())
+            .find(|l| !self.stores_read.iter().any(|r| r == *l))
+            .map(|l| ((*l).to_owned(), 0))
+    }
+
+    /// A store's games and their visual novels, when its list's been read
+    /// whole.
+    fn store(&self, link: &str) -> Option<HashMap<String, Vec<u32>>> {
+        (self.stores_read.iter().any(|r| r == link))
+            .then(|| self.stores.get(link).cloned().unwrap_or_default())
+    }
 }
 
 /// A Steam download for the phone to start: the visual novel's, its app,
@@ -579,6 +611,35 @@ pub(super) struct Launch {
     pub(super) sync_only: bool,
 }
 
+/// The stores asked what's on sale, each apart (by the names shown).
+pub(super) const SALE_STORES: [&str; 8] = [
+    "Steam",
+    "GOG",
+    "DLsite",
+    "Denpasoft",
+    "Kagura Games",
+    "Sekai Project",
+    "Nutaku",
+    "Fakku",
+];
+
+/// How long Discover waits for every store's sales before showing those
+/// found.
+const SALES_WAIT: Duration = Duration::from_secs(20);
+
+/// The stores' sales as they answer: which asking this is, what's been
+/// found (each visual novel's biggest discount), the stores not yet
+/// answered, those that couldn't be asked, and whether SALES_WAIT has
+/// passed.
+#[derive(Default)]
+pub(super) struct SalesComing {
+    round: u64,
+    found: HashMap<u32, (&'static str, prices::Price)>,
+    pub(super) waiting: Vec<&'static str>,
+    failed: Vec<String>,
+    waited: bool,
+}
+
 #[derive(Default)]
 pub(super) struct VnState {
     pub(super) ask: Ask,
@@ -631,9 +692,13 @@ pub(super) struct VnState {
     pub(super) tags_found: Option<(String, Loaded<Vec<(String, String)>>)>,
     /// Stores' prices (by their page's address), as they said.
     pub(super) prices: HashMap<String, (Loaded<Option<prices::Price>>, Instant)>,
-    /// What's on sale at Steam and GOG (matched to VNDB): each visual
-    /// novel's biggest discount (its store, its price); when it was found.
+    /// What's on sale at the stores (SALE_STORES, matched to VNDB): each
+    /// visual novel's biggest discount (its store, its price); when it was
+    /// asked. Shown once every store has answered, or after SALES_WAIT
+    /// with what's come (those answering later added as they do).
     pub(super) sales: Option<(Loaded<HashMap<u32, (&'static str, prices::Price)>>, Instant)>,
+    /// The stores' sales as they answer.
+    pub(super) sales_coming: SalesComing,
     /// Steam's playtime: each app's minutes, and when last played (Unix
     /// time); when it was last read.
     pub(super) steam_playtime: HashMap<u32, (u32, i64)>,
@@ -783,10 +848,21 @@ impl VnState {
         self.store_error = (!all.is_empty()).then(|| all.join(" · "));
     }
 
+    /// What Discover says while the stores' sales are being found (the
+    /// stores not yet answered).
+    pub(super) fn sales_finding(&self) -> String {
+        match self.sales_coming.waiting.as_slice() {
+            [] => "Finding what's on sale…".into(),
+            waiting => format!("Finding what's on sale (asking {})…", waiting.join(", ")),
+        }
+    }
+
     /// The visual novels of your Steam and GOG games, as matched so far.
-    /// Whether VNDB's lists of Steam's and GOG's games have been read whole.
+    /// Whether VNDB's lists of Steam's and GOG's games have been read whole
+    /// (the other stores' may still be being read).
     pub(super) fn catalogue_read(&self) -> bool {
-        self.catalogue.done_at > 0 && self.catalogue.next.is_none()
+        self.catalogue.done_at > 0
+            && !matches!(&self.catalogue.next, Some((l, _)) if l == "gog" || l == "steam")
     }
 
     /// How far reading VNDB's lists has got: the games read so far.
@@ -1437,8 +1513,12 @@ pub(super) enum VnMsg {
     },
     /// A game (started on a computer) closed, after this many seconds.
     Closed(u32, u64),
-    /// What's on sale (see VnState::sales).
-    Sales(Result<HashMap<u32, (&'static str, prices::Price)>, String>),
+    /// What's on sale at a store (see VnState::sales): for the asking
+    /// numbered, each visual novel's price there, and the store's games
+    /// matched to VNDB on the way (see Catalogue::matched).
+    Sales(u64, &'static str, Result<SalesFound, String>),
+    /// SALES_WAIT passed since the asking numbered.
+    SalesWaited(u64),
     /// Steam's playtime, as its own record here says.
     SteamPlaytime(HashMap<u32, (u32, i64)>),
     RunnerReleases(Result<Vec<runners::Release>, String>),
@@ -1729,9 +1809,10 @@ impl App {
         self.fetch_vns(ask, 1);
     }
 
-    /// What's on sale at Steam and GOG (as their stores' searches say:
-    /// their visual novels'), matched to VNDB by its lists of their games
-    /// (read first, when they haven't been yet). Again after an hour.
+    /// What's on sale at the stores (SALE_STORES, each asked apart, as
+    /// their own lists of what's on sale say), matched to VNDB (see
+    /// store_sales): Steam's and GOG's by its lists of their games (read
+    /// first, when they haven't been yet). Again after an hour.
     pub(super) fn request_sales(&mut self) {
         if !self.vn.catalogue_read() {
             self.request_catalogue();
@@ -1746,13 +1827,84 @@ impl App {
             return;
         }
         self.vn.sales = Some((Loaded::Loading, Instant::now()));
-        let c = &self.vn.catalogue;
-        let catalogue = (c.steam.clone(), c.gog.clone());
-        let http = self.http.clone();
+        let round = self.vn.sales_coming.round + 1;
+        self.vn.sales_coming = SalesComing {
+            round,
+            waiting: SALE_STORES.to_vec(),
+            ..SalesComing::default()
+        };
+        for store in SALE_STORES {
+            // (VNDB's list of the store's games, when it's been read; else
+            // those matched before.)
+            let c = &self.vn.catalogue;
+            let catalogue = match store {
+                "Steam" => Listed::Steam(c.steam.clone()),
+                "GOG" => Listed::Gog(c.gog.clone()),
+                _ => match sale_link(store) {
+                    Some(l) => match c.store(l) {
+                        Some(list) => Listed::Store(list),
+                        None => Listed::Matched(c.matched.get(l).cloned().unwrap_or_default()),
+                    },
+                    None => Listed::Matched(HashMap::new()),
+                },
+            };
+            let http = self.http.clone();
+            self.spawn(async move {
+                let result =
+                    (store_sales(&http, store, catalogue).await).map_err(|e| format!("{e:#}"));
+                Msg::Vn(VnMsg::Sales(round, store, result))
+            });
+        }
         self.spawn(async move {
-            let result = sales(&http, catalogue).await.map_err(|e| format!("{e:#}"));
-            Msg::Vn(VnMsg::Sales(result))
+            tokio::time::sleep(SALES_WAIT).await;
+            Msg::Vn(VnMsg::SalesWaited(round))
         });
+    }
+
+    /// A store's sales come (or SALES_WAIT passed): kept, and shown once
+    /// every store has answered or the wait's over (and something's been
+    /// found); shown already, added.
+    fn sales_came(&mut self, round: u64, came: Option<StoreSales>) {
+        let c = &mut self.vn.sales_coming;
+        if round != c.round {
+            return;
+        }
+        match came {
+            Some((store, result)) => {
+                c.waiting.retain(|s| *s != store);
+                match result {
+                    Ok(found) => {
+                        for (vn, price) in found {
+                            let more_off = (c.found.get(&vn))
+                                .is_none_or(|(_, p)| price.off.unwrap_or(0) > p.off.unwrap_or(0));
+                            if more_off {
+                                c.found.insert(vn, (store, price));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("{store}'s sales: {e}");
+                        c.failed.push(format!("{store}: {e}"));
+                    }
+                }
+            }
+            None => c.waited = true,
+        }
+        let Some((shown, at)) = &self.vn.sales else {
+            return;
+        };
+        let at = *at;
+        let loading = matches!(shown, Loaded::Loading);
+        let all_in = c.waiting.is_empty();
+        if loading && !all_in && !(c.waited && !c.found.is_empty()) {
+            return;
+        }
+        let now = if c.found.is_empty() && all_in && c.failed.len() == SALE_STORES.len() {
+            Loaded::Failed(format!("couldn't ask the stores ({})", c.failed.join("; ")))
+        } else {
+            Loaded::Ready(c.found.clone())
+        };
+        self.vn.sales = Some((now, at));
     }
 
     /// A visual novel's sale, when it's on one (its store, its price).
@@ -2124,10 +2276,20 @@ impl App {
         let c = &mut self.vn.catalogue;
         if c.next.is_none() {
             let month = 30 * 24 * 3600;
-            if chrono::Utc::now().timestamp() - c.done_at < month {
+            if chrono::Utc::now().timestamp() - c.done_at >= month {
+                c.next = Some(("gog".into(), 0));
+                c.stores_read.clear();
+                c.matched.clear();
+            } else if self.vn.ask.on_sale {
+                // (The other stores' not read yet, for what's on sale
+                // there: theirs.)
+                c.next = c.next_store();
+                if c.next.is_none() {
+                    return;
+                }
+            } else {
                 return;
             }
-            c.next = Some(("gog".into(), 0));
         }
         let Some((link, after)) = c.next.clone() else {
             return;
@@ -2459,23 +2621,34 @@ impl App {
                 self.vn.catalogue_pending = false;
                 match result {
                     Ok((found, last, more)) => {
+                        let c = &mut self.vn.catalogue;
                         for (id, vns) in found {
                             match link.as_str() {
                                 "steam" => {
                                     if let Ok(app) = id.parse() {
-                                        self.vn.catalogue.steam.insert(app, vns);
+                                        c.steam.insert(app, vns);
                                     }
                                 }
-                                _ => {
-                                    self.vn.catalogue.gog.insert(id, vns);
+                                "gog" => {
+                                    c.gog.insert(id, vns);
+                                }
+                                other => {
+                                    c.stores
+                                        .entry(other.to_owned())
+                                        .or_default()
+                                        .insert(id, vns);
                                 }
                             }
                         }
-                        self.vn.catalogue.next = match (more, link.as_str()) {
+                        c.next = match (more, link.as_str()) {
                             (true, _) => Some((link, last)),
                             (false, "gog") => Some(("steam".into(), 0)),
-                            (false, _) => {
-                                self.vn.catalogue.done_at = chrono::Utc::now().timestamp();
+                            (false, "steam") => {
+                                c.done_at = chrono::Utc::now().timestamp();
+                                None
+                            }
+                            (false, other) => {
+                                c.stores_read.push(other.to_owned());
                                 None
                             }
                         };
@@ -2604,15 +2777,24 @@ impl App {
                 self.record_played(id, secs);
                 self.game_closed(id);
             }
-            VnMsg::Sales(result) => {
-                self.vn.sales = Some((
-                    match result {
-                        Ok(map) => Loaded::Ready(map),
-                        Err(e) => Loaded::Failed(e),
-                    },
-                    Instant::now(),
-                ));
+            VnMsg::Sales(round, store, result) => {
+                // (Its games matched to VNDB: kept, whichever asking.)
+                if let Ok((_, matched)) = &result
+                    && !matched.is_empty()
+                    && let Some(link) = sale_link(store)
+                {
+                    let known = self
+                        .vn
+                        .catalogue
+                        .matched
+                        .entry(link.to_owned())
+                        .or_default();
+                    known.extend(matched.iter().map(|(c, vns)| (c.clone(), vns.clone())));
+                    self.vn.save_catalogue();
+                }
+                self.sales_came(round, Some((store, result.map(|(found, _)| found))));
             }
+            VnMsg::SalesWaited(round) => self.sales_came(round, None),
             VnMsg::SteamPlaytime(map) => {
                 if !map.is_empty() {
                     self.vn.steam_playtime = map;
@@ -4757,45 +4939,134 @@ pub(super) fn playtime_short(secs: u64) -> String {
     }
 }
 
-/// What's on sale at Steam and GOG, matched to VNDB (see VnState::sales)
-/// through VNDB's lists of their games (each app's and slug's).
-async fn sales(
+/// VNDB's list of a store's games (see Catalogue), for its sales: Steam's
+/// apps', GOG's slugs', another store's codes' (each one's visual novels);
+/// or, its list not read, its games matched so far.
+enum Listed {
+    Steam(HashMap<u32, Vec<u32>>),
+    Gog(HashMap<String, Vec<u32>>),
+    Store(HashMap<String, Vec<u32>>),
+    Matched(HashMap<String, Vec<u32>>),
+}
+
+/// A store's sales, matched to VNDB (each visual novel's price there), and
+/// its games matched to VNDB on the way (see Catalogue::matched).
+type SalesFound = (Vec<(u32, prices::Price)>, HashMap<String, Vec<u32>>);
+
+/// A store's sales as they came (each visual novel's price there), or why
+/// not.
+type StoreSales = (&'static str, Result<Vec<(u32, prices::Price)>, String>);
+
+/// A store of SALE_STORES's link on VNDB ("denpa"; "title:…": one it
+/// doesn't link, its games found by name).
+fn sale_link(store: &str) -> Option<&'static str> {
+    Some(match store {
+        "DLsite" => Shop::Dlsite.vndb_link(),
+        "Denpasoft" => Shop::Denpasoft.vndb_link(),
+        "Kagura Games" => Shop::KaguraGames.vndb_link(),
+        "Sekai Project" => Shop::SekaiProject.vndb_link(),
+        "Nutaku" => Shop::Nutaku.vndb_link(),
+        "Fakku" => "fakku",
+        _ => return None,
+    })
+}
+
+/// What's on sale at a store (one of SALE_STORES), matched to VNDB (see
+/// VnState::sales): through VNDB's list of its games, when it's been read
+/// (Steam's, GOG's and CATALOGUE_STORES'); else by VNDB's links to them,
+/// those not matched before (asking which of a store's games it links
+/// costs VNDB a lot of its time, which it rations: so many at a time);
+/// Sekai Project's, which it doesn't link, by name.
+async fn store_sales(
     http: &reqwest::Client,
-    (by_app, by_slug): (HashMap<u32, Vec<u32>>, HashMap<String, Vec<u32>>),
-) -> anyhow::Result<HashMap<u32, (&'static str, prices::Price)>> {
-    let (steam, gog) = tokio::join!(prices::steam_sales(http), prices::gog_sales(http));
-    if let (Err(e), Err(_)) = (&steam, &gog) {
-        anyhow::bail!("couldn't ask Steam or GOG what's on sale: {e:#}");
-    }
-    let steam = steam.unwrap_or_else(|e| {
-        tracing::warn!("Steam's sales: {e:#}");
-        Vec::new()
-    });
-    let gog = gog.unwrap_or_else(|e| {
-        tracing::warn!("GOG's sales: {e:#}");
-        Vec::new()
-    });
-    // (Each visual novel's biggest discount.)
-    let mut out: HashMap<u32, (&'static str, prices::Price)> = HashMap::new();
-    let mut put = |vn: u32, store: &'static str, price: &prices::Price| {
-        let more_off =
-            (out.get(&vn)).is_none_or(|(_, p)| price.off.unwrap_or(0) > p.off.unwrap_or(0));
-        if more_off {
-            out.insert(vn, (store, price.clone()));
+    store: &'static str,
+    listed: Listed,
+) -> anyhow::Result<SalesFound> {
+    let mut out = Vec::new();
+    let mut matched = HashMap::new();
+    let some = |vns: Option<&Vec<u32>>| vns.cloned().unwrap_or_default();
+    match (store, listed) {
+        ("Steam", Listed::Steam(by_app)) => {
+            for (app, price) in prices::steam_sales(http).await? {
+                let vns = app.parse::<u32>().ok().and_then(|a| by_app.get(&a));
+                out.extend(some(vns).into_iter().map(|vn| (vn, price.clone())));
+            }
         }
-    };
-    for (app, price) in &steam {
-        let vns = app.parse::<u32>().ok().and_then(|a| by_app.get(&a));
-        for vn in vns.into_iter().flatten() {
-            put(*vn, "Steam", price);
+        ("GOG", Listed::Gog(by_slug)) => {
+            for (slug, price) in prices::gog_sales(http).await? {
+                out.extend(
+                    some(by_slug.get(&slug))
+                        .into_iter()
+                        .map(|vn| (vn, price.clone())),
+                );
+            }
+        }
+        (_, listed) => {
+            let Some(link) = sale_link(store) else {
+                return Ok((out, matched));
+            };
+            let woocommerce = |shop: Shop| shop.woocommerce().unwrap_or_default();
+            let sales = match store {
+                "DLsite" => prices::dlsite_sales(http).await?,
+                "Denpasoft" => {
+                    prices::woocommerce_sales(http, woocommerce(Shop::Denpasoft)).await?
+                }
+                "Kagura Games" => {
+                    prices::woocommerce_sales(http, woocommerce(Shop::KaguraGames)).await?
+                }
+                "Sekai Project" => {
+                    prices::woocommerce_sales(http, woocommerce(Shop::SekaiProject)).await?
+                }
+                "Nutaku" => prices::nutaku_sales(http).await?,
+                "Fakku" => prices::fakku_sales(http).await?,
+                _ => return Ok((out, matched)),
+            };
+            // (Those first on its list: its most popular, or its biggest
+            // discounts; two questions' worth.)
+            const ASKED: usize = 200;
+            let found: HashMap<String, Vec<u32>> = match listed {
+                Listed::Store(list) => list,
+                Listed::Matched(mut known) => {
+                    let new: Vec<&prices::OnSale> = (sales.iter())
+                        .filter(|s| !known.contains_key(&s.code))
+                        .collect();
+                    let got = if link.starts_with("title:") {
+                        // (A question each: fewer.)
+                        let products: Vec<(String, String)> = (new.iter().take(40))
+                            .map(|s| (s.code.clone(), s.name.clone()))
+                            .collect();
+                        let got =
+                            vndb::of_store(http, link, &products, &Default::default()).await?;
+                        (
+                            products.into_iter().map(|(c, _)| c).collect::<Vec<_>>(),
+                            got.0,
+                        )
+                    } else {
+                        let codes: Vec<String> =
+                            new.iter().take(ASKED).map(|s| s.code.clone()).collect();
+                        let got = vndb::linked(http, link, &codes).await?;
+                        (codes, got)
+                    };
+                    let (asked, got) = got;
+                    for code in asked {
+                        let vns: Vec<u32> = got.get(&code).into_iter().copied().collect();
+                        matched.insert(code.clone(), vns.clone());
+                        known.insert(code, vns);
+                    }
+                    known
+                }
+                _ => HashMap::new(),
+            };
+            for s in sales {
+                out.extend(
+                    some(found.get(&s.code))
+                        .into_iter()
+                        .map(|vn| (vn, s.price.clone())),
+                );
+            }
         }
     }
-    for (slug, price) in &gog {
-        for vn in by_slug.get(slug).into_iter().flatten() {
-            put(*vn, "GOG", price);
-        }
-    }
-    Ok(out)
+    Ok((out, matched))
 }
 
 /// A GOG game downloaded into `folder`: Galaxy's build of it for here (or
@@ -5449,6 +5720,162 @@ mod store_filters {
         assert!(playtime_said(45 * 60, 1_700_000_000).starts_with("Played 45 min · last Nov 1"));
         assert_eq!(playtime_short(150 * 60), "3 h");
         assert_eq!(playtime_short(40 * 60), "40 min");
+    }
+
+    /// The stores' sales as they come: shown once every store has
+    /// answered, or after the wait with what's been found; each visual
+    /// novel's biggest discount kept; an earlier asking's answer ignored.
+    #[test]
+    fn sales_stream_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        let start = |app: &mut App| {
+            app.vn.sales = Some((Loaded::Loading, Instant::now()));
+            let round = app.vn.sales_coming.round + 1;
+            app.vn.sales_coming = SalesComing {
+                round,
+                waiting: SALE_STORES.to_vec(),
+                ..SalesComing::default()
+            };
+            round
+        };
+        let off = |n: f64| prices::Price::of(100 - n as i64, Some(100), Some(n));
+        let shown = |app: &App| match &app.vn.sales {
+            Some((Loaded::Ready(m), _)) => {
+                let mut v: Vec<(u32, &str, Option<u8>)> =
+                    m.iter().map(|(id, (s, p))| (*id, *s, p.off)).collect();
+                v.sort();
+                Some(v)
+            }
+            _ => None,
+        };
+        let round = start(&mut app);
+        app.sales_came(
+            round,
+            Some(("Steam", Ok(vec![(1, off(10.0)), (2, off(50.0))]))),
+        );
+        app.sales_came(round, Some(("GOG", Ok(vec![(1, off(30.0))]))));
+        assert_eq!(shown(&app), None, "still asking the others");
+        assert!(app.vn.sales_finding().contains("DLsite"));
+        app.sales_came(round, None);
+        assert_eq!(
+            shown(&app),
+            Some(vec![(1, "GOG", Some(30)), (2, "Steam", Some(50))]),
+            "after the wait, what's come"
+        );
+        // (Its games matched to VNDB on the way: kept, so not asked again.)
+        let matched: HashMap<String, Vec<u32>> = [
+            ("RJ01".to_owned(), vec![3]),
+            ("RJ02".to_owned(), Vec::new()),
+        ]
+        .into();
+        app.handle_vn_msg(VnMsg::Sales(
+            round,
+            "DLsite",
+            Ok((vec![(3, off(20.0))], matched.clone())),
+        ));
+        assert_eq!(app.vn.catalogue.matched.get("dlsite"), Some(&matched));
+        app.sales_came(round - 1, Some(("Nutaku", Ok(vec![(4, off(90.0))]))));
+        assert_eq!(shown(&app).unwrap().len(), 3, "added; an old asking's not");
+        // (Every store answered before the wait: shown then.)
+        let round = start(&mut app);
+        for store in SALE_STORES {
+            assert_eq!(shown(&app), None);
+            app.sales_came(round, Some((store, Ok(Vec::new()))));
+        }
+        assert_eq!(shown(&app), Some(Vec::new()));
+        // (None could be asked: said.)
+        let round = start(&mut app);
+        for store in SALE_STORES {
+            app.sales_came(round, Some((store, Err("offline".into()))));
+        }
+        assert!(matches!(app.vn.sales, Some((Loaded::Failed(_), _))));
+    }
+
+    /// VNDB's lists of games: GOG's, Steam's, then the other stores'
+    /// (Discover's sales there matched to them), Steam's and GOG's read
+    /// being enough for what you own and for their sales.
+    #[test]
+    fn catalogue_reads_the_other_stores() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        let part = |app: &mut App, link: &str, found: Vec<(&str, u32)>, more: bool| {
+            let found = found
+                .into_iter()
+                .map(|(c, vn)| (c.to_owned(), vec![vn]))
+                .collect();
+            app.vn.catalogue_pending = false;
+            app.handle_vn_msg(VnMsg::CataloguePart {
+                link: link.to_owned(),
+                result: Ok((found, 9, more)),
+            });
+        };
+        app.vn.ask.on_sale = true;
+        app.vn.catalogue.next = Some(("gog".into(), 0));
+        part(&mut app, "gog", vec![("lamp_street", 1)], false);
+        assert!(!app.vn.catalogue_read());
+        part(&mut app, "steam", vec![("700", 2)], false);
+        assert!(app.vn.catalogue_read(), "Steam's and GOG's read");
+        assert_eq!(app.vn.catalogue.next, Some(("denpa".into(), 0)));
+        assert_eq!(app.vn.catalogue.store("denpa"), None, "not read whole yet");
+        part(&mut app, "denpa", vec![("lamp-street", 3)], true);
+        part(&mut app, "denpa", vec![("night-tide", 4)], false);
+        assert_eq!(app.vn.catalogue.store("denpa").map(|m| m.len()), Some(2));
+        for link in &CATALOGUE_STORES[1..] {
+            assert_eq!(
+                app.vn.catalogue.next.as_ref().map(|n| n.0.as_str()),
+                Some(*link)
+            );
+            part(&mut app, link, Vec::new(), false);
+        }
+        assert_eq!(app.vn.catalogue.next, None);
+        assert_eq!(app.vn.catalogue.store("fakku"), Some(HashMap::new()));
+        // (One kept from before the other stores were read: theirs read,
+        // once what's on sale is looked at.)
+        app.vn.catalogue.stores_read.clear();
+        app.vn.ask.on_sale = false;
+        app.vn.catalogue_pending = false;
+        app.request_catalogue();
+        assert_eq!(app.vn.catalogue.next, None);
+        app.vn.ask.on_sale = true;
+        app.request_catalogue();
+        assert_eq!(app.vn.catalogue.next, Some(("denpa".into(), 0)));
+        assert!(app.vn.catalogue_read());
+    }
+
+    /// The stores' sales matched to VNDB, for real (the stores a browser
+    /// needn't read).
+    #[tokio::test]
+    #[ignore = "asks the stores and VNDB"]
+    async fn store_sales_matched() {
+        let http = reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (X11; Linux x86_64) Chrome/141.0 Safari/537.36")
+            .build()
+            .unwrap();
+        for store in ["DLsite", "Nutaku", "Fakku", "Sekai Project"] {
+            let got = store_sales(&http, store, Listed::Matched(HashMap::new())).await;
+            eprintln!(
+                "{store}: {:?}",
+                got.as_ref().map(|(f, m)| (f.len(), m.len()))
+            );
+            assert!(got.is_ok(), "{store}: {got:?}");
+        }
     }
 
     /// On sale: Discover's ask carries the ids found on sale (sorted), only

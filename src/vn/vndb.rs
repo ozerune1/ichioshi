@@ -681,7 +681,10 @@ pub async fn linked(
     codes: &[String],
 ) -> Result<std::collections::HashMap<String, u32>> {
     let mut out = std::collections::HashMap::new();
-    for chunk in codes.chunks(50) {
+    // (A hundred at once: VNDB's time for a question of links grows
+    // slowly with how many it has (50 cost it nearly 2 seconds, 300 about
+    // 3, its limit).)
+    for chunk in codes.chunks(100) {
         let links: Vec<Value> = (chunk.iter())
             .map(|code| json!(["extlink", "=", [link, code]]))
             .collect();

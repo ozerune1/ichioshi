@@ -120,7 +120,7 @@ impl Gui {
                 .into(),
             ),
             None | Some((Loaded::Loading, _)) => {
-                Some(weak("Finding what's on sale at Steam and GOG…").into())
+                Some(weak(s.sales_finding()).into())
             }
             Some((Loaded::Failed(e), _)) => Some(
                 error_text(format!(

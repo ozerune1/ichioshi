@@ -297,9 +297,7 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
             "Reading VNDB's lists of Steam's and GOG's visual novels (the first time: a few minutes; {} so far)…",
             s.catalogue_count()
         )})),
-        None | Some((Loaded::Loading, _)) => {
-            Some(json!({"text": "Finding what's on sale at Steam and GOG…"}))
-        }
+        None | Some((Loaded::Loading, _)) => Some(json!({"text": s.sales_finding()})),
         Some((Loaded::Failed(e), _)) => Some(json!({
             "text": format!("Couldn't find what's on sale: {e} (tried again in a minute)"),
             "error": true,
