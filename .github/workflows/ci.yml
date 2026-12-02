@@ -31,6 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: System packages
+        timeout-minutes: 15
         run: scripts/dev-setup.sh --no-npm
       - uses: dtolnay/rust-toolchain@stable
         with:

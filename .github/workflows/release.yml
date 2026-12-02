@@ -85,6 +85,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: System packages
+        # (A stalled mirror ends the step, not the job's two hours.)
+        timeout-minutes: 15
         run: scripts/dev-setup.sh --no-npm
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@v2
@@ -134,7 +136,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Tools (MSYS2's packages are read with bsdtar; the installer's payload is zstd)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libarchive-tools zstd >/dev/null
+        timeout-minutes: 10
+        run: |
+          net="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3"
+          sudo apt-get $net update -qq && sudo apt-get $net install -y -qq --no-install-recommends libarchive-tools zstd >/dev/null
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-gnu

@@ -22,9 +22,13 @@ for p in $packages; do
 done
 if [ -n "$missing" ]; then
     echo "installing:$missing"
-    $sudo apt-get update -qq
+    # (A mirror that stops answering: given up on after 30 s and tried
+    # again, not waited on for the job's whole time.)
+    net="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3"
     # shellcheck disable=SC2086
-    DEBIAN_FRONTEND=noninteractive $sudo apt-get install -y -qq --no-install-recommends $missing >/dev/null
+    $sudo apt-get $net update -qq
+    # shellcheck disable=SC2086
+    DEBIAN_FRONTEND=noninteractive $sudo apt-get $net install -y -qq --no-install-recommends $missing >/dev/null
 fi
 if [ "${1:-}" != "--no-npm" ] && [ ! -d mobile/node_modules ]; then
     (cd mobile && npm ci --no-audit --no-fund)
