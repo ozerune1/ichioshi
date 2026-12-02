@@ -15,9 +15,11 @@
 //!   read in a browser (its bot check turns away anything else).
 //! - Every other store: the price its product page gives machines (the
 //!   schema.org Product's offer search engines read, or a shop's price meta
-//!   tags), with the age check a store asks passed as its own button
-//!   would (18+ releases are only asked for with 18+ on); a page behind a
-//!   bot check, read in a browser, quietly (none if it wants you).
+//!   tags), 18+ stores and pages as any other: a store's age check passed
+//!   as its own "Yes" would (its cookie, or the gate's own link or form
+//!   followed), your session there sent when you're signed in; a page
+//!   refused (Cloudflare's check, or any other), read in a browser,
+//!   quietly.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -113,7 +115,7 @@ pub fn money(amount: i64, currency: &str) -> String {
         // (Thousands set apart: "3,980".)
         let mut grouped = String::new();
         for (i, c) in digits.chars().enumerate() {
-            if i > 0 && (digits.len() - i) % 3 == 0 {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
                 grouped.push(',');
             }
             grouped.push(c);
@@ -149,10 +151,13 @@ pub fn priced(store: &str, url: &str) -> bool {
 
 /// The prices of `pages` (none for a page whose store said none, or
 /// couldn't be asked): Steam's asked together.
+/// `sessions`: your sessions at stores you're signed in to (by host, the
+/// Cookie header), sent with their pages (Johren 18+'s, past its gate).
 pub async fn prices(
     http: &reqwest::Client,
     pages: &[Page],
     gog_ids: &HashMap<String, u64>,
+    sessions: &HashMap<String, String>,
 ) -> HashMap<String, Result<Option<Price>, String>> {
     let mut out = HashMap::new();
     let steam: Vec<(String, u32)> = (pages.iter())
@@ -183,13 +188,13 @@ pub async fn prices(
             "Itch.io" => itch_price(http, &p.url).await,
             "DLsite" => dlsite_price(http, &p.url).await,
             "MangaGamer" => mangagamer_price(http, &p.url).await,
-            // (Its 18+ side's pages: by what they give machines.)
+            // (Its 18+ side's pages: as any store's, with your session.)
             "Johren" => match johren_price(http, &p.url).await {
-                Ok(None) => page_price(http, &p.url).await,
+                Ok(None) => page_price(http, &p.url, sessions).await,
                 got => got,
             },
             "Denpasoft" => denpasoft_price(&p.url).await,
-            _ => page_price(http, &p.url).await,
+            _ => page_price(http, &p.url, sessions).await,
         };
         out.insert(p.url.clone(), got.map_err(|e| format!("{e:#}")));
     }
@@ -197,12 +202,15 @@ pub async fn prices(
 }
 
 async fn get(http: &reqwest::Client, url: &str) -> Result<reqwest::Response> {
-    let resp = http
+    let mut req = http
         .get(local(url))
         .header("Accept-Language", "en-US,en;q=0.8")
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await?;
+        .timeout(Duration::from_secs(30));
+    // (A store's age check passed, as its own button would.)
+    if let Some(c) = age_cookie(url) {
+        req = req.header(reqwest::header::COOKIE, c);
+    }
+    let resp = req.send().await?;
     if !resp.status().is_success() {
         bail!("{}", resp.status());
     }
@@ -468,17 +476,27 @@ async fn dlsite_price(http: &reqwest::Client, url: &str) -> Result<Option<Price>
     Ok(Some(p))
 }
 
-/// MangaGamer's all-ages product page (its 18+ one's age gate isn't
-/// passed): its price, on sale its price before (crossed out).
+/// MangaGamer's product page: its all-ages one, else its 18+ one (past its
+/// age check, as its own button passes it): its price, on sale its price
+/// before (crossed out).
 async fn mangagamer_price(http: &reqwest::Client, url: &str) -> Result<Option<Price>> {
     let code = url
         .split("product_code=")
         .nth(1)
         .context("not a MangaGamer page")?;
     let code: String = code.chars().take_while(char::is_ascii_digit).collect();
-    let page = format!("https://www.mangagamer.com/detail.php?product_code={code}");
-    let html = get(http, &page).await?.text().await?;
-    Ok(mangagamer_page_price(&html))
+    for page in [
+        format!("https://www.mangagamer.com/detail.php?product_code={code}"),
+        format!("https://www.mangagamer.com/r18/detail.php?product_code={code}"),
+    ] {
+        let Ok(resp) = get(http, &page).await else {
+            continue;
+        };
+        if let Some(p) = mangagamer_page_price(&resp.text().await?) {
+            return Ok(Some(p));
+        }
+    }
+    Ok(None)
 }
 
 /// A MangaGamer product page's own price (the first, before others').
@@ -500,8 +518,9 @@ pub fn mangagamer_page_price(html: &str) -> Option<Price> {
     }
 }
 
-/// Johren's all-ages page for a game (johren.net; its 18+ side's is behind
-/// an age gate): its price in dollars.
+/// Johren's all-ages page for a game (johren.net): its price in dollars.
+/// One only on its 18+ side (johren.games): none here, asked there as any
+/// store's page is (see prices), with your session.
 async fn johren_price(http: &reqwest::Client, url: &str) -> Result<Option<Price>> {
     let path = url
         .split(".games")
@@ -514,7 +533,7 @@ async fn johren_price(http: &reqwest::Client, url: &str) -> Result<Option<Price>
         .timeout(Duration::from_secs(30))
         .send()
         .await?;
-    // (Only on its 18+ side: no price.)
+    // (Only on its 18+ side: asked there.)
     if !resp.status().is_success() || resp.url().as_str().contains("johren.games") {
         return Ok(None);
     }
@@ -565,9 +584,50 @@ fn age_cookie(url: &str) -> Option<&'static str> {
 }
 
 /// A store's product page's price, as the page gives it to machines (see
-/// structured_price): asked as a browser would; a page behind a bot check,
-/// read in a browser, quietly.
-async fn page_price(http: &reqwest::Client, url: &str) -> Result<Option<Price>> {
+/// price_in): asked as a browser would, with the store's age check's
+/// cookie and your session there; an age check in its way, passed as its
+/// "Yes" would (see age_gate); a page refused (a bot check's, or any
+/// other's), read in a browser, quietly.
+async fn page_price(
+    http: &reqwest::Client,
+    url: &str,
+    sessions: &HashMap<String, String>,
+) -> Result<Option<Price>> {
+    let host = url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_lowercase))
+        .unwrap_or_default();
+    let mut jar: Vec<String> = Vec::new();
+    jar.extend(age_cookie(url).map(str::to_owned));
+    jar.extend(sessions.get(&host).cloned());
+    let resp = page_get(http, url, &jar).await?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        let html = in_browser(url, "page", &jar).await?;
+        return Ok(price_in(url, &html));
+    }
+    let html = resp.text().await?;
+    if let Some(p) = price_in(url, &html) {
+        return Ok(Some(p));
+    }
+    // (An age check where its product should be: answered "Yes", and the
+    // page asked for again with what that set.)
+    if let Some(step) = age_gate(&html, url) {
+        let set = gate_cookies(&step, &jar).await?;
+        jar.extend(set);
+        let again = page_get(http, url, &jar).await?;
+        if again.status().is_success() {
+            return Ok(price_in(url, &again.text().await?));
+        }
+    }
+    Ok(None)
+}
+
+/// A product page asked for as a browser would, with these cookies.
+async fn page_get(http: &reqwest::Client, url: &str, jar: &[String]) -> Result<reqwest::Response> {
     const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36";
     let mut req = http
         .get(local(url))
@@ -575,36 +635,178 @@ async fn page_price(http: &reqwest::Client, url: &str) -> Result<Option<Price>> 
         .header("Accept", "text/html,application/xhtml+xml")
         .header("Accept-Language", "en-US,en;q=0.8")
         .timeout(Duration::from_secs(30));
-    if let Some(c) = age_cookie(url) {
-        req = req.header(reqwest::header::COOKIE, c);
+    if !jar.is_empty() {
+        req = req.header(reqwest::header::COOKIE, jar.join("; "));
     }
-    let resp = req.send().await?;
-    let status = resp.status();
-    let cloudflare = (resp.headers().get("server"))
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.to_lowercase().contains("cloudflare"))
-        || resp.headers().contains_key("cf-mitigated");
-    if status.is_success() {
-        return Ok(structured_price(&resp.text().await?));
+    Ok(req.send().await?)
+}
+
+/// A page's price: what it gives machines, else (Johren's, MangaGamer's
+/// own pages) what it shows.
+fn price_in(url: &str, html: &str) -> Option<Price> {
+    structured_price(html).or_else(|| {
+        if url.contains("johren.") {
+            johren_page_price(html)
+        } else if url.contains("mangagamer.com") {
+            mangagamer_page_price(html)
+        } else {
+            None
+        }
+    })
+}
+
+/// How an age check's "Yes" is answered: its link followed, or its form
+/// sent (with its fields).
+#[derive(Debug, PartialEq)]
+pub enum GateStep {
+    Link(String),
+    Form {
+        post: bool,
+        action: String,
+        fields: Vec<(String, String)>,
+    },
+}
+
+/// An age check's "Yes" on a page (none: it isn't one): on a page that
+/// speaks of age or adults, a link or a form's button saying you're of age
+/// or to enter ("Yes", "I am 18 or older", "Enter", "はい", "18歳以上"…).
+pub fn age_gate(html: &str, url: &str) -> Option<GateStep> {
+    let yes = regex::Regex::new(
+        r"(?i)^\s*(yes\b.*|enter( the site| site)?|i('m| am)( over| at least)? (18|eighteen|of (legal )?age).*|(i am )?over 18.*|18\+|i agree.*|agree|continue|proceed|はい.*|18歳以上.*|入場.*|enter\s*\(18\+\))\s*$",
+    )
+    .unwrap();
+    let base = url::Url::parse(url).ok()?;
+    let doc = dom_query::Document::from(html);
+    let words = doc.select("body").text().to_lowercase();
+    let about_age = ["18", "age", "adult", "mature", "年齢", "成人", "歳"]
+        .iter()
+        .any(|w| words.contains(w));
+    if !about_age {
+        return None;
     }
-    if cloudflare && matches!(status.as_u16(), 403 | 429 | 503) {
-        let got = in_browser(url, "page").await?;
-        return Ok(structured_price(&got));
+    // Its form's button.
+    for form in doc.select("form").iter() {
+        let buttons = form.select(r#"button, input[type="submit"], input[type="button"]"#);
+        let Some(button) = buttons.iter().find(|b| {
+            let said = b.attr("value").map(|v| v.to_string()).unwrap_or_default();
+            yes.is_match(&b.text()) || yes.is_match(&said)
+        }) else {
+            continue;
+        };
+        let action = form
+            .attr("action")
+            .map(|a| a.to_string())
+            .unwrap_or_default();
+        let action = base.join(&action).ok()?.to_string();
+        let post = form
+            .attr("method")
+            .is_some_and(|m| m.eq_ignore_ascii_case("post"));
+        let mut fields: Vec<(String, String)> = Vec::new();
+        for input in form.select("input[name]").iter() {
+            let kind = input
+                .attr("type")
+                .map(|t| t.to_lowercase())
+                .unwrap_or_default();
+            if matches!(kind.as_str(), "submit" | "button" | "image") {
+                continue;
+            }
+            let name = input.attr("name").unwrap_or_default().to_string();
+            // (A box to tick: ticked; a choice: its first.)
+            if (kind == "checkbox" || kind == "radio") && fields.iter().any(|(n, _)| *n == name) {
+                continue;
+            }
+            let value = match input.attr("value") {
+                Some(v) => v.to_string(),
+                None if kind == "checkbox" || kind == "radio" => "on".to_owned(),
+                None => String::new(),
+            };
+            fields.push((name, value));
+        }
+        if let Some(name) = button.attr("name") {
+            let value = button
+                .attr("value")
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            fields.push((name.to_string(), value));
+        }
+        return Some(GateStep::Form {
+            post,
+            action,
+            fields,
+        });
     }
-    if status == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None);
+    // Its link.
+    for a in doc.select("a[href]").iter() {
+        let href = a.attr("href").unwrap_or_default().to_string();
+        if href.starts_with('#') || href.to_lowercase().starts_with("javascript:") {
+            continue;
+        }
+        let title = a.attr("title").map(|t| t.to_string()).unwrap_or_default();
+        if yes.is_match(a.text().trim()) || (!title.is_empty() && yes.is_match(title.trim())) {
+            return Some(GateStep::Link(base.join(&href).ok()?.to_string()));
+        }
     }
-    bail!("{status}")
+    None
+}
+
+/// An age check answered: the cookies it set on the way (each address's,
+/// redirects followed by hand).
+async fn gate_cookies(step: &GateStep, jar: &[String]) -> Result<Vec<String>> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let mut got: Vec<String> = Vec::new();
+    let (mut req, mut at) = match step {
+        GateStep::Link(to) => (client.get(local(to)), to.clone()),
+        GateStep::Form {
+            post: true,
+            action,
+            fields,
+        } => (client.post(local(action)).form(fields), action.clone()),
+        GateStep::Form { action, fields, .. } => {
+            (client.get(local(action)).query(fields), action.clone())
+        }
+    };
+    for _ in 0..6 {
+        let all: Vec<String> = jar.iter().chain(got.iter()).cloned().collect();
+        if !all.is_empty() {
+            req = req.header(reqwest::header::COOKIE, all.join("; "));
+        }
+        let resp = req.timeout(Duration::from_secs(30)).send().await?;
+        for c in resp.headers().get_all(reqwest::header::SET_COOKIE) {
+            let Some(pair) = c.to_str().ok().and_then(|c| c.split(';').next()) else {
+                continue;
+            };
+            let name = pair.split('=').next().unwrap_or_default().trim().to_owned();
+            got.retain(|g| g.split('=').next().unwrap_or_default().trim() != name);
+            got.push(pair.trim().to_owned());
+        }
+        let next = (resp.headers().get(reqwest::header::LOCATION))
+            .and_then(|l| l.to_str().ok())
+            .and_then(|l| url::Url::parse(&at).ok()?.join(l).ok())
+            .map(String::from);
+        match next {
+            Some(n) if resp.status().is_redirection() => {
+                req = client.get(local(&n));
+                at = n;
+            }
+            _ => break,
+        }
+    }
+    Ok(got)
 }
 
 /// A page read in a browser for a price: quietly (never shown, and given
-/// up on in 20 seconds), with the store's age check's cookie.
-async fn in_browser(url: &str, mode: &str) -> Result<String> {
+/// up on in 20 seconds), with these cookies (the store's age check's, your
+/// session there).
+async fn in_browser(url: &str, mode: &str, jar: &[String]) -> Result<String> {
     let mut cookies = std::collections::BTreeMap::new();
-    if let (Some(c), Ok(u)) = (age_cookie(url), url::Url::parse(url)) {
+    if let Ok(u) = url::Url::parse(url)
+        && !jar.is_empty()
+    {
         cookies.insert(
             format!("{}://{}/", u.scheme(), u.host_str().unwrap_or_default()),
-            c.to_owned(),
+            jar.join("; "),
         );
     }
     let got = crate::web_sign_in::browse(crate::web_sign_in::Browse {
@@ -754,12 +956,12 @@ async fn denpasoft_price(url: &str) -> Result<Option<Price>> {
         .filter(|s| !s.is_empty())
         .context("not a Denpasoft product's page")?;
     let api = format!("https://denpasoft.com/wp-json/wc/store/v1/products?slug={slug}");
-    if let Ok(html) = in_browser(&api, "page").await
+    if let Ok(html) = in_browser(&api, "page", &[]).await
         && let Some(p) = store_api_price(&html)
     {
         return Ok(Some(p));
     }
-    let html = in_browser(url, "page").await?;
+    let html = in_browser(url, "page", &[]).await?;
     Ok(structured_price(&html))
 }
 
@@ -929,7 +1131,7 @@ mod tests {
             ),
         ];
         let gog_ids = [("https://www.gog.com/en/game/lamp_street".to_owned(), 1207)].into();
-        let got = rt.block_on(prices(&http, &pages, &gog_ids));
+        let got = rt.block_on(prices(&http, &pages, &gog_ids, &HashMap::new()));
         let price = |url: &str| got[url].clone().unwrap();
         let steam = price("https://store.steampowered.com/app/500140/").unwrap();
         assert_eq!(
@@ -1091,7 +1293,7 @@ mod tests {
                 "https://www.dlsite.com/home/work/=/product_id/RJ01300.html",
             ),
         ];
-        let got = rt.block_on(prices(&http, &pages, &HashMap::new()));
+        let got = rt.block_on(prices(&http, &pages, &HashMap::new(), &HashMap::new()));
         let said = |url: &str| {
             got[url]
                 .clone()
@@ -1125,6 +1327,140 @@ mod tests {
         );
         assert!(
             priced("Denpasoft", "https://denpasoft.com/product/lamp/") && !priced("Steam", "x")
+        );
+    }
+
+    /// An age check's "Yes": a form's button (its hidden fields and the
+    /// button sent), a link; not a page that isn't one.
+    #[test]
+    fn age_checks_answered() {
+        let form = r#"<body><h1>You must be 18 or older</h1>
+          <form method="post" action="/age/verify"><input type="hidden" name="back" value="/product/lamp">
+            <input type="checkbox" name="remember"><button name="answer" value="yes">I am 18 or older</button>
+            <button name="answer" value="no">Leave</button></form></body>"#;
+        assert_eq!(
+            age_gate(form, "https://store.example/product/lamp"),
+            Some(GateStep::Form {
+                post: true,
+                action: "https://store.example/age/verify".into(),
+                fields: vec![
+                    ("back".into(), "/product/lamp".into()),
+                    ("remember".into(), "on".into()),
+                    ("answer".into(), "yes".into())
+                ],
+            })
+        );
+        let link = r#"<body><p>この作品は18歳未満の方はご覧いただけません。</p>
+          <a href="/age_check/?rurl=%2Flamp">はい</a><a href="https://www.example.com/">いいえ</a></body>"#;
+        assert_eq!(
+            age_gate(link, "https://shop.example.jp/lamp"),
+            Some(GateStep::Link(
+                "https://shop.example.jp/age_check/?rurl=%2Flamp".into()
+            ))
+        );
+        assert_eq!(
+            age_gate(
+                r#"<body><a href="/next">Continue reading</a></body>"#,
+                "https://x.example/"
+            ),
+            None
+        );
+    }
+
+    /// No store left out: an age check answered (its form posted, the
+    /// cookie it sets sent), Johren 18+'s page with your session, MangaGamer's
+    /// 18+ page, a page refused by something other than Cloudflare read in
+    /// the browser.
+    #[test]
+    fn prices_past_age_checks_and_refusals() {
+        use crate::web_sign_in::{Browse, Browsed, set_browser};
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(mock(|req| {
+            let path = req.target.split('?').next().unwrap().to_owned();
+            let cookie = req.headers.get("cookie").cloned().unwrap_or_default();
+            let offer = |price: &str| format!(r#"<script type="application/ld+json">{{"@type":"Product","offers":{{"@type":"Offer","price":"{price}","priceCurrency":"USD"}}}}</script>"#);
+            match (req.method.as_str(), path.as_str()) {
+                ("GET", "/gated.example/lamp/") if cookie.contains("over18=1") => Resp::html(200, &offer("24.99")),
+                ("GET", "/gated.example/lamp/") => Resp::html(200, r#"<body><p>Adults only.</p>
+                    <form method="post" action="/verify"><input type="hidden" name="to" value="/lamp/"><input type="submit" value="Enter"></form></body>"#),
+                ("POST", "/gated.example/verify") => {
+                    assert_eq!(String::from_utf8_lossy(&req.body), "to=%2Flamp%2F");
+                    Resp { status: 302, headers: vec![("Set-Cookie".into(), "over18=1; Path=/".into()), ("Location".into(), "/lamp/".into())], body: Vec::new() }
+                }
+                // (Not on its all-ages side.)
+                ("GET", "/www.johren.net/games/download/night-tide/") => Resp::html(404, "no"),
+                ("GET", "/www.johren.games/games/download/night-tide/") => {
+                    assert!(cookie.contains("johren_session=me"), "{cookie}");
+                    Resp::html(200, r#"<p class="money"><span data-currency="USD">USD 12.99</span></p>"#)
+                }
+                ("GET", "/www.mangagamer.com/detail.php") => Resp::html(200, "<p>Not found here.</p>"),
+                ("GET", "/www.mangagamer.com/r18/detail.php") => {
+                    assert!(cookie.contains("agechk=true"), "{cookie}");
+                    Resp::html(200, "<b>$29.95</b>")
+                }
+                ("GET", "/walled.example/lamp/") => Resp::html(403, "Forbidden"),
+                other => panic!("unexpected {other:?}"),
+            }
+        }));
+        *BASE.lock().unwrap() = Some(server);
+        let _reset = Reset;
+        set_browser(|b: Browse| {
+            Box::pin(async move {
+                assert_eq!(b.url, "https://walled.example/lamp/");
+                Ok(Browsed {
+                    url: b.url.clone(),
+                    html: r#"<meta property="og:price:amount" content="4.99">"#.into(),
+                    ..Default::default()
+                })
+            })
+        });
+        struct Unset;
+        impl Drop for Unset {
+            fn drop(&mut self) {
+                crate::web_sign_in::clear_browser();
+            }
+        }
+        let _unset = Unset;
+        let http = reqwest::Client::new();
+        let page = |store: &str, url: &str| Page {
+            store: store.into(),
+            url: url.into(),
+        };
+        let pages = [
+            page("Fakku", "https://gated.example/lamp/"),
+            page(
+                "Johren",
+                "https://www.johren.games/games/download/night-tide/",
+            ),
+            page(
+                "MangaGamer",
+                "https://www.mangagamer.com/r18/detail.php?product_code=1300",
+            ),
+            page("Nutaku", "https://walled.example/lamp/"),
+        ];
+        let sessions: HashMap<String, String> = [(
+            "www.johren.games".to_owned(),
+            "johren_session=me".to_owned(),
+        )]
+        .into();
+        let got = rt.block_on(prices(&http, &pages, &HashMap::new(), &sessions));
+        let said = |url: &str| got[url].clone().unwrap().map(|p| p.now_said());
+        assert_eq!(
+            said("https://gated.example/lamp/").as_deref(),
+            Some("$24.99")
+        );
+        assert_eq!(
+            said("https://www.johren.games/games/download/night-tide/").as_deref(),
+            Some("$12.99")
+        );
+        assert_eq!(
+            said("https://www.mangagamer.com/r18/detail.php?product_code=1300").as_deref(),
+            Some("$29.95")
+        );
+        assert_eq!(
+            said("https://walled.example/lamp/").as_deref(),
+            Some("$4.99")
         );
     }
 }

@@ -3448,10 +3448,26 @@ impl App {
                 .prices
                 .insert(p.url.clone(), (Loaded::Loading, Instant::now()));
         }
+        // (Your sessions at stores you're signed in to on their pages, by
+        // host: their pages' prices asked with them.)
+        let mut sessions: HashMap<String, String> = HashMap::new();
+        for session in self.vn.accounts.shops.values() {
+            for (url, cookie) in &session.cookies {
+                if let Some(host) = url::Url::parse(url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_lowercase))
+                    && !cookie.is_empty()
+                {
+                    sessions.insert(host, cookie.clone());
+                }
+            }
+        }
         let http = self.http.clone();
-        self.spawn(
-            async move { Msg::Vn(VnMsg::Prices(prices::prices(&http, &pages, &gog_ids).await)) },
-        );
+        self.spawn(async move {
+            Msg::Vn(VnMsg::Prices(
+                prices::prices(&http, &pages, &gog_ids, &sessions).await,
+            ))
+        });
     }
 
     /// A store's price, as known (none: not asked, none said, or failed).
