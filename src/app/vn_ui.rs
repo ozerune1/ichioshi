@@ -426,6 +426,8 @@ struct OwnedKept {
     known: Vec<Vn>,
     /// Steam's playtime (each app's minutes, when last played).
     steam_playtime: HashMap<u32, (u32, i64)>,
+    /// How `known`'s titles were read (library::TITLES); older: read again.
+    titles: u32,
 }
 
 /// VNDB's lists of Steam's and GOG's games that are visual novels: each
@@ -841,6 +843,7 @@ impl VnState {
                 .cloned()
                 .collect(),
             steam_playtime: self.steam_playtime.clone(),
+            titles: crate::vn::library::TITLES,
         };
         match serde_json::to_vec(&kept) {
             Ok(json) => {
@@ -893,8 +896,11 @@ impl VnState {
         self.owned_more = k.more.into_iter().collect();
         self.owned_vns = (self.owned_base.union(&self.owned_more)).copied().collect();
         self.title_searched = k.searched;
-        for v in k.known {
-            self.known.insert(v.id, v);
+        // (Titles read an older way: asked of VNDB again.)
+        if k.titles >= crate::vn::library::TITLES {
+            for v in k.known {
+                self.known.insert(v.id, v);
+            }
         }
         // (Matched again against VNDB's lists, when they've been read: the
         // stores' filters need them.)
@@ -2132,6 +2138,16 @@ impl App {
             .filter(|id| !self.vn.known.contains_key(id) && !self.vn.known_asked.contains(id))
             .copied()
             .collect();
+        // (The library's titles read an older way: its visual novels read
+        // again, once.)
+        let mut wanted = wanted;
+        if !self.vn.library.titles_current {
+            wanted.extend(
+                (self.vn.library.items.iter())
+                    .map(|e| e.vn.id)
+                    .filter(|id| !self.vn.known_asked.contains(id)),
+            );
+        }
         if wanted.is_empty() {
             return;
         }
@@ -2186,8 +2202,21 @@ impl App {
                 // (Those not read: asked again in two minutes.)
                 let unanswered = match result {
                     Ok((list, unanswered)) => {
+                        // (The library's own, read again for their titles:
+                        // theirs updated, the rest kept.)
+                        let mut library = false;
                         for v in list {
+                            if let Some(e) = self.vn.library.find_mut(v.id) {
+                                e.vn.title = v.title.clone();
+                                e.vn.romaji = v.romaji.clone();
+                                library = true;
+                                continue;
+                            }
                             self.vn.known.insert(v.id, v);
+                        }
+                        if library || !self.vn.library.titles_current {
+                            self.vn.library.titles_current = unanswered.is_empty();
+                            self.vn.save_library();
                         }
                         self.vn.save_owned();
                         unanswered

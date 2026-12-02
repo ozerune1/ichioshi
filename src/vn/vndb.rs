@@ -46,7 +46,12 @@ const AGENT: &str = concat!(
 pub struct Vn {
     /// Its number ("v17" is 17).
     pub id: u32,
+    /// Its English title when it has one (an official one first), else
+    /// its main title, as VNDB writes it (romanized).
     pub title: String,
+    /// Its main title, romanized, when the English one is shown
+    /// ("Lampu Doori" beside "Lamp Street").
+    pub romaji: Option<String>,
     /// Its title in its own script ("シュタインズ・ゲート").
     pub alttitle: Option<String>,
     pub cover: Option<String>,
@@ -380,7 +385,8 @@ pub async fn find_tags(
         .collect())
 }
 
-const VN_FIELDS: &str = "id, title, alttitle, released, length_minutes, rating, votecount, \
+const VN_FIELDS: &str = "id, title, alttitle, titles.lang, titles.title, titles.official, \
+     released, length_minutes, rating, votecount, \
      image.url, image.sexual, image.violence, developers.name, tags.name, tags.rating, \
      tags.spoiler, tags.category, languages, platforms, olang";
 
@@ -448,6 +454,19 @@ pub fn plain(markup: &str) -> String {
     t.trim().to_owned()
 }
 
+/// A visual novel's English title (VNDB's titles): an official one first.
+fn english_title(v: &Value) -> Option<String> {
+    let titles = v["titles"].as_array()?;
+    let english: Vec<&Value> = titles.iter().filter(|t| t["lang"] == "en").collect();
+    english
+        .iter()
+        .find(|t| t["official"] == true)
+        .or(english.first())
+        .and_then(|t| t["title"].as_str())
+        .map(str::to_owned)
+        .filter(|t| !t.trim().is_empty())
+}
+
 fn vn_of(v: &Value) -> Option<Vn> {
     let id = v["id"].as_str()?.strip_prefix('v')?.parse().ok()?;
     let strings = |key: &str| -> Vec<String> {
@@ -466,9 +485,12 @@ fn vn_of(v: &Value) -> Option<Vn> {
         })
         .collect();
     tags.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let main = v["title"].as_str().unwrap_or_default().to_owned();
+    let english = english_title(v).filter(|e| *e != main);
     Some(Vn {
         id,
-        title: v["title"].as_str().unwrap_or_default().to_owned(),
+        title: english.clone().unwrap_or_else(|| main.clone()),
+        romaji: english.is_some().then_some(main),
         alttitle: v["alttitle"].as_str().map(str::to_owned),
         cover: v["image"]["url"].as_str().map(str::to_owned),
         cover_sexual: v["image"]["sexual"].as_f64().unwrap_or(0.0) as f32,
@@ -1041,6 +1063,34 @@ pub async fn remove(http: &reqwest::Client, token: &str, id: u32) -> Result<()> 
 mod tests {
     use super::*;
     use crate::mock_http::{Resp, mock};
+
+    /// A visual novel's English title shown (an official one first), its
+    /// romanized main title kept beside it; with no English title, its
+    /// main title as before.
+    #[test]
+    fn english_titles_first() {
+        let v = json!({"id": "v17", "title": "Ranpu Doori", "alttitle": "ランプ通り",
+            "titles": [{"lang": "ja", "title": "ランプ通り", "official": true},
+                       {"lang": "en", "title": "Lamp Road (fan)", "official": false},
+                       {"lang": "en", "title": "Lamp Street", "official": true}]});
+        let vn = vn_of(&v).unwrap();
+        assert_eq!(
+            (
+                vn.title.as_str(),
+                vn.romaji.as_deref(),
+                vn.alttitle.as_deref()
+            ),
+            ("Lamp Street", Some("Ranpu Doori"), Some("ランプ通り"))
+        );
+        let only = json!({"id": "v18", "title": "Night Tide", "titles": [{"lang": "en", "title": "Night Tide", "official": true}]});
+        let vn = vn_of(&only).unwrap();
+        assert_eq!(
+            (vn.title.as_str(), vn.romaji.as_deref()),
+            ("Night Tide", None)
+        );
+        let none = json!({"id": "v19", "title": "Yoru no Shio", "titles": [{"lang": "ja", "title": "夜の潮", "official": true}]});
+        assert_eq!(vn_of(&none).unwrap().title, "Yoru no Shio");
+    }
 
     struct Reset;
     impl Drop for Reset {

@@ -829,7 +829,15 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
         "kind": "vn",
         "id": id,
         "title": v.title,
-        "alt": v.alttitle.clone().filter(|a| *a != v.title),
+        "alt": Some(
+            [v.romaji.clone(), v.alttitle.clone()]
+                .into_iter()
+                .flatten()
+                .filter(|a| *a != v.title)
+                .collect::<Vec<_>>()
+                .join(" · "),
+        )
+        .filter(|a| !a.is_empty()),
         "cover": (v.cover_safe() || app.adult_on()).then(|| v.cover.clone()).flatten(),
         "facts": facts.join(" · "),
         "genres": v.tags.iter().take(8).cloned().collect::<Vec<_>>(),

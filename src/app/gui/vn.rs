@@ -339,7 +339,14 @@ impl Gui {
         ]
         .spacing(4)
         .width(Fill);
-        if let Some(alt) = v.alttitle.clone().filter(|a| *a != v.title) {
+        // (Under its English title: its romanized one, and its own script's.)
+        let alt = [v.romaji.clone(), v.alttitle.clone()]
+            .into_iter()
+            .flatten()
+            .filter(|a| *a != v.title)
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if let Some(alt) = Some(alt).filter(|a| !a.is_empty()) {
             titles = titles.push(text(alt).size(14).color(MUTED));
         }
         let mut facts = Vec::new();

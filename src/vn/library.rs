@@ -129,22 +129,31 @@ impl Installed {
 struct Saved {
     #[serde(default)]
     series: Vec<VnEntry>,
+    /// Which way its titles were read (TITLES: English titles first).
+    #[serde(default)]
+    titles: u32,
 }
+
+/// How titles are read now: 1, English first (VNDB's titles).
+pub const TITLES: u32 = 1;
 
 /// The visual novels kept.
 #[derive(Default)]
 pub struct VnLibrary {
     path: PathBuf,
     pub items: Vec<VnEntry>,
+    /// Its visual novels' titles read as they are now (TITLES); not yet:
+    /// read again from VNDB, once.
+    pub titles_current: bool,
 }
 
 impl VnLibrary {
     pub fn load(path: PathBuf) -> Self {
-        let mut items: Vec<VnEntry> = std::fs::read(&path)
+        let saved = std::fs::read(&path)
             .ok()
-            .and_then(|b| serde_json::from_slice::<Saved>(&b).ok())
-            .map(|s| s.series)
-            .unwrap_or_default();
+            .and_then(|b| serde_json::from_slice::<Saved>(&b).ok());
+        let titles_current = saved.as_ref().is_none_or(|s| s.titles >= TITLES);
+        let mut items: Vec<VnEntry> = saved.map(|s| s.series).unwrap_or_default();
         // (0.5.28's language for a game: its locale now.)
         for e in &mut items {
             if let Some(l) = e.phone.take_old_language()
@@ -153,11 +162,16 @@ impl VnLibrary {
                 e.locale = l;
             }
         }
-        Self { path, items }
+        Self {
+            path,
+            items,
+            titles_current,
+        }
     }
 
     pub fn save(&self) -> Result<()> {
-        let saved = serde_json::json!({ "series": self.items });
+        let titles = if self.titles_current { TITLES } else { 0 };
+        let saved = serde_json::json!({ "series": self.items, "titles": titles });
         crate::fsutil::write_private(&self.path, serde_json::to_string_pretty(&saved)?.as_bytes())
     }
 
