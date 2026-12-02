@@ -1,15 +1,23 @@
 //! What a visual novel costs at the stores selling it, as each says
 //! (without signing in): its price now, and on sale its price before and
-//! how much off. In US dollars (DLsite's from its own conversion of its
-//! yen). Stores whose pages are behind a check (Cloudflare's, an age
-//! gate) are left without a price.
+//! how much off. In US dollars where the store says them (DLsite's from its
+//! own conversion of its yen), else in the store's own money (a Japanese
+//! store's yen).
 //!
 //! - Steam: its store's API (several apps at once).
 //! - GOG: its prices API.
 //! - JAST: its shop's API (cents).
 //! - itch.io: a game's data.json.
-//! - DLsite: its product info (what its pages show).
+//! - DLsite: its product info (what its pages show), from whichever of its
+//!   sections lists the work.
 //! - MangaGamer, Johren: the price on its (all-ages) product page.
+//! - Denpasoft: WooCommerce's Store API (its price, and before a sale),
+//!   read in a browser (its bot check turns away anything else).
+//! - Every other store: the price its product page gives machines (the
+//!   schema.org Product's offer search engines read, or a shop's price meta
+//!   tags), with the age check a store asks passed as its own button
+//!   would (18+ releases are only asked for with 18+ on); a page behind a
+//!   bot check, read in a browser, quietly (none if it wants you).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -30,7 +38,8 @@ fn local(url: &str) -> String {
     url.to_owned()
 }
 
-/// A price: now, and before a sale (with its percent off), in cents.
+/// A price: now, and before a sale (with its percent off), in the
+/// currency's smallest unit (cents; a yen).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Price {
     pub now: i64,
@@ -38,6 +47,8 @@ pub struct Price {
     pub off: Option<u8>,
     /// Converted from another currency (DLsite's yen).
     pub about: bool,
+    /// Its currency's code, when not US dollars ("JPY").
+    pub currency: String,
 }
 
 impl Price {
@@ -54,7 +65,15 @@ impl Price {
             was,
             off: off.filter(|o| *o > 0),
             about: false,
+            currency: String::new(),
         }
+    }
+
+    /// The same, in another currency ("JPY"; US dollars: "").
+    pub fn in_currency(mut self, code: &str) -> Price {
+        let code = code.trim().to_uppercase();
+        self.currency = if code == "USD" { String::new() } else { code };
+        self
     }
 
     pub fn free(&self) -> bool {
@@ -66,19 +85,51 @@ impl Price {
         if self.free() {
             return "Free".into();
         }
-        let p = dollars(self.now);
+        let p = money(self.now, &self.currency);
         if self.about { format!("≈ {p}") } else { p }
     }
 
     /// Before the sale ("$14.99"), and its percent off ("-70%").
     pub fn sale_said(&self) -> Option<(String, String)> {
-        Some((dollars(self.was?), format!("-{}%", self.off?)))
+        Some((money(self.was?, &self.currency), format!("-{}%", self.off?)))
     }
 }
 
-/// Cents as dollars ("$14.99").
-pub fn dollars(cents: i64) -> String {
-    format!("${}.{:02}", cents / 100, cents % 100)
+/// How many decimal places a currency's amounts have (yen and won none).
+fn decimals(currency: &str) -> u32 {
+    match currency {
+        "JPY" | "KRW" | "VND" | "CLP" | "ISK" => 0,
+        _ => 2,
+    }
+}
+
+/// An amount in a currency's smallest unit, said ("$14.99", "¥3,980",
+/// "€9.99", "12.50 CHF").
+pub fn money(amount: i64, currency: &str) -> String {
+    let places = decimals(currency);
+    let whole = amount / 10i64.pow(places);
+    let mut digits = whole.abs().to_string();
+    if places == 0 {
+        // (Thousands set apart: "3,980".)
+        let mut grouped = String::new();
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i) % 3 == 0 {
+                grouped.push(',');
+            }
+            grouped.push(c);
+        }
+        digits = grouped;
+    } else {
+        digits = format!("{digits}.{:02}", (amount % 10i64.pow(places)).abs());
+    }
+    match currency {
+        "" | "USD" => format!("${digits}"),
+        "JPY" => format!("¥{digits}"),
+        "EUR" => format!("€{digits}"),
+        "GBP" => format!("£{digits}"),
+        "KRW" => format!("₩{digits}"),
+        c => format!("{digits} {c}"),
+    }
 }
 
 /// A store's page, as prices are asked for: its store (VNDB's name for it)
@@ -89,17 +140,11 @@ pub struct Page {
     pub url: String,
 }
 
-/// Whether a store's price can be asked for (others: none shown).
+/// Whether a store's price can be asked for: every store's web page (its
+/// own API's, or what its product page gives machines).
 pub fn priced(store: &str, url: &str) -> bool {
-    match store {
-        "Steam" | "GOG" | "JAST Store" | "Itch.io" | "DLsite" | "MangaGamer" => true,
-        // (Johren's all-ages pages; its 18+ ones are behind an age gate.)
-        "Johren" => true,
-        _ => {
-            let _ = url;
-            false
-        }
-    }
+    let _ = store;
+    url.starts_with("https://") || url.starts_with("http://")
 }
 
 /// The prices of `pages` (none for a page whose store said none, or
@@ -138,8 +183,13 @@ pub async fn prices(
             "Itch.io" => itch_price(http, &p.url).await,
             "DLsite" => dlsite_price(http, &p.url).await,
             "MangaGamer" => mangagamer_price(http, &p.url).await,
-            "Johren" => johren_price(http, &p.url).await,
-            _ => Ok(None),
+            // (Its 18+ side's pages: by what they give machines.)
+            "Johren" => match johren_price(http, &p.url).await {
+                Ok(None) => page_price(http, &p.url).await,
+                got => got,
+            },
+            "Denpasoft" => denpasoft_price(&p.url).await,
+            _ => page_price(http, &p.url).await,
         };
         out.insert(p.url.clone(), got.map_err(|e| format!("{e:#}")));
     }
@@ -381,9 +431,28 @@ async fn dlsite_price(http: &reqwest::Client, url: &str) -> Result<Option<Price>
         .nth(1)
         .and_then(|r| r.split('/').next())
         .unwrap_or("home");
-    let info = format!("https://www.dlsite.com/{site}/product/info/ajax?product_id={id}");
-    let v: Value = get(http, &info).await?.json().await?;
-    let w = &v[id];
+    // (A work is listed in one of DLsite's sections, which its link may
+    // not say: its link's first, then those its number's kind has.)
+    let mut sites = vec![site];
+    let more: &[&str] = match id.get(..2) {
+        Some("VJ") => &["pro", "soft"],
+        Some("BJ") => &["books", "comic"],
+        _ => &["maniax", "home", "girls", "bl"],
+    };
+    sites.extend(more.iter().filter(|s| **s != site));
+    let mut found = Value::Null;
+    for site in sites {
+        let info = format!("https://www.dlsite.com/{site}/product/info/ajax?product_id={id}");
+        let Ok(resp) = get(http, &info).await else {
+            continue;
+        };
+        let v: Value = resp.json().await.unwrap_or_default();
+        if v[id].is_object() {
+            found = v[id].clone();
+            break;
+        }
+    }
+    let w = &found;
     let (Some(price), Some(usd)) = (w["price"].as_f64(), w["currency_price"]["USD"].as_f64())
     else {
         return Ok(None);
@@ -471,6 +540,271 @@ pub fn johren_page_price(html: &str) -> Option<Price> {
             Some(Price::of(now, Some(was), None))
         }
     }
+}
+
+// ── Any store: what its product page gives machines ────────────────────
+
+/// The cookie a store's age check sets once you say you're 18 (its own
+/// button's), for its product pages.
+fn age_cookie(url: &str) -> Option<&'static str> {
+    let host = url::Url::parse(url).ok()?.host_str()?.to_lowercase();
+    let on = |d: &str| host == d || host.ends_with(&format!(".{d}"));
+    if on("dmm.co.jp") || on("dmm.com") {
+        Some("age_check_done=1")
+    } else if on("getchu.com") {
+        Some("getchu_adalt_flag=getchu.com")
+    } else if on("dlsite.com") {
+        Some("adultchecked=1")
+    } else if on("melonbooks.co.jp") {
+        Some("AUTH_ADULT=1")
+    } else if on("mangagamer.com") {
+        Some("agechk=true")
+    } else {
+        None
+    }
+}
+
+/// A store's product page's price, as the page gives it to machines (see
+/// structured_price): asked as a browser would; a page behind a bot check,
+/// read in a browser, quietly.
+async fn page_price(http: &reqwest::Client, url: &str) -> Result<Option<Price>> {
+    const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36";
+    let mut req = http
+        .get(local(url))
+        .header(reqwest::header::USER_AGENT, UA)
+        .header("Accept", "text/html,application/xhtml+xml")
+        .header("Accept-Language", "en-US,en;q=0.8")
+        .timeout(Duration::from_secs(30));
+    if let Some(c) = age_cookie(url) {
+        req = req.header(reqwest::header::COOKIE, c);
+    }
+    let resp = req.send().await?;
+    let status = resp.status();
+    let cloudflare = (resp.headers().get("server"))
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_lowercase().contains("cloudflare"))
+        || resp.headers().contains_key("cf-mitigated");
+    if status.is_success() {
+        return Ok(structured_price(&resp.text().await?));
+    }
+    if cloudflare && matches!(status.as_u16(), 403 | 429 | 503) {
+        let got = in_browser(url, "page").await?;
+        return Ok(structured_price(&got));
+    }
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    bail!("{status}")
+}
+
+/// A page read in a browser for a price: quietly (never shown, and given
+/// up on in 20 seconds), with the store's age check's cookie.
+async fn in_browser(url: &str, mode: &str) -> Result<String> {
+    let mut cookies = std::collections::BTreeMap::new();
+    if let (Some(c), Ok(u)) = (age_cookie(url), url::Url::parse(url)) {
+        cookies.insert(
+            format!("{}://{}/", u.scheme(), u.host_str().unwrap_or_default()),
+            c.to_owned(),
+        );
+    }
+    let got = crate::web_sign_in::browse(crate::web_sign_in::Browse {
+        url: url.to_owned(),
+        mode: mode.to_owned(),
+        cookies,
+        cookie_urls: Vec::new(),
+        timeout_secs: 20,
+        quiet: true,
+    })
+    .await?;
+    if !got.error.is_empty() {
+        bail!("its page wasn't readable ({})", got.error);
+    }
+    Ok(got.html)
+}
+
+/// An amount said by a page ("19.99", "3,980", 19.99) in its currency's
+/// smallest unit.
+fn amount_of(v: &Value, currency: &str) -> Option<i64> {
+    let text = match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    let clean: String = text
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let places = decimals(currency);
+    let (whole, part) = clean.split_once('.').unwrap_or((&clean, ""));
+    let whole: i64 = whole.parse().ok()?;
+    let part = format!("{part:0<width$}", width = places as usize);
+    let part: i64 = if places == 0 {
+        0
+    } else {
+        part.get(..places as usize)?.parse().ok()?
+    };
+    Some(whole * 10i64.pow(places) + part)
+}
+
+/// The price a product page gives machines: its schema.org Product's offer
+/// (JSON-LD: price or lowPrice, priceCurrency, a strikethrough or list
+/// price before a sale), else its price meta tags (product:price:amount,
+/// og:price:amount, a sale_price beside them), else its microdata
+/// (itemprop="price"). None: it gives none.
+pub fn structured_price(html: &str) -> Option<Price> {
+    let doc = dom_query::Document::from(html);
+    // JSON-LD.
+    for script in doc.select(r#"script[type="application/ld+json"]"#).iter() {
+        let Ok(v) = serde_json::from_str::<Value>(script.text().trim()) else {
+            continue;
+        };
+        if let Some(p) = offer_in(&v) {
+            return Some(p);
+        }
+    }
+    // Meta tags.
+    let meta = |names: &[&str]| -> Option<String> {
+        names.iter().find_map(|n| {
+            let sel = format!(r#"meta[property="{n}"], meta[name="{n}"], meta[itemprop="{n}"]"#);
+            doc.select(&sel).attr("content").map(|c| c.to_string())
+        })
+    };
+    let currency = meta(&[
+        "product:price:currency",
+        "og:price:currency",
+        "priceCurrency",
+    ])
+    .unwrap_or_else(|| "USD".into())
+    .to_uppercase();
+    let amount = |names: &[&str]| meta(names).and_then(|a| amount_of(&Value::String(a), &currency));
+    let price = amount(&["product:price:amount", "og:price:amount"]);
+    let sale = amount(&["product:sale_price:amount"]);
+    match (sale, price) {
+        (Some(now), was) => return Some(Price::of(now, was, None).in_currency(&currency)),
+        (None, Some(now)) => return Some(Price::of(now, None, None).in_currency(&currency)),
+        _ => {}
+    }
+    // Microdata.
+    let item = doc.select(r#"[itemprop="price"]"#);
+    let said = item.attr("content").map(|c| c.to_string()).or_else(|| {
+        let t = item.text().to_string();
+        (!t.trim().is_empty()).then_some(t)
+    })?;
+    let currency = (doc.select(r#"[itemprop="priceCurrency"]"#).attr("content"))
+        .map(|c| c.to_uppercase())
+        .unwrap_or_else(|| "USD".into());
+    let now = amount_of(&Value::String(said), &currency)?;
+    Some(Price::of(now, None, None).in_currency(&currency))
+}
+
+/// The first schema.org offer in a JSON-LD value (a Product's offers, an
+/// @graph's, a list's).
+fn offer_in(v: &Value) -> Option<Price> {
+    match v {
+        Value::Array(all) => all.iter().find_map(offer_in),
+        Value::Object(o) => {
+            let kind = o.get("@type").map(|t| t.to_string()).unwrap_or_default();
+            if kind.contains("Offer") {
+                let currency = (o.get("priceCurrency").and_then(Value::as_str))
+                    .or_else(|| o.get("priceSpecification")?.get("priceCurrency")?.as_str())
+                    .unwrap_or("USD")
+                    .to_uppercase();
+                let now = (o.get("price"))
+                    .or(o.get("lowPrice"))
+                    .and_then(|p| amount_of(p, &currency))
+                    .or_else(|| {
+                        let spec = o.get("priceSpecification")?;
+                        let spec = spec.as_array().and_then(|a| a.first()).unwrap_or(spec);
+                        amount_of(spec.get("price")?, &currency)
+                    })?;
+                // (Before a sale: a strikethrough or list price.)
+                let was = (o.get("priceSpecification").into_iter())
+                    .flat_map(|s| s.as_array().cloned().unwrap_or_else(|| vec![s.clone()]))
+                    .find(|s| {
+                        let t = s
+                            .get("priceType")
+                            .map(|t| t.to_string())
+                            .unwrap_or_default();
+                        t.contains("Strikethrough") || t.contains("ListPrice")
+                    })
+                    .and_then(|s| amount_of(s.get("price")?, &currency));
+                return Some(Price::of(now, was, None).in_currency(&currency));
+            }
+            for key in ["offers", "@graph", "mainEntity"] {
+                if let Some(p) = o.get(key).and_then(offer_in) {
+                    return Some(p);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+// ── Denpasoft ───────────────────────────────────────────────────────────
+
+/// Denpasoft's price for a product (its page's slug), from WooCommerce's
+/// Store API (its price now and before a sale), read in a browser; that
+/// API off, by what its product page gives machines.
+async fn denpasoft_price(url: &str) -> Result<Option<Price>> {
+    let slug = url
+        .split("/product/")
+        .nth(1)
+        .and_then(|r| r.split(['/', '?', '#']).next())
+        .filter(|s| !s.is_empty())
+        .context("not a Denpasoft product's page")?;
+    let api = format!("https://denpasoft.com/wp-json/wc/store/v1/products?slug={slug}");
+    if let Ok(html) = in_browser(&api, "page").await
+        && let Some(p) = store_api_price(&html)
+    {
+        return Ok(Some(p));
+    }
+    let html = in_browser(url, "page").await?;
+    Ok(structured_price(&html))
+}
+
+/// A WooCommerce Store API answer's first product's price (as a browser
+/// shows the JSON: its text), in its currency's smallest unit.
+pub fn store_api_price(html: &str) -> Option<Price> {
+    let text = dom_query::Document::from(html)
+        .select("body")
+        .text()
+        .to_string();
+    let json = if text.trim().is_empty() {
+        html.to_owned()
+    } else {
+        text
+    };
+    let v: Value = serde_json::from_str(json.trim()).ok()?;
+    let product = v.as_array().and_then(|a| a.first()).unwrap_or(&v);
+    let prices = product.get("prices")?;
+    let number = |k: &str| -> Option<i64> {
+        match prices.get(k)? {
+            Value::String(s) if !s.is_empty() => s.parse().ok(),
+            Value::Number(n) => n.as_i64(),
+            _ => None,
+        }
+    };
+    let now = number("price")?;
+    let was = number("regular_price");
+    let currency = prices
+        .get("currency_code")
+        .and_then(Value::as_str)
+        .unwrap_or("USD");
+    // (In its minor unit already; a currency of other places, as said.)
+    let unit = prices
+        .get("currency_minor_unit")
+        .and_then(Value::as_u64)
+        .unwrap_or(2) as u32;
+    let fit = |n: i64| -> i64 {
+        let want = decimals(&currency.to_uppercase());
+        if unit > want {
+            n / 10i64.pow(unit - want)
+        } else {
+            n * 10i64.pow(want - unit)
+        }
+    };
+    Some(Price::of(fit(now), was.map(fit), None).in_currency(currency))
 }
 
 #[cfg(test)]
@@ -593,7 +927,6 @@ mod tests {
                 "DLsite",
                 "https://www.dlsite.com/home/work/=/product_id/RJ01207.html",
             ),
-            page("Denpasoft", "https://denpasoft.com/product/lamp/"),
         ];
         let gog_ids = [("https://www.gog.com/en/game/lamp_street".to_owned(), 1207)].into();
         let got = rt.block_on(prices(&http, &pages, &gog_ids));
@@ -617,7 +950,181 @@ mod tests {
         let dl = price("https://www.dlsite.com/home/work/=/product_id/RJ01207.html").unwrap();
         assert_eq!((dl.now, dl.was, dl.about), (345, Some(690), true));
         assert_eq!(dl.now_said(), "≈ $3.45");
-        assert_eq!(price("https://denpasoft.com/product/lamp/"), None);
-        assert!(!priced("Denpasoft", "x") && priced("Steam", "x"));
+    }
+    /// Money said in its own currency: dollars, yen (no cents, thousands
+    /// set apart), euros, another's code.
+    #[test]
+    fn money_said() {
+        assert_eq!(money(1499, ""), "$14.99");
+        assert_eq!(money(3980, "JPY"), "¥3,980");
+        assert_eq!(money(398000, "JPY"), "¥398,000");
+        assert_eq!(money(999, "EUR"), "€9.99");
+        assert_eq!(money(1250, "CHF"), "12.50 CHF");
+        let yen = Price::of(2980, Some(3980), None).in_currency("jpy");
+        assert_eq!(
+            (yen.now_said(), yen.sale_said()),
+            (
+                "¥2,980".to_owned(),
+                Some(("¥3,980".to_owned(), "-25%".to_owned()))
+            )
+        );
+        assert_eq!(Price::of(500, None, None).in_currency("USD").currency, "");
+    }
+
+    /// What a product page gives machines: a schema.org Product's offer
+    /// (on sale, its strikethrough price before), one in an @graph, price
+    /// meta tags (yen; a sale price beside them), microdata; and none.
+    #[test]
+    fn prices_pages_give_machines() {
+        let ld = r#"<html><head><script type="application/ld+json">
+          {"@context":"https://schema.org","@type":"Product","name":"Lamp Street",
+           "offers":{"@type":"Offer","price":"14.99","priceCurrency":"USD",
+             "priceSpecification":[{"@type":"UnitPriceSpecification","price":"14.99"},
+               {"@type":"UnitPriceSpecification","priceType":"https://schema.org/StrikethroughPrice","price":"29.98"}]}}
+        </script></head><body>Lamp Street</body></html>"#;
+        let p = structured_price(ld).unwrap();
+        assert_eq!(
+            (p.now, p.was, p.off, p.currency.as_str()),
+            (1499, Some(2998), Some(50), "")
+        );
+        let graph = r#"<script type="application/ld+json">{"@graph":[{"@type":"WebPage"},
+          {"@type":"Product","offers":[{"@type":"Offer","price":12,"priceCurrency":"EUR"}]}]}</script>"#;
+        assert_eq!(structured_price(graph).unwrap().now_said(), "€12.00");
+        let meta = r#"<meta property="og:price:amount" content="3,980"><meta property="og:price:currency" content="JPY">
+          <meta property="product:sale_price:amount" content="1,990">"#;
+        let p = structured_price(meta).unwrap();
+        assert_eq!(
+            (p.now, p.was, p.off, p.now_said()),
+            (1990, Some(3980), Some(50), "¥1,990".to_owned())
+        );
+        let micro = r#"<span itemprop="price" content="9.99">$9.99</span><meta itemprop="priceCurrency" content="USD">"#;
+        assert_eq!(structured_price(micro).unwrap().now, 999);
+        assert_eq!(structured_price("<p>Lamp Street</p>"), None);
+    }
+
+    /// WooCommerce's Store API answer, as a browser shows the JSON (in its
+    /// text): the price now and before a sale, in cents (yen as yen).
+    #[test]
+    fn a_woocommerce_store_api_price() {
+        let shown = r#"<html><head></head><body><pre>[{"id":5,"name":"Lamp Street &amp; Night",
+          "prices":{"price":"1499","regular_price":"2499","sale_price":"1499","currency_code":"USD","currency_minor_unit":2}}]</pre></body></html>"#;
+        let p = store_api_price(shown).unwrap();
+        assert_eq!((p.now, p.was, p.off), (1499, Some(2499), Some(40)));
+        let yen = r#"[{"prices":{"price":"3980","regular_price":"3980","currency_code":"JPY","currency_minor_unit":0}}]"#;
+        assert_eq!(store_api_price(yen).unwrap().now_said(), "¥3,980");
+        assert_eq!(store_api_price("<body><pre>[]</pre></body>"), None);
+    }
+
+    /// Prices from stores Ichioshi has no API of: their pages (with a store's
+    /// age check's cookie, as its own button sets); one behind Cloudflare's
+    /// check, read in a browser, quietly; Denpasoft's by WooCommerce's
+    /// Store API, in a browser; DLsite's from the section that lists the
+    /// work, its link's saying another.
+    #[test]
+    fn prices_from_any_store() {
+        use crate::web_sign_in::{Browse, Browsed, set_browser};
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(mock(|req| {
+            let path = req.target.split('?').next().unwrap().to_owned();
+            let cookie = req.headers.get("cookie").cloned().unwrap_or_default();
+            match path.as_str() {
+                "/store.example/lamp/" => Resp::html(200, r#"<script type="application/ld+json">
+                    {"@type":"Product","offers":{"@type":"Offer","price":"19.99","priceCurrency":"USD"}}</script>"#),
+                "/dlsoft.dmm.co.jp/detail/lamp_0001/" => {
+                    assert_eq!(cookie, "age_check_done=1");
+                    Resp::html(200, r#"<meta property="og:price:amount" content="3980"><meta property="og:price:currency" content="JPY">"#)
+                }
+                "/checked.example/lamp/" => Resp {
+                    status: 403,
+                    headers: vec![("Server".into(), "cloudflare".into()), ("cf-mitigated".into(), "challenge".into())],
+                    body: b"<title>Just a moment...</title>".to_vec(),
+                },
+                "/gone.example/lamp/" => Resp::html(404, "not here"),
+                "/www.dlsite.com/home/product/info/ajax" => Resp::html(200, "[]"),
+                "/www.dlsite.com/maniax/product/info/ajax" => Resp::html(200, r#"{"RJ01300":{"price":1100,
+                    "official_price":1100,"currency_price":{"USD":6.89,"JPY":1100}}}"#),
+                other => panic!("unexpected {other}"),
+            }
+        }));
+        *BASE.lock().unwrap() = Some(server);
+        let _reset = Reset;
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, bool)>::new()));
+        let log = asked.clone();
+        set_browser(move |b: Browse| {
+            log.lock().unwrap().push((b.url.clone(), b.quiet));
+            Box::pin(async move {
+                let html = match b.url.as_str() {
+                    "https://checked.example/lamp/" => r#"<meta property="product:price:amount" content="9.99">"#.to_owned(),
+                    u if u.starts_with("https://denpasoft.com/wp-json/wc/store/v1/products?slug=lamp-street") => {
+                        r#"<body><pre>[{"prices":{"price":"1999","regular_price":"2999","currency_code":"USD","currency_minor_unit":2}}]</pre></body>"#.to_owned()
+                    }
+                    other => panic!("browser asked for {other}"),
+                };
+                Ok(Browsed {
+                    url: b.url.clone(),
+                    html,
+                    ..Default::default()
+                })
+            })
+        });
+        struct Unset;
+        impl Drop for Unset {
+            fn drop(&mut self) {
+                crate::web_sign_in::clear_browser();
+            }
+        }
+        let _unset = Unset;
+        let http = reqwest::Client::new();
+        let page = |store: &str, url: &str| Page {
+            store: store.into(),
+            url: url.into(),
+        };
+        let pages = [
+            page("Kagura Games", "https://store.example/lamp/"),
+            page("DMM", "https://dlsoft.dmm.co.jp/detail/lamp_0001/"),
+            page("Fakku", "https://checked.example/lamp/"),
+            page("Nutaku", "https://gone.example/lamp/"),
+            page("Denpasoft", "https://denpasoft.com/product/lamp-street/"),
+            page(
+                "DLsite",
+                "https://www.dlsite.com/home/work/=/product_id/RJ01300.html",
+            ),
+        ];
+        let got = rt.block_on(prices(&http, &pages, &HashMap::new()));
+        let said = |url: &str| {
+            got[url]
+                .clone()
+                .unwrap()
+                .map(|p| (p.now_said(), p.sale_said()))
+        };
+        assert_eq!(
+            said("https://store.example/lamp/"),
+            Some(("$19.99".into(), None))
+        );
+        assert_eq!(
+            said("https://dlsoft.dmm.co.jp/detail/lamp_0001/"),
+            Some(("¥3,980".into(), None))
+        );
+        assert_eq!(
+            said("https://checked.example/lamp/"),
+            Some(("$9.99".into(), None))
+        );
+        assert_eq!(said("https://gone.example/lamp/"), None);
+        assert_eq!(
+            said("https://denpasoft.com/product/lamp-street/"),
+            Some(("$19.99".into(), Some(("$29.99".into(), "-33%".into()))))
+        );
+        assert_eq!(
+            said("https://www.dlsite.com/home/work/=/product_id/RJ01300.html"),
+            Some(("≈ $6.89".into(), None))
+        );
+        assert!(
+            asked.lock().unwrap().iter().all(|(_, quiet)| *quiet),
+            "prices read quietly"
+        );
+        assert!(
+            priced("Denpasoft", "https://denpasoft.com/product/lamp/") && !priced("Steam", "x")
+        );
     }
 }

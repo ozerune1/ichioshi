@@ -19,7 +19,8 @@
 //! the page once it's past the check, {"url", "html", "userAgent"}; or
 //! where a download link really goes, {"url", "download", "userAgent"}.
 //! Not done in ICHIOSHI_WEB_TIMEOUT seconds: {"error": "check"} (still on
-//! the store's check) or {"error": what}.
+//! the store's check) or {"error": what}. ICHIOSHI_WEB_QUIET=1: never
+//! shown, not even for the check (a read nobody's waiting on).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -48,6 +49,7 @@ fn main() {
         .and_then(|t| t.parse().ok())
         .map_or(Duration::from_secs(60), Duration::from_secs);
     let debug = std::env::var_os("ICHIOSHI_WEB_DEBUG").is_some();
+    let quiet = std::env::var("ICHIOSHI_WEB_QUIET").is_ok_and(|q| q == "1");
 
     // (Nudged every half second by a thread of its own, to look at the
     // page: tao's own timed wake-ups stop coming on Linux.)
@@ -210,7 +212,7 @@ fn main() {
                 };
                 if let Some(mode) = &read {
                     // (The store's check wanting you: shown.)
-                    if checking && !shown && began.elapsed() > Duration::from_secs(8) {
+                    if checking && !shown && !quiet && began.elapsed() > Duration::from_secs(8) {
                         window.set_title(&format!("{title}: the store's check"));
                         window.set_visible(true);
                         shown = true;

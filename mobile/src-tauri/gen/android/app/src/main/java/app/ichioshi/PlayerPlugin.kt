@@ -27,6 +27,8 @@ class WebReadArgs {
   var cookies: Map<String, String> = mapOf()
   var cookieUrls: Array<String> = arrayOf()
   var timeoutSecs: Long = 45
+  /** Read for nobody waiting (a price): the phone's is never shown anyway. */
+  var quiet: Boolean = false
 }
 
 /** What to play (from the app's core, through the web UI). */

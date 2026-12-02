@@ -683,6 +683,7 @@ async fn in_browser(
             .collect(),
         cookie_urls: shop.page().cookie_urls,
         timeout_secs: 45,
+        quiet: false,
     })
     .await
     .with_context(|| format!("couldn't read {}'s page", shop.name()))?;

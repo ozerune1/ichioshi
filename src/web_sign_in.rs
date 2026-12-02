@@ -200,6 +200,10 @@ pub struct Browse {
     pub cookie_urls: Vec<String>,
     /// How long to wait for the store's check to let it through.
     pub timeout_secs: u64,
+    /// Never shown (on a computer: not even if the check wants you), for
+    /// a read nobody's waiting on (a price).
+    #[serde(default)]
+    pub quiet: bool,
 }
 
 /// What a browser read.
@@ -271,6 +275,7 @@ async fn browse_on_a_computer(b: &Browse) -> Result<Browsed> {
             serde_json::to_string(&b.cookies).unwrap_or_default(),
         )
         .env("ICHIOSHI_WEB_READ", &b.mode)
+        .env("ICHIOSHI_WEB_QUIET", if b.quiet { "1" } else { "" })
         .env("ICHIOSHI_WEB_TIMEOUT", b.timeout_secs.to_string())
         .arg("Ichioshi")
         .arg(&b.url)
