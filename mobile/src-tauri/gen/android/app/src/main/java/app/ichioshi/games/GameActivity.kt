@@ -481,7 +481,21 @@ class GameActivity : Activity() {
                 // flickered, the taskbar itself not drawn here).
                 // (A Steam game: Steam's client started, which starts it.)
                 val runArgs = if (steamApp > 0) "/c ${SteamWindows.RUN_BAT} $steamApp" else args
-                val command = "wine explorer /desktop=ichioshi,$screen winhandler.exe \"$windowsExe\"" + if (runArgs.isNotEmpty()) " $runArgs" else ""
+                // A game: its folder (/dir) and its program's bare name, as
+                // Winlator and GameNative start theirs. Given its whole path,
+                // a program could see that path with its backslashes doubled
+                // ("D:\\lib\\…"): one that finds its files from it (Ren'Py's
+                // launcher) went a folder short and couldn't start. The
+                // folder's spaces escaped ("\ ") for the command's splitting;
+                // the drive's root said as "D:\." (a trailing "\ " would read
+                // as an escaped space).
+                val start = if (steamApp > 0) "\"$windowsExe\"" else {
+                    val inDrive = exe.replace('/', '\\').trim('\\')
+                    val folder = ("D:\\" + inDrive.substringBeforeLast('\\', "")).trimEnd('\\')
+                        .let { if (it == "D:") "D:\\." else it }
+                    "/dir ${folder.replace(" ", "\\ ")} \"${inDrive.substringAfterLast('\\')}\""
+                }
+                val command = "wine explorer /desktop=ichioshi,$screen winhandler.exe $start" + if (runArgs.isNotEmpty()) " $runArgs" else ""
                 Log.i(TAG, "starting: $command")
                 launcher.setGuestExecutable(command)
                 vars.put("WINEPATH", "D:\\")

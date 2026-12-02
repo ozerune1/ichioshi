@@ -3964,6 +3964,26 @@ impl App {
 
     /// The game started (its saves already synced, if they're to be).
     pub(super) fn start_game(&mut self, id: u32) {
+        // (A Ren'Py game set up with one of its launcher's copies under
+        // lib, which can't find the game's script: its launcher, kept.)
+        let mut fixed = false;
+        if let Some(g) = self
+            .vn
+            .library
+            .find_mut(id)
+            .and_then(|e| e.installed.as_mut())
+            && g.steam.is_none()
+            && let Some(launcher) = install::renpy_launcher(&g.dir)
+            && launcher != g.exe
+            && (g.exe.components()).any(|c| c.as_os_str().eq_ignore_ascii_case("lib"))
+        {
+            g.working_dir = launcher.parent().map(Path::to_owned).unwrap_or_default();
+            g.exe = launcher;
+            fixed = true;
+        }
+        if fixed && let Err(e) = self.vn.library.save() {
+            tracing::warn!("couldn't save the library: {e:#}");
+        }
         let Some(e) = self.vn.library.find(id) else {
             return;
         };

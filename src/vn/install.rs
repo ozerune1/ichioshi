@@ -568,11 +568,14 @@ fn move_over(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The program that starts a game installed in `dir` (relative to it):
-/// its Windows programs that aren't an uninstaller, a setup or a helper,
-/// the one nearest the top, then named like the game (`title`), then the
-/// biggest.
+/// The program that starts a game installed in `dir` (relative to it): a
+/// Ren'Py game's launcher (see renpy_launcher), else its Windows programs
+/// that aren't an uninstaller, a setup or a helper, the one nearest the
+/// top, then named like the game (`title`), then the biggest.
 pub fn guess_exe(dir: &Path, title: &str) -> Option<PathBuf> {
+    if let Some(p) = renpy_launcher(dir) {
+        return Some(p);
+    }
     const NOT: &[&str] = &[
         "unins",
         "setup",
@@ -638,6 +641,36 @@ pub fn guess_exe(dir: &Path, title: &str) -> Option<PathBuf> {
         }
     }
     best.map(|(_, _, _, p)| p)
+}
+
+/// A Ren'Py game's launcher (relative to `dir`): the program beside the
+/// script of its name ("Lamp.exe" by "Lamp.py") and Ren'Py's own folders
+/// (renpy, lib), the one nearest the top. Not the copies of it in
+/// lib/windows-i686 and the like: started by themselves they look for the
+/// script a folder short, and the game doesn't start.
+pub fn renpy_launcher(dir: &Path) -> Option<PathBuf> {
+    let mut best: Option<(usize, PathBuf)> = None;
+    for f in files_in(dir) {
+        if !f.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+            continue;
+        }
+        let (Some(folder), Some(stem)) = (f.parent(), f.file_stem()) else {
+            continue;
+        };
+        let script = folder.join(format!("{}.py", stem.to_string_lossy()));
+        let renpy = folder.join("renpy").is_dir() || folder.join("lib").is_dir();
+        if !script.is_file() || !renpy {
+            continue;
+        }
+        let Ok(rel) = f.strip_prefix(dir) else {
+            continue;
+        };
+        let depth = rel.components().count();
+        if best.as_ref().is_none_or(|(d, _)| depth < *d) {
+            best = Some((depth, rel.to_owned()));
+        }
+    }
+    best.map(|(_, p)| p)
 }
 
 #[cfg(test)]
@@ -821,6 +854,53 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(out.join("sub/a.txt")).unwrap(),
             "seven"
+        );
+    }
+
+    /// A Ren'Py game's launcher, not its copies under lib (which, started
+    /// by themselves, can't find the game's script), however deep the game
+    /// is, and even when a copy is bigger, nearer the top or better named.
+    #[test]
+    fn a_renpy_games_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |root: &Path, files: &[(&str, usize)]| {
+            for (p, n) in files {
+                let f = root.join(p);
+                std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+                std::fs::write(&f, vec![b'M'; *n]).unwrap();
+            }
+        };
+        let game = dir.path().join("a");
+        put(
+            &game,
+            &[
+                ("Lamp Street-1.0-pc/LampStreet.exe", 100),
+                ("Lamp Street-1.0-pc/LampStreet.py", 10),
+                ("Lamp Street-1.0-pc/LampStreet.sh", 10),
+                ("Lamp Street-1.0-pc/lib/windows-i686/LampStreet.exe", 5000),
+                (
+                    "Lamp Street-1.0-pc/lib/py3-windows-x86_64/LampStreet.exe",
+                    6000,
+                ),
+                ("Lamp Street-1.0-pc/renpy/main.py", 1),
+                // (Another program, nearer the top and named like the game.)
+                ("Lamp Street Manual.exe", 9000),
+            ],
+        );
+        assert_eq!(
+            guess_exe(&game, "Lamp Street"),
+            Some(PathBuf::from("Lamp Street-1.0-pc/LampStreet.exe"))
+        );
+        // (No Ren'Py here: as before.)
+        let other = dir.path().join("b");
+        put(
+            &other,
+            &[("Game/NightTide.exe", 100), ("Game/data/x.bin", 1)],
+        );
+        assert_eq!(renpy_launcher(&other), None);
+        assert_eq!(
+            guess_exe(&other, "Night Tide"),
+            Some(PathBuf::from("Game/NightTide.exe"))
         );
     }
 
