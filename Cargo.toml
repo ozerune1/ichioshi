@@ -5,7 +5,7 @@ members = [".", "mobile/src-tauri", "installer", "web"]
 
 [package]
 name = "ichioshi"
-version = "0.5.65"
+version = "0.5.66"
 edition = "2024"
 
 [dependencies]
@@ -56,6 +56,7 @@ iroh = { version = "1.5", default-features = false, features = ["tls-ring", "por
 portmapper = "0.20"
 # Reading iroh's lookups (it brings it already).
 n0-future = "0.3"
+rars = { version = "0.13", default-features = false, features = ["cjk-names"] }
 
 # The player (GStreamer) and file dialogs: not on Android, where videos open
 # in a player app and paths are typed in.
@@ -109,6 +110,8 @@ rcgen = "0.14"
 tokio = { version = "1", features = ["test-util"] }
 # (Making 7z archives for tests.)
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "util"] }
+# (Making RAR archives for tests.)
+rars = { version = "0.13", default-features = false, features = ["write", "cjk-names"] }
 tokio-rustls = "0.26"
 
 # Release builds without their symbol tables (the phone app's library is

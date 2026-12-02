@@ -1,6 +1,7 @@
 //! Setting up a file from a store (a game's, or a patch's): archives
-//! unpacked (zip and 7z here; RAR with this computer's unrar, 7-Zip or
-//! bsdtar), installers run silently into the folder (Inno Setup's and
+//! unpacked (zip, 7z and RAR here, a RAR's parts together; a RAR Ichioshi
+//! can't read, with this computer's unrar, 7-Zip or bsdtar), installers
+//! run silently into the folder (Inno Setup's and
 //! NSIS's: on Windows by themselves, elsewhere under Wine or Proton), and a
 //! game's program found in what it made. A patch goes into its game's own
 //! folder, over its files.
@@ -134,12 +135,63 @@ pub fn unpack(archive: &Path, into: &Path) -> Result<()> {
     }
 }
 
-/// A RAR archive (its first part: the rest beside it) unpacked by this
-/// computer's unrar, 7-Zip or bsdtar.
+/// A RAR archive (its first part: the rest beside it) unpacked: by
+/// Ichioshi itself (rars), else on a computer by its unrar, 7-Zip or
+/// bsdtar.
 fn unrar(archive: &Path, into: &Path) -> Result<()> {
+    let own = match unrar_here(archive, into) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
     if cfg!(target_os = "android") {
-        bail!("RAR archives can't be unpacked on the phone yet: unpack it on a computer");
+        return Err(own.context("its RAR archive couldn't be unpacked"));
     }
+    tracing::warn!("unpacking a RAR here: {own:#}; trying this computer's tools");
+    unrar_with_tools(archive, into).map_err(|e| e.context(format!("{own:#}")))
+}
+
+/// A RAR archive's parts: it, and (when it's the first of a set) the rest
+/// beside it, named either way RAR names them (".part2.rar", or ".r00").
+fn rar_volumes(archive: &Path) -> Result<Vec<rars::Archive>> {
+    let first = rars::ArchiveReader::read_path(archive).context("its RAR isn't readable")?;
+    if !first.is_volume() {
+        return Ok(vec![first]);
+    }
+    let width = rars::volume_name::part_width(archive);
+    let mut all = vec![first];
+    for i in 1..1000 {
+        let next = match width {
+            Some(w) => rars::volume_name::part_style(archive, i, w),
+            None => rars::volume_name::old_style(archive, i),
+        };
+        let Some(next) = next.filter(|p| p.is_file()) else {
+            break;
+        };
+        all.push(
+            rars::ArchiveReader::read_path(&next)
+                .with_context(|| format!("its part {} isn't readable", i + 1))?,
+        );
+    }
+    Ok(all)
+}
+
+/// A RAR archive unpacked by Ichioshi itself (rars: RAR 1.3 to 5, a set's
+/// parts together, legacy (Japanese, Chinese…) names read as they were
+/// written), over what's there, every file kept inside `into`.
+fn unrar_here(archive: &Path, into: &Path) -> Result<()> {
+    let volumes = rar_volumes(archive)?;
+    let mut read = rars::ArchiveReadOptions::default();
+    read.legacy_name_encoding = rars::detect_volume_legacy_name_encoding(&volumes);
+    let options = rars::ExtractDirOptions::default()
+        .with_read_options(read)
+        .with_overwrite(rars::OverwritePolicy::Always);
+    rars::extract_volumes_to_dir(&volumes, into, &options)
+        .context("its RAR couldn't be unpacked")?;
+    Ok(())
+}
+
+/// A RAR archive unpacked by this computer's unrar, 7-Zip or bsdtar.
+fn unrar_with_tools(archive: &Path, into: &Path) -> Result<()> {
     let dest = |p: &str| format!("{p}{}", into.display());
     let tries: Vec<(&str, Vec<String>)> = vec![
         (
@@ -769,6 +821,65 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(out.join("sub/a.txt")).unwrap(),
             "seven"
+        );
+    }
+
+    /// A RAR (as stores ship games) unpacked by Ichioshi itself, on the
+    /// phone too: its folders, a Japanese name, over a file already there;
+    /// and a game in parts (.part1.rar, .part2.rar…), unpacked from its
+    /// first.
+    #[test]
+    fn a_rar_unpacked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = rars::Builder::new(rars::ArchiveVersion::Rar50);
+        b.add_bytes(
+            b"Lamp Street/LampStreet.exe".to_vec(),
+            b"MZ game".to_vec(),
+            None,
+            None,
+        )
+        .unwrap();
+        b.add_bytes(
+            "Lamp Street/data/はじめに.txt".as_bytes().to_vec(),
+            "読んでね".as_bytes().to_vec(),
+            None,
+            None,
+        )
+        .unwrap();
+        let archive = dir.path().join("LampStreet.rar");
+        b.write_to_path(&archive, None).unwrap();
+        assert_eq!(form_of(&archive).unwrap(), Form::Rar);
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(out.join("Lamp Street")).unwrap();
+        std::fs::write(out.join("Lamp Street/LampStreet.exe"), "old").unwrap();
+        unpack(&archive, &out).unwrap();
+        assert_eq!(
+            std::fs::read(out.join("Lamp Street/LampStreet.exe")).unwrap(),
+            b"MZ game"
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.join("Lamp Street/data/はじめに.txt")).unwrap(),
+            "読んでね"
+        );
+
+        // (In parts: a body bigger than one part, stored, so it spans them.)
+        let body: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let mut b = rars::Builder::new(rars::ArchiveVersion::Rar50)
+            .store(true)
+            .volume_size(Some(100_000));
+        b.add_bytes(b"Night Tide/data.bin".to_vec(), body.clone(), None, None)
+            .unwrap();
+        let first = dir.path().join("NightTide.part1.rar");
+        let parts = b
+            .write_volumes_to_path(&first, false, &rars::WriterResources::default(), None)
+            .unwrap();
+        assert!(parts.len() >= 3, "{parts:?}");
+        assert!(parts[0].ends_with("NightTide.part01.rar"), "{parts:?}");
+        let out = dir.path().join("parts");
+        unpack(&parts[0], &out).unwrap();
+        assert_eq!(
+            std::fs::read(out.join("Night Tide/data.bin")).unwrap(),
+            body
         );
     }
 }

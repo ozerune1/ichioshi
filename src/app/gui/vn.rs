@@ -589,7 +589,7 @@ impl Gui {
                 )
                 .push(weak(format!(
                     "From {}{}{} · {}{how}",
-                    game.source_name(),
+                    game.source_said(),
                     if game.version.is_empty() {
                         ""
                     } else {

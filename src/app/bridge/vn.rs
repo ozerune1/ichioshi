@@ -624,7 +624,7 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
         buttons.push(ui.button("Delete its files", Some(vn(VnAction::Uninstall(id)))));
         game.push(json!({
             "buttons": buttons,
-            "text": format!("From {} · {}{}", g.source_name(), fmt_bytes(g.bytes),
+            "text": format!("From {} · {}{}", g.source_said(), fmt_bytes(g.bytes),
                 if windows { " · run by Ichioshi's Windows runtime" } else { "" }),
         }));
         // How the runtime runs it (each not picked: Settings').
@@ -671,7 +671,7 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
             ));
         }
         let text = if from_files.is_empty() {
-            "A game or patch you downloaded from a store's site (zip or 7z).".to_owned()
+            "A game or patch you downloaded from a store's site (zip, 7z or RAR).".to_owned()
         } else {
             format!("Patches put in from files: {}", from_files.join(", "))
         };

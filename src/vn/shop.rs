@@ -233,6 +233,51 @@ impl Item {
     pub fn is_patch(&self) -> bool {
         is_patch_name(&self.title)
     }
+
+    /// Whether it's a demo, not the game: by its name, its code (a store's
+    /// slug, "lamp-street-demo") or its files' names.
+    pub fn is_demo(&self) -> bool {
+        let file_named = |f: &File| {
+            let last = (f.url.split(['?', '#']).next().unwrap_or_default())
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            is_demo_name(&f.name) || is_demo_name(&last)
+        };
+        is_demo_name(&self.title) || is_demo_name(&self.code) || self.files.iter().any(file_named)
+    }
+
+    /// Its name to find its visual novel by: a demo's without "Demo".
+    pub fn title_to_match(&self) -> String {
+        without_demo(&self.title)
+    }
+}
+
+/// Whether a store's name for something says it's a demo of a game (not
+/// the game): "Demo" as a word ("Lamp Street Demo", "lamp-street-demo",
+/// "LampStreet_Demo.rar"; not "Demon"), a trial version, 体験版.
+pub fn is_demo_name(name: &str) -> bool {
+    let words = name.replace(['-', '_', '.'], " ");
+    let demo = regex::Regex::new(
+        r"(?i)(^|[^\p{L}\p{N}])(demo|free trial|trial (version|edition|ver))([^\p{L}\p{N}]|$)",
+    )
+    .unwrap();
+    demo.is_match(&words) || name.contains("体験版") || name.contains("お試し版")
+}
+
+/// A name without its "Demo" ("Lamp Street (Free Demo)": "Lamp Street").
+pub fn without_demo(name: &str) -> String {
+    let demo = regex::Regex::new(
+        r"(?i)[\s(\[\-–—:]*\b(free\s+)?(demo|trial\s+(version|edition|ver\.?)|free\s+trial)(\s+version)?\b[\s)\]]*",
+    )
+    .unwrap();
+    let out = demo
+        .replace_all(name, " ")
+        .replace("体験版", " ")
+        .replace("お試し版", " ");
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if out.is_empty() { name.to_owned() } else { out }
 }
 
 /// Whether a store's name for something says it's a patch for a game (not
@@ -264,6 +309,35 @@ fn text_of(html: &str) -> String {
         .replace("&gt;", ">")
         .replace("&nbsp;", " ")
         .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A product link's text, when it's the product's name (not "Write a
+/// review", "View", a rating, or a picture with no text).
+fn product_name(inner: &str) -> Option<String> {
+    let name = text_of(inner)
+        .replace("&#8211;", "–")
+        .replace("&#8217;", "’")
+        .replace("&#8216;", "‘");
+    let generic = regex::Regex::new(
+        r"(?i)^((write|leave|add|read|see)( a| the| all)? reviews?|reviews?( \(\d+\))?|rated .*|view( product)?|details|more( info)?|see more|buy again|order again|downloads?|play|product)$",
+    )
+    .unwrap();
+    (!name.is_empty() && !generic.is_match(&name)).then_some(name)
+}
+
+/// A name made from a product's slug ("lamp-street-demo": "Lamp Street
+/// Demo"), when its page names it nowhere.
+fn name_of_slug(slug: &str) -> String {
+    (slug.split(['-', '_']))
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect::<String>())
+                .unwrap_or_default()
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -632,13 +706,28 @@ pub fn woocommerce_signed_out(html: &str) -> bool {
 pub fn denpasoft_downloads(html: &str) -> Vec<Item> {
     let product_id = regex::Regex::new(r"[?&]download_file=(\d+)").unwrap();
     let slug_of = regex::Regex::new(r"/product/([^/?#]+)").unwrap();
+    let links = links_of(html, "https://denpasoft.com/");
+    // (Each product's name: the first of its links that says one, not
+    // "Write a review", a picture or its page's reviews.)
+    let mut names: std::collections::HashMap<String, String> = Default::default();
+    for (url, inner) in &links {
+        let Ok(u) = url::Url::parse(url) else {
+            continue;
+        };
+        if let Some(slug) = slug_of.captures(&u.path().to_lowercase())
+            && u.fragment().is_none()
+            && let Some(name) = product_name(inner)
+        {
+            names.entry(slug[1].to_owned()).or_insert(name);
+        }
+    }
     let mut items: Vec<Item> = Vec::new();
     // (The product linked last, whether it was linked since the last
     // file, and the product number of the last file.)
     let mut product: Option<(String, String)> = None;
     let mut fresh = false;
     let mut last_id: Option<String> = None;
-    for (url, inner) in links_of(html, "https://denpasoft.com/") {
+    for (url, inner) in links {
         let Ok(u) = url::Url::parse(&url) else {
             continue;
         };
@@ -646,10 +735,9 @@ pub fn denpasoft_downloads(html: &str) -> Vec<Item> {
         if let Some(slug) = slug_of.captures(&path)
             && !url.contains("download_file=")
         {
-            let title = text_of(&inner)
-                .replace("&#8211;", "–")
-                .replace("&#8217;", "’");
-            product = Some((slug[1].to_owned(), title));
+            let slug = slug[1].to_owned();
+            let title = (names.get(&slug).cloned()).unwrap_or_else(|| name_of_slug(&slug));
+            product = Some((slug, title));
             fresh = true;
             continue;
         }
@@ -1157,6 +1245,58 @@ mod tests {
         assert!(items[1].is_patch() && !items[0].is_patch());
         assert_eq!(Shop::of_key("denpasoft"), Some(Shop::Denpasoft));
         assert!(is_patch_name("Lamp Street Add-on Scenes") && !is_patch_name("Lamp Street Deluxe"));
+    }
+    /// A demo told from the game by its name, its slug or its file's name
+    /// ("Demon" and "Trial" in a title aren't), its "Demo" left out to find
+    /// its visual novel; and a product named by its page's own link, not
+    /// "Write a review" (nor its reviews), else by its slug.
+    #[test]
+    fn demos_and_product_names() {
+        for demo in [
+            "Lamp Street Demo",
+            "Lamp Street (Free Demo)",
+            "lamp-street-demo",
+            "LampStreet_Demo_v1.rar",
+            "Night Tide - Trial Version",
+            "ランプ通り 体験版",
+        ] {
+            assert!(is_demo_name(demo), "{demo}");
+        }
+        for game in [
+            "Lamp Street",
+            "Demon Lamp",
+            "The Lamp Trial",
+            "Demolition Tide",
+        ] {
+            assert!(!is_demo_name(game), "{game}");
+        }
+        assert_eq!(without_demo("Lamp Street Demo"), "Lamp Street");
+        assert_eq!(without_demo("Lamp Street (Free Demo)"), "Lamp Street");
+        assert_eq!(without_demo("Night Tide - Trial Version"), "Night Tide");
+        assert_eq!(without_demo("ランプ通り 体験版"), "ランプ通り");
+        assert_eq!(without_demo("Demon Lamp"), "Demon Lamp");
+
+        let page = r#"<table><tr>
+          <td><a href="https://denpasoft.com/product/lamp-street-demo/"><img src="x.jpg"></a>
+              <a href="https://denpasoft.com/product/lamp-street-demo/">Lamp Street Demo</a></td>
+          <td><a href="https://denpasoft.com/product/lamp-street-demo/#reviews">Lamp Street Demo reviews</a>
+              <a href="https://denpasoft.com/product/lamp-street-demo/">Write a review</a></td>
+          <td><a href="/?download_file=3&amp;key=a">LampStreet_Demo.rar</a></td></tr>
+          <tr><td><a href="https://denpasoft.com/product/night-tide/">Write a review</a></td>
+          <td><a href="/?download_file=4&amp;key=b">Download</a></td></tr></table>"#;
+        let items = denpasoft_downloads(page);
+        let named: Vec<(&str, &str)> = (items.iter())
+            .map(|i| (i.code.as_str(), i.title.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("lamp-street-demo", "Lamp Street Demo"),
+                ("night-tide", "Night Tide")
+            ]
+        );
+        assert!(items[0].is_demo() && !items[1].is_demo());
+        assert_eq!(items[0].title_to_match(), "Lamp Street");
     }
 
     /// Downloads however a page lays them out: a list with a product's

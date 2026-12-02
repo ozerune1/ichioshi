@@ -275,6 +275,8 @@ pub(super) enum Narrow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FileKind {
     Game,
+    /// The game's demo (a store's free one).
+    Demo,
     Patch,
     Extra,
 }
@@ -1118,7 +1120,10 @@ impl VnState {
             }
             VnFilter::Jast => !self.jast_products(*id).is_empty(),
             VnFilter::Itch => !self.itch_games(*id).is_empty(),
-            VnFilter::Shop(s) => self.shop_games(*id).iter().any(|(x, _)| *x == s),
+            // (A demo isn't the game: not owned.)
+            VnFilter::Shop(s) => {
+                (self.shop_games(*id).iter()).any(|(x, i)| *x == s && !i.is_demo())
+            }
         });
         out
     }
@@ -2005,8 +2010,9 @@ impl App {
                         Shop::Dlsite => shop::dlsite_owned(&http, &session).await?,
                         Shop::Denpasoft => shop::denpasoft_owned(&session).await?,
                     };
+                    // (A demo found by its game's name, without "Demo".)
                     let named: Vec<(String, String)> = (items.iter())
-                        .map(|i| (i.code.clone(), i.title.clone()))
+                        .map(|i| (i.code.clone(), i.title_to_match()))
                         .collect();
                     let link = s.vndb_link();
                     let empty = vndb::Searched::default();
@@ -2019,8 +2025,17 @@ impl App {
                 }
                 .await
                 .map_err(|e| format!("{e:#}"));
-                if let Ok((_, found)) = &result {
-                    vns.extend(found.values().copied());
+                // (Owned: what you have of a game, not its demo.)
+                if let Ok((items, found)) = &result {
+                    let demos: Vec<&str> = (items.iter())
+                        .filter(|i| i.is_demo())
+                        .map(|i| i.code.as_str())
+                        .collect();
+                    vns.extend(
+                        (found.iter())
+                            .filter(|(code, _)| !demos.contains(&code.as_str()))
+                            .map(|(_, id)| *id),
+                    );
                 }
                 shops.push((s, result));
             }
@@ -3593,6 +3608,7 @@ impl App {
             Some((dir, _)) => Use::Patch(key, dir),
             None => Use::Game(Installed {
                 store: Some(key),
+                demo: item.is_demo(),
                 ..Default::default()
             }),
         };
@@ -3905,6 +3921,7 @@ impl App {
                         dlc: Vec::new(),
                         jast: None,
                         store: None,
+                        demo: false,
                     };
                     let title = self.vn.vn(id).map(|v| v.title.clone()).unwrap_or_default();
                     if let Some(e) = self.vn.library.find_mut(id) {
@@ -4094,6 +4111,8 @@ impl App {
             let file = StoreFile {
                 kind: if item.is_patch() {
                     FileKind::Patch
+                } else if item.is_demo() {
+                    FileKind::Demo
                 } else {
                     FileKind::Game
                 },
@@ -4261,6 +4280,7 @@ impl App {
         for f in files.into_iter().filter(|f| runs(&f.platforms)) {
             let get = |label: String| (Some(label), (!busy).then(|| f.action.clone()));
             let theirs = installed.is_some_and(|g| !ours(g));
+            let demo_in = installed.is_some_and(|g| g.demo);
             let ((button, action), said) = match f.kind {
                 FileKind::Game => {
                     // (A game in parts: one row.)
@@ -4268,13 +4288,28 @@ impl App {
                         continue;
                     }
                     games_seen.push(f.platforms.clone());
-                    if theirs {
+                    if theirs && demo_in {
+                        // (Its demo is downloaded: the game goes where it is.)
+                        (
+                            (None, None),
+                            "game · the demo is downloaded: delete its files first",
+                        )
+                    } else if theirs {
                         // (Another store's game is downloaded: not over it.)
                         ((None, None), "game · another store's is downloaded")
                     } else if installed.is_some() {
                         (get("Download again".into()), "game")
                     } else {
                         (get(format!("↓  Download from {store}")), "game")
+                    }
+                }
+                FileKind::Demo => {
+                    if theirs {
+                        ((None, None), "demo · a game is downloaded")
+                    } else if installed.is_some() {
+                        (get("Download again".into()), "demo")
+                    } else {
+                        (get(format!("↓  Download the demo from {store}")), "demo")
                     }
                 }
                 FileKind::Patch if put_in.contains(&f.key) => {
@@ -4549,6 +4584,7 @@ async fn get_game(
             dlc,
             jast: None,
             store: None,
+            demo: false,
         });
     }
     if cfg!(target_os = "android") {
@@ -4738,6 +4774,7 @@ async fn install_from_installer(
         dlc: Vec::new(),
         jast: None,
         store: None,
+        demo: false,
     })
 }
 
@@ -4850,6 +4887,120 @@ mod tests {
 #[cfg(test)]
 mod store_filters {
     use super::*;
+
+    /// A store's demo (Denpasoft's free one) isn't the game: shown on its
+    /// visual novel's page as a demo, to download as one, but not owned
+    /// (not under "Owned on Denpasoft"); and downloaded, it's said as a
+    /// demo, and the game from another store asks for its files to go
+    /// first.
+    #[test]
+    fn a_demo_isnt_the_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        app.settings.adult = true;
+        let vn = |id: u32, title: &str| Vn {
+            id,
+            title: title.into(),
+            ..Default::default()
+        };
+        app.vn.known.insert(18, vn(18, "Lamp Street"));
+        app.vn.known.insert(19, vn(19, "Night Tide"));
+        let item = |code: &str, title: &str| shop::Item {
+            code: code.into(),
+            title: title.into(),
+            page: format!("https://denpasoft.com/product/{code}/"),
+            files: vec![shop::File {
+                name: title.into(),
+                url: format!("https://denpasoft.com/?download_file=1&key={code}"),
+            }],
+        };
+        app.vn.shop_items.insert(
+            Shop::Denpasoft,
+            vec![
+                item("lamp-street-demo", "Lamp Street Demo"),
+                item("night-tide", "Night Tide"),
+            ],
+        );
+        app.vn.shop_vns.insert(
+            Shop::Denpasoft,
+            [("lamp-street-demo".into(), 18), ("night-tide".into(), 19)].into(),
+        );
+        app.vn.owned_more = [19].into();
+        app.vn.derive_owned();
+        app.vn.filter = VnFilter::Shop(Shop::Denpasoft);
+        let ids: Vec<u32> = app.vn.shown().iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, [19], "the demo's isn't owned");
+
+        let rows = |app: &App, id: u32| -> Vec<(String, Option<String>)> {
+            (app.vn_store_boxes(id).into_iter())
+                .flat_map(|b| b.rows)
+                .map(|r| (r.text, r.button))
+                .collect()
+        };
+        assert_eq!(
+            rows(&app, 18),
+            [(
+                "Lamp Street Demo · 1 file (demo)".to_owned(),
+                Some("↓  Download the demo from Denpasoft".to_owned())
+            )]
+        );
+        assert_eq!(
+            rows(&app, 19)[0].1.as_deref(),
+            Some("↓  Download from Denpasoft")
+        );
+
+        // Downloaded: a demo; the game (sold there too, say) waits for it
+        // to go.
+        let root = dir.path().join("vns");
+        let e = app
+            .vn
+            .library
+            .add(&vn(18, "Lamp Street"), Vec::new(), &root);
+        e.installed = Some(Installed {
+            store: Some("denpasoft:lamp-street-demo".into()),
+            demo: true,
+            dir: root.join("game"),
+            ..Default::default()
+        });
+        assert_eq!(
+            e.installed.as_ref().unwrap().source_said(),
+            "Denpasoft (a demo)"
+        );
+        app.vn
+            .shop_items
+            .get_mut(&Shop::Denpasoft)
+            .unwrap()
+            .push(item("lamp-street", "Lamp Street"));
+        app.vn
+            .shop_vns
+            .get_mut(&Shop::Denpasoft)
+            .unwrap()
+            .insert("lamp-street".into(), 18);
+        let now = rows(&app, 18);
+        assert!(
+            now.contains(&(
+                "Lamp Street · 1 file (game · the demo is downloaded: delete its files first)"
+                    .to_owned(),
+                None
+            )),
+            "{now:?}"
+        );
+        assert!(
+            now.contains(&(
+                "Lamp Street Demo · 1 file (demo)".to_owned(),
+                Some("Download again".to_owned())
+            )),
+            "{now:?}"
+        );
+    }
 
     /// A store's filter narrows All: those you own there found by VNDB's
     /// lists, not only the library's (whose releases are read).

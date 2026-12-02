@@ -72,6 +72,8 @@ pub struct Installed {
     /// Where else it's from: another store's ("itch:123", "johren:x",
     /// "mangagamer:123", "dlsite:RJ01"), or "file" (a file you picked).
     pub store: Option<String>,
+    /// It's the game's demo (a store's free one), not the game.
+    pub demo: bool,
 }
 
 impl Installed {
@@ -90,6 +92,15 @@ impl Installed {
             ),
             (None, None, Some(s)) => s.replace(':', "-"),
             (None, None, None) => self.gog.to_string(),
+        }
+    }
+
+    /// Where it's from, and a demo said as one ("Denpasoft (a demo)").
+    pub fn source_said(&self) -> String {
+        if self.demo {
+            format!("{} (a demo)", self.source_name())
+        } else {
+            self.source_name().to_owned()
         }
     }
 
