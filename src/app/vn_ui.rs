@@ -612,7 +612,7 @@ pub(super) struct Launch {
 }
 
 /// The stores asked what's on sale, each apart (by the names shown).
-pub(super) const SALE_STORES: [&str; 8] = [
+pub(super) const SALE_STORES: [&str; 13] = [
     "Steam",
     "GOG",
     "DLsite",
@@ -621,6 +621,11 @@ pub(super) const SALE_STORES: [&str; 8] = [
     "Sekai Project",
     "Nutaku",
     "Fakku",
+    "Johren",
+    "Gyutto",
+    "Digiket",
+    "Getchu",
+    "Game Jolt",
 ];
 
 /// How long Discover waits for every store's sales before showing those
@@ -857,7 +862,6 @@ impl VnState {
         }
     }
 
-    /// The visual novels of your Steam and GOG games, as matched so far.
     /// Whether VNDB's lists of Steam's and GOG's games have been read whole
     /// (the other stores' may still be being read).
     pub(super) fn catalogue_read(&self) -> bool {
@@ -4967,6 +4971,11 @@ fn sale_link(store: &str) -> Option<&'static str> {
         "Sekai Project" => Shop::SekaiProject.vndb_link(),
         "Nutaku" => Shop::Nutaku.vndb_link(),
         "Fakku" => "fakku",
+        "Johren" => Shop::Johren18.vndb_link(),
+        "Gyutto" => "gyutto",
+        "Digiket" => "digiket",
+        "Getchu" => "getchu",
+        "Game Jolt" => "gamejolt",
         _ => return None,
     })
 }
@@ -5019,6 +5028,11 @@ async fn store_sales(
                 }
                 "Nutaku" => prices::nutaku_sales(http).await?,
                 "Fakku" => prices::fakku_sales(http).await?,
+                "Johren" => prices::johren_sales(http).await?,
+                "Gyutto" => prices::gyutto_sales(http).await?,
+                "Digiket" => prices::digiket_sales(http).await?,
+                "Getchu" => prices::getchu_sales(http).await?,
+                "Game Jolt" => prices::gamejolt_sales(http).await?,
                 _ => return Ok((out, matched)),
             };
             // (Those first on its list: its most popular, or its biggest
@@ -5868,7 +5882,17 @@ mod store_filters {
             .user_agent("Mozilla/5.0 (X11; Linux x86_64) Chrome/141.0 Safari/537.36")
             .build()
             .unwrap();
-        for store in ["DLsite", "Nutaku", "Fakku", "Sekai Project"] {
+        for store in [
+            "DLsite",
+            "Nutaku",
+            "Fakku",
+            "Sekai Project",
+            "Johren",
+            "Gyutto",
+            "Digiket",
+            "Getchu",
+            "Game Jolt",
+        ] {
             let got = store_sales(&http, store, Listed::Matched(HashMap::new())).await;
             eprintln!(
                 "{store}: {:?}",
