@@ -29,6 +29,8 @@ class WebReadArgs {
   var timeoutSecs: Long = 45
   /** Read for nobody waiting (a price): the phone's is never shown anyway. */
   var quiet: Boolean = false
+  /** "save": where the file goes. */
+  var saveTo: String = ""
 }
 
 /** What to play (from the app's core, through the web UI). */
@@ -300,7 +302,7 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
   fun webRead(invoke: Invoke) {
     val args = invoke.parseArgs(WebReadArgs::class.java)
     Handler(Looper.getMainLooper()).post {
-      app.ichioshi.games.BrowserRead(activity, args.url, args.mode, args.cookies, args.timeoutSecs * 1000) { result ->
+      app.ichioshi.games.BrowserRead(activity, args.url, args.mode, args.cookies, args.timeoutSecs * 1000, args.saveTo) { result ->
         invoke.resolve(JSObject(result.toString()))
       }.start()
     }

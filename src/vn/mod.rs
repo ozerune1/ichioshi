@@ -10,6 +10,7 @@ pub mod jast;
 pub mod library;
 pub mod locale_remulator;
 pub mod ludusavi;
+pub mod patchmoe;
 pub mod phone_runtime;
 pub mod play;
 pub mod prices;

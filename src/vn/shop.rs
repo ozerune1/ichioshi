@@ -758,6 +758,7 @@ async fn in_browser(
         cookie_urls: shop.page().cookie_urls,
         timeout_secs: 45,
         quiet: false,
+        save_to: String::new(),
     })
     .await
     .with_context(|| format!("couldn't read {}'s page", shop.name()))?;
@@ -1527,6 +1528,9 @@ mod tests {
         use crate::web_sign_in::{Browse, Browsed, set_browser};
         let _net = crate::mock_http::mocked();
         let rt = tokio::runtime::Runtime::new().unwrap();
+        let _one = crate::web_sign_in::TEST_BROWSER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         set_browser(|b: Browse| {
             Box::pin(async move {
                 assert_eq!(b.url, "https://www.kaguragames.com/my-account/downloads/");
@@ -2009,6 +2013,9 @@ mod tests {
         let _net = crate::mock_http::mocked();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let ua = "Mozilla/5.0 (Linux; Android 15; wv) Chrome/140";
+        let _one = crate::web_sign_in::TEST_BROWSER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         set_browser(move |b: Browse| {
             Box::pin(async move {
                 assert_eq!(b.cookie_urls, ["https://denpasoft.com/"]);
@@ -2106,6 +2113,9 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let log = asked.clone();
+        let _one = crate::web_sign_in::TEST_BROWSER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         set_browser(move |b: Browse| {
             log.lock().unwrap().push(b.url.clone());
             let empty = b.cookies.values().any(|c| c.contains("empty=1"));

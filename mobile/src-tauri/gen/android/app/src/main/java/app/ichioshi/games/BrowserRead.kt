@@ -7,9 +7,11 @@ import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.io.File
 import org.json.JSONObject
 import org.json.JSONTokener
 
@@ -23,6 +25,11 @@ import org.json.JSONTokener
  * to off the store's host, or the download's own) goes back. Not done in
  * time: {"error": "check"} (still on the check) or what went wrong. Its
  * cookies are cleared before and after, as the sign-in page's are.
+ *
+ * "save": the file downloaded by the web view itself into [saveTo] (for a
+ * site whose check turns away anything but a browser): its site opened
+ * first (past its check), then the file fetched from there and handed
+ * over in pieces ({"url", "saved": its size}).
  */
 class BrowserRead(
     private val activity: Activity,
@@ -30,6 +37,7 @@ class BrowserRead(
     private val mode: String,
     private val cookies: Map<String, String>,
     private val timeoutMs: Long,
+    private val saveTo: String,
     private val done: (JSONObject) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -74,6 +82,9 @@ class BrowserRead(
         if (mode == "download") {
             view.setDownloadListener { file, _, _, _, _ -> found(file) }
         }
+        if (mode == "save") {
+            view.addJavascriptInterface(Saver(), "IchioshiSave")
+        }
         view.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
                 val to = request.url
@@ -88,6 +99,10 @@ class BrowserRead(
 
             override fun onPageFinished(v: WebView, at: String) {
                 if (finished || at.startsWith("about:") || WebSignInActivity.botCheck(v.title)) return
+                if (mode == "save") {
+                    fetchFile(v)
+                    return
+                }
                 if (mode == "download") {
                     // (A page, not a file, a while after: said.)
                     val since = System.nanoTime()
@@ -122,7 +137,85 @@ class BrowserRead(
             0,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
-        view.loadUrl(url)
+        // (Saving: the file's own site first, its check passed there, the
+        // file then fetched from it.)
+        if (mode == "save") {
+            val u = Uri.parse(url)
+            view.loadUrl("${u.scheme}://${u.host}/")
+        } else {
+            view.loadUrl(url)
+        }
+    }
+
+    // (Saving: the file being written, and how much of it.)
+    private var out: java.io.FileOutputStream? = null
+    private var written = 0L
+    private var fetching = false
+
+    /** The page's script's way to hand over the file (on its own thread). */
+    inner class Saver {
+        @JavascriptInterface
+        fun begin() {
+            try {
+                File(saveTo).parentFile?.mkdirs()
+                out = java.io.FileOutputStream(saveTo)
+                written = 0
+            } catch (e: Exception) {
+                fail("couldn't write the file: ${e.message}")
+            }
+        }
+
+        @JavascriptInterface
+        fun chunk(piece: String) {
+            try {
+                val bytes = android.util.Base64.decode(piece, android.util.Base64.DEFAULT)
+                out?.write(bytes)
+                written += bytes.size
+            } catch (e: Exception) {
+                fail("couldn't write the file: ${e.message}")
+            }
+        }
+
+        @JavascriptInterface
+        fun end() {
+            try { out?.close() } catch (e: Exception) {}
+            out = null
+            val size = written
+            main.post { finish(JSONObject().put("url", url).put("saved", size)) }
+        }
+
+        @JavascriptInterface
+        fun fail(why: String) {
+            try { out?.close() } catch (e: Exception) {}
+            out = null
+            main.post { finish(JSONObject().put("url", url).put("error", why)) }
+        }
+    }
+
+    /** The file fetched from its own site's page, handed over in pieces. */
+    private fun fetchFile(v: WebView) {
+        if (fetching) return
+        fetching = true
+        val script = """
+            (async function () {
+              try {
+                const r = await fetch(${JSONObject.quote(url)}, { credentials: 'include' });
+                if (!r.ok) { IchioshiSave.fail('its site answered ' + r.status); return; }
+                IchioshiSave.begin();
+                const reader = r.body.getReader();
+                for (;;) {
+                  const x = await reader.read();
+                  if (x.done) break;
+                  const v = x.value;
+                  let s = '';
+                  for (let i = 0; i < v.length; i += 0x8000) s += String.fromCharCode.apply(null, v.subarray(i, i + 0x8000));
+                  IchioshiSave.chunk(btoa(s));
+                }
+                IchioshiSave.end();
+              } catch (e) { IchioshiSave.fail(String(e)); }
+            })();
+        """.trimIndent()
+        v.evaluateJavascript(script, null)
     }
 
     private fun found(file: String) {
@@ -140,6 +233,8 @@ class BrowserRead(
             v.destroy()
         }
         web = null
+        try { out?.close() } catch (e: Exception) {}
+        out = null
         CookieManager.getInstance().removeAllCookies(null)
         done(result)
     }

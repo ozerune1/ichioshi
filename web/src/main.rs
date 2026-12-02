@@ -19,6 +19,9 @@
 //! for the app, hidden (shown only if the store's bot check wants you):
 //! the page once it's past the check, {"url", "html", "userAgent"}; or
 //! where a download link really goes, {"url", "download", "userAgent"}.
+//! "save" (ICHIOSHI_WEB_SAVE_TO: a path): the file at `start` downloaded by
+//! the web view itself into that path, past the site's check:
+//! {"url", "saved": its size}.
 //! Not done in ICHIOSHI_WEB_TIMEOUT seconds: {"error": "check"} (still on
 //! the store's check) or {"error": what}. ICHIOSHI_WEB_QUIET=1: never
 //! shown, not even for the check (a read nobody's waiting on).
@@ -44,7 +47,9 @@ fn main() {
     let cookie_urls = cookie_urls.to_vec();
     let read = std::env::var("ICHIOSHI_WEB_READ")
         .ok()
-        .filter(|m| m == "page" || m == "download");
+        .filter(|m| m == "page" || m == "download" || m == "save");
+    // ("save": where the file goes.)
+    let save_to = std::env::var("ICHIOSHI_WEB_SAVE_TO").unwrap_or_default();
     let timeout = std::env::var("ICHIOSHI_WEB_TIMEOUT")
         .ok()
         .and_then(|t| t.parse().ok())
@@ -110,6 +115,23 @@ fn main() {
             .with_download_started_handler(move |url, _| {
                 let _ = file_tx.send(url);
                 false
+            });
+    }
+    // (Saving a file: the browser's own download, past the site's check,
+    // into the given path; whether it finished.)
+    let (saved_tx, saved_rx) = mpsc::channel::<bool>();
+    let saving = Rc::new(Cell::new(false));
+    if read.as_deref() == Some("save") && !save_to.is_empty() {
+        let to = std::path::PathBuf::from(&save_to);
+        let started = saving.clone();
+        builder = builder
+            .with_download_started_handler(move |_, path| {
+                *path = to.clone();
+                started.set(true);
+                true
+            })
+            .with_download_completed_handler(move |_, _, ok| {
+                let _ = saved_tx.send(ok);
             });
     }
     if preload.is_empty() {
@@ -228,6 +250,34 @@ fn main() {
                         let error = if checking { "check" } else { "it took too long" };
                         println!("{}", json!({"url": url, "error": error}));
                         *flow = ControlFlow::Exit;
+                        return;
+                    }
+                    if mode == "save" {
+                        if let Ok(ok) = saved_rx.try_recv() {
+                            let size = std::fs::metadata(&save_to).map_or(0, |m| m.len());
+                            if ok && size > 0 {
+                                println!("{}", json!({"url": url, "saved": size}));
+                            } else {
+                                println!("{}", json!({"url": url, "error": "the download failed"}));
+                            }
+                            *flow = ControlFlow::Exit;
+                            return;
+                        }
+                        // (A page, not a file, a while after and nothing
+                        // downloading: said.)
+                        if !saving.get() && loaded.get() && !checking && !url.starts_with("about:") {
+                            let since = *page_since.get_or_insert_with(Instant::now);
+                            if since.elapsed() > Duration::from_secs(15) {
+                                let t = page_title.borrow().clone();
+                                println!(
+                                    "{}",
+                                    json!({"url": url, "error": format!("it showed a page, not a file ({t})")})
+                                );
+                                *flow = ControlFlow::Exit;
+                            }
+                        } else {
+                            page_since = None;
+                        }
                         return;
                     }
                     if mode == "download" {

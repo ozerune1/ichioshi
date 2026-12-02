@@ -918,6 +918,7 @@ async fn in_browser(url: &str, mode: &str, jar: &[String]) -> Result<String> {
         cookie_urls: Vec::new(),
         timeout_secs: 20,
         quiet: true,
+        save_to: String::new(),
     })
     .await?;
     if !got.error.is_empty() {
@@ -1355,6 +1356,9 @@ mod tests {
         let _reset = Reset;
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, bool)>::new()));
         let log = asked.clone();
+        let _one = crate::web_sign_in::TEST_BROWSER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         set_browser(move |b: Browse| {
             log.lock().unwrap().push((b.url.clone(), b.quiet));
             Box::pin(async move {
@@ -1507,6 +1511,9 @@ mod tests {
         }));
         *BASE.lock().unwrap() = Some(server);
         let _reset = Reset;
+        let _one = crate::web_sign_in::TEST_BROWSER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         set_browser(|b: Browse| {
             Box::pin(async move {
                 assert_eq!(b.url, "https://walled.example/lamp/");
@@ -1599,6 +1606,9 @@ mod tests {
         }));
         *BASE.lock().unwrap() = Some(server);
         let _reset = Reset;
+        let _one = crate::web_sign_in::TEST_BROWSER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         set_browser(|b: Browse| {
             Box::pin(async move {
                 assert!(b.quiet && b.url == "https://lazy.example/lamp/");

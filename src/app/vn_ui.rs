@@ -19,8 +19,8 @@ use crate::vn::library::Installed;
 use crate::vn::shop::Shop;
 use crate::vn::vndb::{self, Ask, Label, ListEntry, Release, Sort, Vn};
 use crate::vn::{
-    VnLibrary, gog, install, itch, jast, locale_remulator, phone_runtime, play, prices, runners,
-    shop, steam, windows_locale,
+    VnLibrary, gog, install, itch, jast, locale_remulator, patchmoe, phone_runtime, play, prices,
+    runners, shop, steam, windows_locale,
 };
 
 /// How long a page of visual novels is kept.
@@ -205,6 +205,7 @@ impl StoreBox {
             "MangaGamer" => "From MangaGamer",
             "DLsite" => "From DLsite",
             "Denpasoft" => "From Denpasoft",
+            "Shiravune" => "From Shiravune (patch.moe)",
             "Kagura Games" => "From Kagura Games",
             "Sekai Project" => "From Sekai Project",
             "Nutaku" => "From Nutaku",
@@ -621,6 +622,8 @@ pub(super) struct VnState {
     /// Your games at the stores signed in to on their own pages, and the
     /// visual novel each is of (by its code there).
     pub(super) shop_items: HashMap<Shop, Vec<shop::Item>>,
+    /// Shiravune's patches on patch.moe, as last read.
+    pub(super) patch_moe: Option<(Loaded<Vec<patchmoe::Patch>>, Instant)>,
     pub(super) shop_vns: HashMap<Shop, HashMap<String, u32>>,
     pub(super) signing_in_shop: Option<Shop>,
     /// Discover's tag search: what's typed, and what VNDB found for it.
@@ -1282,6 +1285,8 @@ pub(super) enum VnAction {
     ShopSignIn(Shop),
     ShopSignOut(Shop),
     ShopGet(u32, Shop, String),
+    /// A Shiravune patch (patch.moe's: its zip's address) put in its game.
+    PatchMoeGet(u32, String),
     /// Discover narrowed (or let go).
     Narrow(Narrow),
     /// A file you downloaded yourself (from a store Ichioshi doesn't sign
@@ -1407,6 +1412,8 @@ pub(super) enum VnMsg {
     },
     /// Stores' prices (by their page's address).
     Prices(HashMap<String, Result<Option<prices::Price>, String>>),
+    /// patch.moe's list read.
+    PatchMoe(Result<Vec<patchmoe::Patch>, String>),
     /// VNDB's tags found for words (Discover's tag search).
     TagsFound(String, Result<Vec<(String, String)>, String>),
     /// A JAST game's files (by its product code).
@@ -1681,6 +1688,7 @@ impl App {
             self.request_jast_files(id);
             self.request_itch_files(id);
             self.request_prices(id);
+            self.request_patch_moe();
         }
         self.request_vn_list();
         self.request_owned();
@@ -2314,6 +2322,16 @@ impl App {
                     };
                     self.vn.tags_found = Some((words, loaded));
                 }
+            }
+            VnMsg::PatchMoe(result) => {
+                let loaded = match result {
+                    Ok(list) => Loaded::Ready(list),
+                    Err(e) => {
+                        tracing::warn!("patch.moe: {e}");
+                        Loaded::Failed(e)
+                    }
+                };
+                self.vn.patch_moe = Some((loaded, Instant::now()));
             }
             VnMsg::Prices(found) => {
                 for (url, result) in found {
@@ -3004,6 +3022,7 @@ impl App {
                 self.vn.save_accounts();
             }
             VnAction::ShopGet(id, shop, code) => self.shop_get(id, shop, &code),
+            VnAction::PatchMoeGet(id, url) => self.patch_moe_get(id, &url),
             VnAction::JastSignOut => {
                 self.vn.accounts.jast = None;
                 self.vn.jast_owned.clear();
@@ -3733,15 +3752,32 @@ impl App {
                 let mut paths = Vec::new();
                 for f in &files {
                     let req = shop::download_request(&http, &session, s, &f.url).await?;
-                    // (Refused: most likely the store's browser check.)
-                    let got = fetch_to(req, &store, progress.clone()).await.map_err(|e| {
-                        if format!("{e:#}").contains("403") {
-                            anyhow::anyhow!("{e:#}. {}", shop::bot_check_said(s))
-                        } else {
-                            e
+                    let at = (req.try_clone())
+                        .and_then(|r| r.build().ok())
+                        .map(|r| r.url().to_string())
+                        .unwrap_or_else(|| f.url.clone());
+                    match fetch_to(req, &store, progress.clone()).await {
+                        Ok(p) => paths.push(p),
+                        // (Refused, most likely by the site's browser
+                        // check (Cloudflare's, which turns away all but a
+                        // browser): the browser downloads it.)
+                        Err(e) if format!("{e:#}").contains("403") => {
+                            tracing::info!("{}: {e:#}; downloading it in the browser", s.name());
+                            let name = (at.split(['?', '#']).next().unwrap_or(&at))
+                                .rsplit('/')
+                                .find(|n| !n.is_empty())
+                                .unwrap_or("download")
+                                .to_owned();
+                            let to = store.join(crate::engine::sanitize_folder_name(&name));
+                            crate::web_sign_in::save_in_browser(&at, &to, session.cookies.clone())
+                                .await
+                                .map_err(|b| {
+                                    anyhow::anyhow!("{e:#}; {b:#}. {}", shop::bot_check_said(s))
+                                })?;
+                            paths.push(to);
                         }
-                    });
-                    paths.push(got?);
+                        Err(e) => return Err(e),
+                    }
                 }
                 // (A game's serial number, kept beside it.)
                 if let Some(serial) = serial {
@@ -4217,7 +4253,119 @@ impl App {
         let mut out = self.vn_jast(id);
         out.extend(self.vn_itch(id));
         out.extend(self.vn_shops(id));
+        out.extend(self.vn_patch_moe(id));
         out
+    }
+
+    /// Shiravune's patches for its game (patch.moe's, by its titles), with
+    /// 18+ on: each put in its game.
+    fn vn_patch_moe(&self, id: u32) -> Vec<StoreBox> {
+        if !self.adult_on() {
+            return Vec::new();
+        }
+        let Some((Loaded::Ready(list), _)) = &self.vn.patch_moe else {
+            return Vec::new();
+        };
+        let Some(vn) = self.vn.vn(id) else {
+            return Vec::new();
+        };
+        let releases = self.vn.releases(id);
+        let mut titles: Vec<&str> = vec![vn.title.as_str()];
+        titles.extend(vn.romaji.as_deref());
+        titles.extend(vn.alttitle.as_deref());
+        titles.extend(releases.iter().map(|r| r.title.as_str()));
+        let files: Vec<StoreFile> = (list.iter())
+            .filter(|p| patchmoe::for_titles(p, &titles))
+            .map(|p| StoreFile {
+                kind: FileKind::Patch,
+                text: if p.released.is_empty() {
+                    p.title.clone()
+                } else {
+                    format!("{} · {}", p.title, p.released)
+                },
+                key: format!("patchmoe:{}", p.file_name()),
+                platforms: Vec::new(),
+                action: VnAction::PatchMoeGet(id, p.url.clone()),
+            })
+            .collect();
+        if files.is_empty() {
+            return Vec::new();
+        }
+        let rows = self.store_rows(id, "patch.moe", |_| false, files);
+        vec![StoreBox {
+            store: "Shiravune",
+            name: "Shiravune's patches".into(),
+            url: "https://www.patch.moe/".into(),
+            rows,
+            note: None,
+        }]
+    }
+
+    /// patch.moe's list (for a visual novel's page, with 18+ on), as needed:
+    /// read once in twelve hours (a failure again after ten minutes).
+    fn request_patch_moe(&mut self) {
+        if !self.adult_on() {
+            return;
+        }
+        let fresh = match &self.vn.patch_moe {
+            Some((Loaded::Loading, _)) => true,
+            Some((Loaded::Ready(_), at)) => at.elapsed() < Duration::from_secs(12 * 3600),
+            Some((Loaded::Failed(_), at)) => at.elapsed() < Duration::from_secs(600),
+            None => false,
+        };
+        if fresh {
+            return;
+        }
+        self.vn.patch_moe = Some((Loaded::Loading, Instant::now()));
+        self.spawn(async {
+            Msg::Vn(VnMsg::PatchMoe(
+                patchmoe::patches().await.map_err(|e| format!("{e:#}")),
+            ))
+        });
+    }
+
+    /// A Shiravune patch put in its game: downloaded by the browser
+    /// (patch.moe's files are behind Cloudflare's check), then put in as
+    /// any store's patch is.
+    fn patch_moe_get(&mut self, id: u32, url: &str) {
+        if self.vn.downloads.contains_key(&id) {
+            return;
+        }
+        let Some((Loaded::Ready(list), _)) = &self.vn.patch_moe else {
+            return;
+        };
+        let Some(patch) = list.iter().find(|p| p.url == url).cloned() else {
+            return;
+        };
+        let Some((dir, prefix_name)) = self.patch_target(id) else {
+            self.set_error("Download its game first: the patch goes in its folder");
+            return;
+        };
+        let Some(set_up) = self.set_up_for(id, "windows".into(), &prefix_name) else {
+            return;
+        };
+        let how = Use::Patch(format!("patchmoe:{}", patch.file_name()), dir);
+        let _progress =
+            self.vn_download_started(id, "patch.moe", "Downloading through the browser…");
+        self.spawn(async move {
+            let result = async {
+                let store = set_up.folder.join(".downloads");
+                let to = store.join(patch.file_name());
+                crate::web_sign_in::save_in_browser(&patch.url, &to, Default::default()).await?;
+                let got =
+                    tokio::task::spawn_blocking(move || set_up_got(set_up, &[to], how)).await??;
+                let _ = std::fs::remove_dir_all(&store);
+                anyhow::Ok(got)
+            }
+            .await
+            .map_err(|e| format!("{e:#}"));
+            Msg::Vn(VnMsg::Got {
+                id,
+                from: "patch.moe",
+                tokens: None,
+                result,
+            })
+        });
     }
 
     fn vn_shops(&self, id: u32) -> Vec<StoreBox> {
@@ -5010,6 +5158,84 @@ mod tests {
 #[cfg(test)]
 mod store_filters {
     use super::*;
+
+    /// Shiravune's patch for a visual novel (patch.moe's, matched by its
+    /// titles): on its page with 18+ on, put in its game once it's
+    /// downloaded; with 18+ off, not shown.
+    #[test]
+    fn shiravunes_patches_on_a_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        app.settings.adult = true;
+        let vn = Vn {
+            id: 18,
+            title: "Lamp Street".into(),
+            romaji: Some("Ranpu Doori".into()),
+            ..Default::default()
+        };
+        app.vn.known.insert(18, vn.clone());
+        let patch = |title: &str, file: &str| patchmoe::Patch {
+            title: title.into(),
+            url: format!("https://download.patch.moe/{file}"),
+            released: "2026/12/10".into(),
+        };
+        app.vn.patch_moe = Some((
+            Loaded::Ready(vec![
+                patch("Lamp Street", "Lamp_Street_patch.zip"),
+                patch("Night Tide", "Night_Tide_patch.zip"),
+            ]),
+            Instant::now(),
+        ));
+        let rows = |app: &App| -> Vec<(String, Option<String>)> {
+            (app.vn_store_boxes(18).into_iter())
+                .filter(|b| b.store == "Shiravune")
+                .flat_map(|b| b.rows)
+                .map(|r| (r.text, r.button))
+                .collect()
+        };
+        assert_eq!(
+            rows(&app),
+            [(
+                "Lamp Street · 2026/12/10 (patch · download its game first)".to_owned(),
+                None
+            )]
+        );
+        let root = dir.path().join("vns");
+        let e = app.vn.library.add(&vn, Vec::new(), &root);
+        e.installed = Some(Installed {
+            store: Some("file".into()),
+            dir: root.join("game"),
+            ..Default::default()
+        });
+        assert_eq!(
+            rows(&app),
+            [(
+                "Lamp Street · 2026/12/10 (patch)".to_owned(),
+                Some("Put in the game".to_owned())
+            )]
+        );
+        assert_eq!(
+            StoreBox {
+                store: "Shiravune",
+                name: String::new(),
+                url: String::new(),
+                rows: Vec::new(),
+                note: None
+            }
+            .heading(),
+            "From Shiravune (patch.moe)"
+        );
+        app.settings.adult = false;
+        assert!(rows(&app).is_empty());
+    }
 
     /// A store's demo (Denpasoft's free one) isn't the game: listed (All,
     /// the store's) and said as a demo, not owned; on its visual novel's

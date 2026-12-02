@@ -204,6 +204,9 @@ pub struct Browse {
     /// a read nobody's waiting on (a price).
     #[serde(default)]
     pub quiet: bool,
+    /// "save": where the file goes (a path on this device).
+    #[serde(default)]
+    pub save_to: String,
 }
 
 /// What a browser read.
@@ -215,6 +218,8 @@ pub struct Browsed {
     pub html: String,
     /// Where the file really is ("download").
     pub download: String,
+    /// How big the file saved is ("save").
+    pub saved: u64,
     pub user_agent: String,
     /// What went wrong, said ("check": the store's check didn't let it
     /// through).
@@ -247,6 +252,11 @@ pub fn set_browser(
     *BROWSER.lock().unwrap() = Some(std::sync::Arc::new(f));
 }
 
+/// One test at a time with a stand-in browser (tests run together, and
+/// the browser is one for all): held while it's set.
+#[cfg(test)]
+pub static TEST_BROWSER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The browser set aside (tests).
 #[cfg(test)]
 pub fn clear_browser() {
@@ -264,6 +274,37 @@ pub async fn browse(b: Browse) -> Result<Browsed> {
     Ok(got)
 }
 
+/// A file downloaded by the browser itself into `to` (for a site whose
+/// check turns away anything but a browser, even with its pass: Cloudflare
+/// judges the client, not only its cookie), with your session there: its
+/// size.
+pub async fn save_in_browser(
+    url: &str,
+    to: &std::path::Path,
+    cookies: BTreeMap<String, String>,
+) -> Result<u64> {
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let got = browse(Browse {
+        url: url.to_owned(),
+        mode: "save".into(),
+        cookies,
+        cookie_urls: Vec::new(),
+        timeout_secs: 4 * 3600,
+        quiet: false,
+        save_to: to.to_string_lossy().into_owned(),
+    })
+    .await?;
+    if !got.error.is_empty() {
+        bail!("the browser couldn't download it: {}", got.error);
+    }
+    if got.saved == 0 {
+        bail!("the browser downloaded nothing");
+    }
+    Ok(got.saved)
+}
+
 /// On a computer: the sign-in window, hidden (shown if the store's check
 /// wants you), reading the page.
 async fn browse_on_a_computer(b: &Browse) -> Result<Browsed> {
@@ -276,6 +317,7 @@ async fn browse_on_a_computer(b: &Browse) -> Result<Browsed> {
         )
         .env("ICHIOSHI_WEB_READ", &b.mode)
         .env("ICHIOSHI_WEB_QUIET", if b.quiet { "1" } else { "" })
+        .env("ICHIOSHI_WEB_SAVE_TO", &b.save_to)
         .env("ICHIOSHI_WEB_TIMEOUT", b.timeout_secs.to_string())
         .arg("Ichioshi")
         .arg(&b.url)
@@ -333,6 +375,59 @@ mod tests {
         );
         assert_eq!(p.user_agent.as_deref(), Some(ua));
         assert!(Session::default().is_empty());
+    }
+
+    /// A file downloaded by the browser: asked to save it at the path,
+    /// with the session; its size back; a browser that couldn't, said.
+    #[test]
+    fn a_file_saved_by_the_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _one = crate::web_sign_in::TEST_BROWSER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        set_browser(|b: Browse| {
+            Box::pin(async move {
+                assert_eq!(b.mode, "save");
+                if b.url.contains("missing") {
+                    return Ok(Browsed {
+                        error: "it showed a page, not a file (404)".into(),
+                        ..Default::default()
+                    });
+                }
+                assert_eq!(b.cookies["https://store.example/"], "session=me");
+                std::fs::write(&b.save_to, b"PK patch").unwrap();
+                Ok(Browsed {
+                    url: b.url.clone(),
+                    saved: 8,
+                    ..Default::default()
+                })
+            })
+        });
+        let to = dir.path().join("dl/patch.zip");
+        let cookies: BTreeMap<String, String> =
+            [("https://store.example/".to_owned(), "session=me".to_owned())].into();
+        let size = rt
+            .block_on(save_in_browser(
+                "https://files.store.example/patch.zip",
+                &to,
+                cookies.clone(),
+            ))
+            .unwrap();
+        assert_eq!(
+            (size, std::fs::read(&to).unwrap()),
+            (8, b"PK patch".to_vec())
+        );
+        let failed = rt
+            .block_on(save_in_browser(
+                "https://files.store.example/missing.zip",
+                &to,
+                cookies,
+            ))
+            .unwrap_err()
+            .to_string();
+        assert!(failed.contains("not a file"), "{failed}");
+        clear_browser();
     }
 
     /// Signing in again opens with your session, when the page tells
