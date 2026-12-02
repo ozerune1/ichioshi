@@ -263,6 +263,12 @@ pub fn clear_browser() {
     *BROWSER.lock().unwrap() = None;
 }
 
+/// Whether pages can be read in a browser here: always, but in tests only
+/// with a stand-in browser set (none is started for them).
+pub fn may_browse() -> bool {
+    cfg!(not(test)) || BROWSER.lock().unwrap().is_some()
+}
+
 /// Reads a page in a browser (see Browse).
 pub async fn browse(b: Browse) -> Result<Browsed> {
     let _one = BROWSING.lock().await;

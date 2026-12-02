@@ -412,32 +412,49 @@ fn name_of_slug(slug: &str) -> String {
 }
 
 /// A page read with your session (the store's address's cookies); signed
-/// out (sent to its sign-in page): said so.
+/// out (sent to its sign-in page): said so. Its connection cut off or
+/// refused (as some stores' defences do to all but a browser, and some
+/// networks to an app): read in a browser instead, with your session.
 async fn page_with(http: &reqwest::Client, s: &Session, url: &str, shop: Shop) -> Result<String> {
     let mut req = as_browser(http.get(local(url)), s).timeout(Duration::from_secs(60));
     if let Some(c) = cookie_for(s, shop, url) {
         req = req.header(reqwest::header::COOKIE, c);
     }
-    let resp = req
-        .send()
-        .await
-        .with_context(|| format!("couldn't reach {}", shop.name()))?;
+    let resp = match req.send().await {
+        Ok(resp) => resp,
+        Err(e) if crate::web_sign_in::may_browse() => {
+            tracing::warn!("{}: {e:#}; reading it in a browser", shop.name());
+            let got = in_browser(s, shop, url, "page").await.map_err(|b| {
+                anyhow::anyhow!(
+                    "couldn't reach {}: {e:#} (nor in a browser: {b:#})",
+                    shop.name()
+                )
+            })?;
+            return page_read(shop, &got.url, got.html);
+        }
+        Err(e) => return Err(e).with_context(|| format!("couldn't reach {}", shop.name())),
+    };
     if bot_check(&resp) {
         bail!("{}", bot_check_said(shop));
     }
     let at = resp.url().to_string();
-    if at.contains("login") || at.contains("verify") {
-        bail!(
-            "{} signed you out: sign in again (Settings › Lists)",
-            shop.name()
-        );
-    }
-    if !resp.status().is_success() {
+    if !resp.status().is_success() && !signed_out_at(&at) {
         bail!("{} didn't give its page ({})", shop.name(), resp.status());
     }
-    let html = resp.text().await?;
+    page_read(shop, &at, resp.text().await?)
+}
+
+/// Whether an address is a store's sign-in page (where it sends you
+/// signed out).
+fn signed_out_at(url: &str) -> bool {
+    url.contains("login") || url.contains("verify")
+}
+
+/// A page read (where it ended up, its HTML): a sign-in page instead,
+/// said so.
+fn page_read(shop: Shop, at: &str, html: String) -> Result<String> {
     // (WooCommerce shows its sign-in form at the page's own address.)
-    if shop.woocommerce().is_some() && woocommerce_signed_out(&html) {
+    if signed_out_at(at) || (shop.woocommerce().is_some() && woocommerce_signed_out(&html)) {
         bail!(
             "{} signed you out: sign in again (Settings › Lists)",
             shop.name()
@@ -551,6 +568,8 @@ pub async fn woocommerce_owned(s: &Session, shop: Shop) -> Result<Vec<Item>> {
     let mut read = vec![page_outline(&first.url, &first.html, true)];
     let mut seen = vec![start.clone(), first.url.clone()];
     let mut next: std::collections::VecDeque<String> = account_pages(&first.html, base).into();
+    // (Whether your orders' page says you've made none.)
+    let mut no_orders = false;
     let mut left = 4;
     while left > 0 {
         let Some(url) = next.pop_front() else {
@@ -568,6 +587,9 @@ pub async fn woocommerce_owned(s: &Session, shop: Shop) -> Result<Vec<Item>> {
                 continue;
             }
         };
+        if path_of(&got.url).contains("/my-account/orders") && says_none(&got.html) {
+            no_orders = true;
+        }
         for found in woocommerce_downloads(&got.html, base) {
             match items.iter_mut().find(|i| i.code == found.code) {
                 Some(i) => {
@@ -583,6 +605,11 @@ pub async fn woocommerce_owned(s: &Session, shop: Shop) -> Result<Vec<Item>> {
         read.push(page_outline(&got.url, &got.html, false));
         // (An orders page: its orders' own pages, the newest first.)
         next.extend(order_pages(&got.html, base).into_iter().take(3));
+    }
+    // (None to find: the store says you've no downloads and no orders.)
+    if items.is_empty() && says_none(&first.html) && no_orders {
+        tracing::info!("{}: no games: it says you've no orders", shop.name());
+        return Ok(Vec::new());
     }
     if items.is_empty() {
         tracing::warn!(
@@ -668,6 +695,13 @@ pub fn order_pages(html: &str, base: &str) -> Vec<String> {
 /// title, how many tables, links to products and download links it has,
 /// the hosts other download-looking links go to, whether it says there's
 /// nothing; and (the first page's) the account menu's pages.
+/// Whether a WooCommerce account's page says it has none of what it
+/// lists (downloads, orders).
+fn says_none(html: &str) -> bool {
+    let lower = html.to_lowercase();
+    lower.contains("no downloads available") || lower.contains("no order has been made")
+}
+
 pub fn page_outline(url: &str, html: &str, menu: bool) -> String {
     let title = regex::Regex::new(r"(?is)<title[^>]*>(.*?)</title>")
         .unwrap()
@@ -709,11 +743,13 @@ pub fn page_outline(url: &str, html: &str, menu: bool) -> String {
     if !hosts.is_empty() {
         said.push_str(&format!(", other download links to {}", hosts.join(", ")));
     }
-    let lower = html.to_lowercase();
-    if lower.contains("no downloads available") || lower.contains("no order has been made") {
+    if says_none(html) {
         said.push_str(", says there are none");
     }
-    if lower.contains("woocommerce-myaccount-navigation") {
+    if html
+        .to_lowercase()
+        .contains("woocommerce-myaccount-navigation")
+    {
         said.push_str(", the account's menu");
     } else {
         said.push_str(", no account menu");
@@ -1613,6 +1649,52 @@ mod tests {
         assert_eq!(items[0].page, "https://www.nutaku.net/games/lamp-street/");
     }
 
+    /// A store's page whose connection is cut off or refused (as Nutaku's
+    /// was, on a phone): read in the browser instead, with your session
+    /// there.
+    #[test]
+    fn nutaku_read_in_a_browser_when_cut_off() {
+        use crate::web_sign_in::{Browse, Browsed, set_browser};
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _one = crate::web_sign_in::TEST_BROWSER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // (Nothing listens there: refused.)
+        *BASE.lock().unwrap() = Some("http://127.0.0.1:9".into());
+        set_browser(|b: Browse| {
+            Box::pin(async move {
+                assert_eq!(b.url, "https://www.nutaku.net/members/mygames/");
+                assert!(b.cookies.values().any(|c| c.contains("NUTAKUID=me")));
+                Ok(Browsed {
+                    url: b.url.clone(),
+                    html: r#"<main><a href="/games/lamp-street/">Lamp Street</a></main>"#.into(),
+                    ..Default::default()
+                })
+            })
+        });
+        struct Unset;
+        impl Drop for Unset {
+            fn drop(&mut self) {
+                crate::web_sign_in::clear_browser();
+                *BASE.lock().unwrap() = None;
+            }
+        }
+        let _unset = Unset;
+        let http = reqwest::Client::new();
+        let me = Session::from_said(&json!({"https://www.nutaku.net/": "NUTAKUID=me"}));
+        let owned = rt.block_on(nutaku_owned(&http, &me)).unwrap();
+        let codes: Vec<&str> = owned.iter().map(|i| i.code.as_str()).collect();
+        assert_eq!(codes, ["lamp-street"]);
+        // (No browser either: said, both ways.)
+        crate::web_sign_in::clear_browser();
+        let said = rt.block_on(nutaku_owned(&http, &me)).unwrap_err();
+        assert!(
+            format!("{said:#}").starts_with("couldn't reach Nutaku"),
+            "{said:#}"
+        );
+    }
+
     /// A Nutaku game's files: its page's download for a computer, not its
     /// phone app's (nor Nutaku's own store app); none: said so.
     #[test]
@@ -2119,6 +2201,7 @@ mod tests {
         set_browser(move |b: Browse| {
             log.lock().unwrap().push(b.url.clone());
             let empty = b.cookies.values().any(|c| c.contains("empty=1"));
+            let no_orders = b.cookies.values().any(|c| c.contains("no_orders=1"));
             Box::pin(async move {
                 let nav = r#"<nav class="woocommerce-MyAccount-navigation">
                     <a href="https://denpasoft.com/my-account/orders/">Orders</a>
@@ -2126,6 +2209,9 @@ mod tests {
                 let html = match b.url.as_str() {
                     "https://denpasoft.com/my-account/downloads/" => format!(
                         "<title>Downloads</title>{nav}<div class=\"woocommerce-info\">No downloads available yet.</div>"
+                    ),
+                    "https://denpasoft.com/my-account/orders/" if no_orders => format!(
+                        "<title>Orders</title>{nav}<div class=\"woocommerce-info\">No order has been made yet.</div>"
                     ),
                     "https://denpasoft.com/my-account/orders/" if !empty => format!(
                         r#"{nav}<a href="https://denpasoft.com/my-account/view-order/9/">#9</a>"#
@@ -2174,6 +2260,14 @@ mod tests {
         assert!(said.starts_with("found no games in your Denpasoft account. Read: /my-account/downloads/ \"Downloads\""), "{said}");
         assert!(said.contains("says there are none"), "{said}");
         assert!(said.contains("| /my-account/orders/ \"Orders\""), "{said}");
+        // An account with no orders (as it says): no games, none missed.
+        let new = Session::from_said(
+            &json!({"https://denpasoft.com/": "wordpress_logged_in_a=1; no_orders=1"}),
+        );
+        let owned = rt
+            .block_on(woocommerce_owned(&new, Shop::Denpasoft))
+            .unwrap();
+        assert!(owned.is_empty());
     }
 
     #[test]
