@@ -1,0 +1,35 @@
+// Maven Central's artifacts from Google's mirror of it first, for every
+// build (buildSrc's too): GitHub's machines share their addresses, and
+// Maven Central answers them "429 Too Many Requests" now and then.
+// Installed by CI into ~/.gradle/init.d/.
+def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+def mirrorFirst = { RepositoryHandler repos ->
+    if (repos.findByName('MavenCentralMirror') != null) {
+        return
+    }
+    def m = repos.maven {
+        name = 'MavenCentralMirror'
+        url = mirror
+    }
+    repos.remove(m)
+    repos.addFirst(m)
+}
+
+beforeSettings { settings ->
+    // (Plugins: the mirror, then where they're found by default.)
+    settings.pluginManagement.repositories { repos ->
+        if (repos.isEmpty()) {
+            repos.gradlePluginPortal()
+            repos.google()
+        }
+        mirrorFirst(repos)
+    }
+}
+
+allprojects {
+    buildscript {
+        mirrorFirst(repositories)
+    }
+    mirrorFirst(repositories)
+}

@@ -83,6 +83,8 @@ jobs:
           cache-dependency-path: |
             mobile/src-tauri/gen/android/**/*.gradle*
             mobile/src-tauri/gen/android/**/gradle-wrapper.properties
+      - name: Gradle's downloads from Maven Central's mirror
+        run: mkdir -p ~/.gradle/init.d && cp scripts/ci/gradle-mirror.gradle ~/.gradle/init.d/
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
