@@ -69,8 +69,6 @@ don't rename either. Release only committed, tested work.
 - Secrets: never print, log or commit API keys, tokens or the signing key;
   check their presence only as true/false. Built-in API clients come from the
   repository's secrets. Passwords are never stored (sessions and tokens only).
-- 18+ sites: never view their pages or images; work from metadata only, and
-  keep live tests metadata-only.
 - The phone runtime may use GameNative's GPL code, never its closed-source
   parts (e.g. its native Steam bridge).
 - Test builds with debug hooks (marked `TEMP-PHONE-TEST`) are never committed
