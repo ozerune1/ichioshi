@@ -3,6 +3,8 @@
 //! Ichioshi itself; a Steam game through Steam), and a GOG game's saves
 //! kept in step with GOG's cloud storage.
 
+pub mod filehosts;
+pub mod free_sites;
 pub mod gog;
 pub mod install;
 pub mod itch;

@@ -43,6 +43,28 @@ pub(super) async fn add(c: &Client, torrent: &[u8], name: &str) -> Result<String
     id(&v["id"]).ok_or_else(|| c.error("no transfer ID in the reply"))
 }
 
+/// A file host's link through `/transfer/directdl`: each file it gives.
+pub(super) async fn unlock(c: &Client, link: &str) -> Result<Vec<super::Unlocked>> {
+    let v = check(
+        c,
+        c.send(c.post("/transfer/directdl").form(&[("src", link)]))
+            .await?
+            .1,
+    )?;
+    Ok((v["content"].as_array().into_iter().flatten())
+        .filter_map(|f| {
+            Some(super::Unlocked {
+                url: f["link"].as_str().filter(|l| !l.is_empty())?.to_owned(),
+                name: f["path"]
+                    .as_str()
+                    .and_then(|p| p.rsplit('/').next())
+                    .map(str::to_owned),
+                size: num(&f["size"]),
+            })
+        })
+        .collect())
+}
+
 /// The transfer's entry in the transfer list.
 async fn transfer(c: &Client, transfer: &str) -> Result<Value> {
     let v = check(c, c.send(c.get("/transfer/list")).await?.1)?;

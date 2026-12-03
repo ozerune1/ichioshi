@@ -121,6 +121,8 @@ impl Installed {
             Some("kagura") => "Kagura Games",
             Some("sekai") => "Sekai Project",
             Some("nutaku") => "Nutaku",
+            Some("kimochi") => "Kimochi Gaming",
+            Some("ryuugames") => "Ryuugames",
             Some("file") => "a file",
             Some(_) => "a store",
             None => "GOG",

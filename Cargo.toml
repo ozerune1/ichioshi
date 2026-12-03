@@ -58,7 +58,8 @@ iroh = { version = "1.5", default-features = false, features = ["tls-ring", "por
 portmapper = "0.20"
 # Reading iroh's lookups (it brings it already).
 n0-future = "0.3"
-rars = { version = "0.13", default-features = false, features = ["cjk-names"] }
+# (Its "encryption": a RAR with a password, as download sites post games.)
+rars = { version = "0.13", default-features = false, features = ["cjk-names", "encryption"] }
 
 # The player (GStreamer) and file dialogs: not on Android, where videos open
 # in a player app and paths are typed in.
@@ -113,7 +114,7 @@ tokio = { version = "1", features = ["test-util"] }
 # (Making 7z archives for tests.)
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "util"] }
 # (Making RAR archives for tests.)
-rars = { version = "0.13", default-features = false, features = ["write", "cjk-names"] }
+rars = { version = "0.13", default-features = false, features = ["write", "cjk-names", "encryption"] }
 tokio-rustls = "0.26"
 
 # Release builds without their symbol tables (the phone app's library is

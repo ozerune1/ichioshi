@@ -1,6 +1,7 @@
 //! Visual novels: Discover and Search (VNDB's), a visual novel's page
-//! (VNDB's details; where you have it, on Steam or GOG), the library of
-//! them, your VNDB list (with a token from VNDB), and the game itself: a
+//! (VNDB's details; where you have it, on Steam or GOG; its posts on the
+//! download sites, Kimochi Gaming and Ryuugames, with 18+ on), the library
+//! of them, your VNDB list (with a token from VNDB), and the game itself: a
 //! GOG game downloaded and started by Ichioshi (its own runtime on the
 //! phone), a Steam game installed and started through Steam.
 
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::discover_ui::{Loaded, More, Paged};
 use super::{App, DeleteTarget, Msg, Origin, Page};
 use crate::media::MediaKind;
+use crate::vn::free_sites::{self, FreeSite};
 use crate::vn::library::Installed;
 use crate::vn::shop::Shop;
 use crate::vn::vndb::{self, Ask, Label, ListEntry, Release, Sort, Vn};
@@ -210,6 +212,8 @@ impl StoreBox {
             "Sekai Project" => "From Sekai Project",
             "Nutaku" => "From Nutaku",
             "Johren 18+" => "From Johren 18+",
+            "Kimochi Gaming" => "From Kimochi Gaming",
+            "Ryuugames" => "From Ryuugames",
             _ => "From a store",
         }
     }
@@ -342,6 +346,12 @@ pub(super) struct SetUp {
     pub(super) runner: Option<runners::Runner>,
     pub(super) runners_dir: PathBuf,
     pub(super) prefix: PathBuf,
+    /// Passwords its archives may have (a download site's post's, then the
+    /// site's own), tried in turn.
+    pub(super) passwords: Vec<String>,
+    /// A game's other archives, put in over it once it's set up (a download
+    /// site's post's patch).
+    pub(super) also: Vec<PathBuf>,
 }
 
 /// What a picked file is for: the game, or a patch for it.
@@ -371,7 +381,10 @@ pub(super) fn set_up_got(s: SetUp, files: &[PathBuf], how: Use) -> anyhow::Resul
     match how {
         Use::Game(base) => {
             let dir = s.folder.join("Game");
-            install::set_up(first, &dir, &starts)?;
+            install::set_up(first, &dir, &starts, &s.passwords)?;
+            for more in &s.also {
+                install::patch(more, &dir, &starts, &s.passwords)?;
+            }
             let exe = install::guess_exe(&dir, &s.title)
                 .context("couldn't find the game's program in what it set up")?;
             let working_dir = exe.parent().map(Path::to_owned).unwrap_or_default();
@@ -385,14 +398,14 @@ pub(super) fn set_up_got(s: SetUp, files: &[PathBuf], how: Use) -> anyhow::Resul
             })))
         }
         Use::Patch(key, game) => {
-            install::patch(first, &game, &starts)?;
+            install::patch(first, &game, &starts, &s.passwords)?;
             Ok(Got::Patch(key))
         }
         Use::Extra(label) => {
             let dir = (s.folder.join("Extras")).join(crate::engine::sanitize_folder_name(&label));
             match install::form_of(first)? {
                 install::Form::Zip | install::Form::SevenZ | install::Form::Rar => {
-                    install::unpack(first, &dir)?
+                    install::unpack(first, &dir, &s.passwords)?
                 }
                 _ => {
                     std::fs::create_dir_all(&dir)?;
@@ -713,6 +726,9 @@ pub(super) struct VnState {
     pub(super) shop_items: HashMap<Shop, Vec<shop::Item>>,
     /// Shiravune's patches on patch.moe, as last read.
     pub(super) patch_moe: Option<(Loaded<Vec<patchmoe::Patch>>, Instant)>,
+    /// Visual novels' posts on the download sites (Kimochi Gaming's,
+    /// Ryuugames'), as last looked for: by site and visual novel.
+    pub(super) free_posts: HashMap<(FreeSite, u32), FreePosts>,
     pub(super) shop_vns: HashMap<Shop, HashMap<String, u32>>,
     pub(super) signing_in_shop: Option<Shop>,
     /// Discover's tag search: what's typed, and what VNDB found for it.
@@ -1341,6 +1357,9 @@ impl VnState {
     }
 }
 
+/// A visual novel's posts on a download site, as last looked for (and when).
+pub(super) type FreePosts = (Loaded<Vec<free_sites::Post>>, Instant);
+
 /// A visual novel's page.
 pub(super) struct VnPage {
     pub(super) vn: Vn,
@@ -1401,6 +1420,9 @@ pub(super) enum VnAction {
     ShopGet(u32, Shop, String),
     /// A Shiravune patch (patch.moe's: its zip's address) put in its game.
     PatchMoeGet(u32, String),
+    /// A visual novel's game from its post on a download site (the post's
+    /// address): downloaded from the best file host there, and set up.
+    FreeGet(u32, FreeSite, String),
     /// Discover narrowed (or let go).
     Narrow(Narrow),
     /// A file you downloaded yourself (from a store Ichioshi doesn't sign
@@ -1528,6 +1550,8 @@ pub(super) enum VnMsg {
     Prices(HashMap<String, Result<Option<prices::Price>, String>>),
     /// patch.moe's list read.
     PatchMoe(Result<Vec<patchmoe::Patch>, String>),
+    /// A visual novel's posts on a download site, looked for.
+    FreePosts(FreeSite, u32, Result<Vec<free_sites::Post>, String>),
     /// VNDB's tags found for words (Discover's tag search).
     TagsFound(String, Result<Vec<(String, String)>, String>),
     /// A JAST game's files (by its product code).
@@ -1807,6 +1831,7 @@ impl App {
             self.request_itch_files(id);
             self.request_prices(id);
             self.request_patch_moe();
+            self.request_free_posts(id);
         }
         self.request_vn_list();
         self.request_owned();
@@ -2533,6 +2558,18 @@ impl App {
                 };
                 self.vn.patch_moe = Some((loaded, Instant::now()));
             }
+            VnMsg::FreePosts(site, id, result) => {
+                let loaded = match result {
+                    Ok(posts) => Loaded::Ready(posts),
+                    Err(e) => {
+                        tracing::warn!("{}: {e}", site.name());
+                        Loaded::Failed(e)
+                    }
+                };
+                self.vn
+                    .free_posts
+                    .insert((site, id), (loaded, Instant::now()));
+            }
             VnMsg::Prices(found) => {
                 for (url, result) in found {
                     let loaded = match result {
@@ -3243,6 +3280,7 @@ impl App {
             }
             VnAction::ShopGet(id, shop, code) => self.shop_get(id, shop, &code),
             VnAction::PatchMoeGet(id, url) => self.patch_moe_get(id, &url),
+            VnAction::FreeGet(id, site, url) => self.free_get(id, site, &url),
             VnAction::JastSignOut => {
                 self.vn.accounts.jast = None;
                 self.vn.jast_owned.clear();
@@ -4042,6 +4080,8 @@ impl App {
             runner: self.vn.runner_for(id).cloned(),
             runners_dir: self.runners_dir(),
             prefix: self.state_dir.join("wine-prefixes").join(prefix_name),
+            passwords: Vec::new(),
+            also: Vec::new(),
         })
     }
 
@@ -4474,7 +4514,198 @@ impl App {
         out.extend(self.vn_itch(id));
         out.extend(self.vn_shops(id));
         out.extend(self.vn_patch_moe(id));
+        out.extend(self.vn_free_sites(id));
         out
+    }
+
+    /// A visual novel's posts on the download sites (Kimochi Gaming's,
+    /// Ryuugames'), with 18+ on: each its own box, its game downloaded
+    /// from it in one go; a site that couldn't be asked, said.
+    fn vn_free_sites(&self, id: u32) -> Vec<StoreBox> {
+        if !self.adult_on() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for site in FreeSite::ALL {
+            match self.vn.free_posts.get(&(site, id)) {
+                None | Some((Loaded::Loading, _)) => {}
+                Some((Loaded::Failed(e), _)) => out.push(StoreBox {
+                    store: site.name(),
+                    name: site.name().into(),
+                    url: site.site().into(),
+                    rows: Vec::new(),
+                    note: Some(format!("Couldn't look there: {e}")),
+                }),
+                Some((Loaded::Ready(posts), _)) => {
+                    for post in posts {
+                        let key = format!("{}:{}", site.key(), post.slug());
+                        let file = StoreFile {
+                            kind: FileKind::Game,
+                            text: if post.date.is_empty() {
+                                post.title.clone()
+                            } else {
+                                format!("{} · {}", post.title, post.date)
+                            },
+                            key: key.clone(),
+                            // (Each post its own: none taken as another's part.)
+                            platforms: vec![format!("#{key}")],
+                            action: VnAction::FreeGet(id, site, post.url.clone()),
+                        };
+                        let rows = self.store_rows(
+                            id,
+                            site.name(),
+                            |g| g.store.as_deref() == Some(&key),
+                            vec![file],
+                        );
+                        out.push(StoreBox {
+                            store: site.name(),
+                            name: post.title.clone(),
+                            url: post.url.clone(),
+                            rows,
+                            note: None,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// A visual novel's posts on the download sites (for its page, with
+    /// 18+ on), once its titles are all known (its details read): looked
+    /// for once in twelve hours (a failure again after ten minutes).
+    fn request_free_posts(&mut self, id: u32) {
+        if !self.adult_on() {
+            return;
+        }
+        let known = self.vn.library.find(id).is_some()
+            || matches!(
+                self.vn.details.get(&id),
+                Some((Loaded::Ready(_) | Loaded::Failed(_), _))
+            );
+        if !known {
+            return;
+        }
+        let vn = match (self.vn.vn(id), &self.page) {
+            (Some(v), _) => v.clone(),
+            (None, Page::Vn(p)) if p.vn.id == id => p.vn.clone(),
+            _ => return,
+        };
+        let mut queries: Vec<String> = Vec::new();
+        for t in std::iter::once(&vn.title)
+            .chain(&vn.romaji)
+            .chain(&vn.alttitle)
+        {
+            if !t.trim().is_empty() && !queries.iter().any(|q| q.eq_ignore_ascii_case(t)) {
+                queries.push(t.clone());
+            }
+        }
+        let mut titles = queries.clone();
+        titles.extend(self.vn.releases(id).iter().map(|r| r.title.clone()));
+        for site in FreeSite::ALL {
+            let fresh = match self.vn.free_posts.get(&(site, id)) {
+                Some((Loaded::Loading, _)) => true,
+                Some((Loaded::Ready(_), at)) => at.elapsed() < Duration::from_secs(12 * 3600),
+                Some((Loaded::Failed(_), at)) => at.elapsed() < Duration::from_secs(600),
+                None => false,
+            };
+            if fresh {
+                continue;
+            }
+            self.vn
+                .free_posts
+                .insert((site, id), (Loaded::Loading, Instant::now()));
+            let http = self.http.clone();
+            let (queries, titles) = (queries.clone(), titles.clone());
+            self.spawn(async move {
+                let result = free_sites::find(&http, site, id, &queries, &titles)
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+                Msg::Vn(VnMsg::FreePosts(site, id, result))
+            });
+        }
+    }
+
+    /// Your debrid service, when you have one (its key): it fetches from the
+    /// file hosts Ichioshi doesn't download from by itself.
+    fn debrid_client(&self) -> Option<crate::debrid::Client> {
+        let config = &self.debrid.config;
+        let key = config.key(config.provider)?;
+        Some(crate::debrid::Client::new(
+            self.http.clone(),
+            config.provider,
+            key,
+        ))
+    }
+
+    /// A visual novel's game from its post on a download site: the post's
+    /// links downloaded (the best host's; failing, the next's), its parts
+    /// joined, its archive opened (with the post's password, or the
+    /// site's), set up as any store's game is; its other archives (a patch)
+    /// put in over it.
+    fn free_get(&mut self, id: u32, site: FreeSite, url: &str) {
+        if self.vn.downloads.contains_key(&id) {
+            return;
+        }
+        let Some((Loaded::Ready(posts), _)) = self.vn.free_posts.get(&(site, id)) else {
+            return;
+        };
+        let Some(post) = posts.iter().find(|p| p.url == url).cloned() else {
+            return;
+        };
+        let key = format!("{}:{}", site.key(), post.slug());
+        let Some(set_up) = self.set_up_for(id, "windows".into(), &key.replace(':', "-")) else {
+            return;
+        };
+        let how = Use::Game(Installed {
+            store: Some(key),
+            ..Default::default()
+        });
+        let progress = self.vn_download_started(
+            id,
+            site.name(),
+            &format!("Reading its page on {}…", site.name()),
+        );
+        let http = self.http.clone();
+        let debrid = self.debrid_client();
+        // (Downloaded beside its game, taken away after, done or not.)
+        let store = set_up.folder.join(".downloads");
+        self.spawn(async move {
+            let result = async {
+                let got = free_sites::download(
+                    &http,
+                    site,
+                    &post.url,
+                    debrid.as_ref(),
+                    &store,
+                    &progress,
+                )
+                .await?;
+                tracing::info!("{}: {} from {}", site.name(), post.title, got.host.name());
+                let got = tokio::task::spawn_blocking(move || {
+                    let mut files = free_sites::arrange(got.files)?.into_iter();
+                    let first =
+                        (files.next()).ok_or_else(|| anyhow::anyhow!("nothing came to set up"))?;
+                    let set_up = SetUp {
+                        passwords: got.passwords,
+                        also: files.collect(),
+                        ..set_up
+                    };
+                    set_up_got(set_up, &[first], how)
+                })
+                .await??;
+                anyhow::Ok(got)
+            }
+            .await
+            .map_err(|e| format!("{e:#}"));
+            let _ = tokio::fs::remove_dir_all(&store).await;
+            Msg::Vn(VnMsg::Got {
+                id,
+                from: site.name(),
+                tokens: None,
+                result,
+            })
+        });
     }
 
     /// Shiravune's patches for its game (patch.moe's, by its titles), with
@@ -5968,5 +6199,179 @@ mod store_filters {
         );
         app.vn_action(VnAction::Narrow(Narrow::OnSale));
         assert!(!app.vn_ask().on_sale);
+    }
+
+    /// A visual novel's post on a download site, on its page with 18+ on
+    /// (against stand-in sites): found by its title, in its own box, its
+    /// one button downloading it (the game's archive opened with the
+    /// post's password, the post's patch put in over it) and setting it
+    /// up, kept as the site's; a site that couldn't be asked, said in its
+    /// box; with 18+ off, neither.
+    #[test]
+    fn a_download_sites_post_on_a_page() {
+        use crate::mock_http::{Resp, mock, reply};
+        use crate::vn::filehosts;
+        use serde_json::json;
+        let _net = crate::mock_http::mocked();
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // The game: an archive with a password (bigger than its patch).
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(src.join("Lamp Street")).unwrap();
+        let mut exe = b"MZ".to_vec();
+        let mut x: u32 = 18;
+        for _ in 0..16384 {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            exe.push((x >> 24) as u8);
+        }
+        std::fs::write(src.join("Lamp Street/LampStreet.exe"), &exe).unwrap();
+        let at = dir.path().join("LampStreet.7z");
+        sevenz_rust2::compress_to_path_encrypted(&src, &at, "lamp.example".into()).unwrap();
+        let game = std::fs::read(&at).unwrap();
+        // Its patch: a zip.
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        z.start_file("english.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut z, b"in English").unwrap();
+        let patch = z.finish().unwrap().into_inner();
+        let page = r#"<html><body><article><div class="entry-content">
+            <p>Lamp Street, in English.</p><p>Password: lamp.example</p>
+            <p>Patch: <a href="https://pixeldrain.com/u/patch1">Pixeldrain</a></p>
+            <p>Game: <a href="https://pixeldrain.com/u/game1">Pixeldrain</a></p>
+            </div></article><div class="comments"><a href="https://pixeldrain.com/u/other">theirs</a></div>
+            </body></html>"#;
+        let base = rt.block_on(mock(move |req| {
+            let path = req.target.split('?').next().unwrap_or("").to_owned();
+            match path.as_str() {
+                "/kimochi.info/wp-json/wp/v2/posts" => reply(
+                    200,
+                    json!([{"link": "https://kimochi.info/lamp-street/", "date": "2026-11-02T10:00:00",
+                            "title": {"rendered": "Lamp Street [English]"}, "content": {"rendered": ""}}]),
+                ),
+                "/kimochi.info/lamp-street/" => Resp::html(200, page),
+                "/www.ryuugames.com/wp-json/wp/v2/posts" | "/www.ryuugames.com/" => {
+                    Resp::html(500, "<html><body>down</body></html>")
+                }
+                "/pixeldrain.com/api/file/game1/info" => {
+                    reply(200, json!({"name": "LampStreet.7z", "size": game.len()}))
+                }
+                "/pixeldrain.com/api/file/patch1/info" => {
+                    reply(200, json!({"name": "LampStreet-English.zip", "size": patch.len()}))
+                }
+                "/pixeldrain.com/api/file/game1" => Resp::binary(200, game.clone()),
+                "/pixeldrain.com/api/file/patch1" => Resp::binary(200, patch.clone()),
+                other => panic!("asked {other}"),
+            }
+        }));
+        *free_sites::BASE.lock().unwrap() = Some(base.clone());
+        *filehosts::BASE.lock().unwrap() = Some(base);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *free_sites::BASE.lock().unwrap() = None;
+                *filehosts::BASE.lock().unwrap() = None;
+            }
+        }
+        let _reset = Reset;
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        app.settings.adult = true;
+        app.settings.manga_dir = dir.path().join("media").join("Manga");
+        let vn = Vn {
+            id: 18,
+            title: "Lamp Street".into(),
+            ..Default::default()
+        };
+        app.vn.known.insert(18, vn.clone());
+        app.vn.details.insert(
+            18,
+            (Loaded::Ready((vn.clone(), Vec::new())), Instant::now()),
+        );
+        // (Shiravune's patches: none, not asked.)
+        app.vn.patch_moe = Some((Loaded::Ready(Vec::new()), Instant::now()));
+        app.page = Page::Vn(VnPage {
+            vn,
+            origin: Origin::Discover,
+        });
+        let until = |app: &mut App, done: &dyn Fn(&App) -> bool| {
+            let start = Instant::now();
+            while !done(app) {
+                assert!(start.elapsed() < Duration::from_secs(30), "waited too long");
+                app.duties();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let asked = |app: &App| {
+            FreeSite::ALL.iter().all(|s| {
+                matches!(
+                    app.vn.free_posts.get(&(*s, 18)),
+                    Some((Loaded::Ready(_) | Loaded::Failed(_), _))
+                )
+            })
+        };
+        until(&mut app, &asked);
+        let boxes = |app: &App| -> Vec<StoreBox> {
+            (app.vn_store_boxes(18).into_iter())
+                .filter(|b| FreeSite::ALL.iter().any(|s| s.name() == b.store))
+                .collect()
+        };
+        let shown = boxes(&app);
+        assert_eq!(
+            shown.len(),
+            2,
+            "{:?}",
+            shown.iter().map(|b| b.store).collect::<Vec<_>>()
+        );
+        let kimochi = &shown[0];
+        assert_eq!(kimochi.heading(), "From Kimochi Gaming");
+        assert_eq!(kimochi.url, "https://kimochi.info/lamp-street/");
+        assert_eq!(kimochi.rows.len(), 1);
+        assert_eq!(
+            kimochi.rows[0].text,
+            "Lamp Street [English] · 2026-11-02 (game)"
+        );
+        assert_eq!(
+            kimochi.rows[0].button.as_deref(),
+            Some("↓  Download from Kimochi Gaming")
+        );
+        let ryuugames = &shown[1];
+        assert_eq!(ryuugames.heading(), "From Ryuugames");
+        assert!(ryuugames.rows.is_empty());
+        assert!(
+            (ryuugames.note.as_deref()).is_some_and(|n| n.starts_with("Couldn't look there")),
+            "{:?}",
+            ryuugames.note
+        );
+        // One click: downloaded, opened, patched, set up.
+        let action = kimochi.rows[0].action.clone().unwrap();
+        app.vn_action(action);
+        assert!(app.vn.downloads.contains_key(&18));
+        until(&mut app, &|app: &App| !app.vn.downloads.contains_key(&18));
+        assert_eq!(app.vn.errors.get(&18), None);
+        let entry = app.vn.library.find(18).unwrap();
+        let got = entry.installed.as_ref().expect("set up");
+        assert_eq!(got.store.as_deref(), Some("kimochi:lamp-street"));
+        assert_eq!(got.source_name(), "Kimochi Gaming");
+        assert_eq!(got.exe.file_name().unwrap(), "LampStreet.exe");
+        assert_eq!(std::fs::read(got.dir.join(&got.exe)).unwrap(), exe);
+        assert_eq!(
+            std::fs::read(got.dir.join("english.txt")).unwrap(),
+            b"in English"
+        );
+        assert!(!entry.folder.join(".downloads").exists());
+        // Kept as the site's: its row says so.
+        let shown = boxes(&app);
+        assert_ne!(
+            shown[0].rows[0].button.as_deref(),
+            Some("↓  Download from Kimochi Gaming")
+        );
+        app.settings.adult = false;
+        assert!(boxes(&app).is_empty());
     }
 }

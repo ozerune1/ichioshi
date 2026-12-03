@@ -1,6 +1,7 @@
 //! Setting up a file from a store (a game's, or a patch's): archives
 //! unpacked (zip, 7z and RAR here, a RAR's parts together; a RAR Ichioshi
-//! can't read, with this computer's unrar, 7-Zip or bsdtar), installers
+//! can't read, with this computer's unrar, 7-Zip or bsdtar; one with a
+//! password, with each password given in turn), installers
 //! run silently into the folder (Inno Setup's and
 //! NSIS's: on Windows by themselves, elsewhere under Wine or Proton), and a
 //! game's program found in what it made. A patch goes into its game's own
@@ -81,15 +82,63 @@ fn inside(name: &str) -> Option<PathBuf> {
     (!out.as_os_str().is_empty()).then_some(out)
 }
 
-/// An archive's files into `into` (over what's there).
-pub fn unpack(archive: &Path, into: &Path) -> Result<()> {
+/// An archive's files into `into` (over what's there): one that wants a
+/// password, opened with each of `passwords` in turn (a download site's:
+/// its post's, then the site's own).
+pub fn unpack(archive: &Path, into: &Path, passwords: &[String]) -> Result<()> {
+    let plain = match unpack_as(archive, into, None) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
+    if passwords.is_empty() || !wants_password(&plain) {
+        return Err(plain);
+    }
+    for p in passwords {
+        match unpack_as(archive, into, Some(p)) {
+            Ok(()) => return Ok(()),
+            // (Not said: a password, even a posted one, isn't logged.)
+            Err(e) => tracing::info!("{}: a password didn't open it: {e:#}", archive.display()),
+        }
+    }
+    Err(plain.context(format!(
+        "it has a password, and none of the {} Ichioshi tried opened it",
+        passwords.len()
+    )))
+}
+
+/// Whether unpacking failed for want of a password (or a wrong one).
+fn wants_password(e: &anyhow::Error) -> bool {
+    let said = format!("{e:#}").to_lowercase();
+    said.contains("password") || said.contains("encrypt")
+}
+
+/// An archive's files into `into`, with a password or none.
+fn unpack_as(archive: &Path, into: &Path, password: Option<&str>) -> Result<()> {
     std::fs::create_dir_all(into)?;
-    match form_of(archive)? {
+    let form = form_of(archive)?;
+    let own = unpack_here(archive, into, form, password);
+    match own {
+        // (One with a password Ichioshi can't open itself (a zip's AES):
+        // this computer's 7-Zip or bsdtar.)
+        Err(e) if password.is_some() && form != Form::Rar && !cfg!(target_os = "android") => {
+            with_tools(archive, into, password).map_err(|t| t.context(format!("{e:#}")))
+        }
+        other => other,
+    }
+}
+
+/// An archive unpacked by Ichioshi itself (a RAR Ichioshi can't read: by
+/// this computer's tools).
+fn unpack_here(archive: &Path, into: &Path, form: Form, password: Option<&str>) -> Result<()> {
+    match form {
         Form::Zip => {
             let mut zip = zip::ZipArchive::new(std::fs::File::open(archive)?)
                 .context("its zip isn't readable")?;
             for i in 0..zip.len() {
-                let mut entry = zip.by_index(i)?;
+                let mut entry = match password {
+                    Some(p) => zip.by_index_decrypt(i, p.as_bytes())?,
+                    None => zip.by_index(i)?,
+                };
                 let Some(name) = entry.name().ok().and_then(|n| inside(&n)) else {
                     continue;
                 };
@@ -112,25 +161,31 @@ pub fn unpack(archive: &Path, into: &Path) -> Result<()> {
             Ok(())
         }
         Form::SevenZ => {
-            sevenz_rust2::decompress_file_with_extract_fn(archive, into, |entry, reader, _| {
-                let Some(name) = inside(entry.name()) else {
-                    return Ok(true);
-                };
-                let to = into.join(name);
-                if entry.is_directory() {
-                    std::fs::create_dir_all(&to)?;
-                    return Ok(true);
-                }
-                if let Some(p) = to.parent() {
-                    std::fs::create_dir_all(p)?;
-                }
-                let mut out = std::fs::File::create(&to)?;
-                std::io::copy(reader, &mut out)?;
-                Ok(true)
-            })
+            let password = password.map_or_else(sevenz_rust2::Password::empty, Into::into);
+            sevenz_rust2::decompress_with_extract_fn_and_password(
+                std::fs::File::open(archive)?,
+                into,
+                password,
+                |entry, reader, _| {
+                    let Some(name) = inside(entry.name()) else {
+                        return Ok(true);
+                    };
+                    let to = into.join(name);
+                    if entry.is_directory() {
+                        std::fs::create_dir_all(&to)?;
+                        return Ok(true);
+                    }
+                    if let Some(p) = to.parent() {
+                        std::fs::create_dir_all(p)?;
+                    }
+                    let mut out = std::fs::File::create(&to)?;
+                    std::io::copy(reader, &mut out)?;
+                    Ok(true)
+                },
+            )
             .context("its 7z isn't readable")
         }
-        Form::Rar => unrar(archive, into),
+        Form::Rar => unrar(archive, into, password),
         _ => bail!("it isn't an archive"),
     }
 }
@@ -138,8 +193,8 @@ pub fn unpack(archive: &Path, into: &Path) -> Result<()> {
 /// A RAR archive (its first part: the rest beside it) unpacked: by
 /// Ichioshi itself (rars), else on a computer by its unrar, 7-Zip or
 /// bsdtar.
-fn unrar(archive: &Path, into: &Path) -> Result<()> {
-    let own = match unrar_here(archive, into) {
+fn unrar(archive: &Path, into: &Path, password: Option<&str>) -> Result<()> {
+    let own = match unrar_here(archive, into, password) {
         Ok(()) => return Ok(()),
         Err(e) => e,
     };
@@ -147,13 +202,19 @@ fn unrar(archive: &Path, into: &Path) -> Result<()> {
         return Err(own.context("its RAR archive couldn't be unpacked"));
     }
     tracing::warn!("unpacking a RAR here: {own:#}; trying this computer's tools");
-    unrar_with_tools(archive, into).map_err(|e| e.context(format!("{own:#}")))
+    with_tools(archive, into, password).map_err(|e| e.context(format!("{own:#}")))
+}
+
+/// How a RAR archive is read: its password, if it has one.
+fn rar_options(password: Option<&str>) -> rars::ArchiveReadOptions<'_> {
+    rars::ArchiveReadOptions::with_optional_password(password.map(str::as_bytes))
 }
 
 /// A RAR archive's parts: it, and (when it's the first of a set) the rest
 /// beside it, named either way RAR names them (".part2.rar", or ".r00").
-fn rar_volumes(archive: &Path) -> Result<Vec<rars::Archive>> {
-    let first = rars::ArchiveReader::read_path(archive).context("its RAR isn't readable")?;
+fn rar_volumes(archive: &Path, password: Option<&str>) -> Result<Vec<rars::Archive>> {
+    let read = |p: &Path| rars::ArchiveReader::read_path_with_options(p, rar_options(password));
+    let first = read(archive).context("its RAR isn't readable")?;
     if !first.is_volume() {
         return Ok(vec![first]);
     }
@@ -167,10 +228,7 @@ fn rar_volumes(archive: &Path) -> Result<Vec<rars::Archive>> {
         let Some(next) = next.filter(|p| p.is_file()) else {
             break;
         };
-        all.push(
-            rars::ArchiveReader::read_path(&next)
-                .with_context(|| format!("its part {} isn't readable", i + 1))?,
-        );
+        all.push(read(&next).with_context(|| format!("its part {} isn't readable", i + 1))?);
     }
     Ok(all)
 }
@@ -178,9 +236,9 @@ fn rar_volumes(archive: &Path) -> Result<Vec<rars::Archive>> {
 /// A RAR archive unpacked by Ichioshi itself (rars: RAR 1.3 to 5, a set's
 /// parts together, legacy (Japanese, Chinese…) names read as they were
 /// written), over what's there, every file kept inside `into`.
-fn unrar_here(archive: &Path, into: &Path) -> Result<()> {
-    let volumes = rar_volumes(archive)?;
-    let mut read = rars::ArchiveReadOptions::default();
+fn unrar_here(archive: &Path, into: &Path, password: Option<&str>) -> Result<()> {
+    let volumes = rar_volumes(archive, password)?;
+    let mut read = rar_options(password);
     read.legacy_name_encoding = rars::detect_volume_legacy_name_encoding(&volumes);
     let options = rars::ExtractDirOptions::default()
         .with_read_options(read)
@@ -190,9 +248,23 @@ fn unrar_here(archive: &Path, into: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A RAR archive unpacked by this computer's unrar, 7-Zip or bsdtar.
-fn unrar_with_tools(archive: &Path, into: &Path) -> Result<()> {
+/// An archive (a RAR, or one with a password) unpacked by this computer's
+/// unrar, 7-Zip or bsdtar (with its password; none: never asked for one).
+fn with_tools(archive: &Path, into: &Path, password: Option<&str>) -> Result<()> {
     let dest = |p: &str| format!("{p}{}", into.display());
+    // (7-Zip and unrar take it as "-p<password>"; "-p-"/"-p": none, not asked.)
+    let p = format!("-p{}", password.unwrap_or("-"));
+    let p7 = format!("-p{}", password.unwrap_or(""));
+    let mut tar = vec![
+        "-xf".to_owned(),
+        archive.display().to_string(),
+        "-C".into(),
+        into.display().to_string(),
+    ];
+    if let Some(pw) = password {
+        tar.extend(["--passphrase".into(), pw.to_owned()]);
+    }
+    let rar = form_of(archive).is_ok_and(|f| f == Form::Rar);
     let tries: Vec<(&str, Vec<String>)> = vec![
         (
             "unrar",
@@ -200,6 +272,7 @@ fn unrar_with_tools(archive: &Path, into: &Path) -> Result<()> {
                 "x".into(),
                 "-o+".into(),
                 "-y".into(),
+                p,
                 archive.display().to_string(),
                 format!("{}/", into.display()),
             ],
@@ -209,6 +282,7 @@ fn unrar_with_tools(archive: &Path, into: &Path) -> Result<()> {
             vec![
                 "x".into(),
                 "-y".into(),
+                p7.clone(),
                 dest("-o"),
                 archive.display().to_string(),
             ],
@@ -218,33 +292,18 @@ fn unrar_with_tools(archive: &Path, into: &Path) -> Result<()> {
             vec![
                 "x".into(),
                 "-y".into(),
+                p7,
                 dest("-o"),
                 archive.display().to_string(),
             ],
         ),
-        (
-            "bsdtar",
-            vec![
-                "-xf".into(),
-                archive.display().to_string(),
-                "-C".into(),
-                into.display().to_string(),
-            ],
-        ),
+        ("bsdtar", tar.clone()),
         // (Windows' own tar is bsdtar.)
-        (
-            "tar",
-            vec![
-                "-xf".into(),
-                archive.display().to_string(),
-                "-C".into(),
-                into.display().to_string(),
-            ],
-        ),
+        ("tar", tar),
     ];
     let mut tried = false;
     for (program, args) in tries {
-        if program == "tar" && !cfg!(windows) {
+        if (program == "tar" && !cfg!(windows)) || (program == "unrar" && !rar) {
             continue;
         }
         let mut c = Command::new(program);
@@ -256,10 +315,12 @@ fn unrar_with_tools(archive: &Path, into: &Path) -> Result<()> {
             Err(_) => {}
         }
     }
-    if tried {
-        bail!("this computer's tools couldn't unpack its RAR archive");
+    match (tried, rar) {
+        (true, true) => bail!("this computer's tools couldn't unpack its RAR archive"),
+        (true, false) => bail!("this computer's tools couldn't unpack it"),
+        (false, true) => bail!("unpacking RAR archives needs unrar or 7-Zip on this computer"),
+        (false, false) => bail!("unpacking it needs 7-Zip on this computer"),
     }
-    bail!("unpacking RAR archives needs unrar or 7-Zip on this computer")
 }
 
 /// No console window for a program started on Windows.
@@ -330,9 +391,10 @@ pub fn run_installer(installer: &Path, dir: &Path, starts: &Starts) -> Result<()
     Ok(())
 }
 
-/// A downloaded file set up in `dir`: unpacked, or installed (an archive's
-/// one installer, when that's all it holds, run in turn).
-pub fn set_up(file: &Path, dir: &Path, starts: &Starts) -> Result<()> {
+/// A downloaded file set up in `dir`: unpacked (its archive opened with one
+/// of `passwords` if it has one), or installed (an archive's one
+/// installer, when that's all it holds, run in turn).
+pub fn set_up(file: &Path, dir: &Path, starts: &Starts, passwords: &[String]) -> Result<()> {
     let form = form_of(file)?;
     if form.installer() {
         return run_installer(file, dir, starts);
@@ -342,7 +404,7 @@ pub fn set_up(file: &Path, dir: &Path, starts: &Starts) -> Result<()> {
     }
     let unpacked = dir.with_extension("unpacking");
     let _ = std::fs::remove_dir_all(&unpacked);
-    unpack(file, &unpacked)?;
+    unpack(file, &unpacked, passwords)?;
     let root = wrapper_free(&unpacked, None);
     // (An archive of an installer: it's run.)
     let files = files_in(&root);
@@ -362,9 +424,9 @@ pub fn set_up(file: &Path, dir: &Path, starts: &Starts) -> Result<()> {
 }
 
 /// A patch's file put in its game's folder (`game`): an archive's files
-/// over the game's (the folder they're wrapped in left out); an installer
-/// run into it.
-pub fn patch(file: &Path, game: &Path, starts: &Starts) -> Result<()> {
+/// over the game's (the folder they're wrapped in left out; opened with
+/// one of `passwords` if it has one); an installer run into it.
+pub fn patch(file: &Path, game: &Path, starts: &Starts, passwords: &[String]) -> Result<()> {
     let form = form_of(file)?;
     if form.installer() {
         return run_installer(file, game, starts);
@@ -374,7 +436,7 @@ pub fn patch(file: &Path, game: &Path, starts: &Starts) -> Result<()> {
     }
     let unpacked = game.with_extension("patching");
     let _ = std::fs::remove_dir_all(&unpacked);
-    unpack(file, &unpacked)?;
+    unpack(file, &unpacked, passwords)?;
     let root = wrapper_free(&unpacked, Some(game));
     let files = files_in(&root);
     let installers: Vec<&PathBuf> = (files.iter())
@@ -800,7 +862,7 @@ mod tests {
             ],
         );
         let game = dir.path().join("Game");
-        set_up(&file, &game, &Starts::Itself).unwrap();
+        set_up(&file, &game, &Starts::Itself, &[]).unwrap();
         assert!(
             game.join("data.xp3").is_file(),
             "the wrapping folder left out"
@@ -827,7 +889,7 @@ mod tests {
             &wrapped,
             &[("Lamp Patch/patch.xp3", b"restored".as_slice())],
         );
-        patch(&wrapped, &game, &Starts::Itself).unwrap();
+        patch(&wrapped, &game, &Starts::Itself, &[]).unwrap();
         assert_eq!(
             std::fs::read_to_string(game.join("patch.xp3")).unwrap(),
             "restored"
@@ -835,7 +897,7 @@ mod tests {
         // (A new folder of the game's: kept as it is.)
         let new_folder = dir.path().join("voices.zip");
         zip_of(&new_folder, &[("voices/extra.ogg", b"voice".as_slice())]);
-        patch(&new_folder, &game, &Starts::Itself).unwrap();
+        patch(&new_folder, &game, &Starts::Itself, &[]).unwrap();
         assert!(game.join("voices/extra.ogg").is_file());
         // (Wrapped, the game's files in it: left out.)
         let wrapped_files = dir.path().join("wrapped.zip");
@@ -843,11 +905,11 @@ mod tests {
             &wrapped_files,
             &[("Release/Lamp.exe", b"MZ patched".as_slice())],
         );
-        patch(&wrapped_files, &game, &Starts::Itself).unwrap();
+        patch(&wrapped_files, &game, &Starts::Itself, &[]).unwrap();
         assert_eq!(std::fs::read(game.join("Lamp.exe")).unwrap(), b"MZ patched");
         let in_place = dir.path().join("patch2.zip");
         zip_of(&in_place, &[("data/scene.xp3", b"restored".as_slice())]);
-        patch(&in_place, &game, &Starts::Itself).unwrap();
+        patch(&in_place, &game, &Starts::Itself, &[]).unwrap();
         assert_eq!(
             std::fs::read_to_string(game.join("data/scene.xp3")).unwrap(),
             "restored"
@@ -888,7 +950,7 @@ mod tests {
             std::fs::create_dir_all(to.parent().unwrap()).unwrap();
             std::fs::write(to, bytes).unwrap();
         }
-        patch(&package, &game, &Starts::Itself).unwrap();
+        patch(&package, &game, &Starts::Itself, &[]).unwrap();
         assert_eq!(std::fs::read(game.join("adults.xp3")).unwrap(), b"restored");
         assert_eq!(
             std::fs::read(game.join("lamp.cf")).unwrap(),
@@ -901,7 +963,7 @@ mod tests {
         }
         assert!(game.join("data.xp3").is_file() && game.join("Lamp.exe").is_file());
         // (Put in again: the same.)
-        patch(&package, &game, &Starts::Itself).unwrap();
+        patch(&package, &game, &Starts::Itself, &[]).unwrap();
         assert!(!game.join("InstallData").exists() && game.join("adults.xp3").is_file());
     }
 
@@ -914,7 +976,7 @@ mod tests {
         let archive = dir.path().join("a.7z");
         sevenz_rust2::compress_to_path(&src, &archive).unwrap();
         let out = dir.path().join("out");
-        unpack(&archive, &out).unwrap();
+        unpack(&archive, &out, &[]).unwrap();
         assert_eq!(
             std::fs::read_to_string(out.join("sub/a.txt")).unwrap(),
             "seven"
@@ -948,7 +1010,7 @@ mod tests {
                 ("Lamp Street Patch/unencrypted/scenario.ks", b"text"),
             ],
         );
-        patch(&file, &game, &Starts::Under(&|_| bail!("unused"))).unwrap();
+        patch(&file, &game, &Starts::Under(&|_| bail!("unused")), &[]).unwrap();
         let home = game.join("Lamp Street");
         assert_eq!(
             std::fs::read(home.join("unencrypted.xp3")).unwrap(),
@@ -967,7 +1029,7 @@ mod tests {
         std::fs::write(whole.join("unencrypted.xp3"), "XP3 patch").unwrap();
         std::fs::write(whole.join("version.dll"), "MZ dll").unwrap();
         std::fs::write(whole.join("unencrypted/scenario.ks"), "text").unwrap();
-        patch(&file, &game, &Starts::Under(&|_| bail!("unused"))).unwrap();
+        patch(&file, &game, &Starts::Under(&|_| bail!("unused")), &[]).unwrap();
         assert!(!whole.exists());
         assert!(home.join("unencrypted.xp3").is_file() && home.join("version.dll").is_file());
     }
@@ -1047,7 +1109,7 @@ mod tests {
         let out = dir.path().join("out");
         std::fs::create_dir_all(out.join("Lamp Street")).unwrap();
         std::fs::write(out.join("Lamp Street/LampStreet.exe"), "old").unwrap();
-        unpack(&archive, &out).unwrap();
+        unpack(&archive, &out, &[]).unwrap();
         assert_eq!(
             std::fs::read(out.join("Lamp Street/LampStreet.exe")).unwrap(),
             b"MZ game"
@@ -1071,10 +1133,63 @@ mod tests {
         assert!(parts.len() >= 3, "{parts:?}");
         assert!(parts[0].ends_with("NightTide.part01.rar"), "{parts:?}");
         let out = dir.path().join("parts");
-        unpack(&parts[0], &out).unwrap();
+        unpack(&parts[0], &out, &[]).unwrap();
         assert_eq!(
             std::fs::read(out.join("Night Tide/data.bin")).unwrap(),
             body
         );
+    }
+
+    /// An archive with a password (as download sites post games): opened
+    /// with the one that fits, tried in turn after none (7z's, RAR's with
+    /// its names hidden too, and not); without the right one, said; one
+    /// with none opened as it is, the passwords never tried.
+    #[test]
+    fn archives_with_passwords() {
+        let dir = tempfile::tempdir().unwrap();
+        let tried = ["wrong".to_owned(), "lamp.example".to_owned()];
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(src.join("Lamp Street")).unwrap();
+        std::fs::write(src.join("Lamp Street/LampStreet.exe"), "MZ game").unwrap();
+        let seven = dir.path().join("LampStreet.7z");
+        sevenz_rust2::compress_to_path_encrypted(&src, &seven, "lamp.example".into()).unwrap();
+        let rar = |name: &str, hidden: bool| {
+            let mut b = rars::Builder::new(rars::ArchiveVersion::Rar50)
+                .password(Some(b"lamp.example".to_vec()))
+                .header_encryption(hidden);
+            b.add_bytes(
+                b"Lamp Street/LampStreet.exe".to_vec(),
+                b"MZ game".to_vec(),
+                None,
+                None,
+            )
+            .unwrap();
+            let at = dir.path().join(name);
+            b.write_to_path(&at, None).unwrap();
+            at
+        };
+        let archives = [seven, rar("Hidden.rar", true), rar("Shown.rar", false)];
+        for (i, a) in archives.iter().enumerate() {
+            let out = dir.path().join(format!("out{i}"));
+            unpack(a, &out, &tried).unwrap_or_else(|e| panic!("{a:?}: {e:#}"));
+            assert_eq!(
+                std::fs::read(out.join("Lamp Street/LampStreet.exe")).unwrap(),
+                b"MZ game",
+                "{a:?}"
+            );
+            let none = dir.path().join(format!("none{i}"));
+            let e = unpack(a, &none, &tried[..1]).unwrap_err();
+            assert!(
+                format!("{e:#}").contains("none of the 1 Ichioshi tried"),
+                "{a:?}: {e:#}"
+            );
+            assert!(unpack(a, &none, &[]).is_err(), "{a:?}");
+        }
+        // (One without a password: as it is.)
+        let plain = dir.path().join("Plain.7z");
+        sevenz_rust2::compress_to_path(&src, &plain).unwrap();
+        let out = dir.path().join("plain");
+        unpack(&plain, &out, &tried).unwrap();
+        assert!(out.join("Lamp Street/LampStreet.exe").is_file());
     }
 }

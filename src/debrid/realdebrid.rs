@@ -133,6 +133,42 @@ pub(super) async fn link(c: &Client, file: &RemoteFile) -> Result<String> {
         .ok_or_else(|| c.error("no download URL in the reply"))
 }
 
+/// A file host's link through `/unrestrict/link` (a folder's: each of its
+/// links through it, from `/unrestrict/folder`).
+pub(super) async fn unlock(c: &Client, link: &str) -> Result<Vec<super::Unlocked>> {
+    let one = |v: &Value| super::Unlocked {
+        url: text(&v["download"]),
+        name: v["filename"].as_str().map(str::to_owned),
+        size: num(&v["filesize"]),
+    };
+    let (status, v) = c
+        .send(c.post("/unrestrict/link").form(&[("link", link)]))
+        .await?;
+    if status.is_success() && !text(&v["download"]).is_empty() {
+        return Ok(vec![one(&v)]);
+    }
+    // (A folder's link: its files' links, each unrestricted.)
+    let (fstatus, links) = c
+        .send(c.post("/unrestrict/folder").form(&[("link", link)]))
+        .await?;
+    let Some(links) = links
+        .as_array()
+        .filter(|l| fstatus.is_success() && !l.is_empty())
+    else {
+        check(c, status, &v)?;
+        return Err(c.error("no download URL in the reply"));
+    };
+    let mut out = Vec::new();
+    for l in links.iter().filter_map(Value::as_str) {
+        let (status, v) = c
+            .send(c.post("/unrestrict/link").form(&[("link", l)]))
+            .await?;
+        check(c, status, &v)?;
+        out.push(one(&v));
+    }
+    Ok(out)
+}
+
 pub(super) async fn delete(c: &Client, torrent: &str) -> Result<()> {
     let (status, v) = c
         .send(c.delete_req(&format!("/torrents/delete/{torrent}")))
