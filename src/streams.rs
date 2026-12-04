@@ -34,6 +34,9 @@ pub enum StreamSite {
     AniZone,
     /// Official services, streamed only (see `ddl`): free, with their ads.
     PlutoTv,
+    /// Official YouTube channels' uploads, played only in YouTube's own
+    /// embedded player (see `ddl::youtube`).
+    YouTube,
 }
 
 impl StreamSite {
@@ -60,17 +63,24 @@ impl StreamSite {
             StreamSite::AniPm => "ani.pm",
             StreamSite::AniZone => "AniZone",
             StreamSite::PlutoTv => "Pluto TV",
+            StreamSite::YouTube => "YouTube",
         }
     }
 
     /// An official service's (it has the rights to what it streams).
     pub fn official(self) -> bool {
-        matches!(self, StreamSite::PlutoTv)
+        matches!(self, StreamSite::PlutoTv | StreamSite::YouTube)
     }
 
     /// Streamed, never downloaded (its terms allow only its own players).
     pub fn stream_only(self) -> bool {
         self.official()
+    }
+
+    /// Played only in the service's own player, in a web view (not
+    /// Ichioshi's player).
+    pub fn embedded(self) -> bool {
+        matches!(self, StreamSite::YouTube)
     }
 
     /// Where an episode of it is seen (ReAnime's episodes are known by
@@ -80,6 +90,7 @@ impl StreamSite {
             StreamSite::ReAnime => "https://reanime.cz/download".to_owned(),
             StreamSite::AniPm => "https://ani.pm/".to_owned(),
             StreamSite::PlutoTv => "https://pluto.tv/".to_owned(),
+            StreamSite::YouTube => format!("https://www.youtube.com/watch?v={}", episode.url),
             _ => episode.url.clone(),
         }
     }
@@ -131,7 +142,11 @@ pub async fn find(
 ) -> Result<Option<Found>> {
     let (episodes, mut resolution) = match site {
         // Found by their AniList IDs, not names (see `fallback`).
-        StreamSite::ReAnime | StreamSite::AniPm | StreamSite::AniZone | StreamSite::PlutoTv => {
+        StreamSite::ReAnime
+        | StreamSite::AniPm
+        | StreamSite::AniZone
+        | StreamSite::PlutoTv
+        | StreamSite::YouTube => {
             return Ok(None);
         }
         StreamSite::HanimeTv
@@ -645,7 +660,9 @@ impl Manager {
             (self.notify)();
         };
         match job.episode.site {
-            StreamSite::PlutoTv => bail!("{} is streamed, not downloaded", job.episode.site.name()),
+            StreamSite::PlutoTv | StreamSite::YouTube => {
+                bail!("{} is streamed, not downloaded", job.episode.site.name())
+            }
             StreamSite::AniPm | StreamSite::AniZone => {
                 let started = std::time::Instant::now();
                 crate::ddl::download(

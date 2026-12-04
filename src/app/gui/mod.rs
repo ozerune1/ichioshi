@@ -45,6 +45,8 @@ mod subs_overlay;
 #[cfg(test)]
 mod tests;
 mod vn;
+#[cfg(not(target_os = "android"))]
+mod web_player;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -321,6 +323,10 @@ pub(super) struct Gui {
     pip: Option<Pip>,
     /// The window with the keyboard.
     focused: Option<iced::window::Id>,
+    /// An episode playing in its site's own player (YouTube's), in a
+    /// window of its own.
+    #[cfg(not(target_os = "android"))]
+    web_player: Option<web_player::WebPlayer>,
 }
 
 impl Gui {
@@ -366,6 +372,8 @@ impl Gui {
             main_window: None,
             pip: None,
             focused: None,
+            #[cfg(not(target_os = "android"))]
+            web_player: None,
         }
     }
 
@@ -586,6 +594,8 @@ impl Gui {
     fn close(&mut self) {
         self.save_progress();
         self.player = None;
+        #[cfg(not(target_os = "android"))]
+        self.close_web_player();
         self.app.save_settings();
         self.app.shut_down();
     }
@@ -691,6 +701,8 @@ impl Gui {
         if let Some(cmd) = self.app.party_player(watching) {
             tasks.push(self.party_command(cmd));
         }
+        #[cfg(not(target_os = "android"))]
+        tasks.push(self.web_player_tick());
         // Notes go away after a while (errors stay longer).
         match &self.app.status {
             None => self.note_since = None,
@@ -747,8 +759,14 @@ impl Gui {
     /// Jellyfin).
     fn neighbour(&self, forward: bool) -> Option<u32> {
         let p = self.player.as_ref()?;
-        let series = self.app.library.find(p.series)?;
-        let streamed = self.app.stream_neighbour(p.series, p.episode, forward);
+        self.neighbour_of(p.series, p.episode, forward)
+    }
+
+    /// The next (or previous) episode of a series', on disk (or in
+    /// Jellyfin), or streamed.
+    fn neighbour_of(&self, id: u64, episode: u32, forward: bool) -> Option<u32> {
+        let series = self.app.library.find(id)?;
+        let streamed = self.app.stream_neighbour(id, episode, forward);
         let files: std::collections::BTreeMap<u32, ()> = match &series.remote {
             Some(r) => r
                 .episodes
@@ -764,9 +782,9 @@ impl Gui {
         // On disk, or else streamed (the one right after, if the sites
         // have it).
         let on_disk = if forward {
-            files.range(p.episode + 1..).next().map(|(e, _)| *e)
+            files.range(episode + 1..).next().map(|(e, _)| *e)
         } else {
-            files.range(..p.episode).next_back().map(|(e, _)| *e)
+            files.range(..episode).next_back().map(|(e, _)| *e)
         };
         match (on_disk, streamed) {
             (Some(d), Some(s)) => Some(if forward { d.min(s) } else { d.max(s) }),
@@ -832,7 +850,11 @@ impl Gui {
         episode: u32,
         p: crate::ddl::Playable,
     ) -> Task<Message> {
-        let opened = crate::android::view(&p.url, Some("video/*"));
+        // (One that plays only in its site's own player: its page there.)
+        let opened = match (p.site.embedded(), &p.page) {
+            (true, Some(page)) => crate::android::view(page, None),
+            _ => crate::android::view(&p.url, Some("video/*")),
+        };
         self.watched_elsewhere(id, episode, opened);
         Task::none()
     }
@@ -847,6 +869,9 @@ impl Gui {
         p: crate::ddl::Playable,
     ) -> Task<Message> {
         use crate::mkv::{TrackInfo, TrackKind};
+        if p.site.embedded() {
+            return self.open_web_player(id, episode, p);
+        }
         let Some(series) = self.app.library.find(id) else {
             return Task::none();
         };
@@ -897,6 +922,98 @@ impl Gui {
         };
         self.app.set_info(p.note());
         self.start_player(id, episode, &p.url, key, described, subs)
+    }
+
+    /// An episode from a site that plays it only in its own player
+    /// (YouTube's): that player in a window of its own, from where you
+    /// left it; the app's player (and any such window) closes first.
+    #[cfg(not(target_os = "android"))]
+    fn open_web_player(&mut self, id: u64, episode: u32, p: crate::ddl::Playable) -> Task<Message> {
+        let Some(series) = self.app.library.find(id) else {
+            return Task::none();
+        };
+        let start = series
+            .watched
+            .get(&episode)
+            .and_then(Watch::resume_at)
+            .unwrap_or(0.0);
+        let title = format!("{} – Episode {episode}", series.title());
+        let closing = if self.player.is_some() {
+            self.player_message(player::Msg::Back)
+        } else {
+            Task::none()
+        };
+        self.close_web_player();
+        let opened = crate::web_sign_in::window_program()
+            .ok_or_else(|| "Ichioshi's web window (ichioshi-web) isn't beside the app".to_owned())
+            .and_then(|program| {
+                web_player::WebPlayer::open(&program, &p.url, &title, start, id, episode)
+            });
+        match opened {
+            Ok(w) => {
+                self.web_player = Some(w);
+                let mut note = p.note();
+                if start > 0.0 {
+                    note.push_str(&format!(", from {}", player::clock(start)));
+                }
+                self.app.set_info(note);
+            }
+            Err(e) => match &p.page {
+                // (No window of its own: YouTube's page, in your browser.)
+                Some(page) => {
+                    tracing::warn!("{e}");
+                    self.app.ctx.open_url(page);
+                    self.app
+                        .set_info(format!("Episode {episode} is open on {}", p.site.name()));
+                }
+                None => self.app.set_error(format!("Couldn't play it: {e}")),
+            },
+        }
+        closing
+    }
+
+    /// The window playing in its site's own player: how far it got, kept;
+    /// its error said; links from it opened in your browser; gone once
+    /// it's closed. At its end, the next episode (autoplay's on).
+    #[cfg(not(target_os = "android"))]
+    fn web_player_tick(&mut self) -> Task<Message> {
+        let Some(w) = &mut self.web_player else {
+            return Task::none();
+        };
+        let news = w.poll();
+        let (id, episode) = (w.series, w.episode);
+        if let Some((position, duration, done)) = news.progress {
+            self.app.save_watch(id, episode, position, duration, done);
+        }
+        if let Some(e) = news.error {
+            self.app.set_error(e);
+        }
+        for url in &news.open {
+            self.app.ctx.open_url(url);
+        }
+        if news.closed {
+            self.web_player = None;
+        }
+        if news.ended
+            && self.app.settings.player.autoplay
+            && let Some(next) = self.neighbour_of(id, episode, true)
+        {
+            self.close_web_player();
+            return self.play(id, next);
+        }
+        Task::none()
+    }
+
+    /// That window closed (how far it got kept first).
+    #[cfg(not(target_os = "android"))]
+    fn close_web_player(&mut self) {
+        let Some(w) = self.web_player.take() else {
+            return;
+        };
+        if let Some((position, duration, done)) = w.last_progress() {
+            self.app
+                .save_watch(w.series, w.episode, position, duration, done);
+        }
     }
 
     /// Android: an episode's file opens in a player app.
@@ -1077,6 +1194,8 @@ impl Gui {
             .map_or(self.app.settings.player.volume, |p| p.volume);
         // The old one stops before the new one starts.
         self.player = None;
+        #[cfg(not(target_os = "android"))]
+        self.close_web_player();
         let opened = player::Player::open(
             uri,
             &key,

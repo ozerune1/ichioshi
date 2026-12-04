@@ -17,7 +17,8 @@ pub struct Settings {
     pub autoplay: bool,
     pub volume: f64,
     /// An episode streamed (not on disk): from the official services (Pluto
-    /// TV: free, with its ads) before the other sites; off, after them.
+    /// TV, YouTube's channels: free, with their ads) before the other
+    /// sites; off, after them.
     pub official_first: bool,
 }
 

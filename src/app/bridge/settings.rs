@@ -834,7 +834,7 @@ fn player(ui: &mut Ui) -> Vec<Value> {
         ),
         check(
             ui,
-            "Stream from official services first (Pluto TV: free, with its ads)",
+            "Stream from official services first (Pluto TV, YouTube: free, with their ads)",
             official_first,
             |app, on| app.settings.player.official_first = on,
         ),

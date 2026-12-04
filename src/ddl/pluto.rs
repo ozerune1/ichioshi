@@ -829,7 +829,6 @@ mod tests {
         println!("its audio: {:?}", st.language);
         let local = rt
             .block_on(super::super::proxy::serve(
-                rt.handle(),
                 http,
                 &st.master,
                 st.referer.as_deref(),

@@ -7,6 +7,10 @@
 //! out are fetched: it's no open proxy. A playlist whose keys are DRM's
 //! isn't passed on (nothing here plays it), and an address is logged
 //! without its query (a stream's token may be in it).
+//!
+//! It serves a player's page too (YouTube's embedded player, see
+//! `youtube`): from here, an address of this device's, the page's embed
+//! is sent a Referer, which YouTube's player needs.
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
@@ -47,6 +51,8 @@ struct Proxy {
     port: u16,
     http: reqwest::Client,
     streams: Mutex<(HashMap<String, Entry>, VecDeque<String>)>,
+    /// Players' pages (by token; the oldest let go).
+    pages: Mutex<VecDeque<(String, String)>>,
 }
 
 static PROXY: tokio::sync::OnceCell<Arc<Proxy>> = tokio::sync::OnceCell::const_new();
@@ -68,35 +74,52 @@ fn token() -> String {
     out
 }
 
-/// The server, started (on `rt`) the first time it's wanted.
-async fn proxy(rt: &tokio::runtime::Handle, http: &reqwest::Client) -> Result<Arc<Proxy>> {
+/// The server, started the first time it's wanted: on a thread of its
+/// own (so it outlives whatever asked for it first).
+async fn proxy(http: &reqwest::Client) -> Result<Arc<Proxy>> {
     let http = http.clone();
-    let rt = rt.clone();
     PROXY
         .get_or_try_init(|| async move {
-            let listener = TcpListener::bind(("127.0.0.1", 0))
-                .await
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
                 .context("couldn't start the streams' server")?;
+            listener.set_nonblocking(true)?;
             let port = listener.local_addr()?.port();
             let p = Arc::new(Proxy {
                 port,
                 http,
                 streams: Mutex::new(Default::default()),
+                pages: Mutex::new(VecDeque::new()),
             });
             let served = p.clone();
-            rt.spawn(async move {
-                loop {
-                    let Ok((sock, _)) = listener.accept().await else {
-                        continue;
-                    };
-                    let p = served.clone();
-                    tokio::spawn(async move {
-                        if let Err(e) = handle(p, sock).await {
-                            tracing::debug!("stream server: {e:#}");
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .context("couldn't start the streams' server")?;
+            std::thread::Builder::new()
+                .name("stream server".into())
+                .spawn(move || {
+                    rt.block_on(async move {
+                        let listener = match TcpListener::from_std(listener) {
+                            Ok(l) => l,
+                            Err(e) => {
+                                tracing::warn!("stream server: {e}");
+                                return;
+                            }
+                        };
+                        loop {
+                            let Ok((sock, _)) = listener.accept().await else {
+                                continue;
+                            };
+                            let p = served.clone();
+                            tokio::spawn(async move {
+                                if let Err(e) = handle(p, sock).await {
+                                    tracing::debug!("stream server: {e:#}");
+                                }
+                            });
                         }
-                    });
-                }
-            });
+                    })
+                })
+                .context("couldn't start the streams' server")?;
             anyhow::Ok(p)
         })
         .await
@@ -104,13 +127,8 @@ async fn proxy(rt: &tokio::runtime::Handle, http: &reqwest::Client) -> Result<Ar
 }
 
 /// The address the player plays `master` (sent with `referer`) at.
-pub async fn serve(
-    rt: &tokio::runtime::Handle,
-    http: &reqwest::Client,
-    master: &str,
-    referer: Option<&str>,
-) -> Result<String> {
-    let p = proxy(rt, http).await?;
+pub async fn serve(http: &reqwest::Client, master: &str, referer: Option<&str>) -> Result<String> {
+    let p = proxy(http).await?;
     let url = Url::parse(master).context("the stream's address isn't one")?;
     let token = token();
     let mut entry = Entry {
@@ -128,6 +146,19 @@ pub async fn serve(
         }
     }
     Ok(format!("http://127.0.0.1:{}/{token}/{n}.m3u8", p.port))
+}
+
+/// The address a player's page (`html`) is shown at: this device's
+/// (`/<token>/player.html`), for a while.
+pub async fn serve_page(http: &reqwest::Client, html: String) -> Result<String> {
+    let p = proxy(http).await?;
+    let token = token();
+    let mut pages = p.pages.lock().unwrap();
+    pages.push_back((token.clone(), html));
+    while pages.len() > KEPT {
+        pages.pop_front();
+    }
+    Ok(format!("http://127.0.0.1:{}/{token}/player.html", p.port))
 }
 
 /// What an address is served as: its own name's ending (".ts", ".key"),
@@ -292,6 +323,25 @@ async fn handle(p: Arc<Proxy>, mut sock: TcpStream) -> Result<()> {
     let path = target.split('?').next().unwrap_or("");
     let mut parts = path.trim_start_matches('/').splitn(2, '/');
     let (token, file) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    // A player's page.
+    if file == "player.html" {
+        let page = (p.pages.lock().unwrap().iter())
+            .find(|(t, _)| t == token)
+            .map(|(_, html)| html.clone());
+        return match page {
+            Some(html) => {
+                respond(
+                    &mut sock,
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    html.as_bytes(),
+                    only_head,
+                )
+                .await
+            }
+            None => respond(&mut sock, "404 Not Found", "text/plain", b"", only_head).await,
+        };
+    }
     let n = file.split('.').next().and_then(|n| n.parse::<usize>().ok());
     let found = n.and_then(|n| {
         let s = p.streams.lock().unwrap();
@@ -413,7 +463,6 @@ mod tests {
         };
         let master = rt
             .block_on(serve(
-                rt.handle(),
                 &http,
                 &format!("{site}/v/master.m3u8"),
                 Some("https://site.example/"),
@@ -455,6 +504,45 @@ mod tests {
             .next()
             .unwrap();
         assert_eq!(get(&format!("http://127.0.0.1:{port}/0123/0.m3u8")).0, 404);
+    }
+
+    /// A player's page: served as HTML at its own address (where it starts
+    /// in its query), and no other token's.
+    #[test]
+    fn serves_a_players_page() {
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let http = reqwest::Client::new();
+        let url = rt
+            .block_on(serve_page(
+                &http,
+                "<!doctype html><title>Lamp Street</title>".to_owned(),
+            ))
+            .unwrap();
+        assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+        assert!(url.ends_with("/player.html"), "{url}");
+        let get = |url: String| {
+            rt.block_on(async {
+                let r = reqwest::get(url).await.unwrap();
+                let kind = r
+                    .headers()
+                    .get("content-type")
+                    .map(|v| v.to_str().unwrap().to_owned());
+                (r.status().as_u16(), kind, r.text().await.unwrap())
+            })
+        };
+        let (status, kind, body) = get(format!("{url}?start=95"));
+        assert_eq!(status, 200);
+        assert_eq!(kind.as_deref(), Some("text/html; charset=utf-8"));
+        assert_eq!(body, "<!doctype html><title>Lamp Street</title>");
+        let other = url.replace(
+            url.trim_end_matches("/player.html")
+                .rsplit('/')
+                .next()
+                .unwrap(),
+            "0123",
+        );
+        assert_eq!(get(other).0, 404);
     }
 
     /// As the phone's player takes it (mpv): a stream with its audio
@@ -537,7 +625,6 @@ mod tests {
         }));
         let url = rt
             .block_on(serve(
-                rt.handle(),
                 &reqwest::Client::new(),
                 &format!("{site}/master.m3u8"),
                 None,

@@ -1,6 +1,8 @@
 //! Playing an episode on the phone: where from (its file, an offline copy,
 //! Jellyfin's stream, or a direct-download site's) and where to start, for
-//! the UI's player; and how far it got, saved.
+//! the UI's player; and how far it got, saved. One from a site that plays
+//! it only in its own player (YouTube's channels) goes to the UI as
+//! "play_web": that player's page, shown in the app's web view.
 
 use std::sync::{Arc, Mutex};
 
@@ -9,6 +11,7 @@ use serde_json::{Value, json};
 use super::Core;
 use crate::app::App;
 use crate::app::watching::episode_files;
+use crate::ddl::youtube;
 
 /// Play episode `episode` of series `id`: the UI gets "play" with where
 /// from (or the app says why it can't). In a watch party, the host's
@@ -91,6 +94,7 @@ fn open(
     // say: asked for first (a moment at most).
     let mal = app.mal_id(id);
     let (http, rt) = (app.http.clone(), core.rt.clone());
+    let (web_title, web_name) = (title.clone(), name.clone());
     // `subs`: a stream's subtitle files (JSON: path, and language).
     let send = move |url: String, kind: &str, subs: String| {
         let mut request = json!({
@@ -187,6 +191,30 @@ fn open(
     let (emit, waker) = (core.emit.clone(), app.ctx.clone());
     core.rt.spawn(async move {
         match task.await {
+            // Its site's own player, in the app's web view.
+            Ok(p) if p.site.embedded() => {
+                // What its player's errors mean (by code; any other).
+                let errors: serde_json::Map<String, Value> = [2, 5, 100, 101, 150, 153]
+                    .into_iter()
+                    .map(|c| (c.to_string(), json!(youtube::error_text(c))))
+                    .collect();
+                emit("note", json!(p.note()));
+                emit(
+                    "play_web",
+                    json!({
+                        "id": id,
+                        "episode": episode,
+                        "title": web_title,
+                        "name": web_name,
+                        "url": p.url,
+                        "page": p.page,
+                        "site": p.site.name(),
+                        "start": start,
+                        "errors": errors,
+                        "error": youtube::error_text(0),
+                    }),
+                );
+            }
             Ok(p) => {
                 let subs: Vec<Value> = (p.subs.iter())
                     .map(|(lang, f)| json!({"path": f, "lang": lang}))

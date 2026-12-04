@@ -1,8 +1,9 @@
 //! Anime episodes played without saving them: from the direct-download
-//! sites (AniZone's, then ani.pm's) and the official services (Pluto TV:
-//! first, unless the player's settings say last), through the stream
-//! server here (see `crate::ddl::proxy`), with each language's best
-//! subtitles beside it.
+//! sites (AniZone's, then ani.pm's) and the official services (Pluto TV,
+//! YouTube's channels: first, unless the player's settings say last),
+//! through the stream server here (see `crate::ddl::proxy`), with each
+//! language's best subtitles beside it. YouTube's play in its own player
+//! (a web view), never in a watch party.
 
 use std::future::Future;
 
@@ -64,7 +65,8 @@ impl App {
     }
 
     /// An episode's stream, to be got (its subtitles in a folder of their
-    /// own); none if it can't be streamed.
+    /// own); none if it can't be streamed. In a watch party, not one that
+    /// plays only in its site's own player (it can't follow the party).
     pub(super) fn playable_task(
         &self,
         id: u64,
@@ -74,14 +76,15 @@ impl App {
             return None;
         }
         let want = self.stream_wanted(id)?;
-        let (rt, http) = (self.rt.clone(), self.http.clone());
+        let http = self.http.clone();
         let official_first = self.settings.player.official_first;
+        let embedded = self.party.role.is_none();
         let dir = self
             .state_dir
             .join("stream-subtitles")
             .join(format!("{id}-{episode}"));
         Some(async move {
-            crate::ddl::playable(&rt, &http, id, &want, episode, &dir, official_first)
+            crate::ddl::playable(&http, id, &want, episode, &dir, official_first, embedded)
                 .await
                 .map_err(|e| format!("{e:#}"))
         })

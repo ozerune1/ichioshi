@@ -8,11 +8,14 @@
 //!
 //! Official services (Pluto TV) are streamed the same way, but only
 //! streamed: never downloaded, their ads left in, nothing with DRM.
+//! Official YouTube channels' episodes play only in YouTube's own
+//! embedded player (see `youtube`).
 
 pub mod anipm;
 pub mod anizone;
 pub mod pluto;
 pub mod proxy;
+pub mod youtube;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -161,6 +164,7 @@ pub async fn stream(http: &reqwest::Client, ep: &StreamEpisode) -> Result<Stream
         StreamSite::AniPm => anipm::stream(http, &ep.url, ep.episode).await,
         StreamSite::AniZone => anizone::stream(http, &ep.url).await,
         StreamSite::PlutoTv => pluto::stream(http, &ep.url).await,
+        StreamSite::YouTube => bail!("YouTube's videos play only in its own player"),
         other => bail!("{} isn't a direct-download site", other.name()),
     }
 }
@@ -259,19 +263,29 @@ async fn write_subtitles(http: &reqwest::Client, s: &Stream, video: &Path) -> Re
 /// An episode played without saving it: the address the player plays
 /// (this computer's stream server), its subtitle files (each language's
 /// best, as ASS: `<dir>/episode.<language>.ass`), the site it's from, and
-/// its audio's language (ISO 639-2).
+/// its audio's language (ISO 639-2). From a site that plays it only in
+/// its own player ([`StreamSite::embedded`]): the address is that
+/// player's page (shown in a web view; where it starts: `?start=`
+/// seconds), and `page` the site's own page for it.
 #[derive(Clone, Debug)]
 pub struct Playable {
     pub url: String,
     pub subs: Vec<(String, PathBuf)>,
     pub site: StreamSite,
     pub audio: String,
+    pub page: Option<String>,
 }
 
 impl Playable {
     /// What the app says as it starts: where it's from ("Streaming from
     /// Pluto TV, free with its ads (English audio)").
     pub fn note(&self) -> String {
+        if self.site.embedded() {
+            return format!(
+                "Playing in {}'s own player, free with its ads",
+                self.site.name()
+            );
+        }
         let mut note = format!("Streaming from {}", self.site.name());
         if self.site.official() {
             note.push_str(", free with its ads");
@@ -287,12 +301,14 @@ impl Playable {
 }
 
 /// Where a show's episodes are on the sites (by AniList ID): AniZone's,
-/// then ani.pm's, then the official services'; kept a while.
+/// then ani.pm's, then the official services' (Pluto TV's, YouTube's);
+/// kept a while.
 type Kept = Vec<(u64, std::time::Instant, Vec<StreamEpisode>)>;
 static FOUND: std::sync::Mutex<Kept> = std::sync::Mutex::new(Vec::new());
 
 /// A show's episodes on the sites (AniZone's, then ani.pm's, then Pluto
-/// TV's).
+/// TV's, then the YouTube channels', where you are as Pluto's session
+/// says: see `youtube`).
 pub async fn episodes(
     http: &reqwest::Client,
     anilist: u64,
@@ -307,14 +323,22 @@ pub async fn episodes(
             return Ok(eps.clone());
         }
     }
-    let (zone, pm, pluto) = tokio::join!(
+    let official = async {
+        let found = pluto::find(http, want).await;
+        if !youtube::available() || want.format.as_deref() == Some("MOVIE") {
+            return (found, Ok(None));
+        }
+        let country = pluto::country(http).await;
+        (found, youtube::find(http, want, country.as_deref()).await)
+    };
+    let (zone, pm, (pluto, youtube)) = tokio::join!(
         anizone::find(http, want),
         anipm::find(http, anilist, &want.title),
-        pluto::find(http, want)
+        official
     );
     let mut out = Vec::new();
     let mut failed = Vec::new();
-    for found in [zone, pm, pluto] {
+    for found in [zone, pm, pluto, youtube] {
         match found {
             Ok(Some(f)) => out.extend(f.episodes),
             Ok(None) => {}
@@ -339,22 +363,41 @@ pub fn episodes_known(anilist: u64) -> Option<u32> {
 
 /// An episode to play without saving it: from the best site that has it
 /// (the next if one can't give it; the official services first, or
-/// last), through this computer's stream server, its subtitles in `dir`.
-#[allow(clippy::too_many_arguments)]
+/// last; of those, one played in its own player last, and only if
+/// `embedded`: not in a watch party), through this computer's stream
+/// server, its subtitles in `dir`.
 pub async fn playable(
-    rt: &tokio::runtime::Handle,
     http: &reqwest::Client,
     anilist: u64,
     want: &anizone::Wanted,
     episode: u32,
     dir: &Path,
     official_first: bool,
+    embedded: bool,
 ) -> Result<Playable> {
     let all = episodes(http, anilist, want).await?;
     let mut failed = Vec::new();
     let mut these: Vec<&StreamEpisode> = all.iter().filter(|e| e.episode == episode).collect();
-    these.sort_by_key(|e| e.site.official() != official_first);
+    these.sort_by_key(|e| (e.site.official() != official_first, e.site.embedded()));
     for ep in these {
+        if ep.site.embedded() {
+            if !embedded {
+                failed.push(format!(
+                    "{}: its own player can't be part of a watch party",
+                    ep.site.name()
+                ));
+                continue;
+            }
+            let title = format!("{} – Episode {episode}", want.title);
+            let html = youtube::player_page(&ep.url, &title)?;
+            return Ok(Playable {
+                url: proxy::serve_page(http, html).await?,
+                subs: Vec::new(),
+                site: ep.site,
+                audio: "und".to_owned(),
+                page: Some(ep.site.page(ep)),
+            });
+        }
         let s = match stream(http, ep).await {
             Ok(s) => s,
             Err(e) => {
@@ -362,7 +405,7 @@ pub async fn playable(
                 continue;
             }
         };
-        let url = proxy::serve(rt, http, &s.master, s.referer.as_deref()).await?;
+        let url = proxy::serve(http, &s.master, s.referer.as_deref()).await?;
         let _ = tokio::fs::remove_dir_all(dir).await;
         tokio::fs::create_dir_all(dir)
             .await
@@ -381,6 +424,7 @@ pub async fn playable(
             subs,
             site: ep.site,
             audio: s.language.clone().unwrap_or_else(|| "jpn".to_owned()),
+            page: None,
         });
     }
     if failed.is_empty() {
@@ -517,16 +561,8 @@ mod tests {
         };
         let dir = tempfile::tempdir().unwrap();
         let play = |first: bool| {
-            rt.block_on(playable(
-                rt.handle(),
-                &http,
-                990_031,
-                &want,
-                2,
-                dir.path(),
-                first,
-            ))
-            .unwrap()
+            rt.block_on(playable(&http, 990_031, &want, 2, dir.path(), first, true))
+                .unwrap()
         };
         let p = play(true);
         assert_eq!(p.site, StreamSite::PlutoTv);
@@ -553,6 +589,144 @@ mod tests {
             .block_on(download(
                 &http,
                 pluto,
+                &dir.path().join("x"),
+                &cancel,
+                |_, _| {},
+            ))
+            .unwrap_err();
+        assert!(
+            format!("{e:#}").contains("streamed, not downloaded"),
+            "{e:#}"
+        );
+    }
+
+    /// An episode only an official YouTube channel has (where you are as
+    /// Pluto TV's session says): its player's page, served here, YouTube's
+    /// own page beside it; not in a watch party; never downloaded.
+    #[test]
+    fn youtube_plays_in_its_own_player_never_in_a_party() {
+        let _net = crate::mock_http::mocked();
+        use crate::mock_http::{Resp, mock, reply};
+        use serde_json::json;
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *anizone::BASE.lock().unwrap() = None;
+                *pluto::BASE.lock().unwrap() = None;
+                *anipm::BASES.lock().unwrap() = None;
+                *youtube::BASE.lock().unwrap() = None;
+                youtube::forget_playlists();
+            }
+        }
+        let _reset = Reset;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let here = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let at = here.clone();
+        let statuses = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let asked = statuses.clone();
+        let server = rt.block_on(mock(move |req| {
+            let me = at.lock().unwrap().clone();
+            let path = req.target.split('?').next().unwrap();
+            let q = req.query();
+            match path {
+                // AniZone and Pluto TV: not there.
+                "/anime" => Resp::html(200, "<div x-data=\"{ items: JSON.parse('[]') }\">"),
+                "/v4/start" => reply(
+                    200,
+                    json!({
+                        "servers": {"vod": me, "search": me, "stitcher": me},
+                        "stitcherParams": "sid=s-1",
+                        "sessionToken": "tok-9",
+                        "session": {"countryCode": "GB"},
+                    }),
+                ),
+                "/v1/search" => reply(200, json!({"data": []})),
+                // YouTube's Data API.
+                "/playlists" => match q["channelId"].as_str() {
+                    "UCGbshtvS9t-8CW11W7TooQg" => reply(
+                        200,
+                        json!({"items": [
+                            {"id": "PLnight", "snippet": {"title": "[2031 Oct] Night Tide [English Sub]"}},
+                        ]}),
+                    ),
+                    _ => reply(200, json!({"items": []})),
+                },
+                "/playlistItems" => reply(
+                    200,
+                    json!({"items": [
+                        {"snippet": {"title": "《Night Tide》 - Episode 01 [English Sub]", "resourceId": {"videoId": "ccccccccc01"}}},
+                    ]}),
+                ),
+                "/videos" => {
+                    asked.lock().unwrap().push(q["id"].clone());
+                    reply(
+                        200,
+                        json!({"items": [{"id": "ccccccccc01",
+                            "status": {"embeddable": true, "privacyStatus": "public"},
+                            "contentDetails": {"regionRestriction": {"allowed": ["GB", "IE"]}}}]}),
+                    )
+                }
+                other => Resp::html(404, &format!("no {other}")),
+            }
+        }));
+        *here.lock().unwrap() = server.clone();
+        *anizone::BASE.lock().unwrap() = Some(server.clone());
+        *pluto::BASE.lock().unwrap() = Some(server.clone());
+        *anipm::BASES.lock().unwrap() = Some((server.clone(), server.clone()));
+        *youtube::BASE.lock().unwrap() = Some(server.clone());
+        youtube::forget_playlists();
+        let http = reqwest::Client::new();
+        let want = anizone::Wanted {
+            names: vec!["Night Tide".into()],
+            year: Some(2031),
+            format: Some("TV".into()),
+            episodes: Some(12),
+            title: "Night Tide".into(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let p = rt
+            .block_on(playable(&http, 990_032, &want, 1, dir.path(), true, true))
+            .unwrap();
+        assert_eq!(p.site, StreamSite::YouTube);
+        assert!(p.url.ends_with("/player.html"), "{}", p.url);
+        assert_eq!(
+            p.page.as_deref(),
+            Some("https://www.youtube.com/watch?v=ccccccccc01")
+        );
+        assert!(p.subs.is_empty());
+        assert_eq!(
+            p.note(),
+            "Playing in YouTube's own player, free with its ads"
+        );
+        let page = rt.block_on(async {
+            reqwest::get(format!("{}?start=60", p.url))
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap()
+        });
+        assert!(page.contains("var video = \"ccccccccc01\";"), "{page}");
+        assert!(page.contains("<title>Night Tide – Episode 1</title>"));
+        // (Its status asked once: it plays only in GB and IE, where
+        // Pluto TV's session says you are.)
+        assert_eq!(*statuses.lock().unwrap(), ["ccccccccc01"]);
+        // In a watch party: not YouTube's.
+        let e = rt
+            .block_on(playable(&http, 990_032, &want, 1, dir.path(), true, false))
+            .unwrap_err();
+        assert!(format!("{e:#}").contains("watch party"), "{e:#}");
+        // Never downloaded.
+        let all = rt.block_on(episodes(&http, 990_032, &want)).unwrap();
+        let yt = all
+            .iter()
+            .find(|e| e.site == StreamSite::YouTube)
+            .expect("YouTube's");
+        let cancel = AtomicBool::new(false);
+        let e = rt
+            .block_on(download(
+                &http,
+                yt,
                 &dir.path().join("x"),
                 &cancel,
                 |_, _| {},
@@ -641,12 +815,7 @@ mod tests {
             // Through the stream server: one choice, its addresses its own
             // (playlists only read; no video).
             let local = rt
-                .block_on(proxy::serve(
-                    rt.handle(),
-                    &http,
-                    &s.master,
-                    s.referer.as_deref(),
-                ))
+                .block_on(proxy::serve(&http, &s.master, s.referer.as_deref()))
                 .unwrap();
             let get = |u: &str| {
                 rt.block_on(async { reqwest::get(u).await.unwrap().text().await.unwrap() })
