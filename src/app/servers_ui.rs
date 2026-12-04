@@ -329,12 +329,13 @@ impl App {
                             return;
                         }
                         let jellyfin = self.servers.config.jellyfin.signed_in();
-                        self.library.series = build::merge(
-                            &self.library.series,
-                            built.series,
-                            jellyfin,
-                            &built.unread,
-                        );
+                        // (What you took out stays out, though Sonarr or
+                        // Radarr still has it.)
+                        let read: Vec<_> = (built.series.into_iter())
+                            .filter(|s| !self.library.removed(s.anilist_id))
+                            .collect();
+                        self.library.series =
+                            build::merge(&self.library.series, read, jellyfin, &built.unread);
                         self.library.save_or_warn();
                         self.servers.progress = built.progress;
                         self.servers.problems = built.problems;
@@ -425,31 +426,15 @@ impl App {
             return;
         }
         self.library.save_or_warn();
-        // 18+ series are kept here whichever library is shown: they go along.
-        let adult: Vec<crate::library::Series> = self
-            .library
-            .series
-            .iter()
-            .filter(|s| s.adult)
-            .cloned()
-            .collect();
         self.servers.config.mode = mode;
         let root = self.library_dir();
-        self.library = Library::load(library_file(&self.state_dir, mode), &root);
-        if !adult.is_empty() {
-            for s in adult {
-                match self
-                    .library
-                    .series
-                    .iter_mut()
-                    .find(|o| o.anilist_id == s.anilist_id)
-                {
-                    // (Unless the servers have it themselves.)
-                    Some(o) if o.remote.is_some() => {}
-                    Some(o) => *o = s,
-                    None => self.library.series.push(s),
-                }
-            }
+        let before = std::mem::replace(
+            &mut self.library,
+            Library::load(library_file(&self.state_dir, mode), &root),
+        );
+        // 18+ series are kept here whichever library is shown: they go
+        // along, and those taken out stay out.
+        if self.library.take_adult(&before) {
             self.library.save_or_warn();
         }
         self.pages.stats.clear();
@@ -684,6 +669,8 @@ impl App {
             Kind::Sonarr => self.servers.config.sonarr.clone(),
             Kind::Radarr => self.servers.config.radarr.clone(),
         };
+        // (Taken out of the library before: put on the servers, it's wanted.)
+        self.library.forget_removal(id);
         self.servers.busy.insert(id);
         self.spawn(async move {
             let result = match kind {
@@ -924,5 +911,127 @@ pub(super) fn ago(t: std::time::Instant) -> String {
         0..60 => "just now".into(),
         60..3600 => format!("{} min ago", s / 60),
         _ => format!("{} h ago", s / 3600),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::app::{Action, Waker};
+    use crate::library::{NewSeries, Remote, RemoteEpisode};
+
+    /// An 18+ series that's in Sonarr too, its page offering Remove (18+
+    /// series are kept here, not on the servers): taken out, it stays out,
+    /// though each read of the servers (and a restart) finds it in Sonarr
+    /// still, and it's left there; added again, it's back.
+    #[test]
+    fn an_18_series_taken_out_isnt_brought_back_by_the_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let state = dir.path().join("state");
+        let root = dir.path().join("library");
+        let start = || {
+            let mut app = App::create(
+                rt.handle().clone(),
+                state.clone(),
+                Waker::new(|| {}, |_| {}),
+            );
+            app.settings.adult = true;
+            app.settings.library_dir = root.clone();
+            app
+        };
+        let mut app = start();
+        app.servers_action(ServersAction::SetMode(LibraryMode::Servers));
+        // (The mode kept, as the app does now and then.)
+        app.servers_tick();
+        let new = |id: u64, adult: bool| NewSeries {
+            anilist_id: id,
+            romaji: Some(
+                if id == 18 {
+                    "Night Tide"
+                } else {
+                    "Lamp Street"
+                }
+                .into(),
+            ),
+            adult,
+            ..Default::default()
+        };
+        // Sonarr's: what a read of it gives (no 18+ flag: Sonarr doesn't say).
+        let in_sonarr = |id: u64| {
+            let mut scratch = Library::load(dir.path().join("scratch.json"), &root);
+            let mut s = scratch.add(&new(id, false), &root).clone();
+            s.folder = Default::default();
+            s.remote = Some(Remote {
+                arr: ArrRef::Sonarr {
+                    id,
+                    tvdb: id * 100,
+                    season: 1,
+                    offset: 0,
+                },
+                path: format!("/tv/{id}"),
+                slug: format!("show-{id}"),
+                monitored: true,
+                jellyfin: None,
+                episodes: BTreeMap::from([(
+                    1,
+                    RemoteEpisode {
+                        monitored: true,
+                        ..Default::default()
+                    },
+                )]),
+            });
+            s
+        };
+        let read = |app: &mut App| {
+            let built = Built {
+                series: vec![in_sonarr(18), in_sonarr(19)],
+                ..Default::default()
+            };
+            let seq = app.servers.seq;
+            app.handle_servers_msg(ServersMsg::Built {
+                seq,
+                result: Ok((Arc::new(Default::default()), built)),
+            });
+        };
+        let ids = |app: &App| {
+            let mut v: Vec<u64> = app.library.series.iter().map(|s| s.anilist_id).collect();
+            v.sort_unstable();
+            v
+        };
+        read(&mut app);
+        assert_eq!(ids(&app), [18, 19]);
+
+        // Remove, on its page: out, and said to be in Sonarr still.
+        app.perform(Action::AskRemoveSeries(18));
+        assert_eq!(ids(&app), [19]);
+        assert_eq!(
+            app.status.as_ref().map(|s| s.text.as_str()),
+            Some(
+                "Removed Night Tide from your library (it's still in Sonarr, and won't come back here from it)"
+            )
+        );
+        read(&mut app);
+        assert_eq!(ids(&app), [19], "back after a read of the servers");
+
+        // A restart (an update): still out.
+        drop(app);
+        let mut app = start();
+        assert!(app.servers_mode());
+        assert_eq!(ids(&app), [19]);
+        read(&mut app);
+        assert_eq!(ids(&app), [19], "back after a restart");
+
+        // Added again by you: back, as Sonarr has it.
+        let root = app.library_dir();
+        app.library.add(&new(18, true), &root);
+        read(&mut app);
+        assert_eq!(ids(&app), [18, 19]);
+        assert!(app.library.find(18).unwrap().remote.is_some());
     }
 }
