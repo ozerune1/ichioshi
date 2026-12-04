@@ -2,6 +2,7 @@
   // The library: how it is, what's next to watch, and your series.
   import Button from "../lib/Button.svelte";
   import Poster from "../lib/Poster.svelte";
+  import LibrarySwitch from "../lib/LibrarySwitch.svelte";
   import { goTab, press } from "../lib/api";
   import { app } from "../lib/store.svelte";
 
@@ -63,6 +64,7 @@
 </script>
 
 <div class="page">
+  <LibrarySwitch to_calendar={page.to_calendar} />
   <p class="muted small">{page.summary}</p>
   {#if page.about.servers}
     <p class="small about">

@@ -416,16 +416,10 @@ impl Gui {
                 column![grid].push(end).into()
             }
         };
-        // A phone's: Browse or Calendar on top (anime's: only they air).
+        // A phone's: its choices one under another.
         if small {
-            let top: Element<'_, Message> = if f.kind.airs() {
-                column![self.discover_switch(false), gap(14.0)].into()
-            } else {
-                space().into()
-            };
             let switch = self.source_switch().unwrap_or_else(|| space().into());
             return page(column![
-                top,
                 switch,
                 controls.wrap().vertical_spacing(8),
                 gap(12.0),

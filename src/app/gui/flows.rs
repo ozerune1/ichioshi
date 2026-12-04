@@ -3488,8 +3488,9 @@ fn library_has_an_adult_tab_and_types() {
 }
 
 /// Anime or manga, from the sidebar: Discover asks AniList for that kind
-/// (each keeping its own choices), the calendar is anime's, and searching
-/// finds that kind.
+/// (each keeping its own choices), each kind's library has its calendar
+/// (but novels', which have no dates to go by), and searching finds that
+/// kind.
 #[test]
 fn switches_between_anime_and_manga() {
     let _net = crate::mock_http::mocked();
@@ -3542,8 +3543,9 @@ fn switches_between_anime_and_manga() {
     wait_for(&mut h, "Show One");
     send(&mut h, [edit(|g| g.app.discover.cycle_tag("Drama"))]);
 
-    // Manga: the sidebar says so, the calendar's gone, AniList is asked
-    // for manga (by where they're from, not by season).
+    // Manga: the sidebar says so, AniList is asked for manga (by where
+    // they're from, not by season). The calendar's the library's, not
+    // Discover's.
     click(&mut h, "Manga");
     assert_eq!(h.app.kind(), crate::media::MediaKind::Manga);
     assert!(shows(&h, "manga library"));
@@ -3576,9 +3578,14 @@ fn switches_between_anime_and_manga() {
         (Some("MANGA"), Some("ink"))
     );
 
-    // The library says where manga will be.
+    // The library says where manga will be, and has manga's calendar.
     click(&mut h, "Library");
     assert!(shows(&h, "Your manga library is empty"));
+    assert!(shows(&h, "Calendar"));
+    // Novels have none (nothing dates their chapters).
+    click(&mut h, "Novels");
+    assert!(shows(&h, "Your novels library is empty"));
+    assert!(!shows(&h, "Calendar"));
 
     // Back to anime: as it was left.
     click(&mut h, "Anime");
@@ -3608,6 +3615,96 @@ fn switches_between_anime_and_manga() {
     set_size(1440.0, 900.0);
     super::style::set_width(1440.0);
     picked.unwrap();
+}
+
+/// The library's calendars, each kind's, on a computer and on a phone:
+/// what you've seen marked so, what's out and not seen yet, and what's
+/// still to come. Nothing is fetched (see `pretend_calendars`; the sites
+/// are pointed nowhere, to be sure).
+#[test]
+fn library_calendars_mark_what_you_have_seen() {
+    let _net = crate::mock_http::mocked();
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+            *crate::mangadex::BASE.lock().unwrap() = None;
+            set_size(1440.0, 900.0);
+            super::style::set_width(1440.0);
+        }
+    }
+    let nowhere = || Some("http://127.0.0.1:9".to_owned());
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = nowhere();
+    *crate::mangadex::BASE.lock().unwrap() = nowhere();
+    let _reset = Reset;
+    let (base, out) = dir("calendars");
+    let mut h = app_harness(base.path());
+    set_size(1440.0, 1000.0);
+    let (past, ahead) = crate::app::calendar_ui::pretend_calendars(&mut h.app, base.path());
+    h.app.calendar.week = past;
+
+    // Anime: the library's switch to its calendar; last week's episodes,
+    // seen and not (what's on no list of yours left out).
+    click(&mut h, "Calendar");
+    assert!(matches!(h.app.page, Page::Calendar));
+    assert!(shows(&h, "Ep 4 of 12") && shows(&h, "Not watched"));
+    assert!(shows(&h, "Aired, not watched"), "the legend");
+    assert!(!shows(&h, "Paper Moon"));
+    save(&h, &out, "1-anime");
+    click(&mut h, "Show full schedule");
+    assert!(shows(&h, "Paper Moon"));
+    click(&mut h, "Show full schedule");
+    // Back from a show opened there: to the calendar.
+    click(&mut h, "Lamp Street");
+    assert!(matches!(h.app.page, Page::Anime(_)));
+    click(&mut h, "←");
+    assert!(matches!(h.app.page, Page::Calendar));
+
+    // Manga: its calendar (the page stays the calendar): chapters out,
+    // read and not.
+    click(&mut h, "Manga");
+    assert!(matches!(h.app.page, Page::Calendar));
+    assert!(shows(&h, "Ch 9–10") && shows(&h, "1 of 2 read") && shows(&h, "Ch 8"));
+    assert!(shows_containing(&h, "Not on MangaDex: “Night Tide”"));
+    save(&h, &out, "2-manga");
+
+    // Visual novels: releases, finished and not.
+    click(&mut h, "VNs");
+    assert!(shows(&h, "Lamp Street: English") && shows(&h, "Not finished"));
+    assert!(shows(&h, "Night Tide: Steam"));
+    save(&h, &out, "3-vns");
+    h.app.calendar.week = ahead;
+    redraw(&mut h);
+    assert!(shows(&h, "Night Tide: Switch") && shows(&h, "Still to come"));
+
+    // Novels have none: the library.
+    click(&mut h, "Novels");
+    assert!(matches!(h.app.page, Page::Home));
+    assert!(!shows(&h, "Calendar"));
+
+    // A phone's: the library's switch, a day at a time.
+    set_size(412.0, 900.0);
+    super::style::set_width(412.0);
+    send(
+        &mut h,
+        [act(Action::SetKind(crate::media::MediaKind::Anime))],
+    );
+    send(&mut h, [act(Action::GoLibrary)]);
+    assert!(shows(&h, "Library") && shows(&h, "Calendar"));
+    click(&mut h, "Calendar");
+    h.app.calendar.week = past;
+    h.cal_day = Some(past + chrono::Days::new(2));
+    redraw(&mut h);
+    assert!(shows(&h, "Ep 5 of 12") && shows(&h, "Not watched"));
+    save(&h, &out, "4-phone-anime");
+    send(
+        &mut h,
+        [act(Action::SetKind(crate::media::MediaKind::Manga))],
+    );
+    h.cal_day = Some(past + chrono::Days::new(4));
+    redraw(&mut h);
+    assert!(shows(&h, "1 of 2 read"));
+    save(&h, &out, "5-phone-manga");
 }
 
 /// A manga's page: from Discover, with who made it; into the manga
@@ -6254,8 +6351,8 @@ fn discover_goes_on_as_you_scroll() {
     assert!(!shows(&h, "Loading more…"));
 }
 
-/// Discover (AniList's lists), the calendar (your lists' anime airing this
-/// week; everything when asked), and on a series page MyAnimeList's
+/// Discover (AniList's lists), the library's calendar (your lists' anime
+/// airing this week; everything when asked), and on a series page MyAnimeList's
 /// episode scores and each episode's discussion on both sites. AniList
 /// and MyAnimeList are mocks.
 #[test]
@@ -6556,7 +6653,9 @@ fn discovers_schedules_and_discusses() {
     assert!(!shows(&h, "Loading more…"));
     save(&h, &out, "1b-search-more");
 
-    // The calendar: your list's anime only (not the dropped one)...
+    // The calendar, the library's: your list's anime only (not the
+    // dropped one)...
+    click(&mut h, "Library");
     click(&mut h, "Calendar");
     wait_for(&mut h, "Show One");
     assert!(!shows(&h, "Dropped Show") && !shows(&h, "Someone Else's"));
@@ -6648,6 +6747,7 @@ fn discover_and_discuss_live() {
     });
     fetch_images(&mut h);
     save(&h, &out, "1-discover");
+    click(&mut h, "Library");
     click(&mut h, "Calendar");
     click(&mut h, "Show full schedule");
     wait(&mut h, "the schedule", |g| {

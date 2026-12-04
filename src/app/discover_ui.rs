@@ -1,13 +1,11 @@
-//! Discover (AniList's lists of anime) and the airing calendar: what's
-//! airing each day of a week, for the anime on your lists (or everything).
+//! Discover (AniList's lists of anime), and opening what it (or the
+//! library's calendar) shows. The calendar's in calendar_ui.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use chrono::{Datelike, Local, NaiveDate, TimeZone};
-
 use super::{App, Msg, Origin, Page};
-use crate::browse::{self, Airing, Choice, Filter, Media, Sort, Tag};
+use crate::browse::{self, Choice, Filter, Media, Sort, Tag};
 use crate::media::MediaKind;
 use crate::tracking::{Service, Status};
 
@@ -219,40 +217,8 @@ impl DiscoverState {
     }
 }
 
-pub(super) struct CalendarState {
-    /// The Monday of the week shown.
-    pub(super) week: NaiveDate,
-    /// Everything airing, not just your lists'.
-    pub(super) full: bool,
-    pub(super) weeks: HashMap<NaiveDate, (Loaded<Vec<Airing>>, Instant)>,
-}
-
-impl Default for CalendarState {
-    fn default() -> Self {
-        Self {
-            week: monday_of(Local::now().date_naive()),
-            full: false,
-            weeks: HashMap::new(),
-        }
-    }
-}
-
-pub(super) fn monday_of(day: NaiveDate) -> NaiveDate {
-    day - chrono::Days::new(u64::from(day.weekday().num_days_from_monday()))
-}
-
-/// Midnight starting `day`, here (Unix time).
-pub(super) fn midnight(day: NaiveDate) -> i64 {
-    let at = day.and_hms_opt(0, 0, 0).expect("midnight");
-    Local
-        .from_local_datetime(&at)
-        .earliest()
-        .map_or_else(|| at.and_utc().timestamp(), |t| t.timestamp())
-}
-
 impl App {
-    /// Fetch what Discover or the calendar shows, if it isn't here (or is
-    /// old).
+    /// Fetch what Discover shows, if it isn't here (or is old).
     pub(super) fn request_browse(&mut self) {
         // (Visual novels' Discover is VNDB's: see `vn_tick`.)
         if self.vns_shown() {
@@ -286,29 +252,6 @@ impl App {
                         page: 1,
                         result,
                     }
-                });
-            }
-            Page::Calendar => {
-                let week = self.calendar.week;
-                let stale = |(loaded, at): &(Loaded<Vec<Airing>>, Instant)| match loaded {
-                    Loaded::Loading => false,
-                    Loaded::Ready(_) => at.elapsed() > KEEP,
-                    Loaded::Failed(_) => at.elapsed() > Duration::from_secs(60),
-                };
-                if self.calendar.weeks.get(&week).is_some_and(|w| !stale(w)) {
-                    return;
-                }
-                self.calendar
-                    .weeks
-                    .insert(week, (Loaded::Loading, Instant::now()));
-                let client = self.http.clone();
-                let (from, to) = (midnight(week), midnight(week + chrono::Days::new(7)));
-                let adult = self.adult_on();
-                self.spawn(async move {
-                    let result = browse::schedule(&client, from, to, adult)
-                        .await
-                        .map_err(|e| format!("{e:#}"));
-                    Msg::Schedule { week, result }
                 });
             }
             _ => {}
@@ -419,31 +362,8 @@ impl App {
         list_ids(&filter.lists, entries)
     }
 
-    pub(super) fn handle_schedule(&mut self, week: NaiveDate, result: Result<Vec<Airing>, String>) {
-        let loaded = match result {
-            Ok(list) => Loaded::Ready(list),
-            Err(e) => Loaded::Failed(e),
-        };
-        self.calendar.weeks.insert(week, (loaded, Instant::now()));
-    }
-
-    /// Whether an anime is on your lists, and not dropped on any of them.
-    /// Without lists, whether it's in the library.
-    pub(super) fn on_your_lists(&self, m: &Media) -> bool {
-        let t = &self.tracking;
-        if !t.any() {
-            return self.library.find(m.id).is_some();
-        }
-        let anilist = t.lists.get(&Service::AniList).and_then(|l| l.get(&m.id));
-        let mal = m
-            .id_mal
-            .or_else(|| t.key(Service::Mal, m.id))
-            .and_then(|k| t.lists.get(&Service::Mal)?.get(&k));
-        still_yours([anilist, mal].into_iter().flatten().map(|e| e.status))
-    }
-
-    /// An anime from Discover or the calendar: its page (the library's, if
-    /// it's there), its SeaDex entry looked up.
+    /// An anime (or manga) from Discover or the calendar: its page (the
+    /// library's, if it's there), its SeaDex entry looked up.
     pub(super) fn open_media(&mut self, media: Media, origin: Origin) {
         if media.kind.is_book() {
             self.open_manga(media, origin);
@@ -536,32 +456,9 @@ fn list_ids(
     }
 }
 
-/// On a list, and dropped on none: a list you've dropped it on is the one
-/// you keep up to date (the other may not be).
-fn still_yours(statuses: impl Iterator<Item = Status>) -> bool {
-    let mut any = false;
-    for s in statuses {
-        if s == Status::Dropped {
-            return false;
-        }
-        any = true;
-    }
-    any
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dropped_on_either_list_is_not_yours() {
-        use Status::*;
-        assert!(still_yours([Watching].into_iter()));
-        assert!(still_yours([Watching, Planning].into_iter()));
-        assert!(!still_yours([Watching, Dropped].into_iter()));
-        assert!(!still_yours([Dropped, Watching].into_iter()));
-        assert!(!still_yours([].into_iter()), "on no list");
-    }
 
     #[test]
     fn list_choices_become_anilist_ids() {
@@ -705,13 +602,5 @@ mod tests {
         p.add(3, vec![6], false, |i| *i);
         assert_eq!((p.items.len(), p.wanted()), (6, None), "the last page");
         assert_eq!(Paged::first(vec![1u64], false).wanted(), None);
-    }
-
-    #[test]
-    fn weeks_start_on_monday() {
-        let day = |d| NaiveDate::from_ymd_opt(2026, 11, d).unwrap();
-        assert_eq!(monday_of(day(22)), day(16), "a Sunday");
-        assert_eq!(monday_of(day(16)), day(16));
-        assert_eq!(midnight(day(17)) - midnight(day(16)), 86_400);
     }
 }

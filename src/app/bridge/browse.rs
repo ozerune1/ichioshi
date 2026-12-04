@@ -1,11 +1,11 @@
-//! Finding anime: Discover (AniList's shelves), the calendar, searching,
-//! and choosing a release's files to download.
+//! Finding anime: Discover (AniList's shelves), searching, and choosing a
+//! release's files to download.
 
-use chrono::{Datelike, Days, Local};
+use chrono::{Datelike, Local};
 use serde_json::{Value, json};
 
 use super::ui::Ui;
-use crate::app::discover_ui::{LIST_CHOICES, Loaded, More, list_choice_name, midnight, monday_of};
+use crate::app::discover_ui::{LIST_CHOICES, Loaded, More, list_choice_name};
 use crate::app::{Action, App, FilesPage, Origin, Page, Picker, fmt_bytes, is_video};
 use crate::browse::{self, COUNTRIES, Choice, Filter, GENRES, Media, Season, Sort};
 use crate::media::MediaKind;
@@ -155,7 +155,6 @@ fn nhentai_discover(ui: &mut Ui) -> Value {
     };
     json!({
         "kind": "discover",
-        "calendar": false,
         "nh": true,
         "sources": sources(ui),
         "sorts": sorts,
@@ -317,7 +316,6 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
     };
     json!({
         "kind": "discover",
-        "calendar": false,
         "sources": sources,
         "sorts": sorts,
         "seasons": anime.then_some(seasons),
@@ -337,99 +335,7 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
         "list": list,
         "state": state,
         "more": more,
-        "to_calendar": anime.then(|| ui.act(Action::GoCalendar)),
         "unit": f.kind.name().to_lowercase(),
-    })
-}
-
-pub(super) fn calendar(ui: &mut Ui) -> Value {
-    let app = ui.app;
-    let c = &app.calendar;
-    let today = Local::now().date_naive();
-    let week = c.week;
-    let last = week + Days::new(6);
-    let range = if week.format("%b").to_string() == last.format("%b").to_string() {
-        format!("{} – {}", week.format("%-d"), last.format("%-d %B %Y"))
-    } else {
-        format!("{} – {}", week.format("%-d %b"), last.format("%-d %b %Y"))
-    };
-    let whose = if c.full {
-        "everything airing"
-    } else if app.tracking.any() {
-        "the anime on your lists (but not dropped)"
-    } else {
-        "your library's anime (sign in to AniList or MyAnimeList for your lists)"
-    };
-    let now = chrono::Utc::now().timestamp();
-    let (days, state) = match c.weeks.get(&week).map(|(l, _)| l) {
-        None | Some(Loaded::Loading) => {
-            (Vec::new(), json!({"text": "Reading AniList's schedule…"}))
-        }
-        Some(Loaded::Failed(e)) => (
-            Vec::new(),
-            json!({
-                "text": format!("Couldn't read the schedule: {e}"),
-                "error": true,
-                "retry": ui.edit(move |app| { app.calendar.weeks.remove(&week); }),
-            }),
-        ),
-        Some(Loaded::Ready(airing)) => {
-            let shown: Vec<_> = airing
-                .iter()
-                .filter(|a| c.full || app.on_your_lists(&a.media))
-                .collect();
-            let days = (0..7)
-                .map(|i| {
-                    let day = week + Days::new(i);
-                    let (from, to) = (midnight(day), midnight(day + Days::new(1)));
-                    let items: Vec<Value> = shown
-                        .iter()
-                        .filter(|a| a.at >= from && a.at < to)
-                        .map(|a| {
-                            let m = &a.media;
-                            json!({
-                                "time": chrono::DateTime::from_timestamp(a.at, 0)
-                                    .map(|t| t.with_timezone(&Local).format("%H:%M").to_string()),
-                                "title": m.title(),
-                                "cover": m.cover,
-                                "episode": match m.episodes {
-                                    Some(n) => format!("Ep {} of {n}", a.episode),
-                                    None => format!("Ep {}", a.episode),
-                                },
-                                "aired": a.at < now,
-                                "status": list_status(ui, m).map(status),
-                                "open": ui.act(Action::OpenMedia(Box::new(m.clone()), Origin::Calendar)),
-                            })
-                        })
-                        .collect();
-                    json!({
-                        "date": day.to_string(),
-                        "weekday": day.format("%a").to_string(),
-                        "day": day.format("%-d").to_string(),
-                        "long": day.format("%A %-d %B").to_string(),
-                        "today": day == today,
-                        "items": items,
-                    })
-                })
-                .collect();
-            (days, Value::Null)
-        }
-    };
-    json!({
-        "kind": "discover",
-        "calendar": true,
-        "week": week.to_string(),
-        "range": range,
-        "whose": whose,
-        "full": {"on": c.full, "id": ui.edit(|app| app.calendar.full = !app.calendar.full)},
-        "previous": ui.edit(|app| app.calendar.week = app.calendar.week - Days::new(7)),
-        "next": ui.edit(|app| app.calendar.week = app.calendar.week + Days::new(7)),
-        "this_week": (week != monday_of(today)).then(|| ui.edit(|app| {
-            app.calendar.week = monday_of(Local::now().date_naive())
-        })),
-        "days": days,
-        "state": state,
-        "to_browse": ui.act(Action::GoDiscover),
     })
 }
 

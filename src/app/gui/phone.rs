@@ -1,7 +1,7 @@
 //! A phone's layout (windows narrower than `style::COMPACT_BELOW`): a bar on
 //! top with the page's name and a way back, four tabs along the bottom
-//! (Library, Discover, Downloads, More), the settings as a list to tap
-//! into, and Discover with its calendar.
+//! (Library, Discover, Downloads, More), and the settings as a list to tap
+//! into.
 
 use iced::widget::{Column, Row, button, column, container, row, rule, space, text};
 use iced::{Alignment, Color, Element, Fill};
@@ -92,13 +92,10 @@ impl Gui {
     fn tab(&self) -> Tab {
         let in_library = |id: u64| self.app.library.find(id).is_some();
         match &self.app.page {
-            Page::Home | Page::Remux(_) => Tab::Library,
-            Page::Discover | Page::Calendar | Page::Results | Page::Files(_) => Tab::Discover,
+            Page::Home | Page::Calendar | Page::Remux(_) => Tab::Library,
+            Page::Discover | Page::Results | Page::Files(_) => Tab::Discover,
             Page::Anime(ap) => {
-                let found = matches!(
-                    ap.origin,
-                    Origin::Discover | Origin::Calendar | Origin::Results
-                );
+                let found = matches!(ap.origin, Origin::Discover | Origin::Results);
                 if found && !in_library(ap.anime.anilist_id) {
                     Tab::Discover
                 } else {
@@ -114,7 +111,8 @@ impl Gui {
                 }
             }
             Page::Vn(p) => {
-                if p.origin != Origin::Library && self.app.vn.library.find(p.vn.id).is_none() {
+                let found = !matches!(p.origin, Origin::Library | Origin::Calendar);
+                if found && self.app.vn.library.find(p.vn.id).is_none() {
                     Tab::Discover
                 } else {
                     Tab::Library
@@ -180,8 +178,8 @@ impl Gui {
     fn top_bar(&self) -> Element<'_, Message> {
         let section = self.settings_section;
         let (title, back): (String, Option<Message>) = match &self.app.page {
-            Page::Home => ("Library".into(), None),
-            Page::Discover | Page::Calendar => ("Discover".into(), None),
+            Page::Home | Page::Calendar => ("Library".into(), None),
+            Page::Discover => ("Discover".into(), None),
             Page::Results => ("Search".into(), None),
             Page::Downloads => ("Downloads".into(), None),
             Page::Settings => match section {
@@ -335,45 +333,6 @@ impl Gui {
         .into()
     }
 
-    /// Discover's two halves: AniList's shelves, and the calendar.
-    pub(super) fn discover_switch(&self, calendar: bool) -> Element<'_, Message> {
-        let half = |name: &'static str, on: bool, to: Message| {
-            button(
-                container(
-                    text(name)
-                        .size(14)
-                        .font(SEMI)
-                        .color(if on { TEXT } else { MUTED }),
-                )
-                .center_x(Fill),
-            )
-            .width(Fill)
-            .padding([8, 0])
-            .on_press(to)
-            .style(move |_, _| button::Style {
-                background: on.then(|| fill_color(ACCENT.scale_alpha(0.22))),
-                text_color: TEXT,
-                border: rounded(9.0),
-                ..button::Style::default()
-            })
-        };
-        container(
-            row![
-                half("Browse", !calendar, act(Action::GoDiscover)),
-                half("Calendar", calendar, act(Action::GoCalendar)),
-            ]
-            .spacing(4),
-        )
-        .padding(4)
-        .width(Fill)
-        .style(|_| container::Style {
-            background: Some(fill_color(SURFACE)),
-            border: rounded(12.0),
-            ..Default::default()
-        })
-        .into()
-    }
-
     /// More: how things are, the playlist, and the settings' groups.
     pub(super) fn more_page(&self) -> Element<'_, Message> {
         let a = &self.app;
@@ -488,7 +447,6 @@ impl Gui {
                 self.app.page = Page::Settings;
                 iced::Task::none()
             }
-            Page::Calendar => self.act(Action::GoDiscover),
             Page::Home => {
                 #[cfg(target_os = "android")]
                 crate::android::to_background();

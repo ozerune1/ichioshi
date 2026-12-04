@@ -80,24 +80,25 @@ impl Gui {
         let came_from = |o: Origin| matches!(page, Page::Anime(ap) if ap.origin == o);
         let manga_from = |o: Origin| matches!(page, Page::Manga(mp) if mp.origin == o);
         let manga_saved = |id: u64| self.app.manga.library.find(id).is_some();
+        // (The library's calendar, and what's opened from it, too.)
         let on_library = match page {
-            Page::Home => true,
+            Page::Home | Page::Calendar => true,
             Page::Anime(ap) => {
                 ap.opened_from_library()
+                    || ap.origin == Origin::Calendar
                     || (ap.origin == Origin::Results && in_library(ap.anime.anilist_id))
             }
             Page::Manga(mp) => {
-                mp.origin == Origin::Library
+                matches!(mp.origin, Origin::Library | Origin::Calendar)
                     || (mp.origin == Origin::Results && manga_saved(mp.media.id))
             }
-            Page::Vn(p) => p.origin == Origin::Library,
+            Page::Vn(p) => matches!(p.origin, Origin::Library | Origin::Calendar),
             _ => false,
         };
         let on_discover = matches!(page, Page::Discover)
             || came_from(Origin::Discover)
             || manga_from(Origin::Discover)
-            || matches!(page, Page::Vn(p) if p.origin != Origin::Library);
-        let on_calendar = matches!(page, Page::Calendar) || came_from(Origin::Calendar);
+            || matches!(page, Page::Vn(p) if !matches!(p.origin, Origin::Library | Origin::Calendar));
         let on_search = match page {
             Page::Results | Page::Files(_) => true,
             Page::Anime(ap) => ap.origin == Origin::Results && !in_library(ap.anime.anilist_id),
@@ -116,7 +117,6 @@ impl Gui {
                 act(Action::GoLibrary),
             ),
             ("✦", "Discover", None, on_discover, act(Action::GoDiscover)),
-            ("◷", "Calendar", None, on_calendar, act(Action::GoCalendar)),
             (
                 "↓",
                 "Downloads",
@@ -162,10 +162,10 @@ impl Gui {
                 }),
             ),
         ];
-        // The calendar and the playlist are anime's (a watch party reads
-        // manga and novels too).
+        // The playlist is anime's (a watch party reads manga and novels
+        // too; the calendar's in the library).
         if !anime {
-            places.retain(|p| !matches!(p.1, "Calendar" | "Playlist"));
+            places.retain(|p| p.1 != "Playlist");
         }
         places
     }
@@ -424,14 +424,18 @@ impl Gui {
 
     // ── Library ───────────────────────────────────────────────────────
 
+    /// The library of the kind shown, under the switch to its calendar.
     pub(super) fn library_page(&self) -> Element<'_, Message> {
+        let library = match self.app.kind() {
+            MediaKind::VisualNovel => self.vn_library_page(),
+            MediaKind::Manga | MediaKind::Novel => self.manga_library_page(),
+            MediaKind::Anime => self.anime_library_page(),
+        };
+        self.under_library_switch(library, false)
+    }
+
+    fn anime_library_page(&self) -> Element<'_, Message> {
         let a = &self.app;
-        if a.kind() == MediaKind::VisualNovel {
-            return self.vn_library_page();
-        }
-        if a.kind() != MediaKind::Anime {
-            return self.manga_library_page();
-        }
         let episodes: usize = a.pages.stats.values().map(|s| s.files.len()).sum();
         let bytes: u64 = a.pages.stats.values().map(|s| s.bytes).sum();
         let top_line: Element<'_, Message> = if a.servers_mode() {

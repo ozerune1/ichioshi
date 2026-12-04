@@ -3,6 +3,7 @@
   // kept off your lists) and by type (manga, manhwa, manhua, one-shot).
   import Button from "../lib/Button.svelte";
   import Poster from "../lib/Poster.svelte";
+  import LibrarySwitch from "../lib/LibrarySwitch.svelte";
   import { press } from "../lib/api";
 
   let { page }: { page: any } = $props();
@@ -59,6 +60,7 @@
 </script>
 
 <div class="page">
+  <LibrarySwitch to_calendar={page.to_calendar} />
   <p class="muted small">{page.summary}</p>
   {#if !page.series.length}
     <div class="empty">
