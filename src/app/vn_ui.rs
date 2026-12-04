@@ -6246,10 +6246,12 @@ mod store_filters {
         let base = rt.block_on(mock(move |req| {
             let path = req.target.split('?').next().unwrap_or("").to_owned();
             match path.as_str() {
-                "/kimochi.info/wp-json/wp/v2/posts" => reply(
+                // (Its search page: its REST API is closed.)
+                "/kimochi.info/" => Resp::html(
                     200,
-                    json!([{"link": "https://kimochi.info/lamp-street/", "date": "2026-11-02T10:00:00",
-                            "title": {"rendered": "Lamp Street [English]"}, "content": {"rendered": ""}}]),
+                    r#"<main><article class="group flex flex-col"><a href="https://kimochi.info/lamp-street/"
+                        aria-label="Lamp Street [English]" class="flex flex-col h-full"><h3>Lamp Street [English]</h3>
+                        <span class="text-[9px]">Nov 2, 2026</span></a></article></main>"#,
                 ),
                 "/kimochi.info/lamp-street/" => Resp::html(200, page),
                 "/www.ryuugames.com/wp-json/wp/v2/posts" | "/www.ryuugames.com/" => {

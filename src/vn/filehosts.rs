@@ -49,6 +49,7 @@ pub enum Host {
     Datanodes,
     Katfile,
     Uploadhaven,
+    Workupload,
     /// A link shortener's page (ouo.io…), which wants you.
     Shortener,
     /// A torrent (a magnet, or a .torrent file).
@@ -77,6 +78,7 @@ const HOSTS: &[(&str, Host)] = &[
     ("datanodes.to", Host::Datanodes),
     ("katfile.com", Host::Katfile),
     ("uploadhaven.com", Host::Uploadhaven),
+    ("workupload.com", Host::Workupload),
     ("ouo.io", Host::Shortener),
     ("ouo.press", Host::Shortener),
     ("shrinkme.io", Host::Shortener),
@@ -108,6 +110,7 @@ impl Host {
             Host::Datanodes => "DataNodes",
             Host::Katfile => "Katfile",
             Host::Uploadhaven => "UploadHaven",
+            Host::Workupload => "Workupload",
             Host::Shortener => "a link shortener",
             Host::Torrent => "a torrent",
         }
@@ -117,6 +120,35 @@ impl Host {
     fn debrid_fetches(self) -> bool {
         !matches!(self, Host::Shortener | Host::Torrent)
     }
+}
+
+/// The host a link's words name (a site's button to its own page for it:
+/// "Google Drive", "Mega.nz", "MediaFire"; none: not one Ichioshi knows).
+pub fn host_named(text: &str) -> Option<Host> {
+    let w: Vec<String> = (text.split(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let first = w.first()?.as_str();
+    Some(match first {
+        "google" if w.get(1).is_some_and(|d| d == "drive") => Host::GoogleDrive,
+        "gdrive" | "drive" => Host::GoogleDrive,
+        "mega" | "meganz" => Host::Mega,
+        "pixeldrain" => Host::Pixeldrain,
+        "buzzheavier" => Host::Buzzheavier,
+        "mediafire" => Host::Mediafire,
+        "gofile" => Host::Gofile,
+        "1fichier" => Host::OneFichier,
+        "rapidgator" => Host::Rapidgator,
+        "krakenfiles" => Host::Krakenfiles,
+        "akirabox" => Host::Akirabox,
+        "datanodes" => Host::Datanodes,
+        "katfile" => Host::Katfile,
+        "uploadhaven" => Host::Uploadhaven,
+        "workupload" => Host::Workupload,
+        "torrent" | "magnet" => Host::Torrent,
+        _ => return None,
+    })
 }
 
 /// The host a link is on (none: not a file host Ichioshi knows).
@@ -313,6 +345,10 @@ async fn buzzheavier(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
         .await
         .context("couldn't reach Buzzheavier")?;
     let status = resp.status();
+    // (Its bot check, Cloudflare's: not got past.)
+    if resp.headers().contains_key("cf-mitigated") {
+        bail!("Buzzheavier asks for a browser check");
+    }
     let to = (resp.headers().get("hx-redirect"))
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
@@ -430,6 +466,11 @@ async fn mediafire_file(
         .send()
         .await
         .context("couldn't reach Mediafire")?;
+    // (Its bot check, as it can answer from a data centre: 403, "Just a
+    // moment...".)
+    if resp.headers().contains_key("cf-mitigated") {
+        bail!("Mediafire asks for a browser check");
+    }
     let html = resp.text().await.unwrap_or_default();
     let url = mediafire_button(&html).ok_or_else(|| {
         if html.contains("File Removed") || html.contains("Invalid or Deleted File") {
@@ -953,6 +994,7 @@ pub(crate) mod tests {
             ("https://dl.example/lamp.torrent", Some(Host::Torrent)),
             ("magnet:?xt=urn:btih:abc", Some(Host::Torrent)),
             ("https://gofile.io/d/x", Some(Host::Gofile)),
+            ("https://workupload.com/file/x", Some(Host::Workupload)),
             ("https://notpixeldrain.com/u/x", None),
             ("https://lamp.example/", None),
         ];
@@ -961,6 +1003,34 @@ pub(crate) mod tests {
         }
         assert!(Host::Pixeldrain < Host::Mega && Host::Mega < Host::Gofile);
         assert!(Host::Gofile < Host::Shortener);
+    }
+
+    /// Hosts known by the words naming them (a site's buttons to its own
+    /// page for each: Kimochi Gaming's "Google Drive", "Mega.nz",
+    /// "MediaFire", "Pixeldrain", "Workupload"); not another whose name
+    /// starts the same.
+    #[test]
+    fn hosts_named() {
+        let cases = [
+            ("Google Drive", Some(Host::GoogleDrive)),
+            ("Mega.nz", Some(Host::Mega)),
+            ("MegaNZ", Some(Host::Mega)),
+            ("PixelDrain", Some(Host::Pixeldrain)),
+            ("Datanodes", Some(Host::Datanodes)),
+            ("VikingFile", None),
+            ("MediaFire", Some(Host::Mediafire)),
+            ("Pixeldrain ", Some(Host::Pixeldrain)),
+            ("Workupload", Some(Host::Workupload)),
+            ("Buzzheavier", Some(Host::Buzzheavier)),
+            ("1fichier", Some(Host::OneFichier)),
+            ("MegaUp", None),
+            ("Google Photos", None),
+            ("Mirror", None),
+            ("", None),
+        ];
+        for (text, host) in cases {
+            assert_eq!(host_named(text), host, "{text}");
+        }
     }
 
     /// Mega's links read (new and old, files and folders, a folder's one
@@ -1032,8 +1102,9 @@ pub(crate) mod tests {
     /// Each host Ichioshi downloads from by itself, against stand-ins:
     /// Pixeldrain's file and list, Buzzheavier's redirect, Google Drive's
     /// virus-scan page, Mediafire's button (and scrambled one), Mega's file
-    /// and folder (decrypted, named); a host only a debrid service fetches
-    /// from, said so without one; a shortener said.
+    /// and folder (decrypted, named); Buzzheavier's and Mediafire's bot
+    /// check, said; a host only a debrid service fetches from, said so
+    /// without one; a shortener said.
     #[test]
     fn hosts_give_their_files() {
         let _net = crate::mock_http::mocked();
@@ -1095,6 +1166,12 @@ pub(crate) mod tests {
                         body: Vec::new(),
                     }
                 }
+                // (Its bot check, as it answers from a data centre.)
+                "/buzzheavier.com/bzcheck/download" => {
+                    let mut r = Resp::html(403, "<title>Just a moment...</title>");
+                    r.headers.push(("cf-mitigated".into(), "challenge".into()));
+                    r
+                }
                 "/drive.usercontent.google.com/download" if !req.query().contains_key("uuid") => {
                     Resp::html(
                         200,
@@ -1107,6 +1184,11 @@ pub(crate) mod tests {
                     200,
                     r#"<a class="input popsok" aria-label="Download file" href="https://download1.mediafire.com/x/Lamp.7z" id="downloadButton">Download</a>"#,
                 ),
+                "/www.mediafire.com/file/mcheck/Lamp.7z/file" => {
+                    let mut r = Resp::html(403, "<title>Just a moment...</title>");
+                    r.headers.push(("cf-mitigated".into(), "challenge".into()));
+                    r
+                }
                 "/www.mediafire.com/file/ms/Lamp.7z/file" => Resp::html(
                     200,
                     r#"<a id="downloadButton" href="javascript:void(0)" data-scrambled-url="aHR0cHM6Ly9kb3dubG9hZDIubWVkaWFmaXJlLmNvbS95L0xhbXAuN3o=">Download</a>"#,
@@ -1163,6 +1245,8 @@ pub(crate) mod tests {
         );
         let bz = got("https://buzzheavier.com/bz").unwrap();
         assert_eq!(bz[0].url, "https://dl.buzzheavier.com/f/bz");
+        let e = got("https://buzzheavier.com/bzcheck").unwrap_err();
+        assert!(format!("{e:#}").contains("browser check"), "{e:#}");
         let gd = got("https://drive.google.com/file/d/gd/view?usp=sharing").unwrap();
         let gd = url::Url::parse(&gd[0].url).unwrap();
         assert_eq!(gd.host_str(), Some("drive.usercontent.google.com"));
@@ -1172,6 +1256,8 @@ pub(crate) mod tests {
         assert_eq!(mf[0].url, "https://download1.mediafire.com/x/Lamp.7z");
         let ms = got("https://www.mediafire.com/file/ms/Lamp.7z/file").unwrap();
         assert_eq!(ms[0].url, "https://download2.mediafire.com/y/Lamp.7z");
+        let e = got("https://www.mediafire.com/file/mcheck/Lamp.7z/file").unwrap_err();
+        assert!(format!("{e:#}").contains("browser check"), "{e:#}");
 
         // (Mega: its file and its folder's, decrypted and named.)
         let dir = tempfile::tempdir().unwrap();
@@ -1211,5 +1297,57 @@ pub(crate) mod tests {
         assert!(format!("{e:#}").contains("debrid service"), "{e:#}");
         let e = got("https://ouo.io/AbCd").unwrap_err();
         assert!(format!("{e:#}").contains("ouo.io"), "{e:#}");
+    }
+
+    /// A real Mega link (ICHIOSHI_TEST_MEGA, a file's: ".../file/<id>#<key>"
+    /// or ".../#!<id>!<key>"; none: nothing done) read as Ichioshi reads
+    /// it: its name decrypted with its key, its address given; its first
+    /// few KB only (never the whole file) decrypted: an archive's or a
+    /// program's start.
+    #[tokio::test]
+    #[ignore = "network"]
+    #[allow(
+        clippy::await_holding_lock,
+        reason = "the lock orders whole tests, each on its own runtime"
+    )]
+    async fn a_real_mega_link_read() {
+        let Ok(link) = std::env::var("ICHIOSHI_TEST_MEGA") else {
+            eprintln!("ICHIOSHI_TEST_MEGA isn't set: nothing to read");
+            return;
+        };
+        let _net = crate::mock_http::real();
+        let http = reqwest::Client::new();
+        let got = files(&http, &link, None).await.unwrap();
+        assert_eq!(got.len(), 1);
+        let f = &got[0];
+        let name = f.name.as_deref().expect("its name, decrypted");
+        let size = f.size.expect("its size");
+        let ext = name.rsplit('.').next().unwrap_or_default().to_lowercase();
+        eprintln!("named …{ext}, {size} bytes");
+        assert!(name.contains('.') && size > 0);
+        let (k, iv) = f.mega.expect("its key");
+        let mut resp = http
+            .get(&f.url)
+            .header(reqwest::header::RANGE, "bytes=0-4095")
+            .send()
+            .await
+            .unwrap();
+        assert!(resp.status().is_success(), "{}", resp.status());
+        // (Its first 4 KB, the range asked or not: the rest never read.)
+        let mut head = Vec::new();
+        while head.len() < 4096
+            && let Some(chunk) = resp.chunk().await.unwrap()
+        {
+            head.extend_from_slice(&chunk);
+        }
+        drop(resp);
+        head.truncate(4096);
+        Ctr::new(k, iv).apply(&mut head);
+        let starts: [&[u8]; 4] = [b"Rar!\x1a\x07", b"7z\xBC\xAF\x27\x1C", b"PK\x03\x04", b"MZ"];
+        assert!(
+            starts.iter().any(|s| head.starts_with(s)),
+            "it starts {:02x?}",
+            &head[..8.min(head.len())]
+        );
     }
 }
