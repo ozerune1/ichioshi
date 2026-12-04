@@ -324,27 +324,113 @@ pub fn name_rar_parts(files: Vec<PathBuf>, passwords: &[String]) -> Vec<PathBuf>
 /// A RAR archive unpacked by Ichioshi itself (rars: RAR 1.3 to 5, a set's
 /// parts together, legacy (Japanese, Chinese…) names read as they were
 /// written), over what's there, every file kept inside `into`.
+///
+/// Each file is written straight where it goes, as a zip's and a 7z's
+/// are, and nothing else is asked of the storage. Not by rars' own
+/// unpacking into a folder: that writes each file in a hidden folder of
+/// its own, moves it into place, then gives it the archive's dates and
+/// permissions, and the phone's shared storage (Download/Ichioshi) refuses
+/// some of that: "Permission denied", and nothing set up. A game needs
+/// none of it (a file the archive calls read-only would only stop a patch
+/// going over it), and the folder it's unpacked into is a new one, thrown
+/// away if it fails.
 fn unrar_here(archive: &Path, into: &Path, password: Option<&str>) -> Result<()> {
     let volumes = rar_volumes(archive, password)?;
-    let mut read = rar_options(password);
-    read.legacy_name_encoding = rars::detect_volume_legacy_name_encoding(&volumes);
-    let options = rars::ExtractDirOptions::default()
-        .with_read_options(read)
-        .with_overwrite(rars::OverwritePolicy::Always);
+    let family = volumes[0].family();
+    let names = rars::detect_volume_legacy_name_encoding(&volumes);
+    // (Where a member goes: none, a name that leads nowhere, passed over.)
+    let place = |meta: &rars::ExtractedEntryMeta| -> rars::Result<Option<(PathBuf, PathBuf)>> {
+        let Some(rel) = rar_member_path(meta, family, names)? else {
+            return Ok(None);
+        };
+        let to = rars::filename::checked_output_path(into, &rel)?;
+        Ok(Some((rel, to)))
+    };
+    // (An error that says which file.)
+    let at = |path: &Path| {
+        let path = path.to_owned();
+        move |e: std::io::Error| std::io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+    };
     // (The first of a set alone: perhaps all there is, perhaps not.)
     let alone = volumes.len() == 1 && volumes[0].is_volume();
-    rars::extract_volumes_to_dir(&volumes, into, &options)
-        .map(|_| ())
-        .context("its RAR couldn't be unpacked")
-        .map_err(|e| {
-            if alone {
-                e.context(
-                    "it's the first part of a game in parts, and its other parts weren't beside it",
-                )
-            } else {
-                e
+    rars::extract_volumes_with_links(
+        &volumes,
+        rar_options(password),
+        |meta| {
+            let sink = || -> Box<dyn std::io::Write> { Box::new(std::io::sink()) };
+            let Some((_, to)) = place(meta)? else {
+                return Ok(sink());
+            };
+            if meta.is_directory {
+                std::fs::create_dir_all(&to).map_err(at(&to))?;
+                return Ok(sink());
             }
-        })
+            if let Some(p) = to.parent() {
+                std::fs::create_dir_all(p).map_err(at(p))?;
+            }
+            let file = std::fs::File::create(&to).map_err(at(&to))?;
+            Ok(Box::new(std::io::BufWriter::with_capacity(1 << 20, file)))
+        },
+        |meta, link| {
+            // (A file the archive keeps once for two names: copied from the
+            // one written already. Links: left out, as rars' own unpacking
+            // leaves those that lead outside, and a phone's storage can't
+            // hold them.)
+            if !matches!(
+                link,
+                rars::ExtractedLink::HardLink { .. } | rars::ExtractedLink::FileCopy { .. }
+            ) {
+                tracing::info!("{}: a link, left out", String::from_utf8_lossy(&meta.name));
+                return Ok(());
+            }
+            let Some((rel, to)) = place(meta)? else {
+                return Ok(());
+            };
+            let Some(from) =
+                rars::output_links::link_target(into, &rel, meta, link, family, false)?
+            else {
+                return Ok(());
+            };
+            let from = rars::filename::checked_output_path(into, &from)?;
+            if let Some(p) = to.parent() {
+                std::fs::create_dir_all(p).map_err(at(p))?;
+            }
+            let mut input = std::fs::File::open(&from).map_err(at(&from))?;
+            let mut output = std::fs::File::create(&to).map_err(at(&to))?;
+            std::io::copy(&mut input, &mut output).map_err(at(&to))?;
+            Ok(())
+        },
+    )
+    .context("its RAR couldn't be unpacked")
+    .map_err(|e| {
+        if alone {
+            e.context(
+                "it's the first part of a game in parts, and its other parts weren't beside it",
+            )
+        } else {
+            e
+        }
+    })
+}
+
+/// Where a RAR's member goes, under the folder it's unpacked into, as rars
+/// itself puts it: RAR 5's names split at "/" alone (a backslash in a name
+/// made on Windows: "_"), older ones' at "\\" too, and read in the legacy
+/// encoding they were written in; a name that would leave the folder made
+/// to stay in it. None: one that leads nowhere.
+fn rar_member_path(
+    meta: &rars::ExtractedEntryMeta,
+    family: rars::ArchiveFamily,
+    names: Option<rars::filename::LegacyNameEncoding>,
+) -> rars::Result<Option<PathBuf>> {
+    let rules = rars::filename::NameRules::host();
+    if family == rars::ArchiveFamily::Rar50Plus {
+        let unix = meta.attr_source == rars::AttrSource::Unix;
+        let name = rars::output_links::rar50_native_name(&meta.name, unix);
+        return rars::filename::output_relative_path(&name, false, meta.is_directory, rules);
+    }
+    let name = rars::filename::decoded_name(&meta.name, meta.name_is_unicode, names)?;
+    rars::filename::output_relative_path(&name, true, meta.is_directory, rules)
 }
 
 /// An archive (a RAR, or one with a password) unpacked by this computer's
@@ -1236,6 +1322,106 @@ mod tests {
         assert_eq!(
             std::fs::read(out.join("Night Tide/data.bin")).unwrap(),
             body
+        );
+    }
+
+    /// A RAR unpacked as the phone's shared storage lets it be: each file
+    /// written where it goes and nothing else asked of the storage (no
+    /// hidden folder beside it, its dates and permissions left as they come,
+    /// so a file the archive calls read-only can still be patched over), its
+    /// names as rars' own unpacking gives them (an older Japanese RAR's
+    /// Shift-JIS ones too).
+    #[test]
+    fn a_rar_unpacked_as_a_phone_lets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = rars::Timestamp::from_unix_seconds(1_000_000_000);
+        let mut b = rars::Builder::new(rars::ArchiveVersion::Rar50);
+        b.add_directory(b"Lamp Street/data".to_vec(), Some(old), None)
+            .unwrap();
+        b.add_bytes(
+            b"Lamp Street/Lamp.exe".to_vec(),
+            b"MZ game".to_vec(),
+            Some(old),
+            None,
+        )
+        .unwrap();
+        // (Read-only, as Windows marks it; and as Unix does.)
+        b.set_dos_attributes(b"Lamp Street/Lamp.exe", 0x21).unwrap();
+        b.add_bytes(
+            b"Lamp Street/data/script.txt".to_vec(),
+            b"lines".to_vec(),
+            Some(old),
+            Some(0o444),
+        )
+        .unwrap();
+        let modern = dir.path().join("Lamp.rar");
+        b.write_to_path(&modern, None).unwrap();
+
+        // (Its name in Shift-JIS: "ランプ通り/はじめにお読みください.txt".)
+        let mut b = rars::Builder::new(rars::ArchiveVersion::Rar29);
+        let folder = b"\x83\x89\x83\x93\x83\x76\x92\xca\x82\xe8".as_slice();
+        let readme = b"\x82\xcd\x82\xb6\x82\xdf\x82\xc9\x82\xa8\x93\xc7\x82\xdd\x82\xad\x82\xbe\x82\xb3\x82\xa2.txt"
+            .as_slice();
+        b.add_bytes(
+            [folder, b"\\", readme].concat(),
+            b"read me".to_vec(),
+            Some(old),
+            None,
+        )
+        .unwrap();
+        b.add_bytes(
+            [folder, b"\\Night.exe"].concat(),
+            b"MZ night".to_vec(),
+            Some(old),
+            None,
+        )
+        .unwrap();
+        let legacy = dir.path().join("Night.rar");
+        b.write_to_path(&legacy, None).unwrap();
+
+        let relative = |root: &Path| -> Vec<(PathBuf, Vec<u8>)> {
+            (files_in(root).into_iter())
+                .map(|f| {
+                    let data = std::fs::read(&f).unwrap();
+                    (f.strip_prefix(root).unwrap().to_owned(), data)
+                })
+                .collect()
+        };
+        for (i, archive) in [&modern, &legacy].into_iter().enumerate() {
+            let ours = dir.path().join(format!("ours{i}"));
+            unpack(archive, &ours, &[]).unwrap_or_else(|e| panic!("{e:#}"));
+            // (Nothing beside the game: no hidden folder of rars' own.)
+            let top: Vec<String> = (std::fs::read_dir(&ours).unwrap().flatten())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(top.len(), 1, "{top:?}");
+            // (As rars' own unpacking names and fills them.)
+            let theirs = dir.path().join(format!("theirs{i}"));
+            let volumes = rar_volumes(archive, None).unwrap();
+            let mut read = rar_options(None);
+            read.legacy_name_encoding = rars::detect_volume_legacy_name_encoding(&volumes);
+            rars::extract_volumes_to_dir(
+                &volumes,
+                &theirs,
+                &rars::ExtractDirOptions::default().with_read_options(read),
+            )
+            .unwrap();
+            assert_eq!(relative(&ours), relative(&theirs));
+        }
+        let ours = dir.path().join("ours0");
+        for f in ["Lamp Street/Lamp.exe", "Lamp Street/data/script.txt"] {
+            let meta = std::fs::metadata(ours.join(f)).unwrap();
+            assert!(!meta.permissions().readonly(), "{f}");
+            let year_2001 = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+            assert!(meta.modified().unwrap() > year_2001, "{f}");
+        }
+        assert_eq!(
+            std::fs::read(
+                dir.path()
+                    .join("ours1/ランプ通り/はじめにお読みください.txt")
+            )
+            .unwrap(),
+            b"read me"
         );
     }
 
