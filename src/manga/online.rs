@@ -1,10 +1,19 @@
 //! Manga sites besides MangaDex to read and save chapters from directly:
-//! Weeb Central (its official translations, as lossless pictures),
-//! MangaPill and Mangadot (its API: series known by their AniList IDs,
-//! chapters publishers put up among them); and for 18+ manga, nhentai (its
-//! API, as its docs ask: the app named). Each is found by the manga's
-//! names, its chapter list read, and a chapter's pages listed; asked
-//! politely (spaced). A site that asks for a browser check is left alone.
+//! the publishers' own, their free chapters (MANGA Plus: Shueisha's, the
+//! first and latest of each series; WEBTOON's Originals; VIZ: Shonen
+//! Jump's and VIZ Manga's first and latest), Weeb Central (its official
+//! translations, as lossless pictures), MangaPill and Mangadot (its API:
+//! series known by their AniList IDs, chapters publishers put up among
+//! them); and for 18+ manga, nhentai (its API, as its docs ask: the app
+//! named). Each is found by the manga's names, its chapter list read, and
+//! a chapter's pages listed; asked politely (spaced, the sites at once).
+//! A site that asks for a browser check is left alone. A page a site's own
+//! reader undoes (XOR'd, its tiles shuffled) is undone here as it does,
+//! before it's shown or saved; what's only its members' isn't listed.
+
+mod mangaplus;
+mod viz;
+mod webtoon;
 
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -18,6 +27,9 @@ use crate::net::Throttle;
 static WEEB_CENTRAL_PAGES: Throttle = Throttle::new(Duration::from_millis(400));
 static MANGAPILL_PAGES: Throttle = Throttle::new(Duration::from_millis(400));
 static MANGADOT_API: Throttle = Throttle::new(Duration::from_millis(400));
+static MANGAPLUS_API: Throttle = Throttle::new(Duration::from_millis(1000));
+static WEBTOON_PAGES: Throttle = Throttle::new(Duration::from_millis(1000));
+static VIZ_PAGES: Throttle = Throttle::new(Duration::from_millis(500));
 // nhentai's limits for apps without an account: 20 galleries and 10
 // searches a minute.
 static NHENTAI_API: Throttle = Throttle::new(Duration::from_millis(3200));
@@ -27,6 +39,9 @@ static NHENTAI_SEARCH: Throttle = Throttle::new(Duration::from_millis(6500));
 pub static WEEB_CENTRAL_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static MANGAPILL_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static MANGADOT_BASE: Mutex<Option<String>> = Mutex::new(None);
+pub static MANGAPLUS_BASE: Mutex<Option<String>> = Mutex::new(None);
+pub static WEBTOON_BASE: Mutex<Option<String>> = Mutex::new(None);
+pub static VIZ_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static NHENTAI_BASE: Mutex<Option<String>> = Mutex::new(None);
 
 /// The browsers' own, as the sites see most.
@@ -42,20 +57,34 @@ const APP_AGENT: &str = concat!(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Site {
+    MangaPlus,
+    Webtoon,
+    Viz,
     WeebCentral,
     MangaPill,
     Mangadot,
     NHentai,
 }
 
-/// The sites for manga (where two have a chapter as good, the first's).
-pub const SITES: [Site; 3] = [Site::WeebCentral, Site::MangaPill, Site::Mangadot];
+/// The sites for manga (where two have a chapter as good, the first's: a
+/// publisher's own before another's copy).
+pub const SITES: [Site; 6] = [
+    Site::MangaPlus,
+    Site::Webtoon,
+    Site::Viz,
+    Site::WeebCentral,
+    Site::MangaPill,
+    Site::Mangadot,
+];
 /// Those for 18+ manga.
 pub const ADULT_SITES: [Site; 1] = [Site::NHentai];
 
 impl Site {
     pub fn name(self) -> &'static str {
         match self {
+            Site::MangaPlus => "MANGA Plus",
+            Site::Webtoon => "WEBTOON",
+            Site::Viz => "VIZ",
             Site::WeebCentral => "Weeb Central",
             Site::MangaPill => "MangaPill",
             Site::Mangadot => "Mangadot",
@@ -66,6 +95,9 @@ impl Site {
     /// What its chapters' IDs start with.
     fn prefix(self) -> &'static str {
         match self {
+            Site::MangaPlus => "mplus:",
+            Site::Webtoon => "wt:",
+            Site::Viz => "viz:",
             Site::WeebCentral => "wc:",
             Site::MangaPill => "mp:",
             Site::Mangadot => "dot:",
@@ -91,6 +123,9 @@ impl Site {
 
     fn base(self) -> String {
         let (stand_in, real) = match self {
+            Site::MangaPlus => (&MANGAPLUS_BASE, mangaplus::API),
+            Site::Webtoon => (&WEBTOON_BASE, webtoon::WEB),
+            Site::Viz => (&VIZ_BASE, viz::WEB),
             Site::WeebCentral => (&WEEB_CENTRAL_BASE, "https://weebcentral.com"),
             Site::MangaPill => (&MANGAPILL_BASE, "https://mangapill.com"),
             Site::Mangadot => (&MANGADOT_BASE, "https://mangadot.net"),
@@ -111,13 +146,39 @@ impl Site {
         real.to_owned()
     }
 
+    /// Its own pages, as a browser's at (MANGA Plus's API is elsewhere).
+    fn home(self) -> String {
+        let base = self.base();
+        match self {
+            Site::MangaPlus if base == mangaplus::API => mangaplus::WEB.to_owned(),
+            _ => base,
+        }
+    }
+
     /// What its pictures want to be asked from.
     pub fn referer(self) -> String {
-        format!("{}/", self.base())
+        format!("{}/", self.home())
+    }
+
+    /// What it's asked with besides (MANGA Plus: its reader's session;
+    /// VIZ, a picture's address: as its reader asks).
+    fn headers(self, path: &str) -> &'static [(&'static str, &'static str)] {
+        static MANGAPLUS: LazyLock<[(&str, &str); 2]> = LazyLock::new(mangaplus::headers);
+        match self {
+            Site::MangaPlus => &*MANGAPLUS,
+            Site::Viz if path.contains("/manga/get_manga_url") => &[
+                ("X-Client-Login", "false"),
+                ("X-Requested-With", "XMLHttpRequest"),
+            ],
+            _ => &[],
+        }
     }
 
     fn throttle(self) -> &'static Throttle {
         match self {
+            Site::MangaPlus => &MANGAPLUS_API,
+            Site::Webtoon => &WEBTOON_PAGES,
+            Site::Viz => &VIZ_PAGES,
             Site::WeebCentral => &WEEB_CENTRAL_PAGES,
             Site::MangaPill => &MANGAPILL_PAGES,
             Site::Mangadot => &MANGADOT_API,
@@ -130,6 +191,8 @@ impl Site {
         let site = Site::of(chapter_id)?;
         let rest = &chapter_id[site.prefix().len()..];
         Some(match site {
+            Site::MangaPlus => format!("{}/viewer/{rest}", site.home()),
+            Site::Webtoon | Site::Viz => format!("{}{rest}", site.base()),
             Site::WeebCentral => format!("{}/chapters/{rest}", site.base()),
             Site::MangaPill => format!("{}{rest}", site.base()),
             Site::Mangadot => {
@@ -463,20 +526,36 @@ async fn mangadot_find(
 /// A page of a site, as a browser asks for it; one asking for a browser
 /// check is said, not gone around.
 async fn get(http: &reqwest::Client, site: Site, path_and_query: &str) -> Result<String> {
+    let body = get_bytes(http, site, path_and_query).await?;
+    String::from_utf8(body).with_context(|| format!("{}'s answer wasn't text", site.name()))
+}
+
+/// What a site answers, as it is (MANGA Plus's isn't text), asked as
+/// `get` does.
+async fn get_bytes(http: &reqwest::Client, site: Site, path_and_query: &str) -> Result<Vec<u8>> {
     let throttle = if site == Site::NHentai && path_and_query.starts_with("/api/v2/search") {
         &NHENTAI_SEARCH
     } else {
         site.throttle()
     };
-    let url = format!("{}{path_and_query}", site.base());
+    // (A whole address: elsewhere on the site, WEBTOON's phone site.)
+    let url = if path_and_query.starts_with("http") {
+        path_and_query.to_owned()
+    } else {
+        format!("{}{path_and_query}", site.base())
+    };
     // Told to wait (too many asked): waited, as long as it says.
     let mut tries = 0;
     let resp = loop {
         throttle.wait().await;
-        let resp = http
+        let mut req = http
             .get(&url)
             .header(reqwest::header::USER_AGENT, site.agent())
-            .header(reqwest::header::REFERER, site.referer())
+            .header(reqwest::header::REFERER, site.referer());
+        for (k, v) in site.headers(&url) {
+            req = req.header(*k, *v);
+        }
+        let resp = req
             .timeout(Duration::from_secs(30))
             .send()
             .await
@@ -498,10 +577,12 @@ async fn get(http: &reqwest::Client, site: Site, path_and_query: &str) -> Result
     };
     let status = resp.status();
     let body = resp
-        .text()
+        .bytes()
         .await
-        .with_context(|| format!("{}'s answer didn't come", site.name()))?;
-    if body.contains("Just a moment...") || body.contains("cf-chl") {
+        .with_context(|| format!("{}'s answer didn't come", site.name()))?
+        .to_vec();
+    let has = |s: &str| body.windows(s.len()).any(|w| w == s.as_bytes());
+    if has("Just a moment...") || has("cf-chl") {
         bail!("{} asks for a browser check", site.name());
     }
     if !status.is_success() {
@@ -523,6 +604,10 @@ pub async fn find(
         .map(|n| plainly(n))
         .filter(|n| !n.is_empty())
         .collect();
+    // MANGA Plus: its whole list (one answer) looked through.
+    if site == Site::MangaPlus {
+        return mangaplus::find(http, &wanted).await;
+    }
     // Asked by its names in Latin letters (the sites' titles are), the
     // first three.
     let latin = |n: &&String| {
@@ -563,7 +648,11 @@ pub async fn find(
             Site::MangaPill => {
                 mangapill_search(&get(http, site, &format!("/search?q={query}")).await?)
             }
-            Site::Mangadot | Site::NHentai => return Ok(None),
+            Site::Webtoon => {
+                webtoon::search(&get(http, site, &format!("/en/search?keyword={query}")).await?)
+            }
+            Site::Viz => viz::search(&get(http, site, &format!("/search?search={query}")).await?),
+            Site::Mangadot | Site::NHentai | Site::MangaPlus => return Ok(None),
         };
         if let Some(s) = found
             .into_iter()
@@ -581,6 +670,18 @@ pub async fn find(
 /// A manga's chapters on a site.
 pub async fn chapters(http: &reqwest::Client, series: &Series) -> Result<Vec<Chapter>> {
     Ok(match series.site {
+        Site::MangaPlus => mangaplus::chapters(
+            &get_bytes(http, series.site, &mangaplus::chapters_path(&series.path)).await?,
+        )?,
+        Site::Webtoon => webtoon::episodes(
+            &get(
+                http,
+                series.site,
+                &webtoon::episodes_url(&series.site.base(), &series.path),
+            )
+            .await?,
+        ),
+        Site::Viz => viz::chapters(&get(http, series.site, &series.path).await?),
         Site::WeebCentral => {
             let id = series
                 .path
@@ -617,6 +718,9 @@ pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<(Vec<Stri
     };
     let rest = &chapter_id[site.prefix().len()..];
     let urls = match site {
+        Site::MangaPlus => {
+            mangaplus::pages(&get_bytes(http, site, &mangaplus::pages_path(rest)).await?)?
+        }
         Site::WeebCentral => weeb_central_pages(
             &get(
                 http,
@@ -628,6 +732,17 @@ pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<(Vec<Stri
             .await?,
         ),
         Site::MangaPill => mangapill_pages(&get(http, site, rest).await?),
+        Site::Webtoon => webtoon::pages(&get(http, site, rest).await?),
+        Site::Viz => {
+            // (Not shown where you are: its page says so, not its pages.)
+            let html = get(http, site, &format!("{rest}?action=read")).await?;
+            let Some(last) = viz::last_page(&html) else {
+                bail!(
+                    "VIZ doesn't show this chapter here (not in your country, or its members' only)"
+                );
+            };
+            viz::pages(&site.base(), rest, last)
+        }
         Site::Mangadot => {
             let Some((source, id)) = mangadot_source(rest) else {
                 bail!("not a Mangadot chapter");
@@ -653,15 +768,70 @@ pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<(Vec<Stri
     Ok((urls, site.referer()))
 }
 
-/// A picture of a page.
+/// A page's picture with how it's asked for and undone after its '#'
+/// (the app's alone: a browser never sends what's after it), as
+/// `key=value` pairs: "xor" (a key in hex, the picture XOR'd with it),
+/// "vw" (MANGA Plus's viewer's token, sent with it), "viz" (the address
+/// is where VIZ is asked the picture's; its tiles shuffled).
+fn with_how(url: &str, how: &[(&str, String)]) -> String {
+    if how.is_empty() {
+        return url.to_owned();
+    }
+    let mut f = url::form_urlencoded::Serializer::new(String::new());
+    for (k, v) in how {
+        f.append_pair(k, v);
+    }
+    format!("{url}#{}", f.finish())
+}
+
+/// A page's address, and what's after its '#' (see `with_how`).
+fn how_of(url: &str) -> (&str, Vec<(String, String)>) {
+    match url.split_once('#') {
+        Some((u, how)) => (
+            u,
+            url::form_urlencoded::parse(how.as_bytes())
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect(),
+        ),
+        None => (url, Vec::new()),
+    }
+}
+
+/// A picture XOR'd with a key (in hex), as it was before.
+fn unxor(bytes: &mut [u8], key: &str) -> Result<()> {
+    let key: Vec<u8> = (0..key.len() / 2)
+        .map(|i| u8::from_str_radix(key.get(i * 2..i * 2 + 2)?, 16).ok())
+        .collect::<Option<Vec<u8>>>()
+        .filter(|k| !k.is_empty() && key.len().is_multiple_of(2))
+        .context("the page's key isn't readable")?;
+    for (b, k) in bytes.iter_mut().zip(key.iter().cycle()) {
+        *b ^= k;
+    }
+    Ok(())
+}
+
+/// A picture of a page (undone, if its site's reader does).
 pub async fn picture(http: &reqwest::Client, url: &str, referer: &str) -> Result<Vec<u8>> {
     let agent = (SITES.into_iter().chain(ADULT_SITES))
         .find(|s| s.referer() == referer)
         .map_or(AGENT, |s| s.agent());
-    let resp = http
-        .get(url)
+    let (url, how) = how_of(url);
+    let said = |k: &str| how.iter().find(|(x, _)| x == k).map(|(_, v)| v.as_str());
+    // VIZ: its picture's address asked now (it lasts minutes).
+    let viz = said("viz").is_some();
+    let url = if viz {
+        viz::picture_address(&get(http, Site::Viz, url).await?)?
+    } else {
+        url.to_owned()
+    };
+    let mut req = http
+        .get(&url)
         .header(reqwest::header::USER_AGENT, agent)
-        .header(reqwest::header::REFERER, referer)
+        .header(reqwest::header::REFERER, referer);
+    if let Some(token) = said("vw") {
+        req = req.header("Plus-Vw-Token", token);
+    }
+    let resp = req
         .timeout(Duration::from_secs(60))
         .send()
         .await
@@ -670,11 +840,17 @@ pub async fn picture(http: &reqwest::Client, url: &str, referer: &str) -> Result
     if !status.is_success() {
         bail!("the page's server answered {status}");
     }
-    let bytes = resp.bytes().await.context("the page didn't come")?;
+    let mut bytes = resp.bytes().await.context("the page didn't come")?.to_vec();
+    if let Some(key) = said("xor") {
+        unxor(&mut bytes, key)?;
+    }
+    if viz {
+        bytes = tokio::task::spawn_blocking(move || viz::unscramble(&bytes)).await??;
+    }
     if super::pages::mime(&bytes).is_none() {
         bail!("the page isn't a picture");
     }
-    Ok(bytes.to_vec())
+    Ok(bytes)
 }
 
 /// Which of a manga's chapters to read from where, for each number: the
@@ -682,6 +858,7 @@ pub async fn picture(http: &reqwest::Client, url: &str, referer: &str) -> Result
 /// another site's. Bigger is better.
 pub fn rank(c: &Chapter) -> u8 {
     match Site::of(&c.id) {
+        Some(Site::MangaPlus | Site::Webtoon | Site::Viz) => 3,
         Some(Site::WeebCentral | Site::Mangadot)
             if c.group.as_deref().is_some_and(|g| g.ends_with("official")) =>
         {
@@ -1196,6 +1373,13 @@ pub async fn nhentai_galleries(
     Ok(found.into_iter().map(|(c, _, _)| c).collect())
 }
 
+/// What the publishers' sites send, made here (for the app's tests).
+#[cfg(test)]
+pub mod made {
+    pub use super::mangaplus::tests::{chapter, title_detail, title_list, viewer};
+    pub use super::viz::tests::{shuffled, with_exif};
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1582,6 +1766,71 @@ mod tests {
             if let Some(c) = list.first() {
                 let (urls, _) = rt.block_on(pages(&http, &c.id)).unwrap();
                 println!("  chapter {:?}: {} pages", c.number, urls.len());
+            }
+        }
+    }
+
+    /// The publishers' own sites, as they answer: a series found by its
+    /// name (`ONLINE_MANGAPLUS`, `ONLINE_WEBTOON`, `ONLINE_VIZ`; with
+    /// `ONLINE_QUERY` set, which lets tests reach the real sites), its
+    /// chapters, a chapter's page list, and one picture, undone as its
+    /// reader does (saved in `ONLINE_SAVE`, a folder, to look at).
+    #[test]
+    #[ignore = "network"]
+    fn live_publishers() {
+        if std::env::var_os("ONLINE_QUERY").is_none() {
+            return;
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let http = reqwest::Client::new();
+        for (site, var) in [
+            (Site::MangaPlus, "ONLINE_MANGAPLUS"),
+            (Site::Webtoon, "ONLINE_WEBTOON"),
+            (Site::Viz, "ONLINE_VIZ"),
+        ] {
+            let Ok(name) = std::env::var(var) else {
+                continue;
+            };
+            let found = rt.block_on(find(&http, site, None, std::slice::from_ref(&name)));
+            let series = match found {
+                Ok(Some(s)) => s,
+                other => panic!("{}: {other:?}", site.name()),
+            };
+            println!("{}: {} ({:?})", site.name(), series.path, series.titles);
+            let list = rt.block_on(chapters(&http, &series)).unwrap();
+            let shown: Vec<String> = list
+                .iter()
+                .map(|c| {
+                    format!(
+                        "{} {:?}",
+                        c.number.as_deref().unwrap_or("-"),
+                        c.title.as_deref().unwrap_or("")
+                    )
+                })
+                .collect();
+            println!(
+                "  {} chapters: {:?}",
+                list.len(),
+                &shown[..shown.len().min(8)]
+            );
+            let c = list.first().expect("a chapter");
+            let (urls, referer) = rt.block_on(pages(&http, &c.id)).unwrap();
+            println!("  chapter {:?}: {} pages", c.number, urls.len());
+            // (VIZ's first page is a blank one.)
+            let n = usize::from(site == Site::Viz).min(urls.len() - 1);
+            let bytes = rt.block_on(picture(&http, &urls[n], &referer)).unwrap();
+            let img = image::load_from_memory(&bytes).unwrap();
+            println!(
+                "  page {}: {} bytes, {:?}, {}x{}",
+                n + 1,
+                bytes.len(),
+                super::super::pages::mime(&bytes),
+                img.width(),
+                img.height()
+            );
+            if let Ok(dir) = std::env::var("ONLINE_SAVE") {
+                let name = format!("{}.jpg", site.prefix().trim_end_matches(':'));
+                std::fs::write(std::path::Path::new(&dir).join(name), &bytes).unwrap();
             }
         }
     }
