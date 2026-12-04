@@ -27,6 +27,7 @@ use crate::seadex::{self, Anime, Release};
 use crate::usenet::indexers::NzbLink;
 
 pub(crate) mod bridge;
+mod calendar_ui;
 mod debrid_ui;
 mod discover_ui;
 mod discuss_ui;
@@ -429,6 +430,19 @@ enum Msg {
         week: chrono::NaiveDate,
         result: Result<Vec<crate::browse::Airing>, String>,
     },
+    /// The calendar's: a library manga's latest chapters on MangaDex
+    /// (its MangaDex ID, once found; none when MangaDex hasn't got it).
+    CalendarChapters {
+        id: u64,
+        result: Result<calendar_ui::MangaFound, String>,
+    },
+    /// The calendar's: a week's visual novel releases (all, or of these).
+    CalendarReleases {
+        week: chrono::NaiveDate,
+        full: bool,
+        ids: Vec<u32>,
+        result: Result<Vec<crate::vn::vndb::Dated>, String>,
+    },
     /// MyAnimeList's episodes of an anime (and its ID there).
     MalEpisodes {
         id: u64,
@@ -546,6 +560,8 @@ enum Action {
     GoLibrary,
     GoDownloads,
     GoDiscover,
+    /// The library's calendar (its kind's; novels have none: their
+    /// library).
     GoCalendar,
     /// Show anime or manga (Library, Discover and Search).
     SetKind(crate::media::MediaKind),
@@ -559,7 +575,7 @@ enum Action {
     MoreDiscover,
     /// Search results scrolled to their end: the next page.
     MoreResults,
-    /// An anime from Discover or the calendar.
+    /// An anime (or manga) from Discover or the calendar.
     OpenMedia(Box<crate::browse::Media>, Origin),
     /// An anime an anime's page recommends (Back comes back to that page).
     OpenRecommended(Box<crate::browse::Media>),
@@ -692,7 +708,8 @@ enum Page {
     Settings,
     /// AniList's lists of anime.
     Discover,
-    /// What's airing, day by day.
+    /// The library's calendar: what comes out each day of a week (its
+    /// kind's: episodes, chapters, releases), seen or not.
     Calendar,
     /// Watching together: hosting or joining a party.
     Party,
@@ -1051,8 +1068,8 @@ pub struct App {
     import: Option<import_ui::Importing>,
     /// AniList's lists to discover anime in.
     discover: discover_ui::DiscoverState,
-    /// What's airing.
-    calendar: discover_ui::CalendarState,
+    /// The library's calendars: what comes out each day.
+    calendar: calendar_ui::CalendarState,
     /// MyAnimeList's episode scores and discussion topics.
     episode_scores: discuss_ui::EpisodeScores,
     /// An episode's discussion, open over its page.
@@ -1257,6 +1274,7 @@ impl App {
         self.reader_tick();
         self.request_release_files();
         self.request_browse();
+        self.calendar_tick();
         self.request_episode_scores();
         self.servers_tick();
         self.manage_tick();
@@ -1545,6 +1563,13 @@ impl App {
                     self.handle_nh_discovered(ask, page, result)
                 }
                 Msg::Schedule { week, result } => self.handle_schedule(week, result),
+                Msg::CalendarChapters { id, result } => self.handle_calendar_chapters(id, result),
+                Msg::CalendarReleases {
+                    week,
+                    full,
+                    ids,
+                    result,
+                } => self.handle_calendar_releases(week, full, ids, result),
                 Msg::MalEpisodes { id, result } => self.handle_mal_episodes(id, result),
                 Msg::Discussion {
                     seq,
@@ -1584,6 +1609,7 @@ impl App {
                 };
                 self.page = match p.origin {
                     Origin::Library => Page::Home,
+                    Origin::Calendar => Page::Calendar,
                     _ => Page::Discover,
                 };
             }
@@ -1755,10 +1781,10 @@ impl App {
                 self.cancel_listing();
                 self.page = Page::Discover;
             }
-            // Only anime air (manga's Discover is Browse alone).
-            Action::GoCalendar if !self.kind().airs() => {
+            // (Novels have no calendar: their library.)
+            Action::GoCalendar if !self.kind().has_calendar() => {
                 self.cancel_listing();
-                self.page = Page::Discover;
+                self.page = Page::Home;
             }
             Action::GoCalendar => {
                 self.cancel_listing();
@@ -1906,7 +1932,7 @@ impl App {
         }
         self.settings.adult = on;
         self.discover.cache.clear();
-        self.calendar.weeks.clear();
+        self.calendar.forget();
         if !on {
             // Adult genres and tags aren't offered without 18+ anime.
             let adult_tags: Vec<String> = match &self.discover.tags {
@@ -2036,8 +2062,9 @@ impl App {
         match &self.page {
             // (A watch party reads manga and novels too.)
             Page::Home | Page::Discover | Page::Downloads | Page::Settings | Page::Party => {}
-            Page::Calendar if kind.airs() => {}
-            Page::Calendar => self.page = Page::Discover,
+            // Its calendar, if it has one; else its library.
+            Page::Calendar if kind.has_calendar() => {}
+            Page::Calendar => self.page = Page::Home,
             Page::Results if !self.last_query.is_empty() => {
                 self.query = self.last_query.clone();
                 self.start_search();

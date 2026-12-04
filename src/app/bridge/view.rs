@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 
 use super::ui::{Handler, Handles, Ui};
 use super::{
-    Core, browse, dialogs, discussion, downloads, library, manga, pages, play, series, settings,
+    Core, browse, calendar, dialogs, discussion, downloads, library, manga, pages, play, series,
+    settings,
 };
 use crate::app::watching::PlayerAction;
 use crate::app::{Action, App, Origin, Page};
@@ -129,7 +130,6 @@ pub(super) fn command(app: &mut App, core: &mut Core, command: Command) -> Value
                     app.perform(Action::Back)
                 }
                 Page::Playlist(_) => app.page = Page::Settings,
-                Page::Calendar => app.perform(Action::GoDiscover),
                 _ => app.perform(Action::GoLibrary),
             }
         }
@@ -268,13 +268,10 @@ pub(super) fn moving(app: &App) -> bool {
 fn tab(app: &App) -> Tab {
     let in_library = |id: u64| app.library.find(id).is_some();
     match &app.page {
-        Page::Home | Page::Remux(_) => Tab::Library,
-        Page::Discover | Page::Calendar | Page::Results | Page::Files(_) => Tab::Discover,
+        Page::Home | Page::Calendar | Page::Remux(_) => Tab::Library,
+        Page::Discover | Page::Results | Page::Files(_) => Tab::Discover,
         Page::Anime(ap) => {
-            let found = matches!(
-                ap.origin,
-                Origin::Discover | Origin::Calendar | Origin::Results
-            );
+            let found = matches!(ap.origin, Origin::Discover | Origin::Results);
             if found && !in_library(ap.anime.anilist_id) {
                 Tab::Discover
             } else {
@@ -290,7 +287,8 @@ fn tab(app: &App) -> Tab {
             }
         }
         Page::Vn(p) => {
-            if p.origin != Origin::Library && app.vn.library.find(p.vn.id).is_none() {
+            let found = !matches!(p.origin, Origin::Library | Origin::Calendar);
+            if found && app.vn.library.find(p.vn.id).is_none() {
                 Tab::Discover
             } else {
                 Tab::Library
@@ -304,11 +302,14 @@ fn tab(app: &App) -> Tab {
 pub(super) fn view(app: &App, handles: &mut Handles) -> Value {
     let mut ui = Ui::new(app, handles);
     let page = match &app.page {
-        Page::Home => library::page(&mut ui),
+        Page::Home => {
+            let page = library::page(&mut ui);
+            calendar::with_switch(&mut ui, page)
+        }
         Page::Downloads => downloads::page(&mut ui),
         Page::Settings | Page::Party => settings::page(&mut ui),
         Page::Discover => browse::discover(&mut ui),
-        Page::Calendar => browse::calendar(&mut ui),
+        Page::Calendar => calendar::page(&mut ui),
         Page::Anime(ap) => series::page(&mut ui, ap),
         Page::Manga(mp) => manga::page(&mut ui, mp),
         Page::Vn(p) => super::vn::page(&mut ui, p),
@@ -1061,5 +1062,116 @@ mod tests {
         app.vn.playing = Some(17);
         app.vn_game_closed(0);
         assert_eq!(app.vn.playing, None);
+    }
+
+    /// The calendar on the phone: the library's (its switch on the
+    /// library's page, under the Library tab, Back back to the library),
+    /// each thing marked seen, out and not seen, or still to come; novels
+    /// have none.
+    #[test]
+    fn the_calendar_is_the_librarys() {
+        use crate::app::discover_ui::Loaded;
+        use crate::browse::{Airing, Media};
+        use crate::tracking::{Entry, Status};
+        use chrono::Days;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        let mut core = Core {
+            handles: Handles::default(),
+            emit: Arc::new(|_, _| {}),
+            rt: rt.handle().clone(),
+        };
+        let press = |app: &mut App, core: &mut Core, id: &Value| {
+            let c = serde_json::from_value(json!({"do": "press", "id": id})).unwrap();
+            command(app, core, c);
+        };
+        // On your list at episode 2: the 2nd seen, the 3rd not yet.
+        app.tracking
+            .pretend_lists(std::collections::HashMap::from([(
+                5,
+                Entry {
+                    status: Status::Watching,
+                    score: 0.0,
+                    progress: 2,
+                    volumes: 0,
+                },
+            )]));
+        let last = app.calendar.week - Days::new(7);
+        let at = |n: u64| crate::app::calendar_ui::midnight(last + Days::new(n)) + 12 * 3600;
+        let show = Media {
+            id: 5,
+            english: Some("Lamp Street".into()),
+            ..Default::default()
+        };
+        app.calendar.weeks.insert(
+            last,
+            (
+                Loaded::Ready(vec![
+                    Airing {
+                        at: at(1),
+                        episode: 2,
+                        media: show.clone(),
+                    },
+                    Airing {
+                        at: at(1) + 60,
+                        episode: 3,
+                        media: show,
+                    },
+                ]),
+                std::time::Instant::now(),
+            ),
+        );
+
+        app.page = Page::Home;
+        let v = view(&app, &mut core.handles);
+        assert_eq!(v["page"]["kind"], "library");
+        let to = v["page"]["to_calendar"].clone();
+        assert!(to.is_string(), "{to}");
+        press(&mut app, &mut core, &to);
+        assert!(matches!(app.page, Page::Calendar));
+        let v = view(&app, &mut core.handles);
+        assert_eq!(
+            (&v["page"]["kind"], &v["tab"]),
+            (&json!("calendar"), &json!("library"))
+        );
+        press(&mut app, &mut core, &v["page"]["previous"]);
+        let v = view(&app, &mut core.handles);
+        let page = &v["page"];
+        let day = &page["days"][1];
+        let marks: Vec<(&Value, &Value)> = (day["items"].as_array().unwrap().iter())
+            .map(|i| (&i["mark"], &i["badge"]))
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                (&json!("seen"), &json!("✓ Watched")),
+                (&json!("new"), &json!("Not watched"))
+            ],
+            "{page}"
+        );
+        assert_eq!(page["legend"].as_array().unwrap().len(), 3);
+        assert!(page["this_week"].is_string());
+        assert_eq!(page["full"]["label"], "Everything airing");
+        assert!(page["days"][1]["items"][0]["open"].is_string());
+
+        // Back: to the library.
+        command(&mut app, &mut core, Command::Back);
+        assert!(matches!(app.page, Page::Home));
+
+        // Novels: no calendar, and no switch to one.
+        app.settings.kind = crate::media::MediaKind::Novel;
+        let v = view(&app, &mut core.handles);
+        assert_eq!(v["page"]["kind"], "manga_library");
+        assert!(v["page"].get("to_calendar").is_none());
+        app.perform(Action::GoCalendar);
+        assert!(matches!(app.page, Page::Home));
     }
 }
