@@ -24,9 +24,11 @@
 //! What's on sale (Discover's "On sale"): Steam's and GOG's searches of
 //! their visual novels, DLsite's search, the WooCommerce stores' Store API
 //! (Denpasoft, Kagura Games, Sekai Project), Nutaku's and FAKKU's
-//! catalogues sorted by discount, Johren's list of games, Gyutto's search
-//! of its special prices, Digiket's limited-time special prices, Getchu's
-//! special price corner, Game Jolt's visual novels' sale prices.
+//! catalogues sorted by discount, Johren's lists of games (both its
+//! sides'), Gyutto's search of its special prices, Digiket's limited-time
+//! special prices, Getchu's special price corner, Game Jolt's visual
+//! novels' sale prices, MangaGamer's list of what's on sale, JAST's shop's
+//! search of what's discounted, itch.io's list of visual novels on sale.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -734,12 +736,24 @@ fn dlsite_sale_page(html: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Johren's games on sale: its 18+ side's (johren.games, where VNDB's
-/// links to Johren go) list of every game, on one page, with each one's
-/// prices (its dollars taken).
+/// Johren's games on sale: its two sides' lists of every game, each on
+/// one page, with each one's prices (its dollars taken): its 18+ side's
+/// (johren.games, where VNDB's links to Johren go) and its all-ages
+/// side's (johren.net: other games, laid out the same, their slugs as
+/// VNDB's links have them too).
 pub async fn johren_sales(http: &reqwest::Client) -> Result<Vec<OnSale>> {
-    let url = "https://www.johren.games/games/download/all-genres/all-tags/all-soft/all-devs/all-pubs/ranking/";
-    Ok(johren_sale_page(&get(http, url).await?.text().await?))
+    let mut out: Vec<OnSale> = Vec::new();
+    for site in ["www.johren.games", "www.johren.net"] {
+        let url = format!(
+            "https://{site}/games/download/all-genres/all-tags/all-soft/all-devs/all-pubs/ranking/"
+        );
+        for s in johren_sale_page(&get(http, &url).await?.text().await?) {
+            if !out.iter().any(|o| o.code == s.code) {
+                out.push(s);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Johren's list of games: each one's slug, its name and, on sale, its
@@ -1010,6 +1024,191 @@ fn gamejolt_on_sale(games: &[Value], at: i64) -> Vec<OnSale> {
         }
     }
     out
+}
+
+/// MangaGamer's games on sale: its list of what's on sale, twenty a page
+/// (its all-ages and 18+ sides' together: the 18+ side's list's address
+/// leads to it).
+pub async fn mangagamer_sales(http: &reqwest::Client) -> Result<Vec<OnSale>> {
+    let mut out: Vec<OnSale> = Vec::new();
+    for page in 1..=10 {
+        let url = format!("https://www.mangagamer.com/product_list.php?sale=1&page={page}");
+        let found = mangagamer_sale_page(&get(http, &url).await?.text().await?);
+        let more = found.len() >= 20;
+        let before = out.len();
+        for s in found {
+            if !out.iter().any(|o| o.code == s.code) {
+                out.push(s);
+            }
+        }
+        // (Past its last page, its last again: none new.)
+        if !more || out.len() == before {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// A page of MangaGamer's list: each product's code (as VNDB's links
+/// have it), its name, its price before (struck out) and now, as its own
+/// page shows them (see mangagamer_page_price).
+fn mangagamer_sale_page(html: &str) -> Vec<OnSale> {
+    let doc = dom_query::Document::from(html);
+    let mut out: Vec<OnSale> = Vec::new();
+    for item in doc.select("a.product[href*='product_code=']").iter() {
+        let Some(code) = item
+            .attr("href")
+            .and_then(|h| h.split("product_code=").nth(1).map(digits_of))
+            .filter(|c| !c.is_empty())
+        else {
+            continue;
+        };
+        let Some(price) = mangagamer_page_price(&item.select("p[data-msrp]").html()) else {
+            continue;
+        };
+        if price.off.is_some() && !out.iter().any(|o| o.code == code) {
+            out.push(OnSale {
+                code,
+                name: item.select("h3").text().trim().to_owned(),
+                price,
+            });
+        }
+    }
+    out
+}
+
+/// JAST's games on sale: its shop's search of its games, only those
+/// discounted (as its "Show only discounted" asks; its channel named, or
+/// it finds none), forty-eight a page. In cents.
+pub async fn jast_sales(http: &reqwest::Client) -> Result<Vec<OnSale>> {
+    let mut out: Vec<OnSale> = Vec::new();
+    for page in 1..=10 {
+        let url = format!(
+            "https://app.jaststore.com/api/v2/shop/es?types=games&page={page}&limit=48&sale=1&state=preview,pre_order,released&localeCode=en_US&channelCode=JASTUSA&currency=USD&zone=USA"
+        );
+        let v: Value = http
+            .get(local(&url))
+            .header("Accept", "application/json")
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        for s in jast_sale_page(&v) {
+            if !out.iter().any(|o| o.code == s.code) {
+                out.push(s);
+            }
+        }
+        if page >= v["pages"].as_u64().unwrap_or(0) {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// A page of JAST's search: each product's code (as VNDB's links have
+/// it), its name, its price (cents) before and now and its percent off
+/// (its first variant's: as jast_price reads one).
+fn jast_sale_page(v: &Value) -> Vec<OnSale> {
+    (v["products"].as_array().into_iter().flatten())
+        .filter_map(|p| {
+            let code = p["code"].as_str().filter(|c| !c.is_empty())?;
+            let variant = &p["variants"][0];
+            let price = Price::of(
+                variant["price"].as_i64()?,
+                variant["originalPrice"].as_i64(),
+                variant["discount"].as_f64(),
+            );
+            price.off.is_some().then(|| OnSale {
+                code: code.to_owned(),
+                name: p["name"].as_str().unwrap_or_default().trim().to_owned(),
+                price,
+            })
+        })
+        .collect()
+}
+
+/// itch.io's visual novels on sale: its list of the games of that genre
+/// on sale, the most popular first, thirty-six a page. In each seller's
+/// money.
+pub async fn itch_sales(http: &reqwest::Client) -> Result<Vec<OnSale>> {
+    let mut out: Vec<OnSale> = Vec::new();
+    for page in 1..=10 {
+        let url = format!("https://itch.io/games/genre-visual-novel/on-sale?page={page}");
+        let (found, listed) = itch_sale_page(&get(http, &url).await?.text().await?);
+        for s in found {
+            if !out.iter().any(|o| o.code == s.code) {
+                out.push(s);
+            }
+        }
+        if listed < 36 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// A page of itch.io's list: each game's code (as VNDB's links have it:
+/// "maker/lamp-street"), its name, its price now and its percent off
+/// ("$7.19", "-20%"; its price before worked out from them, as the list
+/// doesn't say it; one free for now ("-100%"): without it); and how many
+/// games it listed.
+fn itch_sale_page(html: &str) -> (Vec<OnSale>, usize) {
+    let doc = dom_query::Document::from(html);
+    let cells = doc.select("div.game_cell");
+    let mut out: Vec<OnSale> = Vec::new();
+    for cell in cells.iter() {
+        let title = cell.select("a.title");
+        let Some(code) = title.attr("href").and_then(|h| super::itch::code_of(&h)) else {
+            continue;
+        };
+        let tag = cell.select(".price_tag.sale");
+        let (Some(now), Some(off)) = (
+            itch_money(&tag.select(".price_value").text()),
+            percent_of(&tag.select(".sale_tag").text()),
+        ) else {
+            continue;
+        };
+        let price = if off >= 100.0 {
+            Price {
+                now: 0,
+                off: Some(100),
+                ..Price::default()
+            }
+        } else if off > 0.0 {
+            let was = (now.now as f64 * 100.0 / (100.0 - off)).round() as i64;
+            Price::of(now.now, Some(was), Some(off))
+        } else {
+            continue;
+        };
+        let price = Price {
+            currency: now.currency,
+            ..price
+        };
+        if price.off.is_some() && !out.iter().any(|o| o.code == code) {
+            out.push(OnSale {
+                code,
+                name: title.text().trim().to_owned(),
+                price,
+            });
+        }
+    }
+    (out, cells.length())
+}
+
+/// An amount as itch.io's list says it, in the seller's money ("$7.19",
+/// "£17.50", "1.46€"); another currency's ("CA$5.00"), none.
+fn itch_money(text: &str) -> Option<Price> {
+    let text = text.trim();
+    let text = match text.strip_suffix('€') {
+        Some(amount) => format!("€{amount}"),
+        None => text.to_owned(),
+    };
+    if !text.starts_with(['$', '£', '€', '¥']) {
+        return None;
+    }
+    money_in(&text)
 }
 
 /// A string's leading digits ("283653?head01": "283653").
@@ -1931,6 +2130,130 @@ mod tests {
         );
     }
 
+    /// MangaGamer's, JAST's and itch.io's lists of what's on sale, as each
+    /// gives them: each game's code there (as VNDB's links have it), its
+    /// name, its price; those not on sale left out. (Johren's all-ages
+    /// list is laid out as its 18+ one: see more_store_sales_read.)
+    #[test]
+    fn english_store_sales_read() {
+        // (Its list's products, each also in a comment, left there.)
+        let mangagamer = r#"<section id="results" data-view="list" style="margin-top: 0px;">
+            <!--
+            <a data-nsfw="no" data-price="15.96" href="detail.php?goods_type=1&product_code=1234" data-sale="no" class="product">
+            -->
+            <a data-nsfw="no" data-price="15.96" href="detail.php?goods_type=1&product_code=1234" data-sale="no" data-format="digital" data-rating="adult" class="product">
+            <header><div style="display:flex"><div class="pic"><img src="/user_data/x.jpg"></div>
+              <div><h3 style="margin-left:10px">Lamp Street (download)<small></small></h3>
+              <footer style="margin-left:10px"><span class="format">Digital</span><span class="release"><time datetime="Dec 3, 2026">Dec 3, 2026</time></span></footer></div></div></header>
+            <p data-msrp="15.96" data-discount="0"><del>$19.95</del><br>$15.96</p>
+            </a><br />
+            <a data-price="9.95" href="detail.php?goods_type=1&product_code=77" class="product"><header><h3>Night Tide</h3></header>
+            <p data-msrp="9.95" data-discount="0"><b>$9.95</b></p></a><br />
+            </section>"#;
+        let got = mangagamer_sale_page(mangagamer);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(
+            (got[0].code.as_str(), got[0].name.as_str()),
+            ("1234", "Lamp Street (download)")
+        );
+        assert_eq!(
+            (got[0].price.now, got[0].price.was, got[0].price.off),
+            (1596, Some(1995), Some(20))
+        );
+
+        let jast = serde_json::json!({"products": [
+            {"code": "lamp001", "name": "Lamp Street", "state": "released",
+             "variants": [{"code": "lamp001", "price": 1599, "originalPrice": 1999, "discount": 20.01, "promotionEndsAt": null}]},
+            {"code": "tide002", "name": "Night Tide", "state": "pre_order",
+             "variants": [{"code": "tide002", "price": 1199, "originalPrice": 1199, "discount": 0.0}]},
+            {"code": "paper003", "name": "Paper Lantern", "variants": []}],
+            "total": 3, "pages": 1});
+        assert_eq!(
+            jast_sale_page(&jast),
+            vec![OnSale {
+                code: "lamp001".into(),
+                name: "Lamp Street".into(),
+                price: Price::of(1599, Some(1999), Some(20.01)),
+            }]
+        );
+
+        let cell = |id: u32, url: &str, name: &str, tag: &str| {
+            format!(
+                r#"<div data-game_id="{id}" dir="auto" class="game_cell has_cover lazy_images"><div class="game_thumb"><a class="thumb_link game_link" href="{url}"><img/></a></div>
+                <div class="game_cell_data"><div class="game_title"><a class="title game_link" data-label="game:{id}:title" href="{url}">{name}</a>{tag}</div>
+                <div class="game_author"><a href="https://example.itch.io">Someone</a></div><div class="game_genre">Visual Novel</div></div></div>"#
+            )
+        };
+        let sale = |price: &str, off: &str| {
+            format!(
+                r#"<a title="Pay {price} or more for this game" class="price_tag meta_tag sale" href="/s/1/a-sale"><div class="price_value">{price}</div><div class="sale_tag">{off}</div></a>"#
+            )
+        };
+        let itch = format!(
+            r#"<div class="game_grid_widget base_widget browse_game_grid">{}{}{}{}{}</div>"#,
+            cell(
+                1,
+                "https://lampworks.itch.io/lamp-street",
+                "Lamp Street",
+                &sale("$7.19", "-20%")
+            ),
+            cell(
+                2,
+                "https://tidehouse.itch.io/night-tide",
+                "Night Tide",
+                &sale("$0", "-100%")
+            ),
+            cell(
+                3,
+                "https://paperworks.itch.io/paper-lantern",
+                "Paper Lantern",
+                &sale("1.46€", "-51%")
+            ),
+            cell(
+                4,
+                "https://harborsoft.itch.io/quiet-harbor",
+                "Quiet Harbor",
+                &sale("CA$5.00", "-50%")
+            ),
+            cell(
+                5,
+                "https://lampworks.itch.io/lamp-street-2",
+                "Lamp Street 2",
+                ""
+            ),
+        );
+        let (got, listed) = itch_sale_page(&itch);
+        assert_eq!(listed, 5);
+        let free = Price {
+            now: 0,
+            off: Some(100),
+            ..Price::default()
+        };
+        let on_sale = |code: &str, name: &str, price: Price| OnSale {
+            code: code.into(),
+            name: name.into(),
+            price,
+        };
+        assert_eq!(
+            got,
+            [
+                on_sale(
+                    "lampworks/lamp-street",
+                    "Lamp Street",
+                    Price::of(719, Some(899), Some(20.0))
+                ),
+                on_sale("tidehouse/night-tide", "Night Tide", free),
+                on_sale(
+                    "paperworks/paper-lantern",
+                    "Paper Lantern",
+                    Price::of(146, Some(298), Some(51.0)).in_currency("EUR")
+                ),
+            ],
+            "free for now: no price before; another currency's sign: left out; not on sale: left out"
+        );
+        assert_eq!(got[1].price.now_said(), "Free");
+    }
+
     /// The stores' own lists of what's on sale, asked for real (those a
     /// browser needn't read).
     #[tokio::test]
@@ -1950,8 +2273,12 @@ mod tests {
         let getchu = getchu_sales(&http).await.unwrap();
         // (Few of its visual novels are ever on sale: none is no fault.)
         let gamejolt = gamejolt_sales(&http).await.unwrap();
+        let mangagamer = mangagamer_sales(&http).await.unwrap();
+        // (Between its sales, none is no fault either.)
+        let jast = jast_sales(&http).await.unwrap();
+        let itch = itch_sales(&http).await.unwrap();
         eprintln!(
-            "DLsite {}, Nutaku {}, FAKKU {}, Sekai Project {:?}, Johren {}, Gyutto {}, Digiket {}, Getchu {}, Game Jolt {}",
+            "DLsite {}, Nutaku {}, FAKKU {}, Sekai Project {:?}, Johren {}, Gyutto {}, Digiket {}, Getchu {}, Game Jolt {}, MangaGamer {}, JAST {}, itch.io {}",
             dlsite.len(),
             nutaku.len(),
             fakku.len(),
@@ -1960,12 +2287,37 @@ mod tests {
             gyutto.len(),
             digiket.len(),
             getchu.len(),
-            gamejolt.len()
+            gamejolt.len(),
+            mangagamer.len(),
+            jast.len(),
+            itch.len()
         );
         for list in [
-            &dlsite, &nutaku, &fakku, &johren, &gyutto, &digiket, &getchu,
+            &dlsite,
+            &nutaku,
+            &fakku,
+            &johren,
+            &gyutto,
+            &digiket,
+            &getchu,
+            &mangagamer,
+            &itch,
         ] {
             assert!(!list.is_empty());
+        }
+        for list in [
+            &dlsite,
+            &nutaku,
+            &fakku,
+            &johren,
+            &gyutto,
+            &digiket,
+            &getchu,
+            &gamejolt,
+            &mangagamer,
+            &jast,
+            &itch,
+        ] {
             assert!(
                 list.iter()
                     .all(|s| s.price.off.is_some() && !s.code.is_empty())
