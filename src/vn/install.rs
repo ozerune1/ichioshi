@@ -887,6 +887,9 @@ pub fn guess_exe(dir: &Path, title: &str) -> Option<PathBuf> {
     if let Some(p) = renpy_launcher(dir) {
         return Some(p);
     }
+    if let Some(l) = release_launcher(dir) {
+        return Some(l.program);
+    }
     const NOT: &[&str] = &[
         "unins",
         "setup",
@@ -984,6 +987,150 @@ pub fn renpy_launcher(dir: &Path) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
+/// A program a game's release starts it through, and the game's program it
+/// starts (both relative to the game's folder).
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReleaseLauncher {
+    pub program: PathBuf,
+    pub starts: PathBuf,
+}
+
+/// The launcher a game's release starts it through, when it ships one: a
+/// loader that starts the game's program with a library of its own put in,
+/// set up by SmartSteamEmu.ini beside it, which names the game's program
+/// ("[Launcher]", "Target = Lamp.exe"). Started by itself, without the
+/// loader, the game's program finds no Steam and closes. The loader is the
+/// program beside the ini built for the same Windows as the game's (32- or
+/// 64-bit: "LAUNCHER.exe" or "LAUNCHER_x64.exe"), named a launcher or
+/// loader, or one that names the ini inside. The one nearest the top.
+pub fn release_launcher(dir: &Path) -> Option<ReleaseLauncher> {
+    let mut best: Option<(usize, ReleaseLauncher)> = None;
+    for ini in files_in(dir) {
+        if !(ini.file_name()).is_some_and(|n| n.eq_ignore_ascii_case("SmartSteamEmu.ini")) {
+            continue;
+        }
+        let (Some(folder), Ok(rel)) = (ini.parent(), ini.strip_prefix(dir)) else {
+            continue;
+        };
+        let depth = rel.components().count();
+        if depth > 4 || best.as_ref().is_some_and(|(d, _)| *d <= depth) {
+            continue;
+        }
+        let Some(target) = std::fs::read(&ini)
+            .ok()
+            .and_then(|b| ini_value(&b, "Launcher", "Target"))
+            .and_then(|t| inside(t.trim_matches('"')))
+            .map(|t| folder.join(t))
+            .filter(|t| t.is_file())
+        else {
+            continue;
+        };
+        let Some(machine) = pe_machine(&target) else {
+            continue;
+        };
+        // (Named so, else naming the ini inside; for the game's Windows.)
+        let mut found: Option<(bool, PathBuf)> = None;
+        for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let f = e.path();
+            if f == target
+                || !f.is_file()
+                || !f.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe"))
+                || pe_machine(&f) != Some(machine)
+            {
+                continue;
+            }
+            let stem = (f.file_stem())
+                .map(|s| s.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let named = stem.contains("launch") || stem.contains("loader");
+            if !named && !names_the_ini(&f) {
+                continue;
+            }
+            let better = match &found {
+                None => true,
+                Some((n, p)) => (!named, &f) < (!*n, p),
+            };
+            if better {
+                found = Some((named, f));
+            }
+        }
+        let (Some((_, program)), Ok(starts)) = (found, target.strip_prefix(dir)) else {
+            continue;
+        };
+        let Ok(program) = program.strip_prefix(dir) else {
+            continue;
+        };
+        best = Some((
+            depth,
+            ReleaseLauncher {
+                program: program.to_owned(),
+                starts: starts.to_owned(),
+            },
+        ));
+    }
+    best.map(|(_, l)| l)
+}
+
+/// Whether a program names SmartSteamEmu's ini (or itself) inside, as its
+/// loader does (as text or as Windows' UTF-16).
+fn names_the_ini(program: &Path) -> bool {
+    // (A loader is small: a big program isn't one, and isn't read.)
+    if program.metadata().map_or(true, |m| m.len() > 8 << 20) {
+        return false;
+    }
+    let Ok(bytes) = std::fs::read(program) else {
+        return false;
+    };
+    let wide: Vec<u8> = (b"SmartSteamEmu".iter()).flat_map(|&c| [c, 0]).collect();
+    (bytes.windows(13)).any(|w| w.eq_ignore_ascii_case(b"SmartSteamEmu"))
+        || (bytes.windows(wide.len())).any(|w| w.eq_ignore_ascii_case(&wide))
+}
+
+/// A Windows program's machine (0x14c: 32-bit x86, 0x8664: 64-bit), from
+/// its PE header.
+fn pe_machine(program: &Path) -> Option<u16> {
+    let mut head = vec![0u8; 4096];
+    let n = std::fs::File::open(program).ok()?.read(&mut head).ok()?;
+    head.truncate(n);
+    if !head.starts_with(b"MZ") {
+        return None;
+    }
+    let at = u32::from_le_bytes(head.get(0x3c..0x40)?.try_into().ok()?) as usize;
+    if head.get(at..at + 4)? != b"PE\0\0" {
+        return None;
+    }
+    Some(u16::from_le_bytes(
+        head.get(at + 4..at + 6)?.try_into().ok()?,
+    ))
+}
+
+/// A value in an ini file (UTF-8, Windows' ANSI or UTF-16 with its mark):
+/// `key`'s in `[section]`, names matched whatever their case.
+fn ini_value(bytes: &[u8], section: &str, key: &str) -> Option<String> {
+    let text = match bytes {
+        [0xff, 0xfe, rest @ ..] => String::from_utf16_lossy(
+            &(rest.as_chunks::<2>().0.iter())
+                .map(|c| u16::from_le_bytes(*c))
+                .collect::<Vec<_>>(),
+        ),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    };
+    let mut here = false;
+    for line in text.lines() {
+        let line = line.trim().trim_start_matches('\u{feff}');
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            here = name.trim().eq_ignore_ascii_case(section);
+        } else if here
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim().eq_ignore_ascii_case(key)
+        {
+            let v = v.trim();
+            return (!v.is_empty()).then(|| v.to_owned());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1057,6 +1204,98 @@ mod tests {
         assert_eq!(
             guess_exe(&game, "Lamp Street"),
             Some(PathBuf::from("LampStreet.exe"))
+        );
+    }
+
+    /// A Windows program's bytes: its PE header (for this machine), then
+    /// `body`, `size` bytes in all.
+    fn pe(machine: u16, body: &[u8], size: usize) -> Vec<u8> {
+        let mut b = vec![0u8; 0x40];
+        b[..2].copy_from_slice(b"MZ");
+        b[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        b.extend_from_slice(b"PE\0\0");
+        b.extend_from_slice(&machine.to_le_bytes());
+        b.extend_from_slice(body);
+        b.resize(size.max(b.len()), 0);
+        b
+    }
+
+    /// A release that starts its game through a loader of its own (set up
+    /// by SmartSteamEmu.ini, which names the game's program): the loader
+    /// started, the one for the game's Windows (32- or 64-bit), named so
+    /// or naming the ini inside; the ini in UTF-16 too. No ini, an ini
+    /// naming no program there, or no loader for the game's Windows: the
+    /// game's own program, as before.
+    #[test]
+    fn a_release_started_through_its_launcher() {
+        const X86: u16 = 0x14c;
+        const X64: u16 = 0x8664;
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Game");
+        std::fs::create_dir_all(&game).unwrap();
+        let put = |name: &str, bytes: &[u8]| std::fs::write(game.join(name), bytes).unwrap();
+        put("Lamp.exe", &pe(X86, b"game", 200_000));
+        put("LAUNCHER.exe", &pe(X86, b"loader", 20_000));
+        put("LAUNCHER_x64.exe", &pe(X64, b"loader", 24_000));
+        put("data.xp3", b"data");
+        put("SmartSteamEmu.dll", &pe(X86, b"emu", 30_000));
+        assert_eq!(guess_exe(&game, "Lamp"), Some(PathBuf::from("Lamp.exe")));
+        assert_eq!(release_launcher(&game), None);
+
+        put(
+            "SmartSteamEmu.ini",
+            b"[Launcher]\r\nTarget = Lamp.exe\r\nStartIn = \r\n\r\n[SmartSteamEmu]\r\nAppId = 1\r\n",
+        );
+        assert_eq!(
+            release_launcher(&game),
+            Some(ReleaseLauncher {
+                program: "LAUNCHER.exe".into(),
+                starts: "Lamp.exe".into()
+            })
+        );
+        assert_eq!(
+            guess_exe(&game, "Lamp"),
+            Some(PathBuf::from("LAUNCHER.exe"))
+        );
+        // (A 64-bit game: the 64-bit loader.)
+        put("Lamp.exe", &pe(X64, b"game", 200_000));
+        assert_eq!(
+            guess_exe(&game, "Lamp"),
+            Some(PathBuf::from("LAUNCHER_x64.exe"))
+        );
+        // (No loader for its Windows: the game's own program.)
+        std::fs::remove_file(game.join("LAUNCHER_x64.exe")).unwrap();
+        assert_eq!(guess_exe(&game, "Lamp"), Some(PathBuf::from("Lamp.exe")));
+        // (Naming a program that isn't there: the same.)
+        put("SmartSteamEmu.ini", b"[Launcher]\r\nTarget = Gone.exe\r\n");
+        put("Lamp.exe", &pe(X86, b"game", 200_000));
+        assert_eq!(guess_exe(&game, "Lamp"), Some(PathBuf::from("Lamp.exe")));
+
+        // (In a folder of its own; the ini in UTF-16, the program in
+        // quotes; a loader known by naming the ini.)
+        let nested = dir.path().join("Nested");
+        let inner = nested.join("Night Tide");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("NightTide.exe"), pe(X86, b"game", 200_000)).unwrap();
+        let names: Vec<u8> = ("SmartSteamEmu.ini".encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        std::fs::write(inner.join("Start.exe"), pe(X86, &names, 20_000)).unwrap();
+        std::fs::write(inner.join("Tool.exe"), pe(X86, b"tool", 20_000)).unwrap();
+        let ini: Vec<u8> = [0xff, 0xfe]
+            .into_iter()
+            .chain(
+                ("[launcher]\r\ntarget=\"NightTide.exe\"\r\n".encode_utf16())
+                    .flat_map(u16::to_le_bytes),
+            )
+            .collect();
+        std::fs::write(inner.join("SmartSteamEmu.ini"), ini).unwrap();
+        assert_eq!(
+            release_launcher(&nested),
+            Some(ReleaseLauncher {
+                program: "Night Tide/Start.exe".into(),
+                starts: "Night Tide/NightTide.exe".into()
+            })
         );
     }
 

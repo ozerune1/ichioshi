@@ -4336,8 +4336,9 @@ impl App {
         }
     }
 
-    /// The game started (its saves already synced, if they're to be).
-    pub(super) fn start_game(&mut self, id: u32) {
+    /// A game set up to start the wrong way, as an earlier Ichioshi set it
+    /// up: started the right way, and kept so.
+    pub(super) fn start_rightly(&mut self, id: u32) {
         // (A Ren'Py game set up with one of its launcher's copies under
         // lib, which can't find the game's script: its launcher, kept.)
         let mut fixed = false;
@@ -4355,9 +4356,35 @@ impl App {
             g.exe = launcher;
             fixed = true;
         }
+        // (A game set up with its own program, where its release starts it
+        // through a launcher of its own, without which it closes: the
+        // launcher, kept.)
+        if let Some(g) = self
+            .vn
+            .library
+            .find_mut(id)
+            .and_then(|e| e.installed.as_mut())
+            && g.steam.is_none()
+            && let Some(l) = install::release_launcher(&g.dir)
+            && l.starts == g.exe
+        {
+            tracing::info!(
+                "{}: started through its release's launcher, {}",
+                g.exe.display(),
+                l.program.display()
+            );
+            g.working_dir = l.program.parent().map(Path::to_owned).unwrap_or_default();
+            g.exe = l.program;
+            fixed = true;
+        }
         if fixed && let Err(e) = self.vn.library.save() {
             tracing::warn!("couldn't save the library: {e:#}");
         }
+    }
+
+    /// The game started (its saves already synced, if they're to be).
+    pub(super) fn start_game(&mut self, id: u32) {
+        self.start_rightly(id);
         let Some(e) = self.vn.library.find(id) else {
             return;
         };
@@ -5797,6 +5824,82 @@ mod store_filters {
         );
         app.settings.adult = false;
         assert!(rows(&app).is_empty());
+    }
+
+    /// A game set up with its own program, whose release starts it through
+    /// a launcher of its own (a loader SmartSteamEmu.ini sets up, naming
+    /// the game's program): started through the launcher, and kept so.
+    /// One set up with another program: left as it is.
+    #[test]
+    fn a_game_started_through_its_releases_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        let game = dir.path().join("vns/Lamp Street/Game");
+        std::fs::create_dir_all(&game).unwrap();
+        // (A 32-bit Windows program: its PE header.)
+        let pe = |size: usize| {
+            let mut b = vec![0u8; size];
+            b[..2].copy_from_slice(b"MZ");
+            b[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+            b[0x40..0x46].copy_from_slice(b"PE\0\0\x4c\x01");
+            b
+        };
+        std::fs::write(game.join("Lamp.exe"), pe(200_000)).unwrap();
+        std::fs::write(game.join("LAUNCHER.exe"), pe(20_000)).unwrap();
+        std::fs::write(
+            game.join("SmartSteamEmu.ini"),
+            "[Launcher]\nTarget = Lamp.exe\n",
+        )
+        .unwrap();
+        let vn = Vn {
+            id: 18,
+            title: "Lamp Street".into(),
+            ..Default::default()
+        };
+        let e = app.vn.library.add(&vn, Vec::new(), &dir.path().join("vns"));
+        e.installed = Some(Installed {
+            store: Some("kimochi".into()),
+            os: "windows".into(),
+            dir: game.clone(),
+            exe: "Lamp.exe".into(),
+            ..Default::default()
+        });
+        let exe = |app: &App| {
+            app.vn
+                .library
+                .find(18)
+                .unwrap()
+                .installed
+                .clone()
+                .unwrap()
+                .exe
+        };
+        app.start_rightly(18);
+        assert_eq!(exe(&app), PathBuf::from("LAUNCHER.exe"));
+        // (Again: as it is.)
+        app.start_rightly(18);
+        assert_eq!(exe(&app), PathBuf::from("LAUNCHER.exe"));
+
+        // (Another program, not the one the launcher starts: left.)
+        std::fs::write(game.join("Other.exe"), pe(20_000)).unwrap();
+        app.vn
+            .library
+            .find_mut(18)
+            .unwrap()
+            .installed
+            .as_mut()
+            .unwrap()
+            .exe = "Other.exe".into();
+        app.start_rightly(18);
+        assert_eq!(exe(&app), PathBuf::from("Other.exe"));
     }
 
     /// A store's demo (Denpasoft's free one) isn't the game: listed (All,
