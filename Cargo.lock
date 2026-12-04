@@ -3884,7 +3884,7 @@ dependencies = [
 
 [[package]]
 name = "ichioshi"
-version = "0.5.75"
+version = "0.5.76"
 dependencies = [
  "aes 0.8.4",
  "anyhow",
@@ -3944,7 +3944,7 @@ dependencies = [
 
 [[package]]
 name = "ichioshi-mobile"
-version = "0.5.75"
+version = "0.5.76"
 dependencies = [
  "ichioshi",
  "serde_json",
