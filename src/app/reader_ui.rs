@@ -445,12 +445,21 @@ impl App {
         });
     }
 
-    /// Where a web novel's chapter read here (not saved) is kept a while.
-    fn web_chapter_file(&self, id: u64, key: &str) -> std::path::PathBuf {
+    /// Where a web novel's chapter read here (not saved) is kept a while
+    /// (one from a site other than Novel Phoenix named so: its number's
+    /// another chapter there).
+    fn web_chapter_file(&self, id: u64, chapter: &Chapter) -> std::path::PathBuf {
+        let key = chapter.key();
+        let site = crate::manga::webnovel::site_of(&chapter.id);
+        let name = if site == crate::manga::webnovel::NAME {
+            format!("{key}.epub")
+        } else {
+            format!("{key} [{site}].epub")
+        };
         self.state_dir
             .join("web-chapters")
             .join(id.to_string())
-            .join(format!("{key}.epub"))
+            .join(name)
     }
 
     /// A web novel's chapter: got (its text) and opened, unless something
@@ -463,7 +472,7 @@ impl App {
         }
         self.save_read_marks();
         let key = chapter.key();
-        let path = self.web_chapter_file(id, &key);
+        let path = self.web_chapter_file(id, &chapter);
         self.reader.seq += 1;
         if path.exists() {
             self.open_novel(id, &key, &path);
@@ -478,7 +487,7 @@ impl App {
             .unwrap_or_default();
         self.set_info(format!(
             "Getting chapter {key} from {}…",
-            crate::manga::webnovel::NAME
+            crate::manga::webnovel::site_of(&chapter.id)
         ));
         let http = self.http.clone();
         self.spawn(async move {
@@ -677,23 +686,29 @@ impl App {
         if names.is_empty() {
             return;
         }
+        // A Japanese novel's on Kakuyomu too, found by its Japanese name:
+        // its details (which have it) waited for, if they're coming.
+        let japanese = novel && self.novel_japanese(id);
+        if japanese
+            && !names.iter().any(|n| crate::manga::kakuyomu::japanese(n))
+            && self.pages.details_loading.contains(&id)
+        {
+            return;
+        }
+        let japanese_first = self.reads_japanese();
         let http = self.http.clone();
         self.reader
             .online
             .insert(id, (Loaded::Loading, Instant::now()));
         self.spawn(async move {
             // A novel: its chapters on Novel Phoenix (a web novel's, or one
-            // translated chapter by chapter).
+            // translated chapter by chapter), or a Japanese one's on
+            // Kakuyomu (its own, in Japanese).
             if novel {
-                use crate::manga::webnovel;
-                let result = async {
-                    match webnovel::find(&http, &names, total).await? {
-                        Some(slug) => webnovel::chapters(&http, &slug).await,
-                        None => Ok(Vec::new()),
-                    }
-                }
-                .await
-                .map_err(|e: anyhow::Error| format!("{e:#}"));
+                let result =
+                    crate::manga::webnovel::look(&http, &names, total, japanese, japanese_first)
+                        .await
+                        .map_err(|e: anyhow::Error| format!("{e:#}"));
                 return Msg::OnlineChapters { id, result };
             }
             if adult {

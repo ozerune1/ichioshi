@@ -1062,4 +1062,137 @@ mod tests {
         app.vn_game_closed(0);
         assert_eq!(app.vn.playing, None);
     }
+
+    /// A Japanese novel's episodes from Kakuyomu on the phone: its page says
+    /// where they are and that they're in Japanese (you reading English);
+    /// one tapped is read in the phone's novel reader.
+    #[test]
+    fn a_japanese_novels_episodes_on_the_phone() {
+        use crate::mock_http::{Resp, mock};
+        let _net = crate::mock_http::mocked();
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *crate::manga::webnovel::BASE.lock().unwrap() = None;
+                *crate::manga::kakuyomu::BASE.lock().unwrap() = None;
+                *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+                *crate::nyaa::SEARCH_BASE.lock().unwrap() = None;
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let data = |store: Value| {
+            format!(
+                r#"<script id="__NEXT_DATA__" type="application/json">{}</script>"#,
+                json!({"props": {"pageProps": {"__APOLLO_STATE__": store}}})
+            )
+        };
+        let server = rt.block_on(mock(move |req| {
+            let path = req.target.split('?').next().unwrap();
+            match path {
+                "/" | "/graphql" => {
+                    let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+                    let q = body["query"].as_str().unwrap_or_default();
+                    if q.contains("Media(id: $id)") {
+                        return crate::mock_http::reply(
+                            200,
+                            json!({"data": {"Media": {"id": 40006, "type": "MANGA",
+                                "format": "NOVEL", "countryOfOrigin": "JP",
+                                "title": {"english": "Night Tide", "native": "夜の潮"}}}}),
+                        );
+                    }
+                    crate::mock_http::reply(200, json!({"data": {}}))
+                }
+                "/ajax/searchLive" => Resp::html(200, r#"{"data":[]}"#),
+                "/search" => Resp::html(
+                    200,
+                    &data(json!({
+                        "ROOT_QUERY": {"searchWorks({})": {"nodes": [{"__ref": "Work:500"}]}},
+                        "Work:500": {"id": "500", "title": "夜の潮（web版）",
+                            "hasPublication": true, "fanFictionSource": null},
+                    })),
+                ),
+                "/works/500" => Resp::html(
+                    200,
+                    &data(json!({
+                        "Work:500": {"id": "500",
+                            "tableOfContentsV2": [{"__ref": "TableOfContentsChapter:1"}]},
+                        "TableOfContentsChapter:1": {"episodeUnions": [{"__ref": "Episode:501"}]},
+                        "Episode:501": {"id": "501", "title": "第1話　満ち潮"},
+                    })),
+                ),
+                "/works/500/episodes/501" => Resp::html(
+                    200,
+                    r#"<div class="widget-episodeBody js-episode-body"><p id="p1">　潮が<ruby><rb>満</rb><rp>（</rp><rt>み</rt><rp>）</rp></ruby>ちた。</p></div>"#,
+                ),
+                _ => Resp::html(404, "not here"),
+            }
+        }));
+        *crate::manga::webnovel::BASE.lock().unwrap() = Some(server.clone());
+        *crate::manga::kakuyomu::BASE.lock().unwrap() = Some(server.clone());
+        *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server.clone());
+        *crate::nyaa::SEARCH_BASE.lock().unwrap() = Some(format!("{server}/nyaa"));
+        let _reset = Reset;
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        app.settings.manga_dir = dir.path().join("Manga");
+        app.settings.prefs.subtitles = Some("eng".into());
+        let media = crate::browse::Media {
+            id: 40006,
+            english: Some("Night Tide".into()),
+            format: Some("NOVEL".into()),
+            kind: crate::media::MediaKind::Novel,
+            country: Some("JP".into()),
+            ..Default::default()
+        };
+        let root = app.book_root(crate::media::MediaKind::Novel);
+        app.manga.library.add(&media, &root);
+        let mut core = Core {
+            handles: Handles::default(),
+            emit: Arc::new(|_, _| {}),
+            rt: rt.handle().clone(),
+        };
+        act(
+            &mut app,
+            &mut core,
+            Action::Manga(MangaAction::OpenSaved(40006)),
+        );
+        let settle = |app: &mut App, what: &str, done: &dyn Fn(&App) -> bool| {
+            for _ in 0..400 {
+                app.duties();
+                if done(app) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            panic!("never: {what}");
+        };
+        settle(&mut app, "its episodes listed", &|a| {
+            a.reader.online_list(40006).is_some_and(|l| !l.is_empty())
+        });
+        let v = view(&app, &mut core.handles);
+        let chapters = &v["page"]["chapters"];
+        assert_eq!(
+            chapters["note"]
+                .as_str()
+                .map(|n| n.split(" · ").next().unwrap()),
+            Some("1 chapter on Kakuyomu (in Japanese)"),
+            "{chapters}"
+        );
+        let row = &chapters["list"][0];
+        assert_eq!(row["label"], "Chapter 1 · 第1話　満ち潮");
+        assert_eq!(row["by"], "Kakuyomu");
+
+        // Tapped: got, and read in the phone's reader (the reading left out).
+        let open = row["open"].as_str().unwrap().to_owned();
+        command(&mut app, &mut core, Command::Press { id: open });
+        settle(&mut app, "episode 1 open", &|a| a.reader.novel.is_some());
+        let v = view(&app, &mut core.handles);
+        assert_eq!(v["novel"]["title"], "Night Tide · Chapter 1: 第1話　満ち潮");
+        let text = v["novel"]["blocks"].to_string();
+        assert!(text.contains("潮が満ちた。"), "{text}");
+    }
 }

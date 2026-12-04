@@ -223,6 +223,9 @@ impl App {
         let Some(online) = self.reader.online_list(id) else {
             return;
         };
+        let site = (online.iter())
+            .find(|c| webnovel::is_chapter(&c.id))
+            .map_or(webnovel::NAME, |c| webnovel::site_of(&c.id));
         let here = |v: u32| self.manga.local_book(id, &format!("v{v}")).is_some();
         // Each volume here: its chapters there, and whether they're read.
         let mut volumes: std::collections::BTreeMap<u32, (usize, bool)> = Default::default();
@@ -238,12 +241,13 @@ impl App {
         if volumes.is_empty() {
             return;
         }
-        let suffix = format!(" [{}].epub", webnovel::NAME);
         let gone: Vec<std::path::PathBuf> = (self.manga.local(id).iter())
-            .filter(|b| b.name.ends_with(&suffix))
             .filter(|b| {
                 online.iter().any(|c| {
-                    c.key() == b.key && c.volume_number().is_some_and(|v| volumes.contains_key(&v))
+                    c.key() == b.key
+                        && b.name
+                            .ends_with(&format!(" [{}].epub", webnovel::site_of(&c.id)))
+                        && c.volume_number().is_some_and(|v| volumes.contains_key(&v))
                 })
             })
             .map(|b| b.path.clone())
@@ -277,7 +281,7 @@ impl App {
             self.set_info(format!(
                 "The volumes here replace {removed} chapter{} saved from {}: removed",
                 if removed == 1 { "" } else { "s" },
-                webnovel::NAME
+                site
             ));
         }
     }
@@ -416,21 +420,63 @@ impl App {
         }
     }
 
-    /// What a novel's page says of its chapters online: being looked for,
-    /// how many there are, or why not (an error).
+    /// What a novel's page says of its chapters online: being looked for
+    /// (where), how many there are and where (in which language, when it's
+    /// not yours), or why not (an error).
     pub(super) fn web_chapters_note(&self, id: u64) -> Option<(String, bool)> {
         use super::discover_ui::Loaded;
-        use crate::manga::webnovel::NAME;
+        use crate::manga::webnovel;
         if self.book_kind(id) != MediaKind::Novel {
             return None;
         }
+        let sites = webnovel::sites(self.novel_japanese(id), self.reads_japanese());
         match self.reader.online.get(&id).map(|(l, _)| l) {
-            Some(Loaded::Loading) => Some((format!("Looking on {NAME}…"), false)),
-            Some(Loaded::Failed(e)) => Some((format!("Couldn't read {NAME}: {e}"), true)),
+            Some(Loaded::Loading) => Some((format!("Looking on {}…", sites.join(" and ")), false)),
+            Some(Loaded::Failed(e)) => {
+                Some((format!("Couldn't read {}: {e}", sites.join(" or ")), true))
+            }
             Some(Loaded::Ready(l)) if !l.is_empty() => {
-                Some((format!("{} chapters on {NAME}", l.len()), false))
+                let site = webnovel::site_of(&l[0].id);
+                let lang = webnovel::lang_of(&l[0].id);
+                let theirs = if lang == self.reading_language() {
+                    String::new()
+                } else {
+                    format!(" (in {})", crate::mangadex::language_name(lang))
+                };
+                let n = l.len();
+                let s = if n == 1 { "" } else { "s" };
+                Some((format!("{n} chapter{s} on {site}{theirs}"), false))
             }
             _ => None,
+        }
+    }
+
+    /// The language you read in ("en", "ja"): your subtitles'.
+    pub(super) fn reading_language(&self) -> &'static str {
+        crate::mangadex::language(self.settings.prefs.subtitles.as_deref().unwrap_or("eng"))
+    }
+
+    /// Whether you read Japanese (a Japanese novel's own site first).
+    pub(super) fn reads_japanese(&self) -> bool {
+        self.reading_language() == "ja"
+    }
+
+    /// Whether a novel's Japanese (its web novel might be on Kakuyomu):
+    /// from Japan, as AniList says; not said, a name of it in kana.
+    pub(super) fn novel_japanese(&self, id: u64) -> bool {
+        let shown = match &self.page {
+            Page::Manga(mp) if mp.media.id == id => mp.media.country.clone(),
+            _ => None,
+        };
+        let country = shown
+            .or_else(|| self.manga.library.find(id).and_then(|s| s.country.clone()))
+            .or_else(|| self.details(id).and_then(|d| d.country.clone()));
+        match country {
+            Some(c) => c == "JP",
+            None => self
+                .manga_names(id)
+                .iter()
+                .any(|n| n.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c))),
         }
     }
 

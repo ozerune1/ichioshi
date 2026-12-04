@@ -5,6 +5,7 @@
 pub mod epub;
 pub mod files;
 pub mod jobs;
+pub mod kakuyomu;
 pub mod library;
 pub mod online;
 pub mod pages;

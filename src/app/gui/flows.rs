@@ -7477,6 +7477,188 @@ fn a_novels_volumes_come_before_a_sites_chapters() {
     );
 }
 
+/// A Japanese novel (not on Novel Phoenix): its own web novel's episodes
+/// on Kakuyomu, found by its Japanese name (once AniList's details have
+/// it), listed on its page as in Japanese (you reading English); one read
+/// here as a book of its own, one saved. Read Japanese, and Kakuyomu's
+/// looked on first.
+#[test]
+fn reads_a_japanese_novels_episodes_from_kakuyomu() {
+    use crate::app::manga_ui::MangaAction;
+    use crate::app::reader_ui::ReaderAction;
+    use crate::mock_http::{Resp, mock};
+    let _net = crate::mock_http::mocked();
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::manga::webnovel::BASE.lock().unwrap() = None;
+            *crate::manga::kakuyomu::BASE.lock().unwrap() = None;
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+        }
+    }
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = asked.clone();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let data = |store: serde_json::Value| {
+        format!(
+            r#"<html><script id="__NEXT_DATA__" type="application/json">{}</script></html>"#,
+            serde_json::json!({"props": {"pageProps": {"__APOLLO_STATE__": store}}})
+        )
+    };
+    let server = rt.block_on(mock(move |req| {
+        let path = req.target.split('?').next().unwrap();
+        log.lock().unwrap().push(path.to_owned());
+        match path {
+            // AniList: the novel, its Japanese name and all.
+            "/" | "/graphql" => {
+                let body: serde_json::Value =
+                    serde_json::from_slice(&req.body).unwrap_or_default();
+                let q = body["query"].as_str().unwrap_or_default();
+                let novel = serde_json::json!({"id": 40005, "type": "MANGA", "format": "NOVEL",
+                    "title": {"english": "Lamp Street", "native": "灯のともる街"},
+                    "countryOfOrigin": "JP"});
+                if q.contains("Media(id: $id)") {
+                    return crate::mock_http::reply(
+                        200,
+                        serde_json::json!({"data": {"Media": novel}}),
+                    );
+                }
+                crate::mock_http::reply(200, serde_json::json!({"data": {}}))
+            }
+            // Not on Novel Phoenix.
+            "/ajax/searchLive" => Resp::html(200, r#"{"data":[]}"#),
+            "/search" => {
+                let q = req.query()["q"].clone();
+                let nodes = if q == "灯のともる街" {
+                    serde_json::json!([{"__ref": "Work:300"}])
+                } else {
+                    serde_json::json!([])
+                };
+                Resp::html(
+                    200,
+                    &data(serde_json::json!({
+                        "ROOT_QUERY": {"searchWorks({\"query\":\"x\"})": {"nodes": nodes}},
+                        "Work:300": {"id": "300", "title": "【書籍化】灯のともる街",
+                            "hasPublication": true, "fanFictionSource": null,
+                            "totalReviewPoint": 120},
+                    })),
+                )
+            }
+            "/works/300" => Resp::html(
+                200,
+                &data(serde_json::json!({
+                    "Work:300": {"id": "300", "title": "【書籍化】灯のともる街",
+                        "tableOfContentsV2": [{"__ref": "TableOfContentsChapter:1"}]},
+                    "TableOfContentsChapter:1": {"episodeUnions":
+                        [{"__ref": "Episode:301"}, {"__ref": "Episode:302"}]},
+                    "Episode:301": {"id": "301", "title": "第1話　灯"},
+                    "Episode:302": {"id": "302", "title": "第2話　潮"},
+                })),
+            ),
+            "/works/300/episodes/301" | "/works/300/episodes/302" => {
+                let (title, line) = if path.ends_with("301") {
+                    ("第1話　灯", "灯がともった。")
+                } else {
+                    ("第2話　潮", "潮が満ちた。")
+                };
+                Resp::html(
+                    200,
+                    &format!(
+                        r#"<p class="widget-episodeTitle js-vertical-composition-item">{title}</p><div class="widget-episodeBody js-episode-body"><p id="p1">　{line}</p><p id="p2" class="blank"><br /></p></div>"#
+                    ),
+                )
+            }
+            other => panic!("unexpected {other}"),
+        }
+    }));
+    *crate::manga::webnovel::BASE.lock().unwrap() = Some(server.clone());
+    *crate::manga::kakuyomu::BASE.lock().unwrap() = Some(server.clone());
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server);
+    let _reset = Reset;
+    let _nyaa = NyaaAt::new("http://127.0.0.1:9");
+    let (base, out) = dir("kakuyomu");
+    let mut h = app_harness(base.path());
+    set_size(1280.0, 900.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+    h.app.settings.prefs.subtitles = Some("eng".into());
+    let media = crate::browse::Media {
+        id: 40005,
+        english: Some("Lamp Street".into()),
+        format: Some("NOVEL".into()),
+        kind: crate::media::MediaKind::Novel,
+        country: Some("JP".into()),
+        ..Default::default()
+    };
+    let root = h.app.book_root(crate::media::MediaKind::Novel);
+    let folder = h.app.manga.library.add(&media, &root).folder.clone();
+    send(&mut h, [act(Action::Manga(MangaAction::OpenSaved(40005)))]);
+    wait_until(&mut h, "its episodes listed", |g| {
+        shows_containing(g, "2 chapters on Kakuyomu (in Japanese)")
+    });
+    assert!(shows_containing(&h, "第1話　灯"));
+    // Novel Phoenix first (you read English), then Kakuyomu.
+    let order: Vec<String> = (asked.lock().unwrap().iter())
+        .filter(|p| *p == "/ajax/searchLive" || *p == "/search")
+        .cloned()
+        .collect();
+    assert_eq!(order.first().map(String::as_str), Some("/ajax/searchLive"));
+    assert!(order.contains(&"/search".to_owned()));
+    save(&h, &out, "1-episodes");
+
+    // Read here: got from the site, opened as a book of its own.
+    let open = |key: &str| {
+        act(Action::Reader(ReaderAction::Open {
+            id: 40005,
+            key: key.into(),
+        }))
+    };
+    send(&mut h, [open("1")]);
+    wait_until(&mut h, "episode 1 open", |g| g.app.reader.novel.is_some());
+    let r = h.app.reader.novel.as_ref().unwrap();
+    assert_eq!(r.title, "Lamp Street · Chapter 1: 第1話　灯");
+    assert!(r.blocks.iter().any(|b| b.text() == "灯がともった。"));
+    save(&h, &out, "2-reading");
+    send(&mut h, [act(Action::Reader(ReaderAction::Close))]);
+
+    // Saved: an EPUB in its folder, named for where it's from.
+    send(
+        &mut h,
+        [act(Action::Manga(MangaAction::Save {
+            id: 40005,
+            key: "2".into(),
+        }))],
+    );
+    let file = folder.join("Lamp Street - Ch. 002 [Kakuyomu].epub");
+    wait_until(&mut h, "episode 2 saved", |_| file.exists());
+    h.app.manga.rescan(40005, true);
+    assert!(h.app.manga.local_book(40005, "2").is_some());
+    let book = crate::manga::epub::open(&file).unwrap();
+    let blocks = crate::manga::epub::blocks(&file, &book.parts[0].entry).unwrap();
+    assert!(blocks.iter().any(|b| b.text() == "潮が満ちた。"));
+
+    // You read Japanese: Kakuyomu's looked on first (and not in another
+    // language, then).
+    h.app.settings.prefs.subtitles = Some("jpn".into());
+    asked.lock().unwrap().clear();
+    h.app.reader.online.remove(&40005);
+    wait_until(&mut h, "looked for again", |g| {
+        shows_containing(g, "2 chapters on Kakuyomu")
+    });
+    assert!(!shows_containing(&h, "(in Japanese)"));
+    let first = (asked.lock().unwrap().iter())
+        .find(|p| *p == "/ajax/searchLive" || *p == "/search")
+        .cloned();
+    assert_eq!(first.as_deref(), Some("/search"));
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p == "/ajax/searchLive"),
+        "found there: Novel Phoenix not asked"
+    );
+}
+
 /// A book's symbols drawn as pictures ("♪" in a line): in their lines, in
 /// the text's colour; its illustrations on their own.
 #[test]
