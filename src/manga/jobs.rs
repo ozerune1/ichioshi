@@ -514,7 +514,7 @@ pub fn detail(v: &View, dot: &str) -> String {
 
 pub fn source(chapter: &Chapter) -> &'static str {
     if super::webnovel::is_chapter(&chapter.id) {
-        return super::webnovel::NAME;
+        return super::webnovel::site_of(&chapter.id);
     }
     super::online::Site::of(&chapter.id).map_or("MangaDex", |s| s.name())
 }

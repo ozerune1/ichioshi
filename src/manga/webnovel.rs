@@ -4,6 +4,11 @@
 //! (its paragraphs; the site's lines about itself left out). A chapter is
 //! made a small EPUB, read (and kept, when saved) as a novel's volumes are.
 //! Asked politely (spaced); a browser check is left alone.
+//!
+//! The other sites a novel's chapters come from (Kakuyomu's, in Japanese)
+//! are read the same way: what's here about a chapter (`is_chapter`,
+//! `chapter_text`, `epub`, `site_of`) is any of theirs, and `look` finds a
+//! novel on the first of them that has it.
 
 use std::io::Write;
 use std::sync::{LazyLock, Mutex};
@@ -38,40 +43,81 @@ fn base() -> String {
     "https://novelphoenix.com".to_owned()
 }
 
-/// Whether a chapter's from here.
+/// Whether a chapter's a web novel's (from any of the sites).
 pub fn is_chapter(id: &str) -> bool {
-    id.starts_with(PREFIX)
+    id.starts_with(PREFIX) || super::kakuyomu::is_chapter(id)
 }
 
-/// A chapter's page on the site.
+/// The site a web novel's chapter is from ("Novel Phoenix").
+pub fn site_of(id: &str) -> &'static str {
+    if super::kakuyomu::is_chapter(id) {
+        super::kakuyomu::NAME
+    } else {
+        NAME
+    }
+}
+
+/// The language a web novel's chapter is in ("en", "ja").
+pub fn lang_of(id: &str) -> &'static str {
+    if super::kakuyomu::is_chapter(id) {
+        "ja"
+    } else {
+        "en"
+    }
+}
+
+/// A chapter's page on its site.
 pub fn web(id: &str) -> Option<String> {
+    if super::kakuyomu::is_chapter(id) {
+        return super::kakuyomu::web(id);
+    }
     Some(format!("{}{}", base(), id.strip_prefix(PREFIX)?))
 }
 
-/// A page of the site, as a browser asks for it.
-async fn get(http: &reqwest::Client, path_and_query: &str) -> Result<String> {
-    ASKED.wait().await;
+/// A page of a site (`site` its name), as a browser asks for it: spaced
+/// by `throttle`; a browser check said so (and not got past).
+pub(super) async fn page(
+    http: &reqwest::Client,
+    throttle: &Throttle,
+    site: &str,
+    url: &str,
+    referer: &str,
+) -> Result<String> {
+    throttle.wait().await;
     let resp = http
-        .get(format!("{}{path_and_query}", base()))
+        .get(url)
         .header(reqwest::header::USER_AGENT, crate::ddl::AGENT)
-        .header(reqwest::header::REFERER, format!("{}/", base()))
+        .header(reqwest::header::REFERER, referer)
         .timeout(Duration::from_secs(30))
         .send()
         .await
-        .with_context(|| format!("couldn't reach {NAME}"))?;
+        .with_context(|| format!("couldn't reach {site}"))?;
     let status = resp.status();
     let challenged = resp.headers().contains_key("cf-mitigated");
     let body = resp
         .text()
         .await
-        .with_context(|| format!("{NAME}'s answer didn't come"))?;
+        .with_context(|| format!("{site}'s answer didn't come"))?;
     if challenged || body.contains("Just a moment...") || body.contains("cf-chl") {
-        bail!("{NAME} asks for a browser check");
+        bail!("{site} asks for a browser check");
     }
     if !status.is_success() {
-        bail!("{NAME} answered {status}");
+        bail!("{site} answered {status}");
     }
     Ok(body)
+}
+
+/// A page of the site, as a browser asks for it.
+async fn get(http: &reqwest::Client, path_and_query: &str) -> Result<String> {
+    let base = base();
+    page(
+        http,
+        &ASKED,
+        NAME,
+        &format!("{base}{path_and_query}"),
+        &format!("{base}/"),
+    )
+    .await
 }
 
 /// A name, plainly: lowercase, words only.
@@ -91,7 +137,7 @@ fn plainly(s: &str) -> String {
 }
 
 /// "&amp;" is "&", "&#8217;" is "’", and so on.
-fn unescape(s: &str) -> String {
+pub(super) fn unescape(s: &str) -> String {
     static ENTITY: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);").unwrap());
     ENTITY
@@ -286,6 +332,56 @@ pub async fn chapters(http: &reqwest::Client, slug: &str) -> Result<Vec<Chapter>
     Ok(all)
 }
 
+/// The sites a novel's chapters are looked for on, in order: Novel
+/// Phoenix (in English); a Japanese novel's (`japanese`) own site too,
+/// Kakuyomu (in Japanese): first when you read Japanese (`japanese_first`),
+/// else after.
+pub fn sites(japanese: bool, japanese_first: bool) -> Vec<&'static str> {
+    let mut sites = vec![NAME];
+    if japanese {
+        sites.insert(usize::from(!japanese_first), super::kakuyomu::NAME);
+    }
+    sites
+}
+
+/// A novel's chapters on the first of its `sites` that has it (found by
+/// its `names`; `count` its chapters, as AniList counts them). A site that
+/// couldn't be read is said only when none had it.
+pub async fn look(
+    http: &reqwest::Client,
+    names: &[String],
+    count: Option<u32>,
+    japanese: bool,
+    japanese_first: bool,
+) -> Result<Vec<Chapter>> {
+    use super::kakuyomu;
+    let mut failed: Option<anyhow::Error> = None;
+    for site in sites(japanese, japanese_first) {
+        let found = if site == kakuyomu::NAME {
+            match kakuyomu::find(http, names).await {
+                Ok(Some(work)) => kakuyomu::chapters(http, &work).await,
+                Ok(None) => Ok(Vec::new()),
+                Err(e) => Err(e),
+            }
+        } else {
+            match find(http, names, count).await {
+                Ok(Some(slug)) => chapters(http, &slug).await,
+                Ok(None) => Ok(Vec::new()),
+                Err(e) => Err(e),
+            }
+        };
+        match found {
+            Ok(list) if !list.is_empty() => return Ok(list),
+            Ok(_) => {}
+            Err(e) => {
+                tracing::info!("{site}: {e:#}");
+                failed.get_or_insert(e);
+            }
+        }
+    }
+    failed.map_or(Ok(Vec::new()), Err)
+}
+
 /// A chapter's text: its heading, and its paragraphs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Text {
@@ -322,8 +418,11 @@ fn text(html: &str) -> Text {
     }
 }
 
-/// A chapter's text, from its page.
+/// A chapter's text, from its page (on whichever site it's from).
 pub async fn chapter_text(http: &reqwest::Client, id: &str) -> Result<Text> {
+    if super::kakuyomu::is_chapter(id) {
+        return super::kakuyomu::chapter_text(http, id).await;
+    }
     let Some(path) = id.strip_prefix(PREFIX) else {
         bail!("not a {NAME} chapter");
     };
@@ -369,7 +468,7 @@ pub fn epub(series: &str, title: &str, id: &str, t: &Text) -> Result<Vec<u8>> {
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" \
          version=\"3.0\" unique-identifier=\"id\"><metadata \
          xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"id\">{id}</dc:identifier>\
-         <dc:title>{title}</dc:title><dc:creator>{series}</dc:creator><dc:language>en</dc:language>\
+         <dc:title>{title}</dc:title><dc:creator>{series}</dc:creator><dc:language>{lang}</dc:language>\
          <dc:source>{source}</dc:source>\
          <meta property=\"dcterms:modified\">{when}</meta></metadata><manifest><item id=\"nav\" \
          href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/><item \
@@ -379,6 +478,7 @@ pub fn epub(series: &str, title: &str, id: &str, t: &Text) -> Result<Vec<u8>> {
         title = escaped(title),
         series = escaped(series),
         source = escaped(&web(id).unwrap_or_default()),
+        lang = lang_of(id),
         when = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ"),
     );
     let container = "<?xml version=\"1.0\"?>\n<container version=\"1.0\" \

@@ -710,15 +710,14 @@ impl App {
             return;
         }
         if said.is_empty() && self.book_kind(id) == MediaKind::Novel {
-            let site = if (self.chapters_of(id).iter())
-                .any(|c| crate::manga::webnovel::is_chapter(&c.id))
+            let site = match (self.chapters_of(id).iter())
+                .find(|c| crate::manga::webnovel::is_chapter(&c.id))
             {
-                format!(
+                Some(c) => format!(
                     ". Its chapters on {} can be saved one at a time.",
-                    crate::manga::webnovel::NAME
-                )
-            } else {
-                String::new()
+                    crate::manga::webnovel::site_of(&c.id)
+                ),
+                None => String::new(),
             };
             self.set_info(if self.settings.torrents {
                 format!(
