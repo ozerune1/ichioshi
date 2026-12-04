@@ -71,7 +71,7 @@ fn page_json(page: &str, before: &str) -> Option<Value> {
 
 /// A name, plainly: lowercase, letters and digits ("Ink Road: Again!" is
 /// "ink road again").
-fn plain(s: &str) -> String {
+pub(super) fn plain(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_alphanumeric() {
@@ -222,6 +222,7 @@ pub async fn stream(http: &reqwest::Client, url: &str) -> Result<Stream> {
         master,
         referer: Some(format!("{}/", base())),
         subtitles,
+        language: None,
     })
 }
 

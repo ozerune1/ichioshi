@@ -9,10 +9,13 @@ export const app = $state<{
   note: string | null;
   /** The settings group open (More), and its name. */
   section: { key: string; name: string } | null;
+  /** An episode playing in its site's own player (YouTube's): see WebPlayer. */
+  web: any | null;
 }>({
   view: null,
   note: null,
   section: null,
+  web: null,
 });
 
 let busy = false;
@@ -57,6 +60,11 @@ export function start() {
     } catch (err) {
       say(String(err));
     }
+  });
+  // An episode from a site that plays it only in its own player
+  // (YouTube's channels): that player, over everything (WebPlayer).
+  listen<any>("play_web", (e) => {
+    app.web = e.payload;
   });
   // A series' "Add files…": the phone's own picker, which copies them into
   // its folder; the core looks again and says what came in.

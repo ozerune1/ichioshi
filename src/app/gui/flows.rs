@@ -8720,3 +8720,35 @@ fn visual_novels_from_vndb_and_gog() {
     assert!(h.app.vn.library.find(17).is_none());
     assert!(!base.path().join("Visual novels/Lamp Street").exists());
 }
+
+/// An episode from a site that plays it only in its own player (YouTube's
+/// channels), with no window here to show that player in (ichioshi-web
+/// isn't beside the tests): its page on YouTube opens in your browser
+/// instead, and the app's own player doesn't start.
+#[test]
+fn youtube_without_its_window_opens_its_page() {
+    let base = tempfile::tempdir().unwrap();
+    let state = one_series(base.path(), &[]);
+    let mut h = harness(base.path(), &state);
+    let p = crate::ddl::Playable {
+        url: "http://127.0.0.1:9/0123/player.html".into(),
+        subs: Vec::new(),
+        site: crate::streams::StreamSite::YouTube,
+        audio: "und".into(),
+        page: Some("https://www.youtube.com/watch?v=ccccccccc01".into()),
+    };
+    send(
+        &mut h,
+        [Message::DirectStream {
+            id: 9,
+            episode: 1,
+            result: Ok(p),
+        }],
+    );
+    assert!(h.player.is_none());
+    assert!(h.web_player.is_none());
+    assert_eq!(
+        h.app.status.as_ref().map(|s| s.text.as_str()),
+        Some("Episode 1 is open on YouTube")
+    );
+}

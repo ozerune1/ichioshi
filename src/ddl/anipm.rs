@@ -183,6 +183,7 @@ pub async fn stream(http: &reqwest::Client, anilist: &str, episode: u32) -> Resu
         master,
         referer: Some(format!("{embed}/")),
         subtitles,
+        language: None,
     })
 }
 

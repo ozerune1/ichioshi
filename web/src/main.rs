@@ -25,6 +25,12 @@
 //! Not done in ICHIOSHI_WEB_TIMEOUT seconds: {"error": "check"} (still on
 //! the store's check) or {"error": what}. ICHIOSHI_WEB_QUIET=1: never
 //! shown, not even for the check (a read nobody's waiting on).
+//!
+//! `ichioshi-web <title> <page> play`: a player's page (YouTube's own
+//! embedded player, served by the app): what the page says through its
+//! IPC (how far it got, an error), printed a line each as it comes, and
+//! a link it opens in a new window ({"open": address}: for your browser);
+//! closed, it exits with 0.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -44,6 +50,9 @@ fn main() {
         std::process::exit(64);
     };
     let (title, start, done) = (title.clone(), start.clone(), done.clone());
+    if done == "play" {
+        play(&title, &start);
+    }
     let cookie_urls = cookie_urls.to_vec();
     let read = std::env::var("ICHIOSHI_WEB_READ")
         .ok()
@@ -356,6 +365,87 @@ fn main() {
             _ => {}
         }
     });
+}
+
+/// A player's page in a window of its own, until it's closed: what the
+/// page says through its IPC printed, a line each. Nothing is kept after
+/// (private). The page and the frames in it go only to its own address
+/// and https ones (YouTube's player, its ads); a link that opens a new
+/// window is said, for your browser, not opened here.
+fn play(title: &str, page: &str) -> ! {
+    use std::io::Write;
+    let event_loop = EventLoopBuilder::<()>::with_user_event().build();
+    let window = match WindowBuilder::new()
+        .with_title(title)
+        .with_inner_size(tao::dpi::LogicalSize::new(1024.0, 600.0))
+        .build(&event_loop)
+    {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("couldn't open its window: {e}");
+            std::process::exit(1);
+        }
+    };
+    let origin = page
+        .split_once("://")
+        .map(|(scheme, rest)| format!("{scheme}://{}/", rest.split('/').next().unwrap_or("")))
+        .unwrap_or_default();
+    let builder = WebViewBuilder::new()
+        .with_incognito(true)
+        .with_autoplay(true)
+        .with_url(page)
+        .with_ipc_handler(|req| {
+            let line = req.body().replace(['\n', '\r'], " ");
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{line}");
+            let _ = out.flush();
+        })
+        .with_navigation_handler(move |url| {
+            url.starts_with(&origin)
+                || url.starts_with("https://")
+                || url.starts_with("about:")
+                || url.starts_with("blob:")
+        })
+        .with_new_window_req_handler(|url, _| {
+            if url.starts_with("https://") || url.starts_with("http://") {
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(out, "{}", serde_json::json!({ "open": url }));
+                let _ = out.flush();
+            }
+            wry::NewWindowResponse::Deny
+        });
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let webview = builder.build(&window);
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    let webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        match window.default_vbox() {
+            Some(vbox) => builder.build_gtk(vbox),
+            None => {
+                eprintln!("couldn't open its window");
+                std::process::exit(1);
+            }
+        }
+    };
+    let webview = match webview {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("the system's web view couldn't start: {e}");
+            std::process::exit(1);
+        }
+    };
+    event_loop.run(move |event, _, flow| {
+        *flow = ControlFlow::Wait;
+        let _ = &webview;
+        if let Event::WindowEvent {
+            event: WindowEvent::CloseRequested,
+            ..
+        } = event
+        {
+            std::process::exit(0);
+        }
+    })
 }
 
 /// An address's host.

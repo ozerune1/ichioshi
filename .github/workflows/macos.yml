@@ -58,10 +58,11 @@ jobs:
           ICHIOSHI_ANILIST_CLIENT_SECRET: ${{ secrets.ICHIOSHI_ANILIST_CLIENT_SECRET }}
           ICHIOSHI_MAL_CLIENT_ID: ${{ secrets.ICHIOSHI_MAL_CLIENT_ID }}
           ICHIOSHI_MAL_CLIENT_SECRET: ${{ secrets.ICHIOSHI_MAL_CLIENT_SECRET }}
+          ICHIOSHI_YOUTUBE_API_KEY: ${{ secrets.ICHIOSHI_YOUTUBE_API_KEY }}
         run: |
           keys="$RUNNER_TEMP/keys.env"
           (umask 077
-           for k in ICHIOSHI_ANILIST_CLIENT_ID ICHIOSHI_ANILIST_CLIENT_SECRET ICHIOSHI_MAL_CLIENT_ID ICHIOSHI_MAL_CLIENT_SECRET; do
+           for k in ICHIOSHI_ANILIST_CLIENT_ID ICHIOSHI_ANILIST_CLIENT_SECRET ICHIOSHI_MAL_CLIENT_ID ICHIOSHI_MAL_CLIENT_SECRET ICHIOSHI_YOUTUBE_API_KEY; do
              eval "v=\${$k:-}"
              if [ -n "$v" ]; then printf "%s='%s'\n" "$k" "$v"; fi
            done > "$keys")
