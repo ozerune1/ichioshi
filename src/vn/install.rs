@@ -84,7 +84,9 @@ fn inside(name: &str) -> Option<PathBuf> {
 
 /// An archive's files into `into` (over what's there): one that wants a
 /// password, opened with each of `passwords` in turn (a download site's:
-/// its post's, then the site's own).
+/// its post's, then the site's own). One a password opened but that still
+/// couldn't be unpacked (a part missing, damaged): that said, not that it
+/// wants a password.
 pub fn unpack(archive: &Path, into: &Path, passwords: &[String]) -> Result<()> {
     let plain = match unpack_as(archive, into, None) {
         Ok(()) => return Ok(()),
@@ -93,12 +95,21 @@ pub fn unpack(archive: &Path, into: &Path, passwords: &[String]) -> Result<()> {
     if passwords.is_empty() || !wants_password(&plain) {
         return Err(plain);
     }
+    let mut opened = None;
     for p in passwords {
         match unpack_as(archive, into, Some(p)) {
             Ok(()) => return Ok(()),
             // (Not said: a password, even a posted one, isn't logged.)
-            Err(e) => tracing::info!("{}: a password didn't open it: {e:#}", archive.display()),
+            Err(e) => {
+                tracing::info!("{}: with a password: {e:#}", archive.display());
+                if opened.is_none() && !wants_password(&e) {
+                    opened = Some(e);
+                }
+            }
         }
+    }
+    if let Some(e) = opened {
+        return Err(e.context("its password opened it, but it couldn't be unpacked"));
     }
     Err(plain.context(format!(
         "it has a password, and none of the {} Ichioshi tried opened it",
@@ -218,6 +229,9 @@ fn rar_volumes(archive: &Path, password: Option<&str>) -> Result<Vec<rars::Archi
     if !first.is_volume() {
         return Ok(vec![first]);
     }
+    if let Some(i) = first.volume_index().filter(|i| *i > 0) {
+        bail!("it's part {} of a game in parts, not its first", i + 1);
+    }
     let width = rars::volume_name::part_width(archive);
     let mut all = vec![first];
     for i in 1..1000 {
@@ -233,6 +247,80 @@ fn rar_volumes(archive: &Path, password: Option<&str>) -> Result<Vec<rars::Archi
     Ok(all)
 }
 
+/// A game's RAR parts named as RAR names them ("x.part1.rar", "x.part2.rar"…),
+/// when a file host's names didn't say so ("download", "download (2)"): each
+/// RAR file's headers read (opened with one of `passwords` if they're
+/// hidden), and the parts of a set, numbered 1 to n with none missing or
+/// twice, renamed after its first. Anything else is left as it came.
+pub fn name_rar_parts(files: Vec<PathBuf>, passwords: &[String]) -> Vec<PathBuf> {
+    let mut parts: Vec<(u64, PathBuf)> = Vec::new();
+    for f in &files {
+        if form_of(f).ok() != Some(Form::Rar) {
+            continue;
+        }
+        let tries = std::iter::once(None).chain(passwords.iter().map(|p| Some(p.as_str())));
+        let read = tries
+            .map(|p| rars::ArchiveReader::read_path_with_options(f, rar_options(p)))
+            .find_map(Result::ok);
+        if let Some(a) = read.filter(rars::Archive::is_volume)
+            && let Some(i) = a.volume_index()
+        {
+            parts.push((i, f.clone()));
+        }
+    }
+    parts.sort();
+    let whole = parts.len() >= 2 && parts.iter().enumerate().all(|(n, (i, _))| *i == n as u64);
+    // (Named as a set already: as they are.)
+    let named = |p: &PathBuf| crate::vn::free_sites::part_of(p).0;
+    if !whole || parts.iter().all(|(_, p)| named(p) == named(&parts[0].1)) {
+        return files;
+    }
+    let first = &parts[0].1;
+    let stem =
+        (first.file_stem()).map_or_else(|| "game".into(), |s| s.to_string_lossy().into_owned());
+    // ("x.part1": "x".)
+    let stem = match stem.to_ascii_lowercase().rfind(".part") {
+        Some(at) if at + 5 < stem.len() && stem[at + 5..].chars().all(|c| c.is_ascii_digit()) => {
+            stem[..at].to_owned()
+        }
+        _ => stem,
+    };
+    let width = parts.len().to_string().len();
+    let map: Vec<(PathBuf, PathBuf)> = (parts.iter().enumerate())
+        .map(|(n, (_, from))| {
+            let to = from.with_file_name(format!("{stem}.part{:0width$}.rar", n + 1));
+            (from.clone(), to)
+        })
+        .collect();
+    // (Through names of their own first, one's new name being another's
+    // old one; any not moved, all put back.)
+    let via = |n: usize, from: &Path| from.with_file_name(format!(".ichioshi-part-{n}"));
+    let mut moved = 0;
+    for (n, (from, _)) in map.iter().enumerate() {
+        if std::fs::rename(from, via(n, from)).is_err() {
+            break;
+        }
+        moved += 1;
+    }
+    if moved < map.len() || map.iter().any(|(_, to)| to.exists()) {
+        for (n, (from, _)) in map.iter().enumerate().take(moved) {
+            let _ = std::fs::rename(via(n, from), from);
+        }
+        return files;
+    }
+    for (n, (from, to)) in map.iter().enumerate() {
+        let _ = std::fs::rename(via(n, from), to);
+    }
+    files
+        .into_iter()
+        .map(|f| {
+            (map.iter())
+                .find(|(from, _)| *from == f)
+                .map_or(f, |(_, to)| to.clone())
+        })
+        .collect()
+}
+
 /// A RAR archive unpacked by Ichioshi itself (rars: RAR 1.3 to 5, a set's
 /// parts together, legacy (Japanese, Chinese…) names read as they were
 /// written), over what's there, every file kept inside `into`.
@@ -243,9 +331,20 @@ fn unrar_here(archive: &Path, into: &Path, password: Option<&str>) -> Result<()>
     let options = rars::ExtractDirOptions::default()
         .with_read_options(read)
         .with_overwrite(rars::OverwritePolicy::Always);
+    // (The first of a set alone: perhaps all there is, perhaps not.)
+    let alone = volumes.len() == 1 && volumes[0].is_volume();
     rars::extract_volumes_to_dir(&volumes, into, &options)
-        .context("its RAR couldn't be unpacked")?;
-    Ok(())
+        .map(|_| ())
+        .context("its RAR couldn't be unpacked")
+        .map_err(|e| {
+            if alone {
+                e.context(
+                    "it's the first part of a game in parts, and its other parts weren't beside it",
+                )
+            } else {
+                e
+            }
+        })
 }
 
 /// An archive (a RAR, or one with a password) unpacked by this computer's
@@ -1137,6 +1236,121 @@ mod tests {
         assert_eq!(
             std::fs::read(out.join("Night Tide/data.bin")).unwrap(),
             body
+        );
+    }
+
+    /// A game's RAR parts whose names don't say so ("download", "download
+    /// (2)", in either order; their names hidden behind a password): named
+    /// as RAR names them, by their headers, and opened. Named as a set
+    /// already, or not a whole set: left as they are, and what's wrong
+    /// said, not that it wants a password (its first part alone; a later
+    /// part alone).
+    #[test]
+    fn a_games_parts_named_and_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let pw = ["wrong".to_owned(), "lamp.example".to_owned()];
+        let body: Vec<u8> = (0..250_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let mut b = rars::Builder::new(rars::ArchiveVersion::Rar50)
+            .password(Some(b"lamp.example".to_vec()))
+            .header_encryption(true)
+            .store(true)
+            .volume_size(Some(100_000));
+        b.add_bytes(b"Lamp Street/data.bin".to_vec(), body.clone(), None, None)
+            .unwrap();
+        std::fs::create_dir_all(dir.path().join("made")).unwrap();
+        let made = b
+            .write_volumes_to_path(
+                &dir.path().join("made/Lamp.part1.rar"),
+                false,
+                &rars::WriterResources::default(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(made.len(), 3, "{made:?}");
+        let names = |files: &[PathBuf]| -> Vec<String> {
+            (files.iter())
+                .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        // (As a host named them, the last first; a patch beside.)
+        let dl = dir.path().join("dl");
+        std::fs::create_dir_all(&dl).unwrap();
+        let came: Vec<PathBuf> = ["download", "download (2)", "download (3)"]
+            .iter()
+            .map(|n| dl.join(n))
+            .collect();
+        for (to, from) in came.iter().zip([&made[2], &made[0], &made[1]]) {
+            std::fs::copy(from, to).unwrap();
+        }
+        std::fs::write(dl.join("patch.zip"), b"PK\x05\x06").unwrap();
+        let mut files = came.clone();
+        files.push(dl.join("patch.zip"));
+        let files = name_rar_parts(files, &pw);
+        assert_eq!(
+            names(&files),
+            [
+                "download (2).part3.rar",
+                "download (2).part1.rar",
+                "download (2).part2.rar",
+                "patch.zip"
+            ]
+        );
+        let out = dir.path().join("out");
+        unpack(&files[1], &out, &pw).unwrap_or_else(|e| panic!("{e:#}"));
+        assert_eq!(
+            std::fs::read(out.join("Lamp Street/data.bin")).unwrap(),
+            body
+        );
+        // (Named as a set already: as they are.)
+        assert_eq!(name_rar_parts(made.clone(), &pw), made);
+
+        // (Its parts named apart, the first's name ending as a part's:
+        // after it.)
+        let apart = dir.path().join("apart");
+        std::fs::create_dir_all(&apart).unwrap();
+        let apart_names = ["Lamp.part1.rar", "Lamp-b.rar", "Lamp-c.rar"];
+        for (n, from) in apart_names.iter().zip(&made) {
+            std::fs::copy(from, apart.join(n)).unwrap();
+        }
+        let files = apart_names.map(|n| apart.join(n));
+        assert_eq!(
+            names(&name_rar_parts(files.to_vec(), &pw)),
+            ["Lamp.part1.rar", "Lamp.part2.rar", "Lamp.part3.rar"]
+        );
+
+        // (Its first part alone; a later part alone: left, and said.)
+        let files: Vec<PathBuf> = [("one", 0, "Lamp.part1.rar"), ("two", 1, "Night.part2.rar")]
+            .iter()
+            .map(|(sub, i, n)| {
+                let d = dir.path().join(sub);
+                std::fs::create_dir_all(&d).unwrap();
+                std::fs::copy(&made[*i], d.join(n)).unwrap();
+                d.join(n)
+            })
+            .collect();
+        for f in &files {
+            assert_eq!(
+                name_rar_parts(vec![f.clone()], &pw),
+                std::slice::from_ref(f)
+            );
+        }
+        let e = format!(
+            "{:#}",
+            unpack(&files[0], &dir.path().join("o1"), &pw).unwrap_err()
+        );
+        assert!(
+            e.starts_with(
+                "its password opened it, but it couldn't be unpacked: it's the first part"
+            ) && e.contains("other parts weren't beside it"),
+            "{e}"
+        );
+        let e = format!(
+            "{:#}",
+            unpack(&files[1], &dir.path().join("o2"), &pw).unwrap_err()
+        );
+        assert!(
+            e.contains("it's part 2 of a game in parts, not its first"),
+            "{e}"
         );
     }
 

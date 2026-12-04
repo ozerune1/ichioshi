@@ -855,6 +855,9 @@ pub fn post_page(html: &str, page: &str, site: FreeSite) -> PostPage {
             );
         }
     }
+    // (Its words, not its scripts': Kimochi Gaming's copy button's has
+    // "var pass = btn.getAttribute(…)".)
+    root.select("script, style, noscript, template").remove();
     let text = html_text(&TAG.replace_all(&root.html(), " "));
     for c in PASSWORD.captures_iter(&text) {
         let p = c[1].trim_end_matches(['.', ',', ';', ')', ']']).to_owned();
@@ -1160,7 +1163,7 @@ async fn fetch_host(
 
 /// A file's part number in a set ("x.part2.rar" → 2, "x.7z.002" → 2,
 /// "x.r00" → 2; "x.rar", "x.part1.rar" → 1), and the set's name.
-fn part_of(path: &Path) -> (String, u32) {
+pub(crate) fn part_of(path: &Path) -> (String, u32) {
     static PART: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)^(.*?)(?:\.part0*(\d+)\.rar|\.r(\d\d)|\.(\d{3}))$").unwrap()
     });
@@ -1880,6 +1883,142 @@ mod tests {
             "{e}"
         );
         assert_eq!(ASKED.lock().unwrap().len(), 3);
+    }
+
+    /// A Kimochi Gaming game in two parts on Google Drive (two links under
+    /// one download, as its posts have them), its names hidden behind its
+    /// password (kimochi.info, on its copy button, whose script isn't read
+    /// as another), downloaded and opened: Google naming each part in
+    /// UTF-8 ("ランプ通り.part1.rar", which reading the header as ASCII
+    /// lost, both parts then saved as "download", the second over the
+    /// first); or naming neither (both kept, "download (2)" beside, then
+    /// named as RAR names them by their headers).
+    #[test]
+    fn a_kimochi_game_in_parts_downloaded_and_opened() {
+        use crate::web_sign_in::{Browse, Browsed, set_browser};
+        static NAMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        let dir = tempfile::tempdir().unwrap();
+        // (The game: a RAR in two parts, its names hidden too.)
+        let body: Vec<u8> = (0..150_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let mut b = rars::Builder::new(rars::ArchiveVersion::Rar50)
+            .password(Some(b"kimochi.info".to_vec()))
+            .header_encryption(true)
+            .store(true)
+            .volume_size(Some(100_000));
+        b.add_bytes(
+            b"Night Tide/NightTide.exe".to_vec(),
+            body.clone(),
+            None,
+            None,
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("made")).unwrap();
+        let made = b
+            .write_volumes_to_path(
+                &dir.path().join("made/NightTide.part1.rar"),
+                false,
+                &rars::WriterResources::default(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(made.len(), 2, "{made:?}");
+        let parts: Vec<Vec<u8>> = made.iter().map(|p| std::fs::read(p).unwrap()).collect();
+        let page = r#"<html><body><main><article><h1>Night Tide</h1>
+            <section id="downloads"><h2>DOWNLOAD</h2><div><div><span>folder_zip</span><span>Download</span></div>
+            <div><a target="_blank" href="https://kimochi.info/download/p1p1.aa.bb/"><div>Google Drive</div></a>
+            <a target="_blank" href="https://kimochi.info/download/p2p2.cc.dd/"><div>Google Drive</div></a></div></div></section>
+            <section class="archive-password-note"><p>Archive password</p><code>kimochi.info</code>
+            <button type="button" data-archive-password="kimochi.info" aria-label="Copy archive password">Copy</button></section>
+            <script>(function () { var btn = document.querySelector('.archive-password-note button[data-archive-password]');
+              var pass = btn.getAttribute('data-archive-password') || ''; })();</script>
+            </article></main></body></html>"#;
+        let _one = crate::web_sign_in::TEST_BROWSER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        set_browser(|b: Browse| {
+            Box::pin(async move {
+                let id = if b.url.contains("/p1p1") { "p1" } else { "p2" };
+                Ok(Browsed {
+                    url: b.url.clone(),
+                    download: format!("https://drive.google.com/file/d/{id}/view?usp=drive_link"),
+                    ..Default::default()
+                })
+            })
+        });
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let base = rt.block_on(mock(move |req| {
+            let path = req.target.split('?').next().unwrap_or("").to_owned();
+            match path.as_str() {
+                "/kimochi.info/night-tide" => Resp::html(200, page),
+                "/drive.usercontent.google.com/download" => {
+                    let n = if req.query()["id"] == "p1" { 1 } else { 2 };
+                    let mut r = Resp::binary(200, parts[n - 1].clone());
+                    if NAMED.load(Ordering::Relaxed) {
+                        // (As Google writes it: the name as it is, then
+                        // encoded.)
+                        let name = format!("ランプ通り.part{n}.rar");
+                        let enc: String =
+                            url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
+                        r.headers.push((
+                            "Content-Disposition".into(),
+                            format!("attachment; filename=\"{name}\"; filename*=UTF-8''{enc}"),
+                        ));
+                    }
+                    r
+                }
+                other => panic!("asked {other}"),
+            }
+        }));
+        *BASE.lock().unwrap() = Some(base.clone());
+        *filehosts::BASE.lock().unwrap() = Some(base);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *BASE.lock().unwrap() = None;
+                *filehosts::BASE.lock().unwrap() = None;
+                crate::web_sign_in::clear_browser();
+            }
+        }
+        let _reset = Reset;
+        let http = reqwest::Client::new();
+        for (named, names) in [
+            (true, ["ランプ通り.part1.rar", "ランプ通り.part2.rar"]),
+            (false, ["download.part1.rar", "download.part2.rar"]),
+        ] {
+            NAMED.store(named, Ordering::Relaxed);
+            let dl = dir.path().join(format!("dl-{named}"));
+            let got = rt
+                .block_on(download(
+                    &http,
+                    FreeSite::Kimochi,
+                    "https://kimochi.info/night-tide",
+                    None,
+                    &dl,
+                    &Progress::default(),
+                ))
+                .unwrap();
+            assert_eq!(got.passwords, ["kimochi.info"]);
+            assert_eq!(got.files.len(), 2);
+            let files = crate::vn::install::name_rar_parts(got.files, &got.passwords);
+            let files = arrange(files).unwrap();
+            let file_names: Vec<String> = (files.iter())
+                .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(file_names, names[..1], "{named}");
+            let mut on_disk: Vec<String> = (std::fs::read_dir(&dl).unwrap())
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            on_disk.sort();
+            assert_eq!(on_disk, names, "{named}");
+            let out = dir.path().join(format!("out-{named}"));
+            crate::vn::install::unpack(&files[0], &out, &got.passwords)
+                .unwrap_or_else(|e| panic!("{named}: {e:#}"));
+            assert_eq!(
+                std::fs::read(out.join("Night Tide/NightTide.exe")).unwrap(),
+                body
+            );
+        }
     }
 
     /// A host's address in a site's answer page: a link to one (not the

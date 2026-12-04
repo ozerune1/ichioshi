@@ -420,11 +420,17 @@ async fn google_drive(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
 }
 
 /// Google Drive's "can't scan it for viruses" page: where its form sends
-/// you (its fields in the address).
+/// you (its fields in the address), and the file's name, as the page says
+/// it ("Lamp.part1.rar (2.1G) is too large for Google to scan…").
 fn drive_form(page: &str) -> Option<Vec<File>> {
     let doc = dom_query::Document::from(page);
     let form = doc.select("form#download-form, form[action*=\"download\"]");
     let action = form.attr("action")?;
+    let name = (doc.select(".uc-name-size a").first().text().trim())
+        .to_owned()
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>();
     let mut to = url::Url::parse(action.trim()).ok()?;
     {
         let mut q = to.query_pairs_mut();
@@ -435,7 +441,10 @@ fn drive_form(page: &str) -> Option<Vec<File>> {
             q.append_pair(name.trim(), value.as_deref().unwrap_or("").trim());
         }
     }
-    Some(vec![File::at(to.to_string())])
+    Some(vec![File {
+        name: (!name.is_empty()).then_some(name),
+        ..File::at(to.to_string())
+    }])
 }
 
 // ── Mediafire ───────────────────────────────────────────────────────────
@@ -876,13 +885,12 @@ fn is_page(resp: &reqwest::Response) -> bool {
 }
 
 /// The file's name, as an answer's Content-Disposition says it (its
-/// UTF-8 one first).
+/// UTF-8 one first). Its bytes read as UTF-8: Google Drive writes a name
+/// that isn't plain ASCII as it is in the plain one ("filename=\"ランプ.rar\""),
+/// which an ASCII-only reading of the header lost, the name with it.
 fn disposition_name(resp: &reqwest::Response) -> Option<String> {
-    let v = resp
-        .headers()
-        .get(reqwest::header::CONTENT_DISPOSITION)?
-        .to_str()
-        .ok()?;
+    let v = resp.headers().get(reqwest::header::CONTENT_DISPOSITION)?;
+    let v = String::from_utf8_lossy(v.as_bytes());
     let star = v.split(';').map(str::trim).find_map(|p| {
         let enc = p.strip_prefix("filename*=")?;
         let enc = enc.split_once("''").map_or(enc, |(_, n)| n);
@@ -900,8 +908,10 @@ fn disposition_name(resp: &reqwest::Response) -> Option<String> {
 }
 
 /// A file downloaded into `dir` (its name: the host's, else the answer's,
-/// else its address's), its size added to `progress`'s total; Mega's
-/// decrypted as it comes; stopped when it's cancelled.
+/// else its address's; one already there kept, this one named beside it,
+/// "x (2).rar": a game's parts never written over one another), its size
+/// added to `progress`'s total; Mega's decrypted as it comes; stopped when
+/// it's cancelled.
 pub async fn download(
     http: &reqwest::Client,
     f: &File,
@@ -948,7 +958,7 @@ pub async fn download(
         })
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| "download".into());
-    let path = dir.join(crate::engine::sanitize_folder_name(&name));
+    let path = free_path(&dir.join(crate::engine::sanitize_folder_name(&name)));
     let mut out = tokio::fs::File::create(&path).await?;
     let mut ctr = f.mega.map(|(k, iv)| Ctr::new(k, iv));
     while let Some(chunk) = resp.chunk().await? {
@@ -966,6 +976,19 @@ pub async fn download(
     }
     out.flush().await?;
     Ok(path)
+}
+
+/// A path nothing's at: `path`, else beside it with a number ("x (2).rar").
+fn free_path(path: &Path) -> PathBuf {
+    if !path.exists() {
+        return path.to_owned();
+    }
+    let stem = (path.file_stem()).map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    let ext = (path.extension()).map(|e| format!(".{}", e.to_string_lossy()));
+    (2..)
+        .map(|n| path.with_file_name(format!("{stem} ({n}){}", ext.as_deref().unwrap_or(""))))
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| path.to_owned())
 }
 
 #[cfg(test)]
@@ -1003,6 +1026,25 @@ pub(crate) mod tests {
         }
         assert!(Host::Pixeldrain < Host::Mega && Host::Mega < Host::Gofile);
         assert!(Host::Gofile < Host::Shortener);
+    }
+
+    /// Google Drive's page for a file too big to scan: its form's address,
+    /// and the file's name as the page says it (none: none).
+    #[test]
+    fn drives_too_big_to_scan_page_read() {
+        let page = r#"<p class="uc-warning-subcaption"><span class="uc-name-size"><a href="/open?id=gd">ランプ通り.part1.rar</a> (2.1G)</span> is too large for Google to scan for viruses.</p>
+            <form id="download-form" action="https://drive.usercontent.google.com/download" method="get">
+            <input type="submit" id="uc-download-link" value="Download anyway"/><input type="hidden" name="id" value="gd">
+            <input type="hidden" name="confirm" value="t"><input type="hidden" name="uuid" value="u-1"></form>"#;
+        let got = drive_form(page).unwrap();
+        assert_eq!(got[0].name.as_deref(), Some("ランプ通り.part1.rar"));
+        assert!(
+            got[0].url.contains("id=gd") && got[0].url.contains("uuid=u-1"),
+            "{}",
+            got[0].url
+        );
+        let unnamed = page.replace("ランプ通り.part1.rar", "");
+        assert_eq!(drive_form(&unnamed).unwrap()[0].name, None);
     }
 
     /// Hosts known by the words naming them (a site's buttons to its own

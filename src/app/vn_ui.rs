@@ -4686,7 +4686,10 @@ impl App {
                 .await?;
                 tracing::info!("{}: {} from {}", site.name(), post.title, got.host.name());
                 let got = tokio::task::spawn_blocking(move || {
-                    let mut files = free_sites::arrange(got.files)?.into_iter();
+                    // (A game's parts named as RAR names them, when its
+                    // host's names didn't say so.)
+                    let files = crate::vn::install::name_rar_parts(got.files, &got.passwords);
+                    let mut files = free_sites::arrange(files)?.into_iter();
                     let first =
                         (files.next()).ok_or_else(|| anyhow::anyhow!("nothing came to set up"))?;
                     let set_up = SetUp {
