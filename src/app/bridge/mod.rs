@@ -9,6 +9,7 @@
 //! the desktop GUI does with its messages.
 
 mod browse;
+mod calendar;
 mod dialogs;
 mod discussion;
 mod downloads;

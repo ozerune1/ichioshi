@@ -2,6 +2,7 @@
   // The visual novel library: yours, your VNDB list's and the games you
   // own, by your list's label (or owned).
   import Poster from "../lib/Poster.svelte";
+  import LibrarySwitch from "../lib/LibrarySwitch.svelte";
   import { press } from "../lib/api";
 
   let { page }: { page: any } = $props();
@@ -15,6 +16,7 @@
 </script>
 
 <div class="page">
+  <LibrarySwitch to_calendar={page.to_calendar} />
   {#each page.errors as e}<p class="error small">{e}</p>{/each}
   <!-- Its groups as chips (Library, Owned, VNDB list); the chosen one's
        choices (a store, a label), when it has several, beside them. -->

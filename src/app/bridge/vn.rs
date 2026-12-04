@@ -342,7 +342,6 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
     };
     json!({
         "kind": "discover",
-        "calendar": false,
         "nh": true,
         "hint": "Search VNDB: a title, in any script",
         "sources": Value::Null,

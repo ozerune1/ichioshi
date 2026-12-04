@@ -519,7 +519,8 @@ impl App {
         };
         self.page = match (mp.back, mp.origin) {
             (Some(b), _) => Page::Manga(*b),
-            (None, Origin::Discover | Origin::Calendar) => Page::Discover,
+            (None, Origin::Discover) => Page::Discover,
+            (None, Origin::Calendar) => Page::Calendar,
             (None, Origin::Results) => Page::Results,
             (None, Origin::Library) => Page::Home,
         };
