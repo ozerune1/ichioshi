@@ -454,11 +454,18 @@ pub fn series_folder(
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
     series: Vec<Series>,
+    /// Series you took out: not brought back by your servers (Sonarr and
+    /// Radarr still having them), nor by the other library's 18+ series,
+    /// until you add them again yourself.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    removed: BTreeSet<u64>,
 }
 
 pub struct Library {
     path: PathBuf,
     pub series: Vec<Series>,
+    /// (See Saved::removed.)
+    removed: BTreeSet<u64>,
 }
 
 impl Library {
@@ -466,14 +473,15 @@ impl Library {
     /// under `root`. A missing or unreadable file gives an empty library.
     pub fn load(path: PathBuf, root: &Path) -> Self {
         let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let series = if text.trim().is_empty() {
-            Vec::new()
+        let (series, removed) = if text.trim().is_empty() {
+            Default::default()
         } else if let Ok(saved) = serde_json::from_str::<Saved>(&text) {
-            saved.series
+            (saved.series, saved.removed)
         } else if let Ok(old) = serde_json::from_str::<HashMap<String, AnimeRef>>(&text) {
             let mut lib = Self {
                 path: path.clone(),
                 series: Vec::new(),
+                removed: BTreeSet::new(),
             };
             let mut old: Vec<(String, AnimeRef)> = old.into_iter().collect();
             old.sort_by(|a, b| a.0.cmp(&b.0));
@@ -489,12 +497,16 @@ impl Library {
                     .insert(hash.to_ascii_lowercase());
             }
             lib.save_or_warn();
-            lib.series
+            (lib.series, BTreeSet::new())
         } else {
             tracing::warn!("ignoring unreadable {}", path.display());
-            Vec::new()
+            Default::default()
         };
-        let mut lib = Self { path, series };
+        let mut lib = Self {
+            path,
+            series,
+            removed,
+        };
         if crate::fsutil::NAMES_NEED_CARE && lib.fix_folder_names() {
             lib.save_or_warn();
         }
@@ -539,6 +551,7 @@ impl Library {
             &self.path,
             &serde_json::to_vec_pretty(&Saved {
                 series: self.series.clone(),
+                removed: self.removed.clone(),
             })?,
         )
     }
@@ -582,13 +595,18 @@ impl Library {
         })
     }
 
-    /// Add a series (or return it if it's there), and save.
+    /// Add a series (or return it if it's there), and save. (Added by you:
+    /// one you took out before is no longer kept out.)
     pub fn add(&mut self, new: &NewSeries, root: &Path) -> &mut Series {
+        let kept_out = self.removed.remove(&new.anilist_id);
         if let Some(i) = self
             .series
             .iter()
             .position(|s| s.anilist_id == new.anilist_id)
         {
+            if kept_out {
+                self.save_or_warn();
+            }
             // Fill in what wasn't known before.
             let s = &mut self.series[i];
             s.cover = s.cover.take().or(new.cover.clone());
@@ -638,15 +656,63 @@ impl Library {
         self.save_or_warn();
     }
 
-    /// Take a series out of the library (its files are left alone).
+    /// Take a series out of the library (its files are left alone), and
+    /// keep it out: your servers still having it don't bring it back.
     pub fn remove(&mut self, anilist_id: u64) -> Option<Series> {
         let i = self
             .series
             .iter()
             .position(|s| s.anilist_id == anilist_id)?;
         let s = self.series.remove(i);
+        self.removed.insert(anilist_id);
         self.save_or_warn();
         Some(s)
+    }
+
+    /// Whether you took a series out (and haven't added it again since).
+    pub fn removed(&self, anilist_id: u64) -> bool {
+        self.removed.contains(&anilist_id)
+    }
+
+    /// A series you want again (put on your servers, say): no longer kept
+    /// out. Saved.
+    pub fn forget_removal(&mut self, anilist_id: u64) {
+        if self.removed.remove(&anilist_id) {
+            self.save_or_warn();
+        }
+    }
+
+    /// The 18+ series of the library shown before (`from`), brought along
+    /// to this one (they're kept here whichever library is shown): those
+    /// it has put in (unless the servers have one themselves), and those
+    /// taken out of it taken out here too. Whether anything changed (to
+    /// save).
+    pub fn take_adult(&mut self, from: &Library) -> bool {
+        let mut changed = false;
+        for s in from.series.iter().filter(|s| s.adult) {
+            self.removed.remove(&s.anilist_id);
+            changed = true;
+            match self
+                .series
+                .iter_mut()
+                .find(|o| o.anilist_id == s.anilist_id)
+            {
+                // (Unless the servers have it themselves.)
+                Some(o) if o.remote.is_some() => {}
+                Some(o) => *o = s.clone(),
+                None => self.series.push(s.clone()),
+            }
+        }
+        let gone: Vec<u64> = (self.series.iter())
+            .filter(|s| s.adult && from.removed.contains(&s.anilist_id))
+            .map(|s| s.anilist_id)
+            .collect();
+        if !gone.is_empty() {
+            self.series.retain(|s| !gone.contains(&s.anilist_id));
+            self.removed.extend(gone);
+            changed = true;
+        }
+        changed
     }
 }
 
@@ -758,6 +824,7 @@ mod tests {
         let mut lib = Library {
             path: root.join("library.json"),
             series: Vec::new(),
+            removed: BTreeSet::new(),
         };
         let new = |id, t: &str| NewSeries {
             anilist_id: id,
@@ -972,5 +1039,55 @@ mod tests {
             .map(|p| p.strip_prefix(&s.folder).unwrap().display().to_string())
             .collect();
         assert_eq!(names, ["Extras/NCOP.mkv", "Show - 01.mkv", "Show - 02.mkv"]);
+    }
+
+    /// A series taken out stays out: kept with the library (read again,
+    /// still out), until it's added again. The 18+ series going along to
+    /// the other library take their removals with them: one taken out here
+    /// is taken out there too, an 18+ one added back here is back there;
+    /// the other library's own series aren't touched.
+    #[test]
+    fn a_series_taken_out_stays_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        let new = |id: u64, adult: bool| NewSeries {
+            anilist_id: id,
+            romaji: Some(format!("Night Tide {id}")),
+            adult,
+            ..Default::default()
+        };
+        let here = dir.path().join("library.json");
+        let mut lib = Library::load(here.clone(), &root);
+        lib.add(&new(1, true), &root);
+        lib.add(&new(2, true), &root);
+        lib.add(&new(3, false), &root);
+        assert!(lib.remove(1).is_some());
+        assert!(lib.removed(1) && !lib.removed(2));
+        let mut lib = Library::load(here.clone(), &root);
+        assert!(lib.find(1).is_none() && lib.removed(1));
+        lib.add(&new(1, true), &root);
+        assert!(!Library::load(here.clone(), &root).removed(1));
+
+        // The other library: 18+ ones from before, and its own.
+        let there = dir.path().join("servers-library.json");
+        let mut other = Library::load(there.clone(), &root);
+        other.add(&new(2, true), &root);
+        other.add(&new(4, true), &root);
+        other.add(&new(5, false), &root);
+        other.remove(4);
+        lib.remove(2);
+        lib.remove(3);
+        assert!(other.take_adult(&lib));
+        let ids = |l: &Library| l.series.iter().map(|s| s.anilist_id).collect::<Vec<_>>();
+        // 2: taken out here, so out there; 1: there now; 4: taken out
+        // there (and not here), still out; 5: the other's own, kept; 3
+        // (not 18+): not the other's business.
+        assert_eq!(ids(&other), [5, 1]);
+        assert!(other.removed(2) && other.removed(4) && !other.removed(1));
+        assert!(!other.removed(3));
+        // Back the other way: 1 again here, as it was.
+        assert!(lib.take_adult(&other));
+        assert_eq!(ids(&lib), [1]);
+        assert!(lib.removed(2) && lib.removed(3));
     }
 }
