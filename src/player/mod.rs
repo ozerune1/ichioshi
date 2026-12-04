@@ -16,6 +16,10 @@ pub struct Settings {
     /// Go on to the next episode when one ends.
     pub autoplay: bool,
     pub volume: f64,
+    /// An episode streamed (not on disk): from the official services (Pluto
+    /// TV, YouTube's channels: free, with their ads) before the other
+    /// sites; off, after them.
+    pub official_first: bool,
 }
 
 impl Default for Settings {
@@ -25,6 +29,7 @@ impl Default for Settings {
             skip_endings: false,
             autoplay: true,
             volume: 100.0,
+            official_first: true,
         }
     }
 }

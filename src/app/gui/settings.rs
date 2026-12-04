@@ -932,6 +932,11 @@ impl Gui {
                     p.autoplay,
                     |on| edit(move |g| g.app.settings.player.autoplay = on)
                 ),
+                check(
+                    "Stream from official services first (Pluto TV, YouTube: free, with their ads)",
+                    p.official_first,
+                    |on| edit(move |g| g.app.settings.player.official_first = on)
+                ),
             ]
             .spacing(12),
         )

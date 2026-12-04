@@ -21,11 +21,15 @@
   import Discussion from "./lib/Discussion.svelte";
   import Reader from "./lib/Reader.svelte";
   import NovelReader from "./lib/NovelReader.svelte";
+  import WebPlayer from "./lib/WebPlayer.svelte";
 
   start();
+  // (YouTube's player, when one's open.)
+  let webPlayer: { close: (then?: string | null) => Promise<void> } | undefined = $state();
   // Back: out of an open settings group first, then the app's own.
   function goBack() {
-    if (app.view?.novel) press(app.view.novel.close);
+    if (app.web && webPlayer) webPlayer.close();
+    else if (app.view?.novel) press(app.view.novel.close);
     else if (app.view?.reader) press(app.view.reader.close);
     else if (app.section && !app.view?.dialog) app.section = null;
     else back();
@@ -181,6 +185,11 @@
   {/if}
   {#if app.view?.dialog}
     <Sheet d={app.view.dialog} />
+  {/if}
+  {#if app.web}
+    {#key app.web}
+      <WebPlayer w={app.web} bind:this={webPlayer} />
+    {/key}
   {/if}
 
   <nav>

@@ -1,0 +1,72 @@
+<!doctype html>
+<!--
+  YouTube's own embedded player (its IFrame Player API), for an episode
+  from an official channel. Served by the app's stream server on this
+  device (http://127.0.0.1), so the embed is sent a Referer (YouTube
+  refuses one without: error 153). How far it got, and any error, goes to
+  the app: on a computer through the window's web view (ichioshi-web),
+  on the phone to the app's page this is in. The app fills in the video
+  and the title; where it starts is in the page's address (?start=).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #player { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }
+</style>
+</head>
+<body>
+<div id="player"></div>
+<script>
+  var video = "__VIDEO__";
+  var start = Math.max(0, Math.floor(Number(new URLSearchParams(location.search).get("start")) || 0));
+  // To the app: the computer's window (wry's IPC), or the phone app's page.
+  function tell(m) {
+    var s = JSON.stringify(m);
+    if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(s);
+    else if (window.parent !== window) window.parent.postMessage({ ichioshi: m }, "*");
+  }
+  var player = null;
+  function said() {
+    if (!player || !player.getCurrentTime) return;
+    tell({
+      position: player.getCurrentTime() || 0,
+      duration: player.getDuration() || 0,
+      state: player.getPlayerState(),
+    });
+  }
+  function onYouTubeIframeAPIReady() {
+    player = new YT.Player("player", {
+      videoId: video,
+      host: "https://www.youtube.com",
+      playerVars: {
+        autoplay: 1,
+        playsinline: 1,
+        rel: 0,
+        start: start,
+        origin: location.origin,
+        widget_referrer: location.origin,
+      },
+      events: {
+        onReady: function (e) {
+          tell({ ready: true });
+          e.target.playVideo();
+        },
+        onStateChange: function () { said(); },
+        // 2: a bad address; 5: the browser can't play it; 100: gone or
+        // private; 101 and 150: its uploader turned embedding off; 153:
+        // no Referer.
+        onError: function (e) { tell({ error: e.data }); },
+      },
+    });
+  }
+  setInterval(said, 2000);
+  window.addEventListener("pagehide", said);
+</script>
+<script src="https://www.youtube.com/iframe_api"></script>
+</body>
+</html>

@@ -1,12 +1,14 @@
 # Sourced by the release builds (scripts/*/build.sh): the API clients built
-# into them, so signing in to AniList and MyAnimeList needs no setup. They're
-# read from a file kept outside the repository,
+# into them, so signing in to AniList and MyAnimeList needs no setup, and the
+# YouTube Data API key that finds official channels' episodes. They're read
+# from a file kept outside the repository,
 #   ~/.local/share/ichioshi-release/keys.env (ICHIOSHI_KEYS: another file),
 # of lines like
 #   ICHIOSHI_ANILIST_CLIENT_ID='...'
 #   ICHIOSHI_ANILIST_CLIENT_SECRET='...'
 #   ICHIOSHI_MAL_CLIENT_ID='...'
 #   ICHIOSHI_MAL_CLIENT_SECRET='...'   (only if MyAnimeList gave one)
+#   ICHIOSHI_YOUTUBE_API_KEY='...'     (without it, YouTube isn't offered)
 # or, without the file, from the environment (GitHub Actions: the
 # repository's secrets of those names).
 # Without either, a build has none: signing in asks for your own client.
@@ -21,10 +23,10 @@ if [ -f "$keys" ]; then
     from=$keys
 else
     from="the environment"
-    export ICHIOSHI_ANILIST_CLIENT_ID ICHIOSHI_ANILIST_CLIENT_SECRET ICHIOSHI_MAL_CLIENT_ID ICHIOSHI_MAL_CLIENT_SECRET 2>/dev/null || true
+    export ICHIOSHI_ANILIST_CLIENT_ID ICHIOSHI_ANILIST_CLIENT_SECRET ICHIOSHI_MAL_CLIENT_ID ICHIOSHI_MAL_CLIENT_SECRET ICHIOSHI_YOUTUBE_API_KEY 2>/dev/null || true
 fi
 if [ -n "${ICHIOSHI_ANILIST_CLIENT_SECRET:-}${ICHIOSHI_MAL_CLIENT_ID:-}" ]; then
-    echo "API clients built in (from $from): AniList $(has "${ICHIOSHI_ANILIST_CLIENT_SECRET:-}"), MyAnimeList $(has "${ICHIOSHI_MAL_CLIENT_ID:-}")" >&2
+    echo "API clients built in (from $from): AniList $(has "${ICHIOSHI_ANILIST_CLIENT_SECRET:-}"), MyAnimeList $(has "${ICHIOSHI_MAL_CLIENT_ID:-}"), YouTube $(has "${ICHIOSHI_YOUTUBE_API_KEY:-}")" >&2
 else
     echo "No $keys and none in the environment: this build has no API clients of its own" >&2
 fi
