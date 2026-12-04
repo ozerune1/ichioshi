@@ -635,7 +635,7 @@ pub(super) struct Launch {
 }
 
 /// The stores asked what's on sale, each apart (by the names shown).
-pub(super) const SALE_STORES: [&str; 13] = [
+pub(super) const SALE_STORES: [&str; 16] = [
     "Steam",
     "GOG",
     "DLsite",
@@ -649,6 +649,9 @@ pub(super) const SALE_STORES: [&str; 13] = [
     "Digiket",
     "Getchu",
     "Game Jolt",
+    "MangaGamer",
+    "JAST",
+    "itch.io",
 ];
 
 /// How long Discover waits for every store's sales before showing those
@@ -5010,6 +5013,9 @@ fn sale_link(store: &str) -> Option<&'static str> {
         "Digiket" => "digiket",
         "Getchu" => "getchu",
         "Game Jolt" => "gamejolt",
+        "MangaGamer" => Shop::MangaGamer.vndb_link(),
+        "JAST" => "jastusa",
+        "itch.io" => "itch",
         _ => return None,
     })
 }
@@ -5067,6 +5073,9 @@ async fn store_sales(
                 "Digiket" => prices::digiket_sales(http).await?,
                 "Getchu" => prices::getchu_sales(http).await?,
                 "Game Jolt" => prices::gamejolt_sales(http).await?,
+                "MangaGamer" => prices::mangagamer_sales(http).await?,
+                "JAST" => prices::jast_sales(http).await?,
+                "itch.io" => prices::itch_sales(http).await?,
                 _ => return Ok((out, matched)),
             };
             // (Those first on its list: its most popular, or its biggest
@@ -5926,6 +5935,9 @@ mod store_filters {
             "Digiket",
             "Getchu",
             "Game Jolt",
+            "MangaGamer",
+            "JAST",
+            "itch.io",
         ] {
             let got = store_sales(&http, store, Listed::Matched(HashMap::new())).await;
             eprintln!(
