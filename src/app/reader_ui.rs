@@ -374,6 +374,16 @@ impl App {
         self.save_read_marks();
         let series = self.manga.library.find(id);
         let (mode, rtl) = series.map_or((ReadMode::Single, true), |s| s.reading());
+        // A WEBTOON episode's one long strip: read down the page (unless
+        // you've chosen otherwise for it).
+        let (mode, rtl) = match crate::manga::online::Site::of(&chapter.id) {
+            Some(crate::manga::online::Site::Webtoon)
+                if series.is_none_or(|s| s.mode.is_none()) =>
+            {
+                (ReadMode::Vertical, false)
+            }
+            _ => (mode, rtl),
+        };
         let at = series
             .and_then(|s| s.read.get(key))
             .filter(|m| !m.done)
@@ -705,14 +715,24 @@ impl App {
             }
             let mut all = Vec::new();
             let mut failed = Vec::new();
-            for site in crate::manga::online::SITES {
-                let found = async {
-                    match crate::manga::online::find(&http, site, Some(id), &names).await? {
-                        Some(series) => crate::manga::online::chapters(&http, &series).await,
-                        None => Ok(Vec::new()),
-                    }
-                }
-                .await;
+            // The sites asked at once (each spaced on its own), what they
+            // have kept in their order.
+            let asked: Vec<_> = crate::manga::online::SITES
+                .into_iter()
+                .map(|site| {
+                    let (http, names) = (http.clone(), names.clone());
+                    tokio::spawn(async move {
+                        match crate::manga::online::find(&http, site, Some(id), &names).await? {
+                            Some(series) => crate::manga::online::chapters(&http, &series).await,
+                            None => Ok(Vec::new()),
+                        }
+                    })
+                })
+                .collect();
+            for (site, task) in crate::manga::online::SITES.into_iter().zip(asked) {
+                let found = task
+                    .await
+                    .unwrap_or_else(|e| Err(anyhow::anyhow!("asking it stopped: {e}")));
                 match found {
                     Ok(list) => all.extend(list),
                     Err(e) => {

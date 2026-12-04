@@ -4851,6 +4851,378 @@ fn reads_and_saves_chapters_from_other_sites() {
     );
 }
 
+/// The publishers' own sites: MANGA Plus (protobuf; its pictures XOR'd,
+/// asked with its viewer's token; the chapters only its app's subscribers
+/// read left out), VIZ (its pictures' addresses asked as they're wanted,
+/// their tiles put back; its members' chapters left out) and WEBTOON (read
+/// down the page, its pictures asked as from its site). Each chapter from
+/// the first of them that has it; read, and saved, as their own readers
+/// show them.
+#[test]
+fn reads_chapters_from_publishers_sites() {
+    let _net = crate::mock_http::mocked();
+    use crate::manga::online::made;
+    use crate::mock_http::{Resp, mock, reply};
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+            *crate::seadex::SEADEX_BASE.lock().unwrap() = None;
+            *crate::seadex::KITSU_BASE.lock().unwrap() = None;
+            *crate::mangadex::BASE.lock().unwrap() = None;
+            *crate::manga::online::MANGAPLUS_BASE.lock().unwrap() = None;
+            *crate::manga::online::WEBTOON_BASE.lock().unwrap() = None;
+            *crate::manga::online::VIZ_BASE.lock().unwrap() = None;
+        }
+    }
+    let png = {
+        let img = image::RgbaImage::from_pixel(20, 30, image::Rgba([60, 160, 90, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let key = [0x5a_u8, 0xc3, 0x01, 0xff];
+    let xored: Vec<u8> = png
+        .iter()
+        .zip(key.iter().cycle())
+        .map(|(b, k)| b ^ k)
+        .collect();
+    // VIZ's page: its tiles shuffled (each its place backwards), the order
+    // in its EXIF.
+    let order: Vec<u32> = (0..8 * 13).rev().collect();
+    let (scrambled, plain) = made::shuffled(&order);
+    let viz_page = {
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 100)
+            .encode_image(&scrambled)
+            .unwrap();
+        let id: Vec<String> = order.iter().map(|o| format!("{o:x}")).collect();
+        made::with_exif(&jpeg, &id.join(":"))
+    };
+    // What each picture was asked with: (path, referer, token).
+    let asked: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
+    let seen = asked.clone();
+    let base: Arc<Mutex<String>> = Arc::default();
+    let base_in = base.clone();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let plain_png = png.clone();
+    let server = rt.block_on(mock(move |req| {
+        let png = &plain_png;
+        let path = req.target.split('?').next().unwrap().to_owned();
+        let at = base_in.lock().unwrap().clone();
+        let header = |k: &str| req.headers.get(k).cloned().unwrap_or_default();
+        if path.starts_with("/pics/") {
+            seen.lock().unwrap().push((
+                path.clone(),
+                header("referer"),
+                header("plus-vw-token"),
+            ));
+            return match path.as_str() {
+                // MANGA Plus's: only with its viewer's token.
+                p if p.starts_with("/pics/mplus") && header("plus-vw-token") != "tok-1" => {
+                    Resp::html(400, "Bad Request")
+                }
+                p if p.starts_with("/pics/mplus") => Resp::binary(200, xored.clone()),
+                p if p.starts_with("/pics/viz") => Resp::binary(200, viz_page.clone()),
+                _ => Resp::binary(200, png.clone()),
+            };
+        }
+        if path.starts_with("/nyaa") {
+            return Resp::html(200, r#"<rss version="2.0"><channel></channel></rss>"#);
+        }
+        let proto = |b: Vec<u8>| Resp::binary(200, b);
+        match path.as_str() {
+            "/mplus/api/title_list/allV2" => {
+                assert!(!header("session-token").is_empty(), "its reader's session");
+                return proto(made::title_list(&[
+                    (100002, "Night Tide", 0),
+                    (200001, "Lamp Street", 1),
+                    (100001, "Lamp Street", 0),
+                ]));
+            }
+            "/mplus/api/title_detailV3" => {
+                assert_eq!(req.query()["title_id"], "100001");
+                return proto(made::title_detail(vec![
+                    (
+                        vec![
+                            made::chapter(1001, "#001", Some("Chapter 1: The Lamp")),
+                            made::chapter(1002, "#002", Some("Chapter 2")),
+                        ],
+                        vec![made::chapter(1005, "#005", Some("Chapter 5"))],
+                        vec![made::chapter(1009, "#009", Some("Chapter 9: Night"))],
+                    ),
+                ]));
+            }
+            "/mplus/api/manga_viewer_v3" => {
+                return proto(made::viewer(
+                    &[
+                        (&format!("{at}/pics/mplus-1.png?hash=a"), "5ac301ff"),
+                        (&format!("{at}/pics/mplus-2.png?hash=b"), "5ac301ff"),
+                    ],
+                    "tok-1",
+                ));
+            }
+            "/viz/search" => {
+                return Resp::html(
+                    200,
+                    r#"<div class="p-cs-tile"><a href="/shonenjump/chapters/lamp-street" rel="Lamp Street"
+                       class="disp-bl color-white o_property-link"><div>Lamp Street</div></a></div>"#,
+                );
+            }
+            "/viz/shonenjump/chapters/lamp-street" => {
+                let entry = |n: u32, target: String| {
+                    format!(
+                        r#"<a id="ch-{n}00" name="{n}" href="{target}" data-target-url="{target}"
+                           class="o_chapter-container flex"><div>Ch. {n}</div></a>"#
+                    )
+                };
+                return Resp::html(
+                    200,
+                    &[
+                        entry(1, "/shonenjump/lamp-street-chapter-1/chapter/5201?action=read".into()),
+                        entry(3, "/shonenjump/lamp-street-chapter-3/chapter/5203?action=read".into()),
+                        entry(
+                            4,
+                            "javascript:tryReadChapter(5204,'/shonenjump/lamp-street-chapter-4/chapter/5204?action=read');"
+                                .into(),
+                        ),
+                    ]
+                    .concat(),
+                );
+            }
+            "/viz/shonenjump/lamp-street-chapter-3/chapter/5203" => {
+                return Resp::html(200, "<script>var pages        = 1;</script>");
+            }
+            "/viz/manga/get_manga_url" => {
+                assert_eq!(header("x-client-login"), "false");
+                let q = req.query();
+                assert_eq!(q["manga_id"], "5203");
+                let n = q["pages"].clone();
+                return reply(200, json!({"data": {n.clone(): format!("{at}/pics/viz-{n}.jpg")}, "ok": 1}));
+            }
+            "/wt/en/search" => {
+                return Resp::html(
+                    200,
+                    r#"<ul class="webtoon_list"><li><a href="https://www.webtoons.com/en/fantasy/lamp-street/list?title_no=95"
+                       class="link _card_item" data-title-no="95" data-webtoon-type="WEBTOON">
+                       <strong class="title">Lamp Street</strong></a></li></ul>"#,
+                );
+            }
+            "/wt/api/v1/webtoon/95/episodes" => {
+                return reply(
+                    200,
+                    json!({"result": {"episodeList": [{"episodeNo": 6, "episodeTitle": "Ep. 6 - Tides",
+                        "viewerLink": "/en/fantasy/lamp-street/ep-6/viewer?title_no=95&episode_no=6",
+                        "exposureDateMillis": 1_753_747_201_000_i64}]}}),
+                );
+            }
+            "/wt/en/fantasy/lamp-street/ep-6/viewer" => {
+                return Resp::html(
+                    200,
+                    &format!(
+                        r#"<div class="viewer_img _img_viewer_area " id="_imageList">
+                        <img src="x.png" alt="image" class="_images" data-url="{at}/pics/wt-1.png?type=q90">
+                        <img src="x.png" alt="image" class="_images" data-url="{at}/pics/wt-2.png?type=q90">
+                        <img src="x.png" alt="image" class="_images" data-url="{at}/pics/wt-3.png?type=q90"></div>"#
+                    ),
+                );
+            }
+            // MangaDex hasn't got it.
+            "/md/manga" => return reply(200, json!({"result": "ok", "data": []})),
+            _ => {}
+        }
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let q = body["query"].as_str().unwrap_or_default();
+        let manga = json!({"id": 30002, "type": "MANGA", "title": {"english": "Lamp Street"},
+            "format": "MANGA", "countryOfOrigin": "JP", "chapters": 9});
+        if q.contains("Media(id: $id)") {
+            return reply(200, json!({"data": {"Media": manga}}));
+        }
+        if q.contains("type: $type") {
+            return reply(200, json!({"data": {"Page": {"pageInfo": {"hasNextPage": false, "lastPage": 1},
+                "media": [manga]}}}));
+        }
+        reply(200, json!({"data": {}}))
+    }));
+    *base.lock().unwrap() = server.clone();
+    *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server.clone());
+    *crate::seadex::SEADEX_BASE.lock().unwrap() = Some(format!("{server}/seadex"));
+    *crate::seadex::KITSU_BASE.lock().unwrap() = Some(format!("{server}/kitsu"));
+    *crate::mangadex::BASE.lock().unwrap() = Some(format!("{server}/md"));
+    *crate::manga::online::MANGAPLUS_BASE.lock().unwrap() = Some(format!("{server}/mplus"));
+    *crate::manga::online::WEBTOON_BASE.lock().unwrap() = Some(format!("{server}/wt"));
+    *crate::manga::online::VIZ_BASE.lock().unwrap() = Some(format!("{server}/viz"));
+    let _reset = Reset;
+    let _nyaa = NyaaAt::new(&server);
+
+    let (dirs, out) = dir("manga-publishers-sites");
+    let mut h = app_harness(dirs.path());
+    set_size(1440.0, 1500.0);
+    h.app.settings.manga_dir = dirs.path().join("Manga");
+    click(&mut h, "Manga");
+    click(&mut h, "Discover");
+    wait_for(&mut h, "Lamp Street");
+    click(&mut h, "Lamp Street");
+    wait_until(&mut h, "every site's chapters", |g| {
+        g.app.reader.list(30002).is_some() && g.app.reader.online_list(30002).is_some()
+    });
+
+    // 1, 2 and 9 MANGA Plus's (5 its app's subscribers'); 3 VIZ's (1 it
+    // has too, MANGA Plus's first; 4 its members'); 6 WEBTOON's.
+    let all = h.app.chapters_of(30002);
+    let got: Vec<(String, String, Option<String>)> = all
+        .iter()
+        .map(|c| {
+            (
+                c.key(),
+                c.group.clone().unwrap_or_default(),
+                c.title.clone(),
+            )
+        })
+        .collect();
+    let want =
+        |k: &str, g: &str, t: Option<&str>| (k.to_owned(), g.to_owned(), t.map(str::to_owned));
+    assert_eq!(
+        got,
+        [
+            want("1", "MANGA Plus · official", Some("The Lamp")),
+            want("2", "MANGA Plus · official", None),
+            want("3", "VIZ · official", None),
+            want("6", "WEBTOON · official", Some("Tides")),
+            want("9", "MANGA Plus · official", Some("Night")),
+        ]
+    );
+    wait_for(&mut h, "Chapter 9 · Night");
+    assert!(shows_containing(
+        &h,
+        "3 from MANGA Plus · 1 from WEBTOON · 1 from VIZ"
+    ));
+    save(&h, &out, "1-chapters");
+
+    let open = |h: &mut Harness, key: &str, pages: usize| {
+        send(
+            h,
+            [act(Action::Reader(
+                crate::app::reader_ui::ReaderAction::Open {
+                    id: 30002,
+                    key: key.into(),
+                },
+            ))],
+        );
+        wait_until(h, "its pages", |g| {
+            g.app.reader.reading.as_ref().is_some_and(
+                |r| matches!(r.count, crate::app::discover_ui::Loaded::Ready(n) if n == pages),
+            )
+        });
+    };
+    let close = |h: &mut Harness| {
+        send(
+            h,
+            [act(Action::Reader(
+                crate::app::reader_ui::ReaderAction::Close,
+            ))],
+        )
+    };
+    let store = h.app.reader.store.clone();
+
+    // MANGA Plus's: its pictures XOR'd, undone; asked with its viewer's
+    // token, as from its site.
+    open(&mut h, "1", 2);
+    let page = rt.block_on(store.get("mplus:1001", 0)).unwrap();
+    assert_eq!(*page, png, "the key undone");
+    // (The reader may have asked for the next page ahead, too.)
+    let mplus: Vec<_> = (asked.lock().unwrap().iter())
+        .filter(|a| a.0.starts_with("/pics/mplus"))
+        .cloned()
+        .collect();
+    assert!(
+        mplus.iter().any(|a| a.0 == "/pics/mplus-1.png"),
+        "{mplus:?}"
+    );
+    for (path, referer, token) in &mplus {
+        assert!(
+            path.ends_with(".png"),
+            "what's after '#' isn't sent: {path}"
+        );
+        assert_eq!(
+            (referer.as_str(), token.as_str()),
+            (format!("{server}/mplus/").as_str(), "tok-1")
+        );
+    }
+    close(&mut h);
+
+    // VIZ's: each picture's address asked as it's wanted, its tiles put
+    // back.
+    open(&mut h, "3", 2);
+    let page = rt
+        .block_on(store.get("viz:/shonenjump/lamp-street-chapter-3/chapter/5203", 1))
+        .unwrap();
+    let back = image::load_from_memory(&page).unwrap().to_luma8();
+    assert_eq!(back.dimensions(), plain.dimensions());
+    let off = back
+        .enumerate_pixels()
+        .filter(|(x, y, p)| p[0].abs_diff(plain.get_pixel(*x, *y)[0]) > 12)
+        .count();
+    assert!(off < 200, "{off} pixels off: its tiles back in place");
+    assert!(
+        (asked.lock().unwrap().iter()).any(|a| a.0 == "/pics/viz-1.jpg"),
+        "the picture its address named"
+    );
+    close(&mut h);
+
+    // WEBTOON's: down the page, left to right; its pictures asked as from
+    // its site.
+    open(&mut h, "6", 3);
+    let r = h.app.reader.reading.as_ref().unwrap();
+    assert_eq!((r.mode, r.rtl), (crate::manga::ReadMode::Vertical, false));
+    let page = rt.block_on(store.get(r.token(), 2)).unwrap();
+    assert_eq!(*page, png);
+    let wt: Vec<_> = (asked.lock().unwrap().iter())
+        .filter(|a| a.0.starts_with("/pics/wt"))
+        .map(|a| (a.0.clone(), a.1.clone()))
+        .collect();
+    assert!(wt.iter().any(|a| a.0 == "/pics/wt-3.png"), "{wt:?}");
+    assert!(
+        wt.iter().all(|a| a.1 == format!("{server}/wt/")),
+        "asked as from its site: {wt:?}"
+    );
+    save(&h, &out, "2-webtoon");
+    close(&mut h);
+
+    // Saved from VIZ: its pages as they're read (put back), and where they
+    // came from.
+    send(
+        &mut h,
+        [act(Action::Manga(
+            crate::app::manga_ui::MangaAction::Save {
+                id: 30002,
+                key: "3".into(),
+            },
+        ))],
+    );
+    wait_until(&mut h, "chapter 3 saved", |g| {
+        g.app.manga.local_book(30002, "3").is_some()
+    });
+    let book = h.app.manga.local_book(30002, "3").unwrap().path.clone();
+    let (pages, info) = crate::manga::files::read_pages(&book).unwrap();
+    assert_eq!(pages.len(), 2);
+    let info = info.expect("what it is");
+    assert_eq!(info.number.as_deref(), Some("3"));
+    let saved = rt
+        .block_on(store.get("viz:/shonenjump/lamp-street-chapter-3/chapter/5203", 1))
+        .unwrap();
+    assert_eq!(
+        image::load_from_memory(&saved)
+            .unwrap()
+            .to_luma8()
+            .dimensions(),
+        plain.dimensions()
+    );
+}
+
 /// A volume saved here whose pages say which chapters they're from holds
 /// them: it's one row ("Chapters 4–6"), opened out to list them under it;
 /// one of them read from the volume, where it starts. Reading on goes from
