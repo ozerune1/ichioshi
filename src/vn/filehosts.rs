@@ -4,8 +4,9 @@
 //! (its files decrypted as they come, as Mega's own apps do) by Ichioshi
 //! itself; the rest (Gofile, 1fichier, Rapidgator…), and any of those
 //! whose own way fails (Mega's transfer limit), through your debrid service
-//! when you have one. A link through a shortener (ouo.io…) wants you on
-//! its page, and a torrent isn't fetched from here: both said.
+//! when you have one. A link through ouo.io is passed in the browser, out
+//! of sight, to the host it leads to; one through another shortener wants
+//! you on its page, and a torrent isn't fetched from here: both said.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -195,6 +196,100 @@ impl File {
     }
 }
 
+/// What passes ouo.io's pages (see web_sign_in::Browse's "pass"), run every
+/// half second on each: its button (#btn-main, "I'm a Human", then "Get
+/// Link") pressed once the page turns it on (its countdown done, its own
+/// check ready), as you'd press it, the page's script then doing what it
+/// does; pressed again if, a few seconds on, nothing came of it (an ad's
+/// script took the press), three times at most. "next": pressed, the pages
+/// it leads to passed the same way, until one sends the browser on to the
+/// file's host; "waiting": its button still off; "none": no button.
+pub const OUO_SCRIPT: &str = r#"(function () {
+  var b = document.getElementById('btn-main');
+  if (!b) return 'none';
+  if (b.disabled || b.classList.contains('disabled') || b.getAttribute('aria-disabled') === 'true') return 'waiting';
+  var at = +(b.getAttribute('data-ichioshi-at') || 0);
+  var n = +(b.getAttribute('data-ichioshi-n') || 0);
+  if ((at && Date.now() - at < 5000) || n >= 3) return 'next';
+  b.setAttribute('data-ichioshi-at', String(Date.now()));
+  b.setAttribute('data-ichioshi-n', String(n + 1));
+  b.click();
+  return 'next';
+})()"#;
+
+/// The file hosts' addresses (a shortener's page may send the browser on
+/// to one of these, not to its ads').
+pub fn destinations() -> Vec<String> {
+    (HOSTS.iter())
+        .filter(|(_, h)| *h != Host::Shortener)
+        .map(|(d, _)| (*d).to_owned())
+        .collect()
+}
+
+/// Where a link through a shortener leads (a file host's address): ouo.io's
+/// (or ouo.press's, the same) pages passed in the browser, out of sight (on
+/// the phone, its web view; on a computer, the sign-in window, hidden):
+/// Cloudflare's check done by the browser itself, its buttons pressed as
+/// they turn on (OUO_SCRIPT), until it sends the browser on to a file host
+/// (its ads' pages and windows kept away). Nothing's shown: a check that
+/// wants you fails, said. Another shortener: said as wanting you.
+async fn through_shortener(link: &str) -> Result<String> {
+    let mut u = url::Url::parse(link).context("its link isn't an address")?;
+    let via = u.host_str().unwrap_or_default().to_owned();
+    let ouo = matches!(via.trim_start_matches("www."), "ouo.io" | "ouo.press");
+    if !ouo {
+        bail!("its link goes through a link shortener ({via}), which wants you on its page");
+    }
+    // (ouo.press is ouo.io: its pages, and the cookie its check leaves, there.)
+    let _ = u.set_host(Some("ouo.io"));
+    let _ = u.set_scheme("https");
+    let for_it = || format!("its link goes through a link shortener ({via})");
+    if !crate::web_sign_in::may_browse() {
+        bail!("{}, whose page can't be opened here (no browser)", for_it());
+    }
+    let got = crate::web_sign_in::browse(crate::web_sign_in::Browse {
+        url: u.to_string(),
+        mode: "pass".into(),
+        cookies: Default::default(),
+        cookie_urls: Vec::new(),
+        timeout_secs: 75,
+        quiet: true,
+        save_to: String::new(),
+        script: OUO_SCRIPT.into(),
+        to_hosts: destinations(),
+    })
+    .await
+    .with_context(for_it)?;
+    match got.error.as_str() {
+        "" => {}
+        "check" => bail!("{}, whose check didn't let Ichioshi through", for_it()),
+        "its page had no download form" => {
+            bail!("{}, whose page had no button to press", for_it())
+        }
+        "it took too long" => bail!("{}, whose pages didn't lead on in time", for_it()),
+        e => bail!("{}, whose page: {e}", for_it()),
+    }
+    // (Sent on to the host; or its last page a link to it.)
+    let to = Some(got.download)
+        .filter(|d| !d.is_empty())
+        .or_else(|| host_link_in(&got.html))
+        .with_context(|| format!("{}, whose pages didn't lead to a file host", for_it()))?;
+    match host_of(&to) {
+        Some(Host::Shortener) | None => {
+            bail!("{}, whose pages led to {to}, not to a file host", for_it())
+        }
+        Some(_) => Ok(to),
+    }
+}
+
+/// The first link in a page to a file host (not to a shortener).
+fn host_link_in(html: &str) -> Option<String> {
+    let doc = dom_query::Document::from(html);
+    (doc.select("a[href]").iter())
+        .filter_map(|a| a.attr("href").map(|h| h.trim().to_owned()))
+        .find(|h| h.starts_with("http") && host_of(h).is_some_and(|x| x != Host::Shortener))
+}
+
 /// The files a link gives (a folder's, or a list's, each), by its host's
 /// own way; that failing, or a host Ichioshi doesn't download from by
 /// itself, through `debrid`.
@@ -211,11 +306,8 @@ pub async fn files(
         Host::Mediafire => Some(mediafire(http, link).await),
         Host::Mega => Some(mega(http, link).await),
         Host::Shortener => {
-            let via = url::Url::parse(link)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_owned))
-                .unwrap_or_default();
-            bail!("its link goes through a link shortener ({via}), which wants you on its page")
+            let to = through_shortener(link).await?;
+            return Box::pin(files(http, &to, debrid)).await;
         }
         Host::Torrent => bail!("it's a torrent, which isn't downloaded from a site's page"),
         _ => None,
@@ -1337,8 +1429,122 @@ pub(crate) mod tests {
         // (Without a debrid service: said where to set one up.)
         let e = got("https://gofile.io/d/x").unwrap_err();
         assert!(format!("{e:#}").contains("debrid service"), "{e:#}");
-        let e = got("https://ouo.io/AbCd").unwrap_err();
-        assert!(format!("{e:#}").contains("ouo.io"), "{e:#}");
+    }
+
+    /// A link through ouo.io (or ouo.press, the same site): its pages
+    /// passed in the browser, out of sight (OUO_SCRIPT pressing their
+    /// buttons, only a file host taken as where they lead), and the
+    /// host's files given; its last page a link to the host, the same.
+    /// Its check wanting you, its pages not leading on in time, or leading
+    /// to an ad's: said. Another shortener: said as wanting you, no
+    /// browser opened.
+    #[test]
+    fn a_link_through_ouo_passed() {
+        use crate::web_sign_in::{Browse, Browsed, set_browser};
+        static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let _one = crate::web_sign_in::TEST_BROWSER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        set_browser(|b: Browse| {
+            Box::pin(async move {
+                assert_eq!(
+                    (b.mode.as_str(), b.quiet, b.script.as_str()),
+                    ("pass", true, OUO_SCRIPT)
+                );
+                let to = |h: &str| b.to_hosts.iter().any(|t| t == h);
+                assert!(to("mega.nz") && to("pixeldrain.com") && !to("ouo.io"));
+                ASKED.lock().unwrap().push(b.url.clone());
+                let sent_on = |to: &str| Browsed {
+                    url: b.url.clone(),
+                    download: to.into(),
+                    ..Default::default()
+                };
+                Ok(match b.url.as_str() {
+                    "https://ouo.io/AbCd" => sent_on("https://pixeldrain.com/u/pf"),
+                    "https://ouo.io/Page" => Browsed {
+                        url: "https://ouo.io/xreallcygo/Page".into(),
+                        html: r#"<a href="https://ouo.io/">ouo.io</a> <a href="https://pixeldrain.com/u/pf">Your link</a>"#.into(),
+                        ..Default::default()
+                    },
+                    "https://ouo.io/Check" => Browsed {
+                        error: "check".into(),
+                        ..Default::default()
+                    },
+                    "https://ouo.io/Slow" => Browsed {
+                        error: "it took too long".into(),
+                        ..Default::default()
+                    },
+                    "https://ouo.io/Ad" => sent_on("https://ads.example/win"),
+                    other => panic!("passed {other}"),
+                })
+            })
+        });
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let base = rt.block_on(mock(move |req| {
+            let path = req.target.split('?').next().unwrap_or("").to_owned();
+            match path.as_str() {
+                "/pixeldrain.com/api/file/pf/info" => {
+                    reply(200, json!({"id": "pf", "name": "Lamp.zip", "size": 5}))
+                }
+                other => panic!("asked {other}"),
+            }
+        }));
+        *BASE.lock().unwrap() = Some(base);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *BASE.lock().unwrap() = None;
+                crate::web_sign_in::clear_browser();
+            }
+        }
+        let _reset = Reset;
+        let http = reqwest::Client::new();
+        let got = |link: &str| rt.block_on(files(&http, link, None));
+        for link in [
+            "https://ouo.io/AbCd",
+            "http://ouo.press/AbCd",
+            "https://ouo.io/Page",
+        ] {
+            let f = got(link).unwrap_or_else(|e| panic!("{link}: {e:#}"));
+            assert_eq!(
+                (f[0].url.as_str(), f[0].name.as_deref()),
+                (
+                    "https://pixeldrain.com/api/file/pf?download",
+                    Some("Lamp.zip")
+                ),
+                "{link}"
+            );
+        }
+        for (link, says) in [
+            (
+                "https://ouo.io/Check",
+                "(ouo.io), whose check didn't let Ichioshi through",
+            ),
+            ("https://ouo.io/Slow", "whose pages didn't lead on in time"),
+            (
+                "https://ouo.io/Ad",
+                "led to https://ads.example/win, not to a file host",
+            ),
+            (
+                "https://linkvertise.com/1/x",
+                "(linkvertise.com), which wants you on its page",
+            ),
+        ] {
+            let e = got(link).unwrap_err();
+            assert!(format!("{e:#}").contains(says), "{link}: {e:#}");
+        }
+        assert_eq!(
+            *ASKED.lock().unwrap(),
+            [
+                "https://ouo.io/AbCd",
+                "https://ouo.io/AbCd",
+                "https://ouo.io/Page",
+                "https://ouo.io/Check",
+                "https://ouo.io/Slow",
+                "https://ouo.io/Ad"
+            ]
+        );
     }
 
     /// A real Mega link (ICHIOSHI_TEST_MEGA, a file's: ".../file/<id>#<key>"

@@ -32,8 +32,11 @@ class WebReadArgs {
   var quiet: Boolean = false
   /** "save": where the file goes. */
   var saveTo: String = ""
-  /** "pass": what passes the page (run until it says "sent"). */
+  /** "pass": what passes the page (run until it says "sent"; on each page
+   *  it leads to while it says "next"). */
   var script: String = ""
+  /** "pass": the only hosts off the site it may send the web view to. */
+  var toHosts: Array<String> = arrayOf()
 }
 
 /** What to play (from the app's core, through the web UI). */
@@ -305,7 +308,7 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
   fun webRead(invoke: Invoke) {
     val args = invoke.parseArgs(WebReadArgs::class.java)
     Handler(Looper.getMainLooper()).post {
-      app.ichioshi.games.BrowserRead(activity, args.url, args.mode, args.cookies, args.timeoutSecs * 1000, args.saveTo, args.script) { result ->
+      app.ichioshi.games.BrowserRead(activity, args.url, args.mode, args.cookies, args.timeoutSecs * 1000, args.saveTo, args.script, args.toHosts.toList()) { result ->
         invoke.resolve(JSObject(result.toString()))
       }.start()
     }

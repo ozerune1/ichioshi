@@ -26,11 +26,15 @@
 //! file (a countdown, Cloudflare's Turnstile check, its button) passed with
 //! nobody there: the script run on it every half second (the check done by
 //! the web view itself) until it has sent the page's form ("sent"; until
-//! then, what it waits on: "checking", "waiting", "none"), then where that
-//! sends it: off the site, {"url", "download"}; or, its answer a page of
-//! the site's, that page a while after, {"url", "html", "userAgent"}.
-//! Before then, only the site's pages and Cloudflare's check load (not its
-//! ads', in its place or a frame), and no new windows open.
+//! then, what it waits on: "checking", "waiting", "none"); or, saying
+//! "next" (it pressed what leads on: a link shortener's pages), run on
+//! each page that leads to as well. Then where that sends it: off the
+//! site, {"url", "download"}; or, its answer a page of the site's (one
+//! nothing's pressed on), that page a while after, {"url", "html",
+//! "userAgent"}. Before then, only the site's pages and the checks
+//! (Cloudflare's, reCAPTCHA's) load (not its ads', in its place or a
+//! frame), and no new windows open; after, off the site, only the hosts in
+//! ICHIOSHI_WEB_TO (spaces between; none: any).
 //! Not done in ICHIOSHI_WEB_TIMEOUT seconds: {"error": "check"} (still on
 //! the store's check) or {"error": what}. ICHIOSHI_WEB_QUIET=1: never
 //! shown, not even for the check (a read nobody's waiting on).
@@ -69,8 +73,13 @@ fn main() {
         .filter(|m| m == "page" || m == "download" || m == "save" || m == "pass");
     // ("save": where the file goes.)
     let save_to = std::env::var("ICHIOSHI_WEB_SAVE_TO").unwrap_or_default();
-    // ("pass": what passes the page.)
+    // ("pass": what passes the page, and where it may send the web view.)
     let script = std::env::var("ICHIOSHI_WEB_SCRIPT").unwrap_or_default();
+    let to_hosts: Vec<String> = std::env::var("ICHIOSHI_WEB_TO")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
     let timeout = std::env::var("ICHIOSHI_WEB_TIMEOUT")
         .ok()
         .and_then(|t| t.parse().ok())
@@ -120,23 +129,25 @@ fn main() {
         .with_on_page_load_handler(move |event, _| {
             seen_load.set(matches!(event, PageLoadEvent::Finished));
         });
-    // (Passing: until its form's sent, only the site's own pages and
-    // Cloudflare's check load, in the page or a frame (the handler is asked
-    // for both): not its ads'. A download its answer starts is the file's;
-    // its ads' new windows are never opened. Where it's sent is watched
-    // below.)
+    // (Passing: the site's own pages and the checks (Cloudflare's,
+    // reCAPTCHA's) load, in the page or a frame (the handler is asked for
+    // both); off the site, nothing until its form's sent (its ads'), then
+    // only the hosts it may send the web view to. A download its answer
+    // starts is the file's; its ads' new windows are never opened. Where
+    // it's sent is watched below.)
     let form_sent = Arc::new(AtomicBool::new(false));
     if read.as_deref() == Some("pass") {
         let to_file = file_tx.clone();
         let site = start_host.clone();
         let sent = form_sent.clone();
+        let to = to_hosts.clone();
         builder = builder
             .with_navigation_handler(move |url| {
                 let host = host_of(&url);
-                sent.load(Ordering::Relaxed)
-                    || !url.starts_with("http")
+                !url.starts_with("http")
                     || host == site
-                    || host.as_deref() == Some("challenges.cloudflare.com")
+                    || a_check(&url)
+                    || (sent.load(Ordering::Relaxed) && host.is_some_and(|h| leads_to(&h, &to)))
             })
             .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
             .with_download_started_handler(move |url, _| {
@@ -345,17 +356,26 @@ fn main() {
                         while let Ok(answer) = pass_rx.try_recv() {
                             waiting_on = answer;
                         }
-                        let off = url.starts_with("http") && host_of(&url) != start_host;
+                        let host = host_of(&url);
+                        let off = url.starts_with("http") && host != start_host;
                         if form_sent.load(Ordering::Relaxed) {
-                            // (Sent on off the site: the file's address.)
-                            if off {
+                            // (Sent on off the site, where it may be: the
+                            // file's address.)
+                            if off && host.is_some_and(|h| leads_to(&h, &to_hosts)) {
                                 println!("{}", json!({"url": url, "download": url}));
                                 *flow = ControlFlow::Exit;
                                 return;
                             }
-                            // (Its answer a page of the site's: read a while
-                            // after, unless it sends it on first.)
-                            if loaded.get() && !checking && url != start && !url.starts_with("about:") {
+                            // (Its answer a page of the site's, nothing
+                            // pressed on it: read a while after, unless it
+                            // sends it on first.)
+                            let answered = waiting_on == "sent" || waiting_on == "none";
+                            if answered
+                                && loaded.get()
+                                && !checking
+                                && url != start
+                                && !url.starts_with("about:")
+                            {
                                 let since = *page_since.get_or_insert_with(Instant::now);
                                 if since.elapsed() > Duration::from_secs(8) {
                                     ask(&[
@@ -367,14 +387,18 @@ fn main() {
                             } else {
                                 page_since = None;
                             }
-                            return;
+                            // (Its form sent: nothing more run. Pressed on to
+                            // another page ("next"): run on that one too.)
+                            if waiting_on == "sent" {
+                                return;
+                            }
                         }
                         if loaded.get() && !checking && !url.starts_with("about:") {
                             let tx = pass_tx.clone();
                             let sent = form_sent.clone();
                             let asked = webview.evaluate_script_with_callback(&script, move |a| {
                                 let said = serde_json::from_str::<String>(&a).unwrap_or_default();
-                                if said == "sent" {
+                                if said == "sent" || said == "next" {
                                     sent.store(true, Ordering::Relaxed);
                                 }
                                 let _ = tx.send(said);
@@ -542,6 +566,30 @@ fn play(title: &str, page: &str) -> ! {
             std::process::exit(0);
         }
     })
+}
+
+/// Whether a host is one a page may send the web view to (`to`, a
+/// subdomain of one too; none given: any).
+fn leads_to(host: &str, to: &[String]) -> bool {
+    to.is_empty()
+        || (to.iter()).any(|d| {
+            host == d
+                || host
+                    .strip_suffix(d.as_str())
+                    .is_some_and(|s| s.ends_with('.'))
+        })
+}
+
+/// Whether an address is a check's a page runs (in a frame): Cloudflare's
+/// Turnstile, or reCAPTCHA's.
+fn a_check(url: &str) -> bool {
+    let host = host_of(url).unwrap_or_default();
+    let path = url.splitn(4, '/').nth(3).unwrap_or_default();
+    host == "challenges.cloudflare.com"
+        || (matches!(
+            host.as_str(),
+            "www.google.com" | "google.com" | "www.recaptcha.net" | "recaptcha.net"
+        ) && path.starts_with("recaptcha/"))
 }
 
 /// An address's host.

@@ -197,8 +197,9 @@ pub struct Browse {
     /// "page": its HTML; "download": where the file really is (the address
     /// it's sent on to, off the store's host, or the download's own);
     /// "pass": a site's own page for a file passed (`script` run on it
-    /// until it says "sent"), then where it sends the browser ("download":
-    /// off the site; or, its answer a page of the site's, "html").
+    /// until it says "sent", or on each page it leads to for as long as it
+    /// says "next"), then where it sends the browser ("download": off the
+    /// site; or, its answer a page of the site's, "html").
     pub mode: String,
     /// Your session there, put in first (by address, "a=b; c=d").
     pub cookies: BTreeMap<String, String>,
@@ -215,9 +216,16 @@ pub struct Browse {
     pub save_to: String,
     /// "pass": what passes the page, run on it every half second until it
     /// says "sent" (until then, what it's waiting on: "checking" (the
-    /// page's check), "waiting", "none").
+    /// page's check), "waiting", "none"); or "next": it pressed what leads
+    /// on, and it's run on the pages that leads to too, until one sends the
+    /// browser off the site (or, saying "none", is read as its answer).
     #[serde(default)]
     pub script: String,
+    /// "pass": the only hosts off the site taken as where it sends the
+    /// browser (a file host; a subdomain's the same host): sent elsewhere
+    /// (an ad's), it's kept on the page. None: anywhere off the site.
+    #[serde(default)]
+    pub to_hosts: Vec<String>,
 }
 
 /// What a browser read.
@@ -312,6 +320,7 @@ pub async fn save_in_browser(
         quiet: false,
         save_to: to.to_string_lossy().into_owned(),
         script: String::new(),
+        to_hosts: Vec::new(),
     })
     .await?;
     if !got.error.is_empty() {
@@ -337,6 +346,7 @@ async fn browse_on_a_computer(b: &Browse) -> Result<Browsed> {
         .env("ICHIOSHI_WEB_QUIET", if b.quiet { "1" } else { "" })
         .env("ICHIOSHI_WEB_SAVE_TO", &b.save_to)
         .env("ICHIOSHI_WEB_SCRIPT", &b.script)
+        .env("ICHIOSHI_WEB_TO", b.to_hosts.join(" "))
         .env("ICHIOSHI_WEB_TIMEOUT", b.timeout_secs.to_string())
         .arg("Ichioshi")
         .arg(&b.url)

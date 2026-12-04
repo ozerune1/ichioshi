@@ -185,6 +185,7 @@ async fn read(
         quiet: browser == Browser::Quietly,
         save_to: String::new(),
         script: String::new(),
+        to_hosts: Vec::new(),
     })
     .await?;
     match got.error.as_str() {
@@ -1031,6 +1032,7 @@ async fn unlock(site: FreeSite, link: &Link) -> Result<String> {
         quiet: true,
         save_to: String::new(),
         script: PASS_SCRIPT.into(),
+        to_hosts: Vec::new(),
     })
     .await
     .with_context(for_it)?;
@@ -2310,7 +2312,12 @@ mod tests {
                     continue;
                 }
             };
-            assert_eq!(filehosts::host_of(&to), Some(host));
+            // (Its own host's link, or one through a link shortener.)
+            let to_host = filehosts::host_of(&to);
+            assert!(
+                to_host == Some(host) || to_host == Some(Host::Shortener),
+                "{to}"
+            );
             let files = match filehosts::files(&http, &to, None).await {
                 Ok(files) => files,
                 Err(e) => {

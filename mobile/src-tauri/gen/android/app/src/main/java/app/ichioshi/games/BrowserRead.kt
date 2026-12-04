@@ -36,11 +36,14 @@ import org.json.JSONTokener
  * Cloudflare's Turnstile check, then its button), passed with nobody
  * there: [script] run on it every half second (the check done by the web
  * view itself) until it has sent the page's form ("sent"; until then,
- * what it waits on: "checking", "waiting" or "none"), then where that
- * sends the web view: off the site ({"url", "download"}), or, its answer
- * a page of the site's, that page a while after ({"url", "html"}). Before
- * then the page's ads can't take it elsewhere or open windows. Its check
- * not passed by itself in time: {"error": "check"}.
+ * what it waits on: "checking", "waiting" or "none"); or, saying "next"
+ * (it pressed what leads on: a link shortener's pages), run on each page
+ * that leads to as well. Then where that sends the web view: off the site
+ * ({"url", "download"}), or, its answer a page of the site's (one nothing's
+ * pressed on), that page a while after ({"url", "html"}). Before then the
+ * page's ads can't take it elsewhere or open windows; after, off the site,
+ * it goes only to [toHosts] (a subdomain's the same; none: anywhere). Its
+ * check not passed by itself in time: {"error": "check"}.
  */
 class BrowserRead(
     private val activity: Activity,
@@ -50,6 +53,7 @@ class BrowserRead(
     private val timeoutMs: Long,
     private val saveTo: String,
     private val script: String,
+    private val toHosts: List<String>,
     private val done: (JSONObject) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -117,10 +121,11 @@ class BrowserRead(
                     found(to.toString())
                     return true
                 }
-                // (Passing: once its form's sent, off the site is where the
-                // file is; before, it's an ad's, kept off.)
+                // (Passing: once its form's sent, off the site, where it may
+                // send the web view, is where the file is; before, or
+                // elsewhere, it's an ad's, kept off.)
                 if (mode == "pass" && isWeb && request.isForMainFrame && to.host != null && to.host != storeHost) {
-                    if (sent) found(to.toString())
+                    if (sent && leadsTo(to.host)) found(to.toString())
                     return true
                 }
                 return false
@@ -131,7 +136,9 @@ class BrowserRead(
                 // which may not be asked about above).)
                 if (mode != "pass" || !sent || finished) return
                 val to = Uri.parse(at)
-                if ((to.scheme == "https" || to.scheme == "http") && to.host != null && to.host != storeHost) {
+                if ((to.scheme == "https" || to.scheme == "http") && to.host != null && to.host != storeHost &&
+                    leadsTo(to.host)
+                ) {
                     main.post { found(at) }
                 }
             }
@@ -147,12 +154,14 @@ class BrowserRead(
                         pass()
                         return
                     }
-                    // (Its answer a page of the site's: read a while after,
-                    // unless it sends the web view on first.)
+                    // (Its answer a page of the site's, nothing pressed on
+                    // it: read a while after, unless it sends the web view
+                    // on first. Pressed on to it ("next"): the script runs
+                    // on it too, still.)
                     val since = System.nanoTime()
                     pageSince = since
                     main.postDelayed({
-                        if (pageSince == since) readPage(v, at)
+                        if (pageSince == since && (waitingOn == "sent" || waitingOn == "none")) readPage(v, at)
                     }, 8000)
                     return
                 }
@@ -207,27 +216,33 @@ class BrowserRead(
     }
 
     /** Passing the page: its script run every half second until it has
-     *  sent its form (once started, it goes on through the page's reloads). */
+     *  sent its form (once started, it goes on through the page's reloads),
+     *  or, pressed on ("next"), on each page that leads to as well. */
     private fun pass() {
         if (passing) return
         passing = true
         val tick = object : Runnable {
             override fun run() {
                 val v = web ?: return
-                if (finished || sent) return
+                if (finished || waitingOn == "sent") return
                 v.evaluateJavascript(script) { said ->
                     waitingOn = try {
                         JSONTokener(said).nextValue() as? String ?: "none"
                     } catch (e: Exception) {
                         "none"
                     }
-                    sent = waitingOn == "sent"
-                    if (!sent && !finished) main.postDelayed(this, 500)
+                    if (waitingOn == "sent" || waitingOn == "next") sent = true
+                    if (waitingOn != "sent" && !finished) main.postDelayed(this, 500)
                 }
             }
         }
         main.post(tick)
     }
+
+    /** Whether passing may send the web view to this host ([toHosts]; a
+     *  subdomain of one too; none given: any). */
+    private fun leadsTo(host: String?): Boolean =
+        toHosts.isEmpty() || (host != null && toHosts.any { host == it || host.endsWith(".$it") })
 
     // (Saving: the file being written, and how much of it.)
     private var out: java.io.FileOutputStream? = null
