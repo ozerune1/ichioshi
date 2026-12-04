@@ -1,0 +1,1353 @@
+//! File hosts a download site's posts link to (Kimochi Gaming's,
+//! Ryuugames'): a link turned into the files it gives, and each file
+//! downloaded. Pixeldrain, Buzzheavier, Google Drive, Mediafire and Mega
+//! (its files decrypted as they come, as Mega's own apps do) by Ichioshi
+//! itself; the rest (Gofile, 1fichier, Rapidgator…), and any of those
+//! whose own way fails (Mega's transfer limit), through your debrid service
+//! when you have one. A link through a shortener (ouo.io…) wants you on
+//! its page, and a torrent isn't fetched from here: both said.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use aes::Aes128;
+use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit, generic_array::GenericArray};
+use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine;
+use serde_json::{Value, json};
+
+use crate::vn::gog::Progress;
+
+/// A stand-in for the hosts, for tests (each host a path under it).
+#[cfg_attr(not(test), allow(dead_code))]
+pub static BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// An address asked, at the stand-in in tests.
+fn local(url: &str) -> String {
+    #[cfg(test)]
+    if let Some(b) = BASE.lock().unwrap().clone() {
+        return url.replacen("https://", &format!("{b}/"), 1);
+    }
+    url.to_owned()
+}
+
+/// A file host (in the order they're tried: those Ichioshi downloads from
+/// by itself first, then those a debrid service fetches from).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Host {
+    Pixeldrain,
+    Buzzheavier,
+    GoogleDrive,
+    Mediafire,
+    Mega,
+    Gofile,
+    OneFichier,
+    Rapidgator,
+    Krakenfiles,
+    Akirabox,
+    Datanodes,
+    Katfile,
+    Uploadhaven,
+    Workupload,
+    /// A link shortener's page (ouo.io…), which wants you.
+    Shortener,
+    /// A torrent (a magnet, or a .torrent file).
+    Torrent,
+}
+
+/// The hosts by their addresses (a subdomain's the same host).
+const HOSTS: &[(&str, Host)] = &[
+    ("pixeldrain.com", Host::Pixeldrain),
+    ("pixeldrain.net", Host::Pixeldrain),
+    ("pixeldra.in", Host::Pixeldrain),
+    ("buzzheavier.com", Host::Buzzheavier),
+    ("bzzhr.co", Host::Buzzheavier),
+    ("drive.google.com", Host::GoogleDrive),
+    ("drive.usercontent.google.com", Host::GoogleDrive),
+    ("mediafire.com", Host::Mediafire),
+    ("mega.nz", Host::Mega),
+    ("mega.co.nz", Host::Mega),
+    ("gofile.io", Host::Gofile),
+    ("1fichier.com", Host::OneFichier),
+    ("rapidgator.net", Host::Rapidgator),
+    ("rg.to", Host::Rapidgator),
+    ("krakenfiles.com", Host::Krakenfiles),
+    ("akirabox.com", Host::Akirabox),
+    ("akirabox.to", Host::Akirabox),
+    ("datanodes.to", Host::Datanodes),
+    ("katfile.com", Host::Katfile),
+    ("uploadhaven.com", Host::Uploadhaven),
+    ("workupload.com", Host::Workupload),
+    ("ouo.io", Host::Shortener),
+    ("ouo.press", Host::Shortener),
+    ("shrinkme.io", Host::Shortener),
+    ("shrinke.me", Host::Shortener),
+    ("exe.io", Host::Shortener),
+    ("exey.io", Host::Shortener),
+    ("adf.ly", Host::Shortener),
+    ("linkvertise.com", Host::Shortener),
+    ("link-to.net", Host::Shortener),
+    ("shorte.st", Host::Shortener),
+    ("bc.vc", Host::Shortener),
+    ("cuty.io", Host::Shortener),
+    ("gplinks.co", Host::Shortener),
+];
+
+impl Host {
+    pub fn name(self) -> &'static str {
+        match self {
+            Host::Pixeldrain => "Pixeldrain",
+            Host::Buzzheavier => "Buzzheavier",
+            Host::GoogleDrive => "Google Drive",
+            Host::Mediafire => "Mediafire",
+            Host::Mega => "Mega",
+            Host::Gofile => "Gofile",
+            Host::OneFichier => "1fichier",
+            Host::Rapidgator => "Rapidgator",
+            Host::Krakenfiles => "KrakenFiles",
+            Host::Akirabox => "AkiraBox",
+            Host::Datanodes => "DataNodes",
+            Host::Katfile => "Katfile",
+            Host::Uploadhaven => "UploadHaven",
+            Host::Workupload => "Workupload",
+            Host::Shortener => "a link shortener",
+            Host::Torrent => "a torrent",
+        }
+    }
+
+    /// Whether a debrid service may fetch from it.
+    fn debrid_fetches(self) -> bool {
+        !matches!(self, Host::Shortener | Host::Torrent)
+    }
+}
+
+/// The host a link's words name (a site's button to its own page for it:
+/// "Google Drive", "Mega.nz", "MediaFire"; none: not one Ichioshi knows).
+pub fn host_named(text: &str) -> Option<Host> {
+    let w: Vec<String> = (text.split(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let first = w.first()?.as_str();
+    Some(match first {
+        "google" if w.get(1).is_some_and(|d| d == "drive") => Host::GoogleDrive,
+        "gdrive" | "drive" => Host::GoogleDrive,
+        "mega" | "meganz" => Host::Mega,
+        "pixeldrain" => Host::Pixeldrain,
+        "buzzheavier" => Host::Buzzheavier,
+        "mediafire" => Host::Mediafire,
+        "gofile" => Host::Gofile,
+        "1fichier" => Host::OneFichier,
+        "rapidgator" => Host::Rapidgator,
+        "krakenfiles" => Host::Krakenfiles,
+        "akirabox" => Host::Akirabox,
+        "datanodes" => Host::Datanodes,
+        "katfile" => Host::Katfile,
+        "uploadhaven" => Host::Uploadhaven,
+        "workupload" => Host::Workupload,
+        "torrent" | "magnet" => Host::Torrent,
+        _ => return None,
+    })
+}
+
+/// The host a link is on (none: not a file host Ichioshi knows).
+pub fn host_of(link: &str) -> Option<Host> {
+    if link.starts_with("magnet:") {
+        return Some(Host::Torrent);
+    }
+    let u = url::Url::parse(link).ok()?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = u.host_str()?.to_ascii_lowercase();
+    let host = host.trim_start_matches("www.");
+    if u.path().to_ascii_lowercase().ends_with(".torrent") {
+        return Some(Host::Torrent);
+    }
+    // (Google's documents' site: its downloads only, not its documents.)
+    if host == "docs.google.com" {
+        return (u.path() == "/uc").then_some(Host::GoogleDrive);
+    }
+    (HOSTS.iter())
+        .find(|(h, _)| host == *h || host.ends_with(&format!(".{h}")))
+        .map(|(_, k)| *k)
+}
+
+/// A file a link gives: where it's downloaded from, its name and size when
+/// known, what's sent with it, and (Mega's) the key and counter its bytes
+/// are decrypted with.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct File {
+    pub url: String,
+    pub name: Option<String>,
+    pub size: Option<u64>,
+    pub headers: Vec<(String, String)>,
+    pub mega: Option<([u8; 16], [u8; 16])>,
+}
+
+impl File {
+    fn at(url: impl Into<String>) -> File {
+        File {
+            url: url.into(),
+            ..Default::default()
+        }
+    }
+}
+
+/// The files a link gives (a folder's, or a list's, each), by its host's
+/// own way; that failing, or a host Ichioshi doesn't download from by
+/// itself, through `debrid`.
+pub async fn files(
+    http: &reqwest::Client,
+    link: &str,
+    debrid: Option<&crate::debrid::Client>,
+) -> Result<Vec<File>> {
+    let host = host_of(link).context("it isn't on a file host Ichioshi knows")?;
+    let own = match host {
+        Host::Pixeldrain => Some(pixeldrain(http, link).await),
+        Host::Buzzheavier => Some(buzzheavier(http, link).await),
+        Host::GoogleDrive => Some(google_drive(http, link).await),
+        Host::Mediafire => Some(mediafire(http, link).await),
+        Host::Mega => Some(mega(http, link).await),
+        Host::Shortener => {
+            let via = url::Url::parse(link)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .unwrap_or_default();
+            bail!("its link goes through a link shortener ({via}), which wants you on its page")
+        }
+        Host::Torrent => bail!("it's a torrent, which isn't downloaded from a site's page"),
+        _ => None,
+    };
+    let own = match own {
+        Some(Ok(files)) => return Ok(files),
+        Some(Err(e)) => Some(e),
+        None => None,
+    };
+    let Some(d) = debrid.filter(|_| host.debrid_fetches()) else {
+        return Err(own.unwrap_or_else(|| {
+            anyhow!(
+                "{} is downloaded from through a debrid service (Settings › Downloading)",
+                host.name()
+            )
+        }));
+    };
+    if let Some(e) = &own {
+        tracing::info!("{}: {e:#}; asking {}", host.name(), d.provider.name());
+    }
+    match d.unlock(link).await {
+        Ok(got) => Ok(got
+            .into_iter()
+            .map(|u| File {
+                url: u.url,
+                name: u.name,
+                size: u.size,
+                ..Default::default()
+            })
+            .collect()),
+        Err(de) => Err(match own {
+            Some(e) => anyhow!("{e:#}; {}: {de:#}", d.provider.name()),
+            None => de,
+        }),
+    }
+}
+
+/// A host's answer, as JSON (an error's too: what it says).
+async fn json_of(http: &reqwest::Client, url: &str, host: Host) -> Result<(u16, Value)> {
+    let resp = http
+        .get(local(url))
+        .header(reqwest::header::USER_AGENT, crate::ddl::AGENT)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .with_context(|| format!("couldn't reach {}", host.name()))?;
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+}
+
+/// A link's path's parts ("/u/abc" → ["u", "abc"]).
+fn segments(u: &url::Url) -> Vec<String> {
+    (u.path_segments().into_iter().flatten())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+// ── Pixeldrain ──────────────────────────────────────────────────────────
+
+/// Pixeldrain's file ("/u/<id>") or list ("/l/<id>"): by its API.
+async fn pixeldrain(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
+    const API: &str = "https://pixeldrain.com/api";
+    let u = url::Url::parse(link)?;
+    let parts = segments(&u);
+    let said = |v: &Value| v["message"].as_str().unwrap_or("it isn't there").to_owned();
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    match parts.as_slice() {
+        ["u", id, ..] | ["api", "file", id, ..] => {
+            let (status, info) =
+                json_of(http, &format!("{API}/file/{id}/info"), Host::Pixeldrain).await?;
+            if status >= 400 || info["success"] == false {
+                bail!("Pixeldrain: {}", said(&info));
+            }
+            Ok(vec![File {
+                url: format!("{API}/file/{id}?download"),
+                name: info["name"].as_str().map(str::to_owned),
+                size: info["size"].as_u64(),
+                ..Default::default()
+            }])
+        }
+        ["l", id, ..] | ["api", "list", id, ..] => {
+            let (status, list) =
+                json_of(http, &format!("{API}/list/{id}"), Host::Pixeldrain).await?;
+            if status >= 400 || list["success"] == false {
+                bail!("Pixeldrain: {}", said(&list));
+            }
+            let files: Vec<File> = (list["files"].as_array().into_iter().flatten())
+                .filter_map(|f| {
+                    Some(File {
+                        url: format!("{API}/file/{}?download", f["id"].as_str()?),
+                        name: f["name"].as_str().map(str::to_owned),
+                        size: f["size"].as_u64(),
+                        ..Default::default()
+                    })
+                })
+                .collect();
+            if files.is_empty() {
+                bail!("Pixeldrain's list has no files");
+            }
+            Ok(files)
+        }
+        _ => bail!("it isn't a Pixeldrain file's or list's link"),
+    }
+}
+
+// ── Buzzheavier ─────────────────────────────────────────────────────────
+
+/// Buzzheavier's file: its download button's answer says where the file is
+/// (htmx's "hx-redirect").
+async fn buzzheavier(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
+    let u = url::Url::parse(link)?;
+    let id = segments(&u)
+        .into_iter()
+        .next()
+        .context("it isn't a Buzzheavier file's link")?;
+    let asked = u.join(&format!("/{id}/download"))?;
+    let resp = http
+        .get(local(asked.as_str()))
+        .header(reqwest::header::USER_AGENT, crate::ddl::AGENT)
+        .header(reqwest::header::REFERER, link)
+        .header("HX-Request", "true")
+        .header("HX-Current-URL", link)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .context("couldn't reach Buzzheavier")?;
+    let status = resp.status();
+    // (Its bot check, Cloudflare's: not got past.)
+    if resp.headers().contains_key("cf-mitigated") {
+        bail!("Buzzheavier asks for a browser check");
+    }
+    let to = (resp.headers().get("hx-redirect"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let url = match to {
+        Some(to) => u.join(&to)?.to_string(),
+        // (Sent on to the file itself.)
+        None if status.is_success() && !is_page(&resp) && resp.url().path() != asked.path() => {
+            resp.url().to_string()
+        }
+        None if status.as_u16() == 404 => bail!("it's gone from Buzzheavier"),
+        None => bail!("Buzzheavier didn't give the file (it said {status})"),
+    };
+    Ok(vec![File {
+        url,
+        headers: vec![("Referer".into(), link.to_owned())],
+        ..Default::default()
+    }])
+}
+
+// ── Google Drive ────────────────────────────────────────────────────────
+
+/// A Google Drive file's ID ("/file/d/<id>/view", "?id=<id>").
+fn drive_id(u: &url::Url) -> Option<String> {
+    let parts = segments(u);
+    if let Some(i) = parts.iter().position(|p| p == "d")
+        && parts.get(i.wrapping_sub(1)).is_some_and(|p| p == "file")
+    {
+        return parts.get(i + 1).cloned();
+    }
+    u.query_pairs()
+        .find(|(k, _)| k == "id")
+        .map(|(_, v)| v.into_owned())
+}
+
+/// A Google Drive file shared openly: downloaded from its own address,
+/// past the page saying it's too big to be scanned for viruses (its form's
+/// address, with its fields).
+async fn google_drive(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
+    let u = url::Url::parse(link)?;
+    if u.path().contains("/folders/") {
+        bail!("it's a Google Drive folder, which Ichioshi doesn't download from");
+    }
+    let id = drive_id(&u).context("it isn't a Google Drive file's link")?;
+    let first =
+        format!("https://drive.usercontent.google.com/download?id={id}&export=download&confirm=t");
+    let resp = http
+        .get(local(&first))
+        .header(reqwest::header::USER_AGENT, crate::ddl::AGENT)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .context("couldn't reach Google Drive")?;
+    if resp.status().as_u16() == 404 {
+        bail!("it's gone from Google Drive (or isn't shared openly)");
+    }
+    if !is_page(&resp) {
+        return Ok(vec![File::at(first)]);
+    }
+    let page = resp.text().await.unwrap_or_default();
+    drive_form(&page).ok_or_else(|| {
+        if page.contains("Too many users") || page.contains("quota") {
+            anyhow!("Google Drive says it's been downloaded too much lately: try later")
+        } else if page.contains("accounts.google.com") {
+            anyhow!("it isn't shared openly on Google Drive")
+        } else {
+            anyhow!("Google Drive showed a page, not the file")
+        }
+    })
+}
+
+/// Google Drive's "can't scan it for viruses" page: where its form sends
+/// you (its fields in the address).
+fn drive_form(page: &str) -> Option<Vec<File>> {
+    let doc = dom_query::Document::from(page);
+    let form = doc.select("form#download-form, form[action*=\"download\"]");
+    let action = form.attr("action")?;
+    let mut to = url::Url::parse(action.trim()).ok()?;
+    {
+        let mut q = to.query_pairs_mut();
+        for input in form.select("input[name]").iter() {
+            let (Some(name), value) = (input.attr("name"), input.attr("value")) else {
+                continue;
+            };
+            q.append_pair(name.trim(), value.as_deref().unwrap_or("").trim());
+        }
+    }
+    Some(vec![File::at(to.to_string())])
+}
+
+// ── Mediafire ───────────────────────────────────────────────────────────
+
+/// A Mediafire file (its page's download button), or a folder's files.
+async fn mediafire(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
+    let u = url::Url::parse(link)?;
+    let parts = segments(&u);
+    if parts.first().is_some_and(|p| p == "folder") {
+        let key = parts.get(1).context("it isn't a Mediafire folder's link")?;
+        return mediafire_folder(http, key).await;
+    }
+    Ok(vec![mediafire_file(http, link, None, None).await?])
+}
+
+/// A Mediafire file's page: its download button's address (in its href,
+/// or, scrambled, in base64).
+async fn mediafire_file(
+    http: &reqwest::Client,
+    page: &str,
+    name: Option<String>,
+    size: Option<u64>,
+) -> Result<File> {
+    let resp = http
+        .get(local(page))
+        .header(reqwest::header::USER_AGENT, crate::ddl::AGENT)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .context("couldn't reach Mediafire")?;
+    // (Its bot check, as it can answer from a data centre: 403, "Just a
+    // moment...".)
+    if resp.headers().contains_key("cf-mitigated") {
+        bail!("Mediafire asks for a browser check");
+    }
+    let html = resp.text().await.unwrap_or_default();
+    let url = mediafire_button(&html).ok_or_else(|| {
+        if html.contains("File Removed") || html.contains("Invalid or Deleted File") {
+            anyhow!("it's gone from Mediafire")
+        } else {
+            anyhow!("Mediafire's page had no download button")
+        }
+    })?;
+    Ok(File {
+        url,
+        name,
+        size,
+        ..Default::default()
+    })
+}
+
+/// Where a Mediafire page's download button goes.
+fn mediafire_button(html: &str) -> Option<String> {
+    let doc = dom_query::Document::from(html);
+    let button = doc.select("a#downloadButton, a[aria-label=\"Download file\"]");
+    let href = button
+        .attr("href")
+        .map(|h| h.trim().to_owned())
+        .filter(|h| h.starts_with("http"));
+    href.or_else(|| {
+        let scrambled = button.attr("data-scrambled-url")?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(scrambled.trim())
+            .ok()?;
+        String::from_utf8(bytes)
+            .ok()
+            .filter(|h| h.starts_with("http"))
+    })
+}
+
+/// A Mediafire folder's files (its own, not its folders'), by its API.
+async fn mediafire_folder(http: &reqwest::Client, key: &str) -> Result<Vec<File>> {
+    let api = format!(
+        "https://www.mediafire.com/api/1.5/folder/get_content.php?folder_key={key}\
+         &content_type=files&response_format=json&chunk=1"
+    );
+    let (_, v) = json_of(http, &api, Host::Mediafire).await?;
+    let listed = &v["response"]["folder_content"]["files"];
+    let Some(listed) = listed.as_array().filter(|l| !l.is_empty()) else {
+        bail!(
+            "Mediafire's folder lists no files ({})",
+            v["response"]["message"].as_str().unwrap_or("empty")
+        );
+    };
+    let mut out = Vec::new();
+    for f in listed {
+        let page = (f["links"]["normal_download"].as_str().map(str::to_owned))
+            .or_else(|| {
+                f["quickkey"]
+                    .as_str()
+                    .map(|k| format!("https://www.mediafire.com/file/{k}/file"))
+            })
+            .context("Mediafire's folder listed a file with no page")?;
+        let size = (f["size"].as_str().and_then(|s| s.parse().ok())).or(f["size"].as_u64());
+        let name = f["filename"].as_str().map(str::to_owned);
+        out.push(mediafire_file(http, &page, name, size).await?);
+    }
+    Ok(out)
+}
+
+// ── Mega ────────────────────────────────────────────────────────────────
+
+/// Mega's API.
+const MEGA_API: &str = "https://g.api.mega.co.nz/cs";
+
+/// A Mega link: a file (its handle and key), or a folder (its handle, its
+/// key, and the one file or subfolder in it the link is to).
+#[derive(Clone, Debug, PartialEq)]
+enum MegaLink {
+    File {
+        id: String,
+        key: String,
+    },
+    Folder {
+        id: String,
+        key: String,
+        only: Option<String>,
+    },
+}
+
+/// A Mega link read: new ("/file/<id>#<key>", "/folder/<id>#<key>/file/<h>")
+/// or old ("#!<id>!<key>", "#F!<id>!<key>!<h>").
+fn mega_link(link: &str) -> Option<MegaLink> {
+    let u = url::Url::parse(link).ok()?;
+    let frag = u.fragment().unwrap_or("");
+    let parts = segments(&u);
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    match parts.as_slice() {
+        ["file", id] if !frag.is_empty() => Some(MegaLink::File {
+            id: (*id).to_owned(),
+            key: frag.to_owned(),
+        }),
+        ["folder", id] if !frag.is_empty() => {
+            let mut bits = frag.split('/');
+            let key = bits.next()?.to_owned();
+            let only = match (bits.next(), bits.next()) {
+                (Some("file" | "folder"), Some(h)) if !h.is_empty() => Some(h.to_owned()),
+                _ => None,
+            };
+            Some(MegaLink::Folder {
+                id: (*id).to_owned(),
+                key,
+                only,
+            })
+        }
+        [] => {
+            let bits: Vec<&str> = frag.split('!').collect();
+            match bits.as_slice() {
+                ["", id, key] => Some(MegaLink::File {
+                    id: (*id).to_owned(),
+                    key: (*key).to_owned(),
+                }),
+                ["F", id, key, rest @ ..] => Some(MegaLink::Folder {
+                    id: (*id).to_owned(),
+                    key: (*key).to_owned(),
+                    only: rest
+                        .first()
+                        .filter(|h| !h.is_empty())
+                        .map(|h| (*h).to_owned()),
+                }),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Mega's base64 (URL-safe, padding or not).
+fn mega_b64(s: &str) -> Option<Vec<u8>> {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD_INDIFFERENT
+        .decode(s.trim().trim_end_matches('='))
+        .ok()
+}
+
+/// A file's key (32 bytes) as Mega makes it: its AES key (the two halves
+/// together) and its counter's start (the second half's first 8 bytes).
+fn mega_file_key(key: &[u8]) -> Option<([u8; 16], [u8; 16])> {
+    if key.len() != 32 {
+        return None;
+    }
+    let mut k = [0u8; 16];
+    for i in 0..16 {
+        k[i] = key[i] ^ key[i + 16];
+    }
+    let mut iv = [0u8; 16];
+    iv[..8].copy_from_slice(&key[16..24]);
+    Some((k, iv))
+}
+
+/// A file's (or folder's) attributes, decrypted (AES-CBC, its key, a zero
+/// IV): its name.
+fn mega_name(at: &str, key: &[u8; 16]) -> Option<String> {
+    let mut data = mega_b64(at)?;
+    if data.is_empty() || data.len() % 16 != 0 {
+        return None;
+    }
+    let cipher = Aes128::new(GenericArray::from_slice(key));
+    let mut prev = [0u8; 16];
+    for block in data.chunks_mut(16) {
+        let was: [u8; 16] = block.try_into().ok()?;
+        cipher.decrypt_block(GenericArray::from_mut_slice(block));
+        for (b, p) in block.iter_mut().zip(prev) {
+            *b ^= p;
+        }
+        prev = was;
+    }
+    let text = String::from_utf8_lossy(&data);
+    let json = text.trim_end_matches('\0').strip_prefix("MEGA")?;
+    let v: Value = serde_json::from_str(json).ok()?;
+    v["n"].as_str().map(str::to_owned)
+}
+
+/// A folder's file's key, decrypted with the folder's (AES-ECB).
+fn mega_unwrap(enc: &[u8], key: &[u8; 16]) -> Vec<u8> {
+    let cipher = Aes128::new(GenericArray::from_slice(key));
+    let mut out = enc.to_vec();
+    for block in out.as_chunks_mut::<16>().0 {
+        cipher.decrypt_block(GenericArray::from_mut_slice(block));
+    }
+    out
+}
+
+/// What Mega's error numbers mean.
+fn mega_error(code: i64) -> String {
+    match code {
+        -2 => "Mega didn't take its link (is it whole?)".into(),
+        -9 => "it's gone from Mega".into(),
+        -11 => "Mega refused it".into(),
+        -16 => "Mega has taken it down".into(),
+        -17 => "Mega's transfer limit was reached: try another host, or later".into(),
+        -18 => "Mega can't give it now: try again later".into(),
+        other => format!("Mega said {other}"),
+    }
+}
+
+/// One command to Mega's API (in a folder's, `folder`), its answer; tried
+/// again while Mega says it's busy.
+async fn mega_api(http: &reqwest::Client, cmd: Value, folder: Option<&str>) -> Result<Value> {
+    let seq = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() % 1_000_000_000)
+        .unwrap_or(1);
+    let mut url = format!("{MEGA_API}?id={seq}");
+    if let Some(f) = folder {
+        url.push_str(&format!("&n={f}"));
+    }
+    for wait in [1u64, 2, 4, 8, 0] {
+        let resp = http
+            .post(local(&url))
+            .json(&json!([cmd]))
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .context("couldn't reach Mega")?;
+        let text = resp.text().await.unwrap_or_default();
+        let v: Value = serde_json::from_str(&text).context("Mega's answer wasn't readable")?;
+        let first = match &v {
+            Value::Array(a) => a.first().cloned().unwrap_or(Value::Null),
+            other => other.clone(),
+        };
+        match first.as_i64() {
+            // (Busy: again, a little later.)
+            Some(-3) if wait > 0 => tokio::time::sleep(Duration::from_secs(wait)).await,
+            Some(code) if code < 0 => bail!("{}", mega_error(code)),
+            _ => return Ok(first),
+        }
+    }
+    bail!("Mega is busy: try again later")
+}
+
+/// A Mega file's, or a folder's files' (all, or the one the link is to, or
+/// those in its subfolder), download addresses and keys.
+async fn mega(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
+    let what =
+        mega_link(link).context("it isn't a Mega link Ichioshi can read (is its key there?)")?;
+    match what {
+        MegaLink::File { id, key } => {
+            let key = mega_b64(&key).context("its Mega key isn't whole")?;
+            let (k, iv) = mega_file_key(&key).context("its Mega key isn't whole")?;
+            let got = mega_api(http, json!({"a": "g", "g": 1, "ssl": 2, "p": id}), None).await?;
+            let url = got["g"].as_str().filter(|g| !g.is_empty());
+            Ok(vec![File {
+                url: url.context("Mega gave no address for it")?.to_owned(),
+                name: got["at"].as_str().and_then(|a| mega_name(a, &k)),
+                size: got["s"].as_u64(),
+                mega: Some((k, iv)),
+                ..Default::default()
+            }])
+        }
+        MegaLink::Folder { id, key, only } => {
+            let key: [u8; 16] = (mega_b64(&key).and_then(|k| k.try_into().ok()))
+                .context("its Mega key isn't whole")?;
+            let listed =
+                mega_api(http, json!({"a": "f", "c": 1, "ca": 1, "r": 1}), Some(&id)).await?;
+            let mut files = mega_folder(&listed, &key, only.as_deref());
+            if files.is_empty() {
+                bail!("Mega's folder has no files Ichioshi could read");
+            }
+            let mut out = Vec::new();
+            for (handle, name, size, k, iv) in files.drain(..) {
+                let got = mega_api(
+                    http,
+                    json!({"a": "g", "g": 1, "ssl": 2, "n": handle}),
+                    Some(&id),
+                )
+                .await?;
+                let url = got["g"].as_str().filter(|g| !g.is_empty());
+                out.push(File {
+                    url: url.context("Mega gave no address for a file")?.to_owned(),
+                    name: Some(name),
+                    size: got["s"].as_u64().or(Some(size)),
+                    mega: Some((k, iv)),
+                    ..Default::default()
+                });
+            }
+            Ok(out)
+        }
+    }
+}
+
+/// A Mega folder's listing read: its files (those under `only`, when
+/// given: one file, or a subfolder's), each with its handle, name, size,
+/// key and counter, in their folders' order and then by name.
+type MegaFile = (String, String, u64, [u8; 16], [u8; 16]);
+fn mega_folder(listed: &Value, key: &[u8; 16], only: Option<&str>) -> Vec<MegaFile> {
+    struct Node {
+        h: String,
+        p: String,
+        folder: bool,
+        name: String,
+        size: u64,
+        key: Option<([u8; 16], [u8; 16])>,
+    }
+    let mut nodes: Vec<Node> = Vec::new();
+    for n in listed["f"].as_array().into_iter().flatten() {
+        let (Some(h), Some(t)) = (n["h"].as_str(), n["t"].as_u64()) else {
+            continue;
+        };
+        if t > 1 {
+            continue;
+        }
+        // ("owner:key", one or more: each the node's key under its owner's.)
+        let enc = (n["k"].as_str().unwrap_or_default().split('/'))
+            .filter_map(|part| part.split_once(':').map(|(_, k)| k))
+            .find_map(mega_b64);
+        let Some(enc) = enc else { continue };
+        let plain = mega_unwrap(&enc, key);
+        let (folder, node_key) = match (t, plain.len()) {
+            (0, 32) => (false, mega_file_key(&plain)),
+            (1, 16) => {
+                let k: [u8; 16] = plain.as_slice().try_into().unwrap_or_default();
+                (true, Some((k, [0u8; 16])))
+            }
+            _ => continue,
+        };
+        let Some(node_key) = node_key else { continue };
+        let name = (n["a"].as_str())
+            .and_then(|a| mega_name(a, &node_key.0))
+            .unwrap_or_else(|| h.to_owned());
+        nodes.push(Node {
+            h: h.to_owned(),
+            p: n["p"].as_str().unwrap_or_default().to_owned(),
+            folder,
+            name,
+            size: n["s"].as_u64().unwrap_or(0),
+            key: (!folder).then_some(node_key),
+        });
+    }
+    // (A node's path: its folders' names, from the top.)
+    let path = |n: &Node| -> (Vec<String>, bool) {
+        let mut names = vec![n.name.clone()];
+        let mut under = only.is_none() || only == Some(n.h.as_str());
+        let mut at = n.p.clone();
+        for _ in 0..64 {
+            let Some(parent) = nodes.iter().find(|x| x.h == at) else {
+                break;
+            };
+            under |= only == Some(parent.h.as_str());
+            names.push(parent.name.clone());
+            at = parent.p.clone();
+        }
+        names.reverse();
+        (names, under)
+    };
+    let mut files: Vec<(Vec<String>, MegaFile)> = (nodes.iter())
+        .filter(|n| !n.folder)
+        .filter_map(|n| {
+            let (names, under) = path(n);
+            let (k, iv) = n.key?;
+            under.then(|| (names, (n.h.clone(), n.name.clone(), n.size, k, iv)))
+        })
+        .collect();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.into_iter().map(|(_, f)| f).collect()
+}
+
+/// AES-128 in counter mode (Mega's files: a 128-bit counter, big-endian,
+/// from its start), applied as the bytes come.
+struct Ctr {
+    cipher: Aes128,
+    counter: u128,
+    pad: [u8; 16],
+    used: usize,
+}
+
+impl Ctr {
+    fn new(key: [u8; 16], iv: [u8; 16]) -> Ctr {
+        Ctr {
+            cipher: Aes128::new(GenericArray::from_slice(&key)),
+            counter: u128::from_be_bytes(iv),
+            pad: [0; 16],
+            used: 16,
+        }
+    }
+
+    fn apply(&mut self, data: &mut [u8]) {
+        for b in data {
+            if self.used == 16 {
+                self.pad = self.counter.to_be_bytes();
+                self.cipher
+                    .encrypt_block(GenericArray::from_mut_slice(&mut self.pad));
+                self.counter = self.counter.wrapping_add(1);
+                self.used = 0;
+            }
+            *b ^= self.pad[self.used];
+            self.used += 1;
+        }
+    }
+}
+
+// ── Downloading ─────────────────────────────────────────────────────────
+
+/// Whether an answer is a web page (not a file).
+fn is_page(resp: &reqwest::Response) -> bool {
+    (resp.headers().get(reqwest::header::CONTENT_TYPE))
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| t.starts_with("text/html"))
+}
+
+/// The file's name, as an answer's Content-Disposition says it (its
+/// UTF-8 one first).
+fn disposition_name(resp: &reqwest::Response) -> Option<String> {
+    let v = resp
+        .headers()
+        .get(reqwest::header::CONTENT_DISPOSITION)?
+        .to_str()
+        .ok()?;
+    let star = v.split(';').map(str::trim).find_map(|p| {
+        let enc = p.strip_prefix("filename*=")?;
+        let enc = enc.split_once("''").map_or(enc, |(_, n)| n);
+        url::form_urlencoded::parse(format!("x={}", enc.replace('+', "%2B")).as_bytes())
+            .next()
+            .map(|(_, n)| n.into_owned())
+    });
+    star.or_else(|| {
+        v.split(';').map(str::trim).find_map(|p| {
+            p.strip_prefix("filename=")
+                .map(|n| n.trim_matches('"').to_owned())
+        })
+    })
+    .filter(|n| !n.is_empty())
+}
+
+/// A file downloaded into `dir` (its name: the host's, else the answer's,
+/// else its address's), its size added to `progress`'s total; Mega's
+/// decrypted as it comes; stopped when it's cancelled.
+pub async fn download(
+    http: &reqwest::Client,
+    f: &File,
+    dir: &Path,
+    progress: &Progress,
+) -> Result<PathBuf> {
+    use tokio::io::AsyncWriteExt;
+    std::fs::create_dir_all(dir)?;
+    let mut req = http
+        .get(local(&f.url))
+        .header(reqwest::header::USER_AGENT, crate::ddl::AGENT)
+        .timeout(Duration::from_secs(6 * 3600));
+    for (k, v) in &f.headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    let mut resp = req.send().await.context("couldn't reach the file's host")?;
+    let status = resp.status();
+    if status.as_u16() == 509 {
+        bail!("the host's transfer limit was reached (Mega's, most likely): try another, or later");
+    }
+    if !status.is_success() {
+        let said = resp.text().await.unwrap_or_default();
+        if said.contains("captcha") {
+            bail!("the host wants a captcha for it (it's been downloaded a lot): try another");
+        }
+        bail!("the host said {status}");
+    }
+    if is_page(&resp) {
+        bail!("the host sent a web page, not the file");
+    }
+    if let Some(len) = resp.content_length().or(f.size) {
+        progress.total.fetch_add(len, Ordering::Relaxed);
+    }
+    let name = (f.name.clone())
+        .or_else(|| disposition_name(&resp))
+        .or_else(|| {
+            (resp.url().path_segments())
+                .and_then(|mut s| s.next_back().map(str::to_owned))
+                .map(|n| {
+                    url::form_urlencoded::parse(format!("x={n}").as_bytes())
+                        .next()
+                        .map_or(n.clone(), |(_, v)| v.into_owned())
+                })
+        })
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| "download".into());
+    let path = dir.join(crate::engine::sanitize_folder_name(&name));
+    let mut out = tokio::fs::File::create(&path).await?;
+    let mut ctr = f.mega.map(|(k, iv)| Ctr::new(k, iv));
+    while let Some(chunk) = resp.chunk().await? {
+        if progress.cancel.load(Ordering::Relaxed) {
+            bail!("cancelled");
+        }
+        let mut chunk = chunk.to_vec();
+        if let Some(c) = &mut ctr {
+            c.apply(&mut chunk);
+        }
+        out.write_all(&chunk).await?;
+        progress
+            .done
+            .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+    }
+    out.flush().await?;
+    Ok(path)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::mock_http::{Resp, mock, reply};
+
+    /// Hosts known by their addresses (a subdomain's too; Google's
+    /// documents only for their downloads; a torrent by its file).
+    #[test]
+    fn hosts_known() {
+        let cases = [
+            ("https://pixeldrain.com/u/abc", Some(Host::Pixeldrain)),
+            (
+                "https://www.mediafire.com/file/k/x.rar/file",
+                Some(Host::Mediafire),
+            ),
+            ("https://mega.nz/file/a#b", Some(Host::Mega)),
+            (
+                "https://drive.google.com/file/d/x/view",
+                Some(Host::GoogleDrive),
+            ),
+            ("https://docs.google.com/uc?id=x", Some(Host::GoogleDrive)),
+            ("https://docs.google.com/document/d/x", None),
+            ("https://ouo.io/AbCd", Some(Host::Shortener)),
+            ("https://dl.example/lamp.torrent", Some(Host::Torrent)),
+            ("magnet:?xt=urn:btih:abc", Some(Host::Torrent)),
+            ("https://gofile.io/d/x", Some(Host::Gofile)),
+            ("https://workupload.com/file/x", Some(Host::Workupload)),
+            ("https://notpixeldrain.com/u/x", None),
+            ("https://lamp.example/", None),
+        ];
+        for (link, host) in cases {
+            assert_eq!(host_of(link), host, "{link}");
+        }
+        assert!(Host::Pixeldrain < Host::Mega && Host::Mega < Host::Gofile);
+        assert!(Host::Gofile < Host::Shortener);
+    }
+
+    /// Hosts known by the words naming them (a site's buttons to its own
+    /// page for each: Kimochi Gaming's "Google Drive", "Mega.nz",
+    /// "MediaFire", "Pixeldrain", "Workupload"); not another whose name
+    /// starts the same.
+    #[test]
+    fn hosts_named() {
+        let cases = [
+            ("Google Drive", Some(Host::GoogleDrive)),
+            ("Mega.nz", Some(Host::Mega)),
+            ("MegaNZ", Some(Host::Mega)),
+            ("PixelDrain", Some(Host::Pixeldrain)),
+            ("Datanodes", Some(Host::Datanodes)),
+            ("VikingFile", None),
+            ("MediaFire", Some(Host::Mediafire)),
+            ("Pixeldrain ", Some(Host::Pixeldrain)),
+            ("Workupload", Some(Host::Workupload)),
+            ("Buzzheavier", Some(Host::Buzzheavier)),
+            ("1fichier", Some(Host::OneFichier)),
+            ("MegaUp", None),
+            ("Google Photos", None),
+            ("Mirror", None),
+            ("", None),
+        ];
+        for (text, host) in cases {
+            assert_eq!(host_named(text), host, "{text}");
+        }
+    }
+
+    /// Mega's links read (new and old, files and folders, a folder's one
+    /// file); a key made as Mega makes it.
+    #[test]
+    fn mega_links_and_keys() {
+        assert_eq!(
+            mega_link("https://mega.nz/file/AbC#KeY"),
+            Some(MegaLink::File {
+                id: "AbC".into(),
+                key: "KeY".into()
+            })
+        );
+        assert_eq!(
+            mega_link("https://mega.nz/folder/F1#k1/file/h2"),
+            Some(MegaLink::Folder {
+                id: "F1".into(),
+                key: "k1".into(),
+                only: Some("h2".into())
+            })
+        );
+        assert_eq!(
+            mega_link("https://mega.nz/#!AbC!KeY"),
+            Some(MegaLink::File {
+                id: "AbC".into(),
+                key: "KeY".into()
+            })
+        );
+        assert_eq!(
+            mega_link("https://mega.nz/#F!F1!k1"),
+            Some(MegaLink::Folder {
+                id: "F1".into(),
+                key: "k1".into(),
+                only: None
+            })
+        );
+        assert_eq!(mega_link("https://mega.nz/file/AbC"), None, "no key");
+        let key: Vec<u8> = (0u8..32).collect();
+        let (k, iv) = mega_file_key(&key).unwrap();
+        assert_eq!(k[0], 16);
+        assert_eq!(k[15], 15 ^ 31);
+        assert_eq!(&iv[..8], &key[16..24]);
+        assert_eq!(&iv[8..], &[0u8; 8]);
+    }
+
+    /// A stand-in Mega: a file's key (32 bytes), its name encrypted as
+    /// Mega does (AES-CBC, "MEGA{json}" padded), its bytes (AES-CTR).
+    pub(crate) fn mega_file(key: &[u8; 32], name: &str, body: &[u8]) -> (String, Vec<u8>) {
+        let (k, iv) = mega_file_key(key).unwrap();
+        let mut attrs = format!("MEGA{}", json!({"n": name})).into_bytes();
+        attrs.resize(attrs.len().div_ceil(16) * 16, 0);
+        let cipher = Aes128::new(GenericArray::from_slice(&k));
+        let mut prev = [0u8; 16];
+        for block in attrs.chunks_mut(16) {
+            for (b, p) in block.iter_mut().zip(prev) {
+                *b ^= p;
+            }
+            cipher.encrypt_block(GenericArray::from_mut_slice(block));
+            prev.copy_from_slice(block);
+        }
+        let mut data = body.to_vec();
+        Ctr::new(k, iv).apply(&mut data);
+        (
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(attrs),
+            data,
+        )
+    }
+
+    /// Each host Ichioshi downloads from by itself, against stand-ins:
+    /// Pixeldrain's file and list, Buzzheavier's redirect, Google Drive's
+    /// virus-scan page, Mediafire's button (and scrambled one), Mega's file
+    /// and folder (decrypted, named); Buzzheavier's and Mediafire's bot
+    /// check, said; a host only a debrid service fetches from, said so
+    /// without one; a shortener said.
+    #[test]
+    fn hosts_give_their_files() {
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let file_key: [u8; 32] = core::array::from_fn(|i| (i * 7 + 3) as u8);
+        let (at, enc) = mega_file(&file_key, "Lamp.part1.rar", b"Rar! lamp street");
+        // (A folder: its key, and its file's key wrapped in it (AES-ECB).)
+        let folder_key = [9u8; 16];
+        let cipher = Aes128::new(GenericArray::from_slice(&folder_key));
+        let mut wrapped = file_key.to_vec();
+        for block in wrapped.as_chunks_mut::<16>().0 {
+            cipher.encrypt_block(GenericArray::from_mut_slice(block));
+        }
+        let (folder_at, _) = {
+            // (A folder's name: encrypted with its own key, no XOR.)
+            let mut attrs = format!("MEGA{}", json!({"n": "Lamp"})).into_bytes();
+            attrs.resize(32, 0);
+            let mut prev = [0u8; 16];
+            let sub = Aes128::new(GenericArray::from_slice(&[5u8; 16]));
+            for block in attrs.chunks_mut(16) {
+                for (b, p) in block.iter_mut().zip(prev) {
+                    *b ^= p;
+                }
+                sub.encrypt_block(GenericArray::from_mut_slice(block));
+                prev.copy_from_slice(block);
+            }
+            (
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(attrs),
+                (),
+            )
+        };
+        let mut sub_key = [5u8; 16].to_vec();
+        cipher.encrypt_block(GenericArray::from_mut_slice(&mut sub_key));
+        let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
+        let listing = json!({"f": [
+            {"h": "SUB", "p": "ROOT", "t": 1, "a": folder_at, "k": format!("ROOT:{}", b64(&sub_key))},
+            {"h": "FILE1", "p": "SUB", "t": 0, "s": 16, "a": at, "k": format!("ROOT:{}", b64(&wrapped))},
+        ]});
+        let enc2 = enc.clone();
+        let base = rt.block_on(mock(move |req| {
+            let path = req.target.split('?').next().unwrap_or("").to_owned();
+            match path.as_str() {
+                "/pixeldrain.com/api/file/pf/info" => {
+                    reply(200, json!({"id": "pf", "name": "Lamp.zip", "size": 5}))
+                }
+                "/pixeldrain.com/api/file/gone/info" => reply(
+                    404,
+                    json!({"success": false, "value": "not_found", "message": "The file could not be found"}),
+                ),
+                "/pixeldrain.com/api/list/pl" => reply(
+                    200,
+                    json!({"files": [{"id": "a", "name": "Lamp.part1.rar", "size": 1}, {"id": "b", "name": "Lamp.part2.rar", "size": 2}]}),
+                ),
+                "/buzzheavier.com/bz/download" => {
+                    assert_eq!(req.headers["hx-request"], "true");
+                    Resp {
+                        status: 204,
+                        headers: vec![("hx-redirect".into(), "https://dl.buzzheavier.com/f/bz".into())],
+                        body: Vec::new(),
+                    }
+                }
+                // (Its bot check, as it answers from a data centre.)
+                "/buzzheavier.com/bzcheck/download" => {
+                    let mut r = Resp::html(403, "<title>Just a moment...</title>");
+                    r.headers.push(("cf-mitigated".into(), "challenge".into()));
+                    r
+                }
+                "/drive.usercontent.google.com/download" if !req.query().contains_key("uuid") => {
+                    Resp::html(
+                        200,
+                        r#"<form id="download-form" action="https://drive.usercontent.google.com/download" method="get">
+                        <input type="hidden" name="id" value="gd"><input type="hidden" name="export" value="download">
+                        <input type="hidden" name="confirm" value="t"><input type="hidden" name="uuid" value="u-1"></form>"#,
+                    )
+                }
+                "/www.mediafire.com/file/mk/Lamp.7z/file" => Resp::html(
+                    200,
+                    r#"<a class="input popsok" aria-label="Download file" href="https://download1.mediafire.com/x/Lamp.7z" id="downloadButton">Download</a>"#,
+                ),
+                "/www.mediafire.com/file/mcheck/Lamp.7z/file" => {
+                    let mut r = Resp::html(403, "<title>Just a moment...</title>");
+                    r.headers.push(("cf-mitigated".into(), "challenge".into()));
+                    r
+                }
+                "/www.mediafire.com/file/ms/Lamp.7z/file" => Resp::html(
+                    200,
+                    r#"<a id="downloadButton" href="javascript:void(0)" data-scrambled-url="aHR0cHM6Ly9kb3dubG9hZDIubWVkaWFmaXJlLmNvbS95L0xhbXAuN3o=">Download</a>"#,
+                ),
+                "/g.api.mega.co.nz/cs" => {
+                    let cmd: Value = serde_json::from_slice(&req.body).unwrap();
+                    let cmd = &cmd[0];
+                    match (cmd["a"].as_str(), req.query().get("n").map(String::as_str)) {
+                        (Some("g"), None) if cmd["p"] == "MF" => reply(
+                            200,
+                            json!([{"s": 16, "at": at, "g": "https://gfs.example/dl/MF"}]),
+                        ),
+                        (Some("g"), None) => reply(200, json!([-9])),
+                        (Some("f"), Some("FOLD")) => reply(200, json!([listing])),
+                        (Some("g"), Some("FOLD")) => {
+                            assert_eq!(cmd["n"], "FILE1");
+                            reply(200, json!([{"s": 16, "g": "https://gfs.example/dl/FILE1"}]))
+                        }
+                        _ => reply(200, json!([-2])),
+                    }
+                }
+                "/gfs.example/dl/MF" | "/gfs.example/dl/FILE1" => Resp::binary(200, enc2.clone()),
+                other => panic!("asked {other}"),
+            }
+        }));
+        *BASE.lock().unwrap() = Some(base);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *BASE.lock().unwrap() = None;
+            }
+        }
+        let _reset = Reset;
+        let http = reqwest::Client::new();
+        let got = |link: &str| rt.block_on(files(&http, link, None));
+        let one = got("https://pixeldrain.com/u/pf").unwrap();
+        assert_eq!(
+            (one[0].url.as_str(), one[0].name.as_deref(), one[0].size),
+            (
+                "https://pixeldrain.com/api/file/pf?download",
+                Some("Lamp.zip"),
+                Some(5)
+            )
+        );
+        let e = got("https://pixeldrain.com/u/gone").unwrap_err();
+        assert!(format!("{e:#}").contains("could not be found"), "{e:#}");
+        let list = got("https://pixeldrain.com/l/pl").unwrap();
+        assert_eq!(
+            list.iter().map(|f| f.url.as_str()).collect::<Vec<_>>(),
+            [
+                "https://pixeldrain.com/api/file/a?download",
+                "https://pixeldrain.com/api/file/b?download"
+            ]
+        );
+        let bz = got("https://buzzheavier.com/bz").unwrap();
+        assert_eq!(bz[0].url, "https://dl.buzzheavier.com/f/bz");
+        let e = got("https://buzzheavier.com/bzcheck").unwrap_err();
+        assert!(format!("{e:#}").contains("browser check"), "{e:#}");
+        let gd = got("https://drive.google.com/file/d/gd/view?usp=sharing").unwrap();
+        let gd = url::Url::parse(&gd[0].url).unwrap();
+        assert_eq!(gd.host_str(), Some("drive.usercontent.google.com"));
+        let q: std::collections::HashMap<_, _> = gd.query_pairs().into_owned().collect();
+        assert_eq!((q["id"].as_str(), q["uuid"].as_str()), ("gd", "u-1"));
+        let mf = got("https://www.mediafire.com/file/mk/Lamp.7z/file").unwrap();
+        assert_eq!(mf[0].url, "https://download1.mediafire.com/x/Lamp.7z");
+        let ms = got("https://www.mediafire.com/file/ms/Lamp.7z/file").unwrap();
+        assert_eq!(ms[0].url, "https://download2.mediafire.com/y/Lamp.7z");
+        let e = got("https://www.mediafire.com/file/mcheck/Lamp.7z/file").unwrap_err();
+        assert!(format!("{e:#}").contains("browser check"), "{e:#}");
+
+        // (Mega: its file and its folder's, decrypted and named.)
+        let dir = tempfile::tempdir().unwrap();
+        let progress = Progress::default();
+        let key = b64(&file_key);
+        let mf = got(&format!("https://mega.nz/file/MF#{key}")).unwrap();
+        assert_eq!(mf[0].name.as_deref(), Some("Lamp.part1.rar"));
+        let path = rt
+            .block_on(download(&http, &mf[0], dir.path(), &progress))
+            .unwrap();
+        assert_eq!(path.file_name().unwrap(), "Lamp.part1.rar");
+        assert_eq!(std::fs::read(&path).unwrap(), b"Rar! lamp street");
+        assert_eq!(progress.done.load(Ordering::Relaxed), 16);
+        let e = got(&format!("https://mega.nz/file/GONE#{key}")).unwrap_err();
+        assert!(format!("{e:#}").contains("gone from Mega"), "{e:#}");
+        let folder = got(&format!("https://mega.nz/folder/FOLD#{}", b64(&folder_key))).unwrap();
+        assert_eq!(folder.len(), 1);
+        assert_eq!(folder[0].name.as_deref(), Some("Lamp.part1.rar"));
+        let only_sub = got(&format!(
+            "https://mega.nz/folder/FOLD#{}/folder/SUB",
+            b64(&folder_key)
+        ))
+        .unwrap();
+        assert_eq!(only_sub.len(), 1);
+        let path = rt
+            .block_on(download(
+                &http,
+                &folder[0],
+                &dir.path().join("f"),
+                &progress,
+            ))
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"Rar! lamp street");
+
+        // (Without a debrid service: said where to set one up.)
+        let e = got("https://gofile.io/d/x").unwrap_err();
+        assert!(format!("{e:#}").contains("debrid service"), "{e:#}");
+        let e = got("https://ouo.io/AbCd").unwrap_err();
+        assert!(format!("{e:#}").contains("ouo.io"), "{e:#}");
+    }
+
+    /// A real Mega link (ICHIOSHI_TEST_MEGA, a file's: ".../file/<id>#<key>"
+    /// or ".../#!<id>!<key>"; none: nothing done) read as Ichioshi reads
+    /// it: its name decrypted with its key, its address given; its first
+    /// few KB only (never the whole file) decrypted: an archive's or a
+    /// program's start.
+    #[tokio::test]
+    #[ignore = "network"]
+    #[allow(
+        clippy::await_holding_lock,
+        reason = "the lock orders whole tests, each on its own runtime"
+    )]
+    async fn a_real_mega_link_read() {
+        let Ok(link) = std::env::var("ICHIOSHI_TEST_MEGA") else {
+            eprintln!("ICHIOSHI_TEST_MEGA isn't set: nothing to read");
+            return;
+        };
+        let _net = crate::mock_http::real();
+        let http = reqwest::Client::new();
+        let got = files(&http, &link, None).await.unwrap();
+        assert_eq!(got.len(), 1);
+        let f = &got[0];
+        let name = f.name.as_deref().expect("its name, decrypted");
+        let size = f.size.expect("its size");
+        let ext = name.rsplit('.').next().unwrap_or_default().to_lowercase();
+        eprintln!("named …{ext}, {size} bytes");
+        assert!(name.contains('.') && size > 0);
+        let (k, iv) = f.mega.expect("its key");
+        let mut resp = http
+            .get(&f.url)
+            .header(reqwest::header::RANGE, "bytes=0-4095")
+            .send()
+            .await
+            .unwrap();
+        assert!(resp.status().is_success(), "{}", resp.status());
+        // (Its first 4 KB, the range asked or not: the rest never read.)
+        let mut head = Vec::new();
+        while head.len() < 4096
+            && let Some(chunk) = resp.chunk().await.unwrap()
+        {
+            head.extend_from_slice(&chunk);
+        }
+        drop(resp);
+        head.truncate(4096);
+        Ctr::new(k, iv).apply(&mut head);
+        let starts: [&[u8]; 4] = [b"Rar!\x1a\x07", b"7z\xBC\xAF\x27\x1C", b"PK\x03\x04", b"MZ"];
+        assert!(
+            starts.iter().any(|s| head.starts_with(s)),
+            "it starts {:02x?}",
+            &head[..8.min(head.len())]
+        );
+    }
+}

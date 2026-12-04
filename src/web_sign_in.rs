@@ -146,6 +146,42 @@ pub fn window_program() -> Option<PathBuf> {
 /// Signs in on a computer: the sign-in window, until you're signed in (or
 /// close it: "closed").
 pub async fn on_a_computer(page: &Page) -> Result<Session> {
+    Ok(Session::from_said(&window(page).await?))
+}
+
+/// Whether a page can be shown to you to follow (see `follow`): on a
+/// computer, the sign-in window beside the app.
+pub fn can_follow() -> bool {
+    BROWSER.lock().unwrap().is_none() && window_program().is_some()
+}
+
+/// A site's page that sends you on once you've passed its check and pressed
+/// its button (a download site's own page for a file, which gives the file
+/// host's address only to you), shown to you on a computer in the sign-in
+/// window: the address it sent you to, off the site (or "closed"). Not on
+/// the phone: its web view for reading isn't one you see.
+pub async fn follow(title: &str, start: &str) -> Result<String> {
+    if BROWSER.lock().unwrap().is_some() {
+        bail!("the phone can't show you that page");
+    }
+    let u = url::Url::parse(start).context("it isn't a page's address")?;
+    let origin = format!("{}://{}/", u.scheme(), u.host_str().unwrap_or_default());
+    let page = Page {
+        title: title.to_owned(),
+        start: start.to_owned(),
+        done: format!("!{origin}"),
+        cookie_urls: Vec::new(),
+        preload: BTreeMap::new(),
+    };
+    let v = window(&page).await?;
+    (v["url"].as_str())
+        .filter(|to| !to.starts_with(&origin))
+        .map(str::to_owned)
+        .context("the page didn't send you anywhere")
+}
+
+/// The sign-in window, until it's done (or closed: "closed"): what it said.
+async fn window(page: &Page) -> Result<serde_json::Value> {
     let program = window_program()
         .context("Ichioshi's sign-in window (ichioshi-web) isn't beside the app")?;
     let out = tokio::process::Command::new(program)
@@ -177,9 +213,7 @@ pub async fn on_a_computer(page: &Page) -> Result<Session> {
             bail!("the sign-in window couldn't open: {why}");
         }
     }
-    let v: serde_json::Value =
-        serde_json::from_slice(&out.stdout).context("the sign-in window said nothing readable")?;
-    Ok(Session::from_said(&v))
+    serde_json::from_slice(&out.stdout).context("the sign-in window said nothing readable")
 }
 
 // ── Reading in a browser ────────────────────────────────────────────────
