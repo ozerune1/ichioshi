@@ -4,7 +4,9 @@
 //! browser's agent). A stream's master playlist is made one choice: the
 //! best video and the original audio, no subtitles (they come apart, as
 //! files). Each playlist's addresses become its own, and only those it gave
-//! out are fetched: it's no open proxy.
+//! out are fetched: it's no open proxy. A playlist whose keys are DRM's
+//! isn't passed on (nothing here plays it), and an address is logged
+//! without its query (a stream's token may be in it).
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
@@ -147,9 +149,22 @@ fn ending(url: &Url, playlist: bool) -> String {
     }
 }
 
+/// An address as logged: without its query (a token may be in it).
+fn logged(url: &Url) -> String {
+    format!(
+        "{}://{}{}",
+        url.scheme(),
+        url.host_str().unwrap_or(""),
+        url.path()
+    )
+}
+
 /// A playlist made the server's: a master one choice (the best video, the
 /// original audio, no subtitles); a media one's addresses its own.
 fn rewrite(e: &mut Entry, token: &str, url: &Url, text: &str) -> Result<String> {
+    if super::drm(text) {
+        anyhow::bail!("its keys are DRM's");
+    }
     let local = |e: &mut Entry, u: &Url, playlist: bool| {
         format!("/{token}/{}{}", e.number(u), ending(u, playlist))
     };
@@ -297,11 +312,11 @@ async fn handle(p: Arc<Proxy>, mut sock: TcpStream) -> Result<()> {
     let resp = match req.send().await {
         Ok(r) if r.status().is_success() => r,
         Ok(r) => {
-            tracing::info!("stream: {url} answered {}", r.status());
+            tracing::info!("stream: {} answered {}", logged(&url), r.status());
             return respond(&mut sock, "502 Bad Gateway", "text/plain", b"", only_head).await;
         }
         Err(e) => {
-            tracing::info!("stream: {e:#}");
+            tracing::info!("stream: {} {:#}", logged(&url), e.without_url());
             return respond(&mut sock, "502 Bad Gateway", "text/plain", b"", only_head).await;
         }
     };
@@ -314,6 +329,7 @@ async fn handle(p: Arc<Proxy>, mut sock: TcpStream) -> Result<()> {
     let body = resp
         .bytes()
         .await
+        .map_err(reqwest::Error::without_url)
         .context("the stream's part didn't come")?;
     let playlist = kind.to_ascii_lowercase().contains("mpegurl") || body.starts_with(b"#EXTM3U");
     if playlist {
@@ -337,7 +353,7 @@ async fn handle(p: Arc<Proxy>, mut sock: TcpStream) -> Result<()> {
                 .await
             }
             Err(e) => {
-                tracing::info!("stream: {url}: {e:#}");
+                tracing::info!("stream: {}: {e:#}", logged(&url));
                 respond(&mut sock, "502 Bad Gateway", "text/plain", b"", only_head).await
             }
         };

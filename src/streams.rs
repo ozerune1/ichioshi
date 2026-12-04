@@ -32,6 +32,8 @@ pub enum StreamSite {
     /// Anime streaming sites with episodes to download (see `ddl`).
     AniPm,
     AniZone,
+    /// Official services, streamed only (see `ddl`): free, with their ads.
+    PlutoTv,
 }
 
 impl StreamSite {
@@ -57,7 +59,18 @@ impl StreamSite {
             StreamSite::ReAnime => "ReAnime",
             StreamSite::AniPm => "ani.pm",
             StreamSite::AniZone => "AniZone",
+            StreamSite::PlutoTv => "Pluto TV",
         }
+    }
+
+    /// An official service's (it has the rights to what it streams).
+    pub fn official(self) -> bool {
+        matches!(self, StreamSite::PlutoTv)
+    }
+
+    /// Streamed, never downloaded (its terms allow only its own players).
+    pub fn stream_only(self) -> bool {
+        self.official()
     }
 
     /// Where an episode of it is seen (ReAnime's episodes are known by
@@ -66,6 +79,7 @@ impl StreamSite {
         match self {
             StreamSite::ReAnime => "https://reanime.cz/download".to_owned(),
             StreamSite::AniPm => "https://ani.pm/".to_owned(),
+            StreamSite::PlutoTv => "https://pluto.tv/".to_owned(),
             _ => episode.url.clone(),
         }
     }
@@ -117,7 +131,9 @@ pub async fn find(
 ) -> Result<Option<Found>> {
     let (episodes, mut resolution) = match site {
         // Found by their AniList IDs, not names (see `fallback`).
-        StreamSite::ReAnime | StreamSite::AniPm | StreamSite::AniZone => return Ok(None),
+        StreamSite::ReAnime | StreamSite::AniPm | StreamSite::AniZone | StreamSite::PlutoTv => {
+            return Ok(None);
+        }
         StreamSite::HanimeTv
         | StreamSite::OppaiStream
         | StreamSite::HentaiHaven
@@ -629,6 +645,7 @@ impl Manager {
             (self.notify)();
         };
         match job.episode.site {
+            StreamSite::PlutoTv => bail!("{} is streamed, not downloaded", job.episode.site.name()),
             StreamSite::AniPm | StreamSite::AniZone => {
                 let started = std::time::Instant::now();
                 crate::ddl::download(

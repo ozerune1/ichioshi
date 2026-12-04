@@ -191,7 +191,7 @@ fn open(
                 let subs: Vec<Value> = (p.subs.iter())
                     .map(|(lang, f)| json!({"path": f, "lang": lang}))
                     .collect();
-                emit("note", json!(format!("Streaming from {}", p.site.name())));
+                emit("note", json!(p.note()));
                 send(p.url, "stream", Value::Array(subs).to_string());
             }
             Err(e) => emit(

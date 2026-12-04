@@ -818,6 +818,7 @@ fn updates(ui: &mut Ui) -> Vec<Value> {
 fn player(ui: &mut Ui) -> Vec<Value> {
     let p = &ui.app.settings.player;
     let (openings, endings, autoplay) = (p.skip_openings, p.skip_endings, p.autoplay);
+    let official_first = p.official_first;
     let mut items = vec![
         check(ui, "Skip openings automatically", openings, |app, on| {
             app.settings.player.skip_openings = on
@@ -830,6 +831,12 @@ fn player(ui: &mut Ui) -> Vec<Value> {
             "Play the next episode automatically",
             autoplay,
             |app, on| app.settings.player.autoplay = on,
+        ),
+        check(
+            ui,
+            "Stream from official services first (Pluto TV: free, with its ads)",
+            official_first,
+            |app, on| app.settings.player.official_first = on,
         ),
     ];
     // Visual novels' Windows games, in the phone's runtime.

@@ -1,6 +1,8 @@
 //! Anime episodes played without saving them: from the direct-download
-//! sites (AniZone's, then ani.pm's), through the stream server here (see
-//! `crate::ddl::proxy`), with each language's best subtitles beside it.
+//! sites (AniZone's, then ani.pm's) and the official services (Pluto TV:
+//! first, unless the player's settings say last), through the stream
+//! server here (see `crate::ddl::proxy`), with each language's best
+//! subtitles beside it.
 
 use std::future::Future;
 
@@ -73,12 +75,13 @@ impl App {
         }
         let want = self.stream_wanted(id)?;
         let (rt, http) = (self.rt.clone(), self.http.clone());
+        let official_first = self.settings.player.official_first;
         let dir = self
             .state_dir
             .join("stream-subtitles")
             .join(format!("{id}-{episode}"));
         Some(async move {
-            crate::ddl::playable(&rt, &http, id, &want, episode, &dir)
+            crate::ddl::playable(&rt, &http, id, &want, episode, &dir, official_first)
                 .await
                 .map_err(|e| format!("{e:#}"))
         })

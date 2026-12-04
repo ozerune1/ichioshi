@@ -868,7 +868,7 @@ impl Gui {
             title: None,
             tracks: vec![
                 track(1, TrackKind::Video, "V_MPEG4/ISO/AVC", "und"),
-                track(2, TrackKind::Audio, "A_AAC", "jpn"),
+                track(2, TrackKind::Audio, "A_AAC", &p.audio),
             ],
             chapters: Vec::new(),
         };
@@ -895,8 +895,7 @@ impl Gui {
             .ok()
             .flatten()
         };
-        self.app
-            .set_info(format!("Streaming from {}", p.site.name()));
+        self.app.set_info(p.note());
         self.start_player(id, episode, &p.url, key, described, subs)
     }
 
