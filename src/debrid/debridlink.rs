@@ -48,6 +48,35 @@ pub(super) async fn account(c: &Client) -> Result<Account> {
     })
 }
 
+/// A file host's link through `/downloader/add`: the file it gives (or,
+/// a folder's, each).
+pub(super) async fn unlock(c: &Client, link: &str) -> Result<Vec<super::Unlocked>> {
+    let (status, v) = c
+        .send(
+            c.post("/downloader/add")
+                .json(&serde_json::json!({"url": link})),
+        )
+        .await?;
+    let got = value(c, status, v)?;
+    let items = match got {
+        Value::Array(list) => list,
+        one => vec![one],
+    };
+    Ok(items
+        .iter()
+        .filter_map(|f| {
+            Some(super::Unlocked {
+                url: f["downloadUrl"]
+                    .as_str()
+                    .filter(|l| !l.is_empty())?
+                    .to_owned(),
+                name: f["name"].as_str().map(str::to_owned),
+                size: num(&f["size"]),
+            })
+        })
+        .collect())
+}
+
 pub(super) async fn add(c: &Client, torrent: &[u8], name: &str) -> Result<String> {
     let form = reqwest::multipart::Form::new().part("file", torrent_part(torrent, name));
     let (status, v) = c.send(c.post("/seedbox/add").multipart(form)).await?;

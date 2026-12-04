@@ -186,6 +186,15 @@ pub struct Remote {
     pub files: Vec<RemoteFile>,
 }
 
+/// A file a file host's link gave, through the service: its download
+/// link, and its name and size when said.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unlocked {
+    pub url: String,
+    pub name: Option<String>,
+    pub size: Option<u64>,
+}
+
 /// An API client for one service, with the user's key.
 #[derive(Clone)]
 pub struct Client {
@@ -315,6 +324,55 @@ impl Client {
             Provider::TorBox => torbox::web_delete(self, id).await,
             _ => Ok(()),
         }
+    }
+
+    /// A file host's link (Mega's, Gofile's, 1fichier's…) turned into
+    /// download links by the service: each file it gives.
+    pub async fn unlock(&self, link: &str) -> Result<Vec<Unlocked>> {
+        let got = match self.provider {
+            Provider::RealDebrid => realdebrid::unlock(self, link).await?,
+            Provider::AllDebrid => alldebrid::unlock(self, link).await?,
+            Provider::Premiumize => premiumize::unlock(self, link).await?,
+            Provider::TorBox => self.unlock_by_fetching(link).await?,
+            Provider::DebridLink => debridlink::unlock(self, link).await?,
+        };
+        if got.is_empty() {
+            return Err(self.error("gave no download link for it"));
+        }
+        Ok(got)
+    }
+
+    /// A file host's link fetched by the service first (TorBox's web
+    /// downloads), then its files' links: waited for, half an hour at most.
+    async fn unlock_by_fetching(&self, link: &str) -> Result<Vec<Unlocked>> {
+        let name = url::Url::parse(link)
+            .ok()
+            .and_then(|u| {
+                u.path_segments()?
+                    .rfind(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "download".into());
+        let id = self.web_add(link, &name).await?;
+        for _ in 0..360 {
+            let remote = self.web_status(&id).await?;
+            match remote.state {
+                RemoteState::Ready => {
+                    let mut out = Vec::new();
+                    for f in &remote.files {
+                        out.push(Unlocked {
+                            url: self.web_link(&id, f).await?,
+                            name: f.path.rsplit('/').next().map(str::to_owned),
+                            size: Some(f.size).filter(|s| *s > 0),
+                        });
+                    }
+                    return Ok(out);
+                }
+                RemoteState::Failed(why) => return Err(self.error(why)),
+                _ => tokio::time::sleep(std::time::Duration::from_secs(5)).await,
+            }
+        }
+        Err(self.error("took too long fetching it"))
     }
 
     /// Delete the torrent from the account.
@@ -552,5 +610,92 @@ pub(crate) mod tests {
             Some("2032-06-06".into())
         );
         assert_eq!(date(&serde_json::json!(0)), None);
+    }
+
+    /// A file host's link unlocked by each service, as each answers: its
+    /// download link, name and size (TorBox's fetched first, then asked
+    /// for; Real-Debrid's folder link as its links, each unrestricted).
+    #[tokio::test]
+    async fn file_host_links_unlocked_by_each_service() {
+        use crate::mock_http::{mock, reply};
+        use serde_json::json;
+        let base = mock(|req| {
+            let path = req.target.split('?').next().unwrap_or_default();
+            let link = req.form().get("link").cloned().unwrap_or_default();
+            match (req.method.as_str(), path) {
+                ("POST", "/rd/unrestrict/link") if link.contains("folder") => {
+                    reply(400, json!({"error": "hoster_unsupported", "error_code": 16}))
+                }
+                ("POST", "/rd/unrestrict/folder") => reply(
+                    200,
+                    json!(["https://mega.nz/file/a#k", "https://mega.nz/file/b#k"]),
+                ),
+                ("POST", "/rd/unrestrict/link") => {
+                    let n = link.rsplit('/').next().unwrap().split('#').next().unwrap().to_owned();
+                    reply(200, json!({"download": format!("https://dl.example/rd/{n}"), "filename": format!("{n}.rar"), "filesize": 3}))
+                }
+                ("POST", "/ad/v4/link/unlock") => reply(
+                    200,
+                    json!({"status": "success", "data": {"link": "https://dl.example/ad", "filename": "Lamp.rar", "filesize": 3}}),
+                ),
+                ("POST", "/pm/transfer/directdl") => {
+                    assert_eq!(req.form()["src"], "https://gofile.io/d/x");
+                    reply(
+                        200,
+                        json!({"status": "success", "content": [{"path": "x/Lamp.rar", "size": 3, "link": "https://dl.example/pm"}]}),
+                    )
+                }
+                ("POST", "/dl/downloader/add") => {
+                    let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+                    assert_eq!(body["url"], "https://gofile.io/d/x");
+                    reply(
+                        200,
+                        json!({"success": true, "value": {"name": "Lamp.rar", "size": 3, "downloadUrl": "https://dl.example/dl"}}),
+                    )
+                }
+                ("POST", "/tb/webdl/createwebdownload") => {
+                    reply(200, json!({"success": true, "data": {"webdownload_id": 8}}))
+                }
+                ("GET", "/tb/webdl/mylist") => reply(
+                    200,
+                    json!({"success": true, "data": {"download_state": "completed", "download_finished": true,
+                        "download_present": true, "files": [{"id": 1, "name": "Lamp.rar", "size": 3}]}}),
+                ),
+                ("GET", "/tb/webdl/requestdl") => {
+                    assert_eq!(req.query()["web_id"], "8");
+                    reply(200, json!({"success": true, "data": "https://dl.example/tb"}))
+                }
+                other => panic!("asked {other:?}"),
+            }
+        })
+        .await;
+        let http = reqwest::Client::new();
+        let at = |p: Provider, sub: &str| {
+            Client::with_base(http.clone(), p, "key", &format!("{base}/{sub}"))
+        };
+        for (p, sub, want) in [
+            (Provider::RealDebrid, "rd", "https://dl.example/rd/x"),
+            (Provider::AllDebrid, "ad", "https://dl.example/ad"),
+            (Provider::Premiumize, "pm", "https://dl.example/pm"),
+            (Provider::DebridLink, "dl", "https://dl.example/dl"),
+            (Provider::TorBox, "tb", "https://dl.example/tb"),
+        ] {
+            let got = at(p, sub).unlock("https://gofile.io/d/x").await.unwrap();
+            assert_eq!(got.len(), 1, "{p:?}");
+            assert_eq!(got[0].url, want, "{p:?}");
+            assert_eq!(got[0].size, Some(3), "{p:?}");
+            assert!(
+                got[0].name.as_deref().is_some_and(|n| n.ends_with(".rar")),
+                "{p:?}"
+            );
+        }
+        let folder = at(Provider::RealDebrid, "rd")
+            .unlock("https://mega.nz/folder/F#k")
+            .await
+            .unwrap();
+        assert_eq!(
+            folder.iter().map(|u| u.url.as_str()).collect::<Vec<_>>(),
+            ["https://dl.example/rd/a", "https://dl.example/rd/b"]
+        );
     }
 }

@@ -139,12 +139,28 @@ pub(super) async fn link(c: &Client, file: &RemoteFile) -> Result<String> {
         .link
         .as_deref()
         .ok_or_else(|| c.error(format!("no link for {}", file.path)))?;
+    unlock_link(c, link).await.map(|(url, _)| url)
+}
+
+/// A file host's link, unlocked (its name and size, as AllDebrid says).
+pub(super) async fn unlock(c: &Client, link: &str) -> Result<Vec<super::Unlocked>> {
+    let (url, said) = unlock_link(c, link).await?;
+    Ok(vec![super::Unlocked {
+        url,
+        name: said["filename"].as_str().map(str::to_owned),
+        size: num(&said["filesize"]),
+    }])
+}
+
+/// A link through `link/unlock` (waited for, when it's delayed): its
+/// download link, and what was said of it.
+async fn unlock_link(c: &Client, link: &str) -> Result<(String, Value)> {
     let (status, v) = c
         .send(c.post("/v4/link/unlock").form(&[("link", link)]))
         .await?;
     let unlocked = data(c, status, v)?;
     if let Some(url) = unlocked["link"].as_str().filter(|l| !l.is_empty()) {
-        return Ok(url.to_owned());
+        return Ok((url.to_owned(), unlocked));
     }
     // Some links take a moment to generate: poll every 5 seconds.
     let delayed =
@@ -157,10 +173,10 @@ pub(super) async fn link(c: &Client, file: &RemoteFile) -> Result<String> {
         let d = data(c, status, v)?;
         match num(&d["status"]) {
             Some(2) => {
-                return d["link"]
-                    .as_str()
+                let url = (d["link"].as_str())
                     .map(str::to_owned)
-                    .ok_or_else(|| c.error("no download link in the reply"));
+                    .ok_or_else(|| c.error("no download link in the reply"))?;
+                return Ok((url, unlocked));
             }
             Some(3) => return Err(c.error("couldn't generate the download link")),
             _ => {}
