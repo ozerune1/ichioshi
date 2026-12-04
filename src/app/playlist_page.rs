@@ -210,9 +210,6 @@ impl App {
                 match result {
                     Ok(path) => {
                         self.set_info(format!("Exported the playlist to {}", path.display()));
-                        if self.drive.account.upload_after_export && self.drive.ready_to_upload() {
-                            self.start_upload(path);
-                        }
                     }
                     Err(e) if e == "cancelled" => self.set_info("Export cancelled"),
                     Err(e) => self.set_error(format!("Export failed: {e}")),
@@ -308,17 +305,5 @@ impl App {
         {
             run.cancel.store(true, Ordering::Relaxed);
         }
-    }
-}
-
-#[cfg(test)]
-impl PlaylistPage {
-    pub(super) fn exported_for_test(&mut self, path: PathBuf) {
-        self.export = Some(ExportRun {
-            seq: 0,
-            cancel: Arc::new(AtomicBool::new(false)),
-            progress: 1.0,
-            result: Some(Ok(path)),
-        });
     }
 }

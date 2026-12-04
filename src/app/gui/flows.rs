@@ -358,7 +358,7 @@ fn remuxes_and_exports() {
 }
 
 /// Google Drive on the playlist page: the setup steps, choosing a folder,
-/// and an export ready to upload.
+/// and the playlist's episodes ready to upload.
 #[test]
 #[ignore = "renders screenshots"]
 fn drive_setup_and_folder() {
@@ -423,7 +423,7 @@ fn drive_setup_and_folder() {
     );
     assert!(h.app.drive.browser.is_none());
 
-    // Ready to upload an export.
+    // Ready to upload the episodes; no export needed.
     let mut items = Vec::new();
     for n in 1..=2 {
         let path = base.join(format!("Show - 0{n}.mkv"));
@@ -434,15 +434,14 @@ fn drive_setup_and_folder() {
         });
     }
     h.app.playlist.add(items);
-    if let Page::Playlist(pp) = &mut h.app.page {
-        pp.exported_for_test(base.join("downloads/2026-11-21 16-48-35.zip"));
-    }
     save(&h, &out, "drive-3-ready");
-    assert!(shows(&h, "Upload 2026-11-21 16-48-35.zip"));
+    assert!(shows(&h, "Upload 2 episodes to Drive"));
+    assert!(!shows_containing(&h, ".zip"), "Drive never gets a zip");
 }
 
-/// Uploading from the playlist page to a mock Google server; the upload
-/// keeps going after leaving the page, and what arrives is the file.
+/// Uploading the playlist from its page to a mock Google server: a dated
+/// folder, then each episode as a file of its own (no zip). The upload keeps
+/// going after leaving the page, and what arrives is each episode.
 #[test]
 #[ignore = "renders screenshots"]
 fn uploads_in_the_background() {
@@ -459,9 +458,11 @@ fn uploads_in_the_background() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (base, out) = dir("drive-upload-screens");
     let base = base.path();
-    let zip = base.join("2026-11-21 16-48-35.zip");
-    let content: Vec<u8> = (0..3_000_000u32).map(|i| (i % 253) as u8).collect();
-    std::fs::write(&zip, &content).unwrap();
+    // Two episodes of 1.5 MB, different bytes.
+    let contents: Vec<Vec<u8>> = (1..=2u32)
+        .map(|n| (0..1_500_000u32).map(|i| (i % 253 + n) as u8).collect())
+        .collect();
+    let total: usize = contents.iter().map(Vec::len).sum();
 
     // The mock holds the upload until `release` is set (also when the test
     // fails, so the runtime can shut down).
@@ -473,25 +474,47 @@ fn uploads_in_the_background() {
         }
     }
     let _release = ReleaseOnDrop(release.clone());
-    let stored = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let session = Arc::new(Mutex::new(String::new()));
+    // Each file Drive gets: its metadata and bytes.
+    let stored = Arc::new(Mutex::new(Vec::<(serde_json::Value, Vec<u8>)>::new()));
+    let folders = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    let at = Arc::new(Mutex::new(String::new()));
     let server = {
-        let (release, stored, session) = (release.clone(), stored.clone(), session.clone());
+        let (release, stored, folders, at) =
+            (release.clone(), stored.clone(), folders.clone(), at.clone());
         rt.block_on(mock(move |req| {
             match (req.method.as_str(), req.target.split('?').next().unwrap()) {
                 ("POST", "/token") => reply(200, json!({"access_token": "at", "expires_in": 3600})),
-                ("POST", "/upload/drive/v3/files") => {
+                ("POST", "/drive/v3/files") => {
                     let meta: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
                     assert_eq!(meta["parents"], json!(["anime"]));
+                    assert_eq!(meta["mimeType"], "application/vnd.google-apps.folder");
+                    let name = meta["name"].clone();
+                    folders.lock().unwrap().push(meta);
+                    reply(
+                        200,
+                        json!({"id": "dated", "name": name,
+                            "webViewLink": "https://drive.google.com/drive/folders/dated"}),
+                    )
+                }
+                ("POST", "/upload/drive/v3/files") => {
+                    let meta: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+                    assert_eq!(meta["parents"], json!(["dated"]));
+                    let mut stored = stored.lock().unwrap();
+                    let n = stored.len();
+                    stored.push((meta, Vec::new()));
                     Resp {
                         status: 200,
-                        headers: vec![("Location".into(), session.lock().unwrap().clone())],
+                        headers: vec![(
+                            "Location".into(),
+                            format!("{}/session/{n}", at.lock().unwrap()),
+                        )],
                         body: Vec::new(),
                     }
                 }
-                ("PUT", "/session") => {
+                ("PUT", p) if p.starts_with("/session/") => {
+                    let n: usize = p["/session/".len()..].parse().unwrap();
                     // The first chunk goes up quickly; the rest wait for `release`.
-                    let first = stored.lock().unwrap().is_empty();
+                    let first = n == 0 && stored.lock().unwrap()[0].1.is_empty();
                     if first {
                         std::thread::sleep(std::time::Duration::from_millis(300));
                     } else {
@@ -500,26 +523,24 @@ fn uploads_in_the_background() {
                         }
                     }
                     let mut stored = stored.lock().unwrap();
-                    stored.extend_from_slice(&req.body);
-                    if stored.len() < 3_000_000 {
-                        let range = format!("bytes=0-{}", stored.len() - 1);
+                    stored[n].1.extend_from_slice(&req.body);
+                    let got = stored[n].1.len();
+                    if got < 1_500_000 {
+                        let range = format!("bytes=0-{}", got - 1);
                         return Resp {
                             status: 308,
                             headers: vec![("Range".into(), range)],
                             body: Vec::new(),
                         };
                     }
-                    reply(
-                        200,
-                        json!({"id": "f", "name": "2026-11-21 16-48-35.zip",
-                            "webViewLink": "https://drive.google.com/file/d/f/view"}),
-                    )
+                    let name = stored[n].0["name"].clone();
+                    reply(200, json!({"id": format!("f{n}"), "name": name}))
                 }
                 other => panic!("unexpected {other:?}"),
             }
         }))
     };
-    *session.lock().unwrap() = format!("{server}/session");
+    *at.lock().unwrap() = server.clone();
 
     let mut h = app_harness(base);
     wait_until(&mut h, "engine", |g| {
@@ -532,21 +553,27 @@ fn uploads_in_the_background() {
     signed_in_for_test(&mut h.app.drive, "me@example.com", Some(folder));
     h.app.drive.use_endpoints_for_test(endpoints(&server));
     h.app.drive.use_chunk_for_test(1 << 20);
-    let episode = base.join("Show - 01.mkv");
-    std::fs::write(&episode, [0u8; 1024]).unwrap();
-    h.app.playlist.add(vec![crate::playlist::Item {
-        path: episode,
-        title: "Show - 01".into(),
-    }]);
+    let items: Vec<crate::playlist::Item> = contents
+        .iter()
+        .enumerate()
+        .map(|(i, content)| {
+            let path = base.join(format!("Show - 0{}.mkv", i + 1));
+            std::fs::write(&path, content).unwrap();
+            crate::playlist::Item {
+                path,
+                title: format!("Show - 0{}", i + 1),
+            }
+        })
+        .collect();
+    h.app.playlist.add(items);
     click(&mut h, "Playlist");
-    if let Page::Playlist(pp) = &mut h.app.page {
-        pp.exported_for_test(zip.clone());
-    }
-    click(&mut h, "Upload 2026-11-21 16-48-35.zip");
+    click(&mut h, "Upload 2 episodes to Drive");
     wait_until(&mut h, "first chunk up", |g| {
         g.app.drive.upload_progress().is_some_and(|p| p > 0.3)
     });
-    // After a chunk, the time left shows on the page and in the sidebar.
+    // After a chunk, the episode and the time left show on the page and in
+    // the sidebar.
+    assert!(shows(&h, "Uploading 1 of 2 · 1) Show - 01.mkv"));
     assert!(
         shows_containing(&h, "Uploading to Drive · "),
         "in the sidebar"
@@ -569,18 +596,35 @@ fn uploads_in_the_background() {
         g.app.drive.upload_result_for_test().is_some()
     });
     let result = h.app.drive.upload_result_for_test().unwrap().clone();
-    assert_eq!(result.map(|u| u.id), Ok("f".to_owned()));
+    assert_eq!(result.map(|u| u.id), Ok("dated".to_owned()));
+    let folders = folders.lock().unwrap();
+    assert_eq!(folders.len(), 1, "one dated folder");
+    let stamp = folders[0]["name"].as_str().unwrap();
     assert!(
-        *stored.lock().unwrap() == content,
-        "Drive must get exactly the zip"
+        stamp.len() == 19 && stamp.as_bytes()[10] == b' ',
+        "named after the date and time: {stamp}"
     );
+    let stored = stored.lock().unwrap();
+    let names: Vec<&str> = stored
+        .iter()
+        .map(|f| f.0["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["1) Show - 01.mkv", "2) Show - 02.mkv"]);
+    assert_eq!(stored.iter().map(|f| f.1.len()).sum::<usize>(), total);
+    for (n, (_, bytes)) in stored.iter().enumerate() {
+        assert!(*bytes == contents[n], "episode {n} must arrive as itself");
+    }
+    let zips = std::fs::read_dir(base)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".zip"))
+        .count();
+    assert_eq!(zips, 0, "nothing is zipped first");
     click(&mut h, "Playlist");
     save(&h, &out, "upload-2-done");
     assert!(shows(&h, "Open in Drive ↗"));
-    assert!(
-        !shows(&h, "Upload 2026-11-21 16-48-35.zip"),
-        "already uploaded"
-    );
+    assert!(shows_containing(&h, "Uploaded 2 episodes to “"));
+    assert!(!shows(&h, "Upload 2 episodes to Drive"), "already uploaded");
 }
 
 /// Downloading through a debrid service (a mock TorBox): the setting, the

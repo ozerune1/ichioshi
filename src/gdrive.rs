@@ -106,7 +106,6 @@ pub struct Account {
     pub refresh_token: Option<String>,
     pub email: Option<String>,
     pub folder: Option<Folder>,
-    pub upload_after_export: bool,
 }
 
 impl Account {
@@ -579,26 +578,43 @@ impl Drive {
         })
     }
 
-    /// Upload a file into a folder with Drive's resumable protocol. `progress`
-    /// gets 0.0–1.0; setting `cancel` stops it.
+    /// Make a folder named `name` inside the folder `parent_id`. Drive allows
+    /// several folders with one name, so this always makes a new one.
+    pub async fn create_folder(&self, parent_id: &str, name: &str) -> Result<Uploaded> {
+        for attempt in 0..2 {
+            let resp = self
+                .http
+                .post(format!(
+                    "{}/drive/v3/files?supportsAllDrives=true&fields=id,name,webViewLink",
+                    self.endpoints.api
+                ))
+                .bearer_auth(self.token().await?)
+                .json(&json!({ "name": name, "mimeType": FOLDER_MIME, "parents": [parent_id] }))
+                .send()
+                .await
+                .context("could not reach Google Drive")?;
+            // A rejected access token gets one refresh before giving up.
+            if resp.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
+                *self.access.lock().unwrap() = None;
+                continue;
+            }
+            return drive_json(resp).await;
+        }
+        unreachable!()
+    }
+
+    /// Upload a file into a folder, named `name` there, with Drive's
+    /// resumable protocol. `progress` gets 0.0–1.0; setting `cancel` stops it.
     pub async fn upload(
         &self,
         path: &Path,
+        name: &str,
         folder_id: &str,
         cancel: &AtomicBool,
         mut progress: impl FnMut(f32),
     ) -> Result<Uploaded> {
         let size = tokio::fs::metadata(path).await?.len();
-        let name = path
-            .file_name()
-            .context("no file name")?
-            .to_string_lossy()
-            .into_owned();
-        let mime = if name.to_lowercase().ends_with(".zip") {
-            "application/zip"
-        } else {
-            "application/octet-stream"
-        };
+        let mime = mime_type(name);
 
         let mut start = None;
         for attempt in 0..2 {
@@ -720,6 +736,19 @@ impl Drive {
             &[("token", &self.refresh_token)],
         )
         .await;
+    }
+}
+
+/// What a file is, from its name, so Drive can preview and play episodes.
+fn mime_type(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase());
+    match ext.as_deref() {
+        Some("mkv") => "video/x-matroska",
+        Some("mp4" | "m4v") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("avi") => "video/x-msvideo",
+        Some("zip") => "application/zip",
+        _ => "application/octet-stream",
     }
 }
 
@@ -1018,7 +1047,7 @@ pub(crate) mod tests {
     async fn resumable_upload_recovers_from_errors() {
         let dir = std::env::temp_dir().join(format!("ichioshi-gdrive-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("2026-11-21 16-48-35.zip");
+        let path = dir.join("Lamp Street - 01.mkv");
         let content: Vec<u8> = (0..1_300_000u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(&path, &content).unwrap();
 
@@ -1051,8 +1080,9 @@ pub(crate) mod tests {
                     }
                     assert_eq!(req.headers["authorization"], "Bearer at2");
                     let meta: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
-                    assert_eq!(meta, json!({"name": "2026-11-21 16-48-35.zip", "parents": ["folder-id"]}));
+                    assert_eq!(meta, json!({"name": "01) Lamp Street - 01.mkv", "parents": ["folder-id"]}));
                     assert_eq!(req.headers["x-upload-content-length"], total.to_string());
+                    assert_eq!(req.headers["x-upload-content-type"], "video/x-matroska");
                     let session = format!("{}/session", base_for_handler.lock().unwrap());
                     Resp { status: 200, headers: vec![("Location".into(), session)], body: Vec::new() }
                 }
@@ -1077,7 +1107,7 @@ pub(crate) mod tests {
                     let keep = if s.puts == 4 { req.body.len() / 2 } else { req.body.len() };
                     s.stored.extend_from_slice(&req.body[..keep]);
                     if s.stored.len() == total {
-                        reply(200, json!({"id": "file-id", "name": "2026-11-21 16-48-35.zip", "webViewLink": "https://drive.google.com/file/d/file-id/view"}))
+                        reply(200, json!({"id": "file-id", "name": "01) Lamp Street - 01.mkv", "webViewLink": "https://drive.google.com/file/d/file-id/view"}))
                     } else {
                         acked(s.stored.len())
                     }
@@ -1097,7 +1127,13 @@ pub(crate) mod tests {
         drive.chunk = 256 << 10;
         let mut last = 0.0;
         let uploaded = drive
-            .upload(&path, "folder-id", &AtomicBool::new(false), |p| last = p)
+            .upload(
+                &path,
+                "01) Lamp Street - 01.mkv",
+                "folder-id",
+                &AtomicBool::new(false),
+                |p| last = p,
+            )
             .await
             .unwrap();
         assert_eq!(uploaded.id, "file-id");

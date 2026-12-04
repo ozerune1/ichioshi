@@ -314,7 +314,10 @@ enum Msg {
     },
     DriveUploadProgress {
         seq: u64,
+        /// Across the whole playlist.
         fraction: f32,
+        /// The episode going up (from 0).
+        current: usize,
     },
     DriveUploadDone {
         seq: u64,
@@ -504,8 +507,8 @@ enum Action {
     DriveUseFolder,
     DriveUseLink,
     DriveCloseBrowser,
-    DriveSetAutoUpload(bool),
-    DriveUpload(PathBuf),
+    /// Upload the playlist's episodes, each as a file of its own.
+    DriveUploadPlaylist,
     DriveCancelUpload,
     DebridSetEnabled(bool),
     DebridCheck,
@@ -1728,8 +1731,7 @@ impl App {
             Action::DriveUseFolder => self.use_current_drive_folder(),
             Action::DriveUseLink => self.use_drive_link(),
             Action::DriveCloseBrowser => self.drive.browser = None,
-            Action::DriveSetAutoUpload(on) => self.set_auto_upload(on),
-            Action::DriveUpload(path) => self.start_upload(path),
+            Action::DriveUploadPlaylist => self.upload_playlist(),
             Action::DriveCancelUpload => self.cancel_upload(),
             Action::DebridSetEnabled(on) => self.set_debrid_enabled(on),
             Action::VpnFix(fix) => self.vpn_fix(fix),
