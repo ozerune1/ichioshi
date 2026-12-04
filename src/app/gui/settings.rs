@@ -57,8 +57,9 @@ impl Gui {
                 Section::Lists => self.list_settings(),
                 Section::Drive => group(
                     "Google Drive",
-                    "Upload playlist exports to a folder in your Drive.",
-                    self.drive_section(None),
+                    "Upload the playlist's episodes to a folder in your Drive, each as a file \
+                     of its own.",
+                    self.drive_section(false),
                 ),
                 Section::Player => self.player_settings(),
             });
@@ -87,8 +88,9 @@ impl Gui {
             c = c
                 .push(group(
                     "Google Drive",
-                    "Upload playlist exports to a folder in your Drive.",
-                    self.drive_section(None),
+                    "Upload the playlist's episodes to a folder in your Drive, each as a file \
+                     of its own.",
+                    self.drive_section(false),
                 ))
                 .push(self.player_settings())
                 .push(self.update_settings());
@@ -708,8 +710,10 @@ impl Gui {
 
     /// Google Drive: the one-time setup, signing in, the folder; and
     /// uploading `export`, if there's one.
-    pub(super) fn drive_section(&self, export: Option<&PathBuf>) -> Element<'_, Message> {
-        use crate::app::drive_ui::{SETUP_STEPS, file_name, short_client_id};
+    /// Google Drive's sign-in and folder; on the playlist page (`playlist`),
+    /// also the upload of its episodes.
+    pub(super) fn drive_section(&self, playlist: bool) -> Element<'_, Message> {
+        use crate::app::drive_ui::{SETUP_STEPS, short_client_id};
         let d = &self.app.drive;
         let upload = d.upload.as_ref();
         let Some(client) = &d.account.client else {
@@ -786,18 +790,18 @@ impl Gui {
             ]
             .spacing(10)
             .align_y(Alignment::Center),
-            check(
-                "Upload each export to this folder",
-                d.account.upload_after_export,
-                |on| act(Action::DriveSetAutoUpload(on))
-            ),
         ]
         .spacing(12);
         match upload {
             Some(run) if run.running() => {
                 c = c.push(
                     row![
-                        body(format!("Uploading {}", file_name(&run.file))),
+                        body(format!(
+                            "Uploading {} of {} · {}",
+                            run.current + 1,
+                            run.items.len(),
+                            run.current_name()
+                        )),
                         bar(run.progress, ACCENT, 6.0).length(220),
                         weak(format!(
                             "{:.0}% · {}",
@@ -811,32 +815,47 @@ impl Gui {
                 );
             }
             _ => {
-                let mut r = Row::new().spacing(10).align_y(Alignment::Center);
-                if let Some(path) = export {
-                    let already =
-                        upload.is_some_and(|r| r.file == *path && matches!(r.result, Some(Ok(_))));
-                    if !already {
-                        r = r.push(secondary(
-                            format!("Upload {}", file_name(path)),
-                            d.account
-                                .folder
-                                .is_some()
-                                .then(|| act(Action::DriveUpload(path.clone()))),
-                        ));
-                    }
+                let items = &self.app.playlist.items;
+                if playlist && !items.is_empty() {
+                    c = c.push(weak(
+                        "Each episode goes up as a file of its own, numbered “1) title” in \
+                         playlist order, in a new folder named after the date and time. Nothing \
+                         is zipped.",
+                    ));
                 }
-                match upload.and_then(|r| r.result.as_ref()) {
-                    Some(Ok(file)) => {
+                let mut r = Row::new().spacing(10).align_y(Alignment::Center);
+                // This playlist, just as it is, is already up.
+                let already =
+                    upload.is_some_and(|r| matches!(r.result, Some(Ok(_))) && r.items == *items);
+                if playlist && !items.is_empty() && !already {
+                    let missing = items.iter().any(|i| !i.path.is_file());
+                    r = r.push(primary(
+                        format!(
+                            "Upload {} episode{} to Drive",
+                            items.len(),
+                            if items.len() == 1 { "" } else { "s" }
+                        ),
+                        (d.account.folder.is_some() && !missing)
+                            .then(|| act(Action::DriveUploadPlaylist)),
+                    ));
+                }
+                match upload.and_then(|run| run.result.as_ref().map(|res| (run, res))) {
+                    Some((run, Ok(folder))) => {
+                        let n = run.items.len();
                         r = r.push(
-                            text(format!("Uploaded {}", file.name))
-                                .size(13)
-                                .color(GREEN),
+                            text(format!(
+                                "Uploaded {n} episode{} to “{}”",
+                                if n == 1 { "" } else { "s" },
+                                folder.name
+                            ))
+                            .size(13)
+                            .color(GREEN),
                         );
-                        if let Some(l) = &file.link {
+                        if let Some(l) = &folder.link {
                             r = r.push(link("Open in Drive ↗", Some(open_url(l.clone()))));
                         }
                     }
-                    Some(Err(e)) if e != "cancelled" => {
+                    Some((_, Err(e))) if e != "cancelled" => {
                         r = r.push(with_tip(error_text("Upload failed").into(), e.clone()));
                     }
                     _ => {}
