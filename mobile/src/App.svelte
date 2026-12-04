@@ -12,6 +12,7 @@
   import Vn from "./pages/Vn.svelte";
   import VnLibrary from "./pages/VnLibrary.svelte";
   import Discover from "./pages/Discover.svelte";
+  import Calendar from "./pages/Calendar.svelte";
   import Search from "./pages/Search.svelte";
   import Files from "./pages/Files.svelte";
   import Downloads from "./pages/Downloads.svelte";
@@ -43,6 +44,7 @@
     library: "Library",
     manga_library: "Library",
     vn_library: "Library",
+    calendar: "Library",
     discover: "Discover",
     downloads: "Downloads",
     more: "More",
@@ -63,7 +65,7 @@
   );
   let deeper = $derived(deep.includes(page?.kind) || (page?.kind === "more" && !!app.section));
   // Pages of one kind (anime or manga) say which; their title picks another.
-  let switchable = $derived(["library", "manga_library", "vn_library", "discover", "search"].includes(page?.kind));
+  let switchable = $derived(["library", "manga_library", "vn_library", "calendar", "discover", "search"].includes(page?.kind));
   let kinds = $state(false);
   function pickKind(id: string) {
     kinds = false;
@@ -118,7 +120,7 @@
     {:else}
       <h1>{title}</h1>
     {/if}
-    {#if page?.kind === "library" || page?.kind === "manga_library" || page?.kind === "vn_library" || page?.kind === "discover"}
+    {#if ["library", "manga_library", "vn_library", "calendar", "discover"].includes(page?.kind)}
       <button class="icon" onclick={() => app.view && press(app.view.search)} aria-label="Search">⌕</button>
     {/if}
   </header>
@@ -156,6 +158,8 @@
       <Vn {page} />
     {:else if page.kind === "vn_library"}
       <VnLibrary {page} />
+    {:else if page.kind === "calendar"}
+      <Calendar {page} />
     {:else if page.kind === "discover"}
       <Discover {page} />
     {:else if page.kind === "search"}
