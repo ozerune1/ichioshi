@@ -1715,6 +1715,7 @@ async fn in_browser(url: &str, mode: &str, jar: &[String]) -> Result<String> {
         timeout_secs: 20,
         quiet: true,
         save_to: String::new(),
+        script: String::new(),
     })
     .await?;
     if !got.error.is_empty() {

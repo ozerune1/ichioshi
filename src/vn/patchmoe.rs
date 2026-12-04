@@ -38,6 +38,7 @@ pub async fn patches() -> Result<Vec<Patch>> {
         timeout_secs: 45,
         quiet: true,
         save_to: String::new(),
+        script: String::new(),
     })
     .await?;
     if !got.error.is_empty() {

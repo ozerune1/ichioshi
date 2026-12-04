@@ -149,37 +149,6 @@ pub async fn on_a_computer(page: &Page) -> Result<Session> {
     Ok(Session::from_said(&window(page).await?))
 }
 
-/// Whether a page can be shown to you to follow (see `follow`): on a
-/// computer, the sign-in window beside the app.
-pub fn can_follow() -> bool {
-    BROWSER.lock().unwrap().is_none() && window_program().is_some()
-}
-
-/// A site's page that sends you on once you've passed its check and pressed
-/// its button (a download site's own page for a file, which gives the file
-/// host's address only to you), shown to you on a computer in the sign-in
-/// window: the address it sent you to, off the site (or "closed"). Not on
-/// the phone: its web view for reading isn't one you see.
-pub async fn follow(title: &str, start: &str) -> Result<String> {
-    if BROWSER.lock().unwrap().is_some() {
-        bail!("the phone can't show you that page");
-    }
-    let u = url::Url::parse(start).context("it isn't a page's address")?;
-    let origin = format!("{}://{}/", u.scheme(), u.host_str().unwrap_or_default());
-    let page = Page {
-        title: title.to_owned(),
-        start: start.to_owned(),
-        done: format!("!{origin}"),
-        cookie_urls: Vec::new(),
-        preload: BTreeMap::new(),
-    };
-    let v = window(&page).await?;
-    (v["url"].as_str())
-        .filter(|to| !to.starts_with(&origin))
-        .map(str::to_owned)
-        .context("the page didn't send you anywhere")
-}
-
 /// The sign-in window, until it's done (or closed: "closed"): what it said.
 async fn window(page: &Page) -> Result<serde_json::Value> {
     let program = window_program()
@@ -226,7 +195,10 @@ async fn window(page: &Page) -> Result<serde_json::Value> {
 pub struct Browse {
     pub url: String,
     /// "page": its HTML; "download": where the file really is (the address
-    /// it's sent on to, off the store's host, or the download's own).
+    /// it's sent on to, off the store's host, or the download's own);
+    /// "pass": a site's own page for a file passed (`script` run on it
+    /// until it says "sent"), then where it sends the browser ("download":
+    /// off the site; or, its answer a page of the site's, "html").
     pub mode: String,
     /// Your session there, put in first (by address, "a=b; c=d").
     pub cookies: BTreeMap<String, String>,
@@ -241,6 +213,11 @@ pub struct Browse {
     /// "save": where the file goes (a path on this device).
     #[serde(default)]
     pub save_to: String,
+    /// "pass": what passes the page, run on it every half second until it
+    /// says "sent" (until then, what it's waiting on: "checking" (the
+    /// page's check), "waiting", "none").
+    #[serde(default)]
+    pub script: String,
 }
 
 /// What a browser read.
@@ -334,6 +311,7 @@ pub async fn save_in_browser(
         timeout_secs: 4 * 3600,
         quiet: false,
         save_to: to.to_string_lossy().into_owned(),
+        script: String::new(),
     })
     .await?;
     if !got.error.is_empty() {
@@ -358,6 +336,7 @@ async fn browse_on_a_computer(b: &Browse) -> Result<Browsed> {
         .env("ICHIOSHI_WEB_READ", &b.mode)
         .env("ICHIOSHI_WEB_QUIET", if b.quiet { "1" } else { "" })
         .env("ICHIOSHI_WEB_SAVE_TO", &b.save_to)
+        .env("ICHIOSHI_WEB_SCRIPT", &b.script)
         .env("ICHIOSHI_WEB_TIMEOUT", b.timeout_secs.to_string())
         .arg("Ichioshi")
         .arg(&b.url)

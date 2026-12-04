@@ -22,6 +22,15 @@
 //! "save" (ICHIOSHI_WEB_SAVE_TO: a path): the file at `start` downloaded by
 //! the web view itself into that path, past the site's check:
 //! {"url", "saved": its size}.
+//! "pass" (ICHIOSHI_WEB_SCRIPT: a script): a download site's own page for a
+//! file (a countdown, Cloudflare's Turnstile check, its button) passed with
+//! nobody there: the script run on it every half second (the check done by
+//! the web view itself) until it has sent the page's form ("sent"; until
+//! then, what it waits on: "checking", "waiting", "none"), then where that
+//! sends it: off the site, {"url", "download"}; or, its answer a page of
+//! the site's, that page a while after, {"url", "html", "userAgent"}.
+//! Before then, only the site's pages and Cloudflare's check load (not its
+//! ads', in its place or a frame), and no new windows open.
 //! Not done in ICHIOSHI_WEB_TIMEOUT seconds: {"error": "check"} (still on
 //! the store's check) or {"error": what}. ICHIOSHI_WEB_QUIET=1: never
 //! shown, not even for the check (a read nobody's waiting on).
@@ -34,7 +43,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -56,9 +66,11 @@ fn main() {
     let cookie_urls = cookie_urls.to_vec();
     let read = std::env::var("ICHIOSHI_WEB_READ")
         .ok()
-        .filter(|m| m == "page" || m == "download" || m == "save");
+        .filter(|m| m == "page" || m == "download" || m == "save" || m == "pass");
     // ("save": where the file goes.)
     let save_to = std::env::var("ICHIOSHI_WEB_SAVE_TO").unwrap_or_default();
+    // ("pass": what passes the page.)
+    let script = std::env::var("ICHIOSHI_WEB_SCRIPT").unwrap_or_default();
     let timeout = std::env::var("ICHIOSHI_WEB_TIMEOUT")
         .ok()
         .and_then(|t| t.parse().ok())
@@ -108,6 +120,30 @@ fn main() {
         .with_on_page_load_handler(move |event, _| {
             seen_load.set(matches!(event, PageLoadEvent::Finished));
         });
+    // (Passing: until its form's sent, only the site's own pages and
+    // Cloudflare's check load, in the page or a frame (the handler is asked
+    // for both): not its ads'. A download its answer starts is the file's;
+    // its ads' new windows are never opened. Where it's sent is watched
+    // below.)
+    let form_sent = Arc::new(AtomicBool::new(false));
+    if read.as_deref() == Some("pass") {
+        let to_file = file_tx.clone();
+        let site = start_host.clone();
+        let sent = form_sent.clone();
+        builder = builder
+            .with_navigation_handler(move |url| {
+                let host = host_of(&url);
+                sent.load(Ordering::Relaxed)
+                    || !url.starts_with("http")
+                    || host == site
+                    || host.as_deref() == Some("challenges.cloudflare.com")
+            })
+            .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+            .with_download_started_handler(move |url, _| {
+                let _ = to_file.send(url);
+                false
+            });
+    }
     if read.as_deref() == Some("download") {
         let to_file = file_tx.clone();
         let store = start_host.clone();
@@ -212,6 +248,10 @@ fn main() {
     // User-Agent, the page), or a few seconds on without it.)
     let (asked_tx, asked_rx) = mpsc::channel::<(&'static str, String)>();
     let mut said: Option<(Value, Instant, usize)> = None;
+    // (Passing: what its script said, and whether its form's been sent
+    // (marked at once: what it sends the page on to may load then).)
+    let (pass_tx, pass_rx) = mpsc::channel::<String>();
+    let mut waiting_on = String::from("none");
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
@@ -256,7 +296,14 @@ fn main() {
                         shown = true;
                     }
                     if began.elapsed() > timeout {
-                        let error = if checking { "check" } else { "it took too long" };
+                        let unsent = mode == "pass" && !form_sent.load(Ordering::Relaxed);
+                        let error = if checking || (unsent && waiting_on == "checking") {
+                            "check"
+                        } else if unsent && waiting_on == "none" && loaded.get() {
+                            "its page had no download form"
+                        } else {
+                            "it took too long"
+                        };
                         println!("{}", json!({"url": url, "error": error}));
                         *flow = ControlFlow::Exit;
                         return;
@@ -286,6 +333,55 @@ fn main() {
                             }
                         } else {
                             page_since = None;
+                        }
+                        return;
+                    }
+                    if mode == "pass" {
+                        if let Ok(file) = file_rx.try_recv() {
+                            println!("{}", json!({"url": url, "download": file}));
+                            *flow = ControlFlow::Exit;
+                            return;
+                        }
+                        while let Ok(answer) = pass_rx.try_recv() {
+                            waiting_on = answer;
+                        }
+                        let off = url.starts_with("http") && host_of(&url) != start_host;
+                        if form_sent.load(Ordering::Relaxed) {
+                            // (Sent on off the site: the file's address.)
+                            if off {
+                                println!("{}", json!({"url": url, "download": url}));
+                                *flow = ControlFlow::Exit;
+                                return;
+                            }
+                            // (Its answer a page of the site's: read a while
+                            // after, unless it sends it on first.)
+                            if loaded.get() && !checking && url != start && !url.starts_with("about:") {
+                                let since = *page_since.get_or_insert_with(Instant::now);
+                                if since.elapsed() > Duration::from_secs(8) {
+                                    ask(&[
+                                        ("userAgent", "navigator.userAgent"),
+                                        ("html", "document.documentElement.outerHTML"),
+                                    ]);
+                                    said = Some((json!({"url": url}), Instant::now(), 2));
+                                }
+                            } else {
+                                page_since = None;
+                            }
+                            return;
+                        }
+                        if loaded.get() && !checking && !url.starts_with("about:") {
+                            let tx = pass_tx.clone();
+                            let sent = form_sent.clone();
+                            let asked = webview.evaluate_script_with_callback(&script, move |a| {
+                                let said = serde_json::from_str::<String>(&a).unwrap_or_default();
+                                if said == "sent" {
+                                    sent.store(true, Ordering::Relaxed);
+                                }
+                                let _ = tx.send(said);
+                            });
+                            if let Err(e) = asked {
+                                eprintln!("couldn't ask the web view: {e}");
+                            }
                         }
                         return;
                     }

@@ -795,6 +795,7 @@ async fn in_browser(
         timeout_secs: 45,
         quiet: false,
         save_to: String::new(),
+        script: String::new(),
     })
     .await
     .with_context(|| format!("couldn't read {}'s page", shop.name()))?;

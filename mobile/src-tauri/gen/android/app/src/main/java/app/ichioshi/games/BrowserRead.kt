@@ -2,6 +2,7 @@ package app.ichioshi.games
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -30,6 +31,16 @@ import org.json.JSONTokener
  * site whose check turns away anything but a browser): its site opened
  * first (past its check), then the file fetched from there and handed
  * over in pieces ({"url", "saved": its size}).
+ *
+ * "pass": a download site's own page for a file (a countdown, then
+ * Cloudflare's Turnstile check, then its button), passed with nobody
+ * there: [script] run on it every half second (the check done by the web
+ * view itself) until it has sent the page's form ("sent"; until then,
+ * what it waits on: "checking", "waiting" or "none"), then where that
+ * sends the web view: off the site ({"url", "download"}), or, its answer
+ * a page of the site's, that page a while after ({"url", "html"}). Before
+ * then the page's ads can't take it elsewhere or open windows. Its check
+ * not passed by itself in time: {"error": "check"}.
  */
 class BrowserRead(
     private val activity: Activity,
@@ -38,12 +49,18 @@ class BrowserRead(
     private val cookies: Map<String, String>,
     private val timeoutMs: Long,
     private val saveTo: String,
+    private val script: String,
     private val done: (JSONObject) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private var web: WebView? = null
     private var finished = false
     private var pageSince = 0L
+
+    // (Passing: whether its form's been sent, and what it was waiting on.)
+    private var passing = false
+    private var sent = false
+    private var waitingOn = "none"
 
     /** Starts it (on the main thread). */
     fun start() {
@@ -62,12 +79,14 @@ class BrowserRead(
             open(jar)
         }
         main.postDelayed({
-            val checking = WebSignInActivity.botCheck(web?.title)
-            finish(
-                JSONObject()
-                    .put("url", web?.url ?: url)
-                    .put("error", if (checking) "check" else "it took too long")
-            )
+            val unsent = mode == "pass" && !sent
+            val checking = WebSignInActivity.botCheck(web?.title) || (unsent && waitingOn == "checking")
+            val why = when {
+                checking -> "check"
+                unsent && passing && waitingOn == "none" -> "its page had no download form"
+                else -> "it took too long"
+            }
+            finish(JSONObject().put("url", web?.url ?: url).put("error", why))
         }, timeoutMs)
     }
 
@@ -79,8 +98,12 @@ class BrowserRead(
         view.settings.javaScriptEnabled = true
         view.settings.domStorageEnabled = true
         val storeHost = Uri.parse(url).host
-        if (mode == "download") {
+        if (mode == "download" || mode == "pass") {
             view.setDownloadListener { file, _, _, _, _ -> found(file) }
+        }
+        // (Passing: its ads' new windows never opened.)
+        if (mode == "pass") {
+            view.settings.setSupportMultipleWindows(true)
         }
         if (mode == "save") {
             view.addJavascriptInterface(Saver(), "IchioshiSave")
@@ -94,13 +117,43 @@ class BrowserRead(
                     found(to.toString())
                     return true
                 }
+                // (Passing: once its form's sent, off the site is where the
+                // file is; before, it's an ad's, kept off.)
+                if (mode == "pass" && isWeb && request.isForMainFrame && to.host != null && to.host != storeHost) {
+                    if (sent) found(to.toString())
+                    return true
+                }
                 return false
+            }
+
+            override fun onPageStarted(v: WebView, at: String, favicon: Bitmap?) {
+                // (Passing: sent on off the site by its answer (a redirect,
+                // which may not be asked about above).)
+                if (mode != "pass" || !sent || finished) return
+                val to = Uri.parse(at)
+                if ((to.scheme == "https" || to.scheme == "http") && to.host != null && to.host != storeHost) {
+                    main.post { found(at) }
+                }
             }
 
             override fun onPageFinished(v: WebView, at: String) {
                 if (finished || at.startsWith("about:") || WebSignInActivity.botCheck(v.title)) return
                 if (mode == "save") {
                     fetchFile(v)
+                    return
+                }
+                if (mode == "pass") {
+                    if (!sent) {
+                        pass()
+                        return
+                    }
+                    // (Its answer a page of the site's: read a while after,
+                    // unless it sends the web view on first.)
+                    val since = System.nanoTime()
+                    pageSince = since
+                    main.postDelayed({
+                        if (pageSince == since) readPage(v, at)
+                    }, 8000)
                     return
                 }
                 if (mode == "download") {
@@ -115,19 +168,7 @@ class BrowserRead(
                     }, 5000)
                     return
                 }
-                v.evaluateJavascript("document.documentElement.outerHTML") { said ->
-                    val html = try {
-                        JSONTokener(said).nextValue() as? String ?: ""
-                    } catch (e: Exception) {
-                        ""
-                    }
-                    finish(
-                        JSONObject()
-                            .put("url", at)
-                            .put("html", html)
-                            .put("userAgent", v.settings.userAgentString ?: "")
-                    )
-                }
+                readPage(v, at)
             }
         }
         // (Under the app's own page, full size: shown, as far as the page knows.)
@@ -145,6 +186,47 @@ class BrowserRead(
         } else {
             view.loadUrl(url)
         }
+    }
+
+    /** The page as it is: its HTML back. */
+    private fun readPage(v: WebView, at: String) {
+        if (finished) return
+        v.evaluateJavascript("document.documentElement.outerHTML") { said ->
+            val html = try {
+                JSONTokener(said).nextValue() as? String ?: ""
+            } catch (e: Exception) {
+                ""
+            }
+            finish(
+                JSONObject()
+                    .put("url", at)
+                    .put("html", html)
+                    .put("userAgent", v.settings.userAgentString ?: "")
+            )
+        }
+    }
+
+    /** Passing the page: its script run every half second until it has
+     *  sent its form (once started, it goes on through the page's reloads). */
+    private fun pass() {
+        if (passing) return
+        passing = true
+        val tick = object : Runnable {
+            override fun run() {
+                val v = web ?: return
+                if (finished || sent) return
+                v.evaluateJavascript(script) { said ->
+                    waitingOn = try {
+                        JSONTokener(said).nextValue() as? String ?: "none"
+                    } catch (e: Exception) {
+                        "none"
+                    }
+                    sent = waitingOn == "sent"
+                    if (!sent && !finished) main.postDelayed(this, 500)
+                }
+            }
+        }
+        main.post(tick)
     }
 
     // (Saving: the file being written, and how much of it.)

@@ -16,9 +16,10 @@
 //! host's links, all of them; one failing, the next host's.
 //!
 //! A site may give a host's address only through its own pages: Kimochi
-//! Gaming's, past a Cloudflare Turnstile check, shown to you in Ichioshi's
-//! window (on a computer; on the phone, it says to use the browser);
-//! Ryuugames', a form its post's buttons send, sent for you.
+//! Gaming's, past a countdown and a Cloudflare Turnstile check, passed in
+//! the browser out of sight (the phone's web view, the computer's sign-in
+//! window, hidden), nothing shown; Ryuugames', a form its post's buttons
+//! send, sent for you.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -183,6 +184,7 @@ async fn read(
         timeout_secs: 45,
         quiet: browser == Browser::Quietly,
         save_to: String::new(),
+        script: String::new(),
     })
     .await?;
     match got.error.as_str() {
@@ -519,8 +521,8 @@ pub enum Via {
     Host,
     /// The site's own page for it (Kimochi Gaming's: a countdown and a
     /// Cloudflare Turnstile check), which gives the host's address only to
-    /// you, in a browser: opened for you to pass, then followed.
-    Shown,
+    /// a browser: passed in one, out of sight, then followed.
+    Page,
     /// The site's own form for it (Ryuugames' buttons: the post's and the
     /// button's ids, sent to its "processing" page), whose answer has the
     /// host's address in it: sent for you, as its page's script sends it.
@@ -531,7 +533,7 @@ pub enum Via {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Link {
     /// The file host's address; or the site's own page for it
-    /// (`Via::Shown`); or its form's address, what's sent in its query
+    /// (`Via::Page`); or its form's address, what's sent in its query
     /// (`Via::Form`).
     pub url: String,
     pub host: Host,
@@ -775,7 +777,7 @@ pub fn post_page(html: &str, page: &str, site: FreeSite) -> PostPage {
             let host = filehosts::host_of(&c).unwrap_or(Host::Shortener);
             add(link(c, host, Via::Host), &mut out);
         } else if let Some(host) = filehosts::host_named(&text).filter(|_| own) {
-            add(link(u.to_string(), host, Via::Shown), &mut out);
+            add(link(u.to_string(), host, Via::Page), &mut out);
         } else if own && in_section {
             if !text.is_empty() && !out.unknown.contains(&text) {
                 out.unknown.push(text);
@@ -891,9 +893,10 @@ pub struct Fetched {
     pub host: Host,
 }
 
-/// A post's files downloaded into `dir`: its page read (shown in the
-/// browser if its check wants you), then the download it's best to take
-/// (see PostPage::wanted), each host's links in turn, best first, until one
+/// A post's files downloaded into `dir`, nothing shown: its page read (in
+/// the browser, out of sight, past its check), then the download it's best
+/// to take (see PostPage::wanted), each host's links in turn, best first
+/// (a site's own page for one passed out of sight: see `unlock`), until one
 /// host's all come (the rest of a host that failed cleared away;
 /// `progress` started again for the next); then its patches, from the
 /// first of their hosts that gives them.
@@ -905,14 +908,14 @@ pub async fn download(
     dir: &Path,
     progress: &Progress,
 ) -> Result<Fetched> {
-    let (status, html) = read(http, site, post, Browser::Shown).await?;
+    let (status, html) = read(http, site, post, Browser::Quietly).await?;
     if status >= 400 {
         bail!("{}'s page for it said {status}", site.name());
     }
     let mut page = post_page(&html, post, site);
     if page.links.is_empty() {
         for more in std::mem::take(&mut page.more) {
-            let Ok((200, html)) = read(http, site, &more, Browser::Shown).await else {
+            let Ok((200, html)) = read(http, site, &more, Browser::Quietly).await else {
                 continue;
             };
             let next = post_page(&html, &more, site);
@@ -940,20 +943,7 @@ pub async fn download(
             passwords.push((*p).to_owned());
         }
     }
-    let (mut games, mut patches) = page.wanted();
-    // (Its own pages, past its check, only where you can be shown them.)
-    if !can_pass() {
-        let gated = games.iter().any(|l| l.via == Via::Shown);
-        games.retain(|l| l.via != Via::Shown);
-        patches.retain(|l| l.via != Via::Shown);
-        if games.is_empty() && gated {
-            bail!(
-                "{} gives its links only on its own pages, past its check, which Ichioshi opens \
-                 for you on a computer: here, download it from its post in your browser",
-                site.name()
-            );
-        }
-    }
+    let (games, patches) = page.wanted();
     let mut failed: Vec<String> = Vec::new();
     let mut got = None;
     for (host, links) in by_host(&games) {
@@ -965,7 +955,7 @@ pub async fn download(
                 got = Some((host, files));
                 break;
             }
-            Err(e) if progress.cancel.load(Ordering::Relaxed) || closed(&e) => return Err(e),
+            Err(e) if progress.cancel.load(Ordering::Relaxed) => return Err(e),
             Err(e) => {
                 tracing::info!("{}: {}: {e:#}", site.name(), host.name());
                 failed.push(format!("{}: {e:#}", host.name()));
@@ -982,7 +972,7 @@ pub async fn download(
                 files.extend(more);
                 break;
             }
-            Err(e) if progress.cancel.load(Ordering::Relaxed) || closed(&e) => return Err(e),
+            Err(e) if progress.cancel.load(Ordering::Relaxed) => return Err(e),
             Err(e) => tracing::info!("{}: its patch, {}: {e:#}", site.name(), patch_host.name()),
         }
     }
@@ -993,60 +983,95 @@ pub async fn download(
     })
 }
 
-/// Whether it stopped because you closed the site's page (not to be tried
-/// again on the next host).
-fn closed(e: &anyhow::Error) -> bool {
-    e.root_cause().to_string() == "closed"
-}
+/// What passes a site's own page for a file, run in the browser every half
+/// second until it says "sent": its form (the one with Cloudflare's
+/// Turnstile widget, or a download form), sent with its own button once
+/// the browser's check has given its answer and the page's countdown has
+/// let the button be pressed. Until then, what it's waiting on:
+/// "checking" (Turnstile's answer), "waiting" (its button, still off), or
+/// "none" (no such form). Its ads' windows and pages aren't opened.
+pub const PASS_SCRIPT: &str = r#"(function () {
+  var forms = Array.prototype.filter.call(document.forms, function (f) {
+    return f.querySelector('.cf-turnstile, [name="cf-turnstile-response"]') ||
+      /download/i.test((f.getAttribute('action') || '') + ' ' + f.id + ' ' + f.className);
+  });
+  var f = forms[0];
+  if (!f) return 'none';
+  if (f.getAttribute('data-ichioshi-sent')) return 'sent';
+  var check = f.querySelector('[name="cf-turnstile-response"]');
+  if (f.querySelector('.cf-turnstile') && !(check && check.value)) return 'checking';
+  var b = f.querySelector('button[type="submit"], input[type="submit"], button:not([type])');
+  if (b && b.disabled) return 'waiting';
+  f.setAttribute('data-ichioshi-sent', '1');
+  if (b) b.click(); else if (f.requestSubmit) f.requestSubmit(); else f.submit();
+  return 'sent';
+})()"#;
 
-/// You passing a site's page's check (a stand-in, in tests): where it
-/// sends you.
-#[cfg(test)]
-pub type Pass = fn(&str) -> Result<String>;
-
-/// A stand-in for you passing a site's page's check (tests).
-#[cfg(test)]
-pub static PASSED: std::sync::Mutex<Option<Pass>> = std::sync::Mutex::new(None);
-
-/// Whether a site's own pages can be shown to you to pass (on a computer,
-/// in Ichioshi's window; not on the phone).
-fn can_pass() -> bool {
-    #[cfg(test)]
-    if PASSED.lock().unwrap().is_some() {
-        return true;
-    }
-    crate::web_sign_in::can_follow()
-}
-
-/// A shown link's file host address: the site's page for it shown to you
-/// (in Ichioshi's window, on a computer), its check passed and its button
-/// pressed by you, followed to where it sends you.
+/// A site's own page's file host address (Kimochi Gaming's: a countdown,
+/// then Cloudflare's Turnstile check, then its "Download File" button):
+/// the page opened in the browser out of sight (on the phone, its web
+/// view; on a computer, the sign-in window, hidden), its check done by the
+/// browser itself, its button pressed once it's ready (PASS_SCRIPT), and
+/// where it sends the browser taken. Nothing's shown: a check that wants
+/// you (not passed by itself in time) fails, and the next host is tried.
 async fn unlock(site: FreeSite, link: &Link) -> Result<String> {
-    #[cfg(test)]
-    if let Some(pass) = *PASSED.lock().unwrap() {
-        return pass(&link.url);
+    let for_it = || format!("{}'s page for its {} link", site.name(), link.host.name());
+    if !crate::web_sign_in::may_browse() {
+        bail!("{} can't be opened here (no browser)", for_it());
     }
-    let title = format!(
-        "{}: its page for {} (pass its check, then press its download button)",
-        site.name(),
-        link.host.name()
-    );
-    let to = crate::web_sign_in::follow(&title, &link.url)
-        .await
-        .with_context(|| {
-            format!(
-                "{} gives its {} link only on its own page, to you, past its check",
-                site.name(),
-                link.host.name()
-            )
-        })?;
+    let got = crate::web_sign_in::browse(crate::web_sign_in::Browse {
+        url: link.url.clone(),
+        mode: "pass".into(),
+        cookies: Default::default(),
+        cookie_urls: Vec::new(),
+        timeout_secs: 45,
+        quiet: true,
+        save_to: String::new(),
+        script: PASS_SCRIPT.into(),
+    })
+    .await
+    .with_context(for_it)?;
+    match got.error.as_str() {
+        "" => {}
+        "check" => bail!("{}: its check didn't let Ichioshi through", for_it()),
+        e => bail!("{}: {e}", for_it()),
+    }
+    // (Sent on to the host; or its answer a page of the site's, with the
+    // host's address in it.)
+    let to = Some(got.download)
+        .filter(|d| !d.is_empty())
+        .or_else(|| host_in(&got.html, &got.url))
+        .with_context(|| format!("{} didn't give the host's address", for_it()))?;
     if filehosts::host_of(&to).is_none() {
-        bail!(
-            "{}'s page sent you to {to}, not to a file host",
-            site.name()
-        );
+        bail!("{} sent Ichioshi to {to}, not to a file host", for_it());
     }
     Ok(to)
+}
+
+/// A file host's address in a page: a link to one, a refresh to one, or
+/// one its form carries (see `given`).
+fn host_in(html: &str, at: &str) -> Option<String> {
+    static REFRESH: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"(?i)url\s*=\s*['"]?([^'"\s]+)"#).unwrap());
+    let base = url::Url::parse(at).ok();
+    let doc = dom_query::Document::from(html);
+    let refresh = (doc.select("meta[http-equiv]").iter())
+        .filter(|m| (m.attr("http-equiv")).is_some_and(|e| e.eq_ignore_ascii_case("refresh")))
+        .filter_map(|m| {
+            let content = m.attr("content")?;
+            Some(REFRESH.captures(&content)?[1].to_owned())
+        });
+    let links =
+        (doc.select("a[href]").iter()).filter_map(|a| a.attr("href").map(|h| h.trim().to_owned()));
+    for h in refresh.collect::<Vec<_>>().into_iter().chain(links) {
+        let u = (base.as_ref())
+            .and_then(|b| b.join(&h).ok())
+            .map_or(h, |u| u.to_string());
+        if u.starts_with("http") && filehosts::host_of(&u).is_some() {
+            return Some(u);
+        }
+    }
+    given(html)
 }
 
 /// A post's form link's file host address: its form sent (from the post's
@@ -1119,7 +1144,7 @@ async fn fetch_host(
     for l in links {
         let url = match l.via {
             Via::Host => l.url.clone(),
-            Via::Shown => unlock(site, l).await?,
+            Via::Page => unlock(site, l).await?,
             Via::Form => sent(http, site, post, l).await?,
         };
         files.extend(filehosts::files(http, &url, debrid).await?);
@@ -1385,12 +1410,13 @@ mod tests {
     }
 
     /// Kimochi Gaming's posts, as they are: a post's download section (its
-    /// own pages, each for the host its words name: shown to you; under each
-    /// download's label), the English Windows one taken, not Android's or
-    /// the Japanese one; its archives' password from its copy button; not
-    /// its sidebar's links. An old post: its links in its text, its quotes
-    /// escaped, a host's link straight out, "Password:" beside it. An old
-    /// post's game behind a link shortener, its patch on a host, "Pass rar:".
+    /// own pages, each for the host its words name: passed out of sight;
+    /// under each download's label), the English Windows one taken, not
+    /// Android's or the Japanese one; its archives' password from its copy
+    /// button; not its sidebar's links. An old post: its links in its text,
+    /// its quotes escaped, a host's link straight out, "Password:" beside
+    /// it. An old post's game behind a link shortener, its patch on a host,
+    /// "Pass rar:".
     #[test]
     fn kimochi_posts_read() {
         let html = include_str!("testdata/kimochi-post.html");
@@ -1406,11 +1432,11 @@ mod tests {
         assert_eq!(
             read,
             [
-                ("a1a1", Host::GoogleDrive, Via::Shown, "Android"),
-                ("b2b2", Host::Mega, Via::Shown, "Download Japanese version"),
-                ("c3c3", Host::GoogleDrive, Via::Shown, english),
-                ("d4d4", Host::Pixeldrain, Via::Shown, english),
-                ("e5e5", Host::Workupload, Via::Shown, english),
+                ("a1a1", Host::GoogleDrive, Via::Page, "Android"),
+                ("b2b2", Host::Mega, Via::Page, "Download Japanese version"),
+                ("c3c3", Host::GoogleDrive, Via::Page, english),
+                ("d4d4", Host::Pixeldrain, Via::Page, english),
+                ("e5e5", Host::Workupload, Via::Page, english),
             ]
         );
         assert!(page.links.iter().all(|l| !l.patch));
@@ -1481,7 +1507,7 @@ mod tests {
         let link = |group: &str, host: Host, patch: bool| Link {
             url: format!("https://kimochi.info/download/{group}-{}/", host.name()),
             host,
-            via: Via::Shown,
+            via: Via::Page,
             group: group.into(),
             patch,
         };
@@ -1709,27 +1735,57 @@ mod tests {
     }
 
     /// A Kimochi Gaming post found and downloaded against a stand-in site
-    /// (its search page and post page as they are): its links each its own
-    /// page, which you pass (a stand-in for you); the English download's
-    /// best host first (Pixeldrain's file gone: Google Drive's next), the
-    /// site's password. Closing its page stops it (no next host asked).
+    /// (its search page and post page as they are), nothing shown: its
+    /// links each its own page, passed in the browser out of sight (a
+    /// stand-in browser, asked quietly with PASS_SCRIPT), where it sends the
+    /// browser taken (off the site; or a link in its answer's page); the
+    /// English download's best host first (Pixeldrain's file gone: Google
+    /// Drive's next), the site's password. A page whose check didn't let
+    /// the browser through, one sending it elsewhere, one too slow: each
+    /// host tried in turn, and all said.
     #[test]
     fn a_kimochi_post_found_and_downloaded() {
+        use crate::web_sign_in::{Browse, Browsed, set_browser};
         static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-        fn pass(page: &str) -> Result<String> {
-            ASKED.lock().unwrap().push(page.to_owned());
-            let token = page.trim_start_matches("https://kimochi.info/download/");
-            Ok(match &token[..4] {
-                "d4d4" => "https://pixeldrain.com/u/kgone",
-                "c3c3" => "https://drive.google.com/file/d/kdrive/view?usp=drive_link",
-                other => panic!("passed {other}"),
-            }
-            .to_owned())
-        }
-        fn close(page: &str) -> Result<String> {
-            ASKED.lock().unwrap().push(page.to_owned());
-            bail!("closed")
-        }
+        static FAILING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let _one = crate::web_sign_in::TEST_BROWSER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        set_browser(|b: Browse| {
+            Box::pin(async move {
+                assert_eq!(
+                    (b.mode.as_str(), b.quiet, b.script.as_str()),
+                    ("pass", true, PASS_SCRIPT)
+                );
+                ASKED.lock().unwrap().push(b.url.clone());
+                let token = b.url.trim_start_matches("https://kimochi.info/download/");
+                let sent_on = |to: &str| Browsed {
+                    url: b.url.clone(),
+                    download: to.into(),
+                    ..Default::default()
+                };
+                let failing = FAILING.load(Ordering::Relaxed);
+                Ok(match &token[..4] {
+                    "d4d4" if failing => Browsed {
+                        error: "check".into(),
+                        ..Default::default()
+                    },
+                    "d4d4" => sent_on("https://pixeldrain.com/u/kgone"),
+                    "c3c3" if failing => sent_on("https://ads.example/win"),
+                    // (Its answer a page of its own, with the host's link.)
+                    "c3c3" => Browsed {
+                        url: "https://kimochi.info/download/file/".into(),
+                        html: r#"<p>Your file:</p><a href="https://drive.google.com/file/d/kdrive/view?usp=drive_link">Open</a>"#.into(),
+                        ..Default::default()
+                    },
+                    "e5e5" => Browsed {
+                        error: "it took too long".into(),
+                        ..Default::default()
+                    },
+                    other => panic!("passed {other}"),
+                })
+            })
+        });
         let _net = crate::mock_http::mocked();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let base = rt.block_on(mock(move |req| {
@@ -1760,13 +1816,12 @@ mod tests {
         }));
         *BASE.lock().unwrap() = Some(base.clone());
         *filehosts::BASE.lock().unwrap() = Some(base);
-        *PASSED.lock().unwrap() = Some(pass);
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {
                 *BASE.lock().unwrap() = None;
                 *filehosts::BASE.lock().unwrap() = None;
-                *PASSED.lock().unwrap() = None;
+                crate::web_sign_in::clear_browser();
             }
         }
         let _reset = Reset;
@@ -1805,8 +1860,8 @@ mod tests {
         assert_eq!(asked.len(), 2);
         assert!(asked[0].contains("/d4d4") && asked[1].contains("/c3c3"));
 
-        // (Its page closed: stopped there.)
-        *PASSED.lock().unwrap() = Some(close);
+        // (None passed: each host tried, each said.)
+        FAILING.store(true, Ordering::Relaxed);
         let e = rt
             .block_on(download(
                 &http,
@@ -1817,22 +1872,41 @@ mod tests {
                 &progress,
             ))
             .unwrap_err();
-        assert!(closed(&e), "{e:#}");
-        assert_eq!(ASKED.lock().unwrap().len(), 1);
+        let e = format!("{e:#}");
+        assert!(
+            e.contains("Pixeldrain link: its check didn't let Ichioshi through")
+                && e.contains("sent Ichioshi to https://ads.example/win, not to a file host")
+                && e.contains("Workupload link: it took too long"),
+            "{e}"
+        );
+        assert_eq!(ASKED.lock().unwrap().len(), 3);
+    }
 
-        // (Where its pages can't be shown to you (the phone): said, at once.)
-        *PASSED.lock().unwrap() = None;
-        let e = rt
-            .block_on(download(
-                &http,
-                FreeSite::Kimochi,
-                &posts[0].url,
-                None,
-                &dir.path().join("dl"),
-                &progress,
-            ))
-            .unwrap_err();
-        assert!(format!("{e:#}").contains("only on its own pages"), "{e:#}");
+    /// A host's address in a site's answer page: a link to one (not the
+    /// site's own), a refresh to one, one its form carries; none: none.
+    #[test]
+    fn a_hosts_address_in_a_page() {
+        let at = "https://kimochi.info/download/file/";
+        let got = |html: &str| host_in(html, at);
+        assert_eq!(
+            got(r#"<a href="/faqs/">FAQ</a><a href="https://mega.nz/file/x#k">Get it</a>"#)
+                .as_deref(),
+            Some("https://mega.nz/file/x#k")
+        );
+        assert_eq!(
+            got(r#"<meta http-equiv="Refresh" content="0; URL='https://pixeldrain.com/u/abc'">"#)
+                .as_deref(),
+            Some("https://pixeldrain.com/u/abc")
+        );
+        assert_eq!(
+            got(r#"<form><input type="hidden" name="u" value="aHR0cHM6Ly9waXhlbGRyYWluLmNvbS91L2FiYw=="></form>"#)
+                .as_deref(),
+            Some("https://pixeldrain.com/u/abc")
+        );
+        assert_eq!(
+            got(r#"<p>Verification failed.</p><a href="/">Home</a>"#),
+            None
+        );
     }
 
     /// A Ryuugames post, as it is: no links, its buttons (each sends the
