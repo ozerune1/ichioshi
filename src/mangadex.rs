@@ -345,27 +345,7 @@ pub async fn feed(
         query.extend(ratings(adult));
         let body = get(http, &API, &format!("/manga/{manga_id}/feed"), &query).await?;
         let data = body["data"].as_array().cloned().unwrap_or_default();
-        let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-        for c in &data {
-            let a = &c["attributes"];
-            out.push(Chapter {
-                id: text(&c["id"]).unwrap_or_default(),
-                volume: text(&a["volume"]),
-                number: text(&a["chapter"]),
-                title: text(&a["title"]),
-                lang: text(&a["translatedLanguage"]).unwrap_or_default(),
-                pages: a["pages"].as_u64().unwrap_or(0) as u32,
-                published: text(&a["publishAt"]),
-                group: c["relationships"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|r| r["type"] == "scanlation_group")
-                    .and_then(|r| text(&r["attributes"]["name"])),
-                external: text(&a["externalUrl"]),
-                to: None,
-            });
-        }
+        out.extend(data.iter().map(chapter_of));
         offset += data.len();
         let total = body["total"].as_u64().unwrap_or(0) as usize;
         if data.len() < PAGE || offset >= total || offset >= 10_000 {
@@ -373,6 +353,67 @@ pub async fn feed(
         }
     }
     Ok(out)
+}
+
+/// A chapter as MangaDex's feed has it.
+fn chapter_of(c: &Value) -> Chapter {
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let a = &c["attributes"];
+    Chapter {
+        id: text(&c["id"]).unwrap_or_default(),
+        volume: text(&a["volume"]),
+        number: text(&a["chapter"]),
+        title: text(&a["title"]),
+        lang: text(&a["translatedLanguage"]).unwrap_or_default(),
+        pages: a["pages"].as_u64().unwrap_or(0) as u32,
+        published: text(&a["publishAt"]),
+        group: c["relationships"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|r| r["type"] == "scanlation_group")
+            .and_then(|r| text(&r["attributes"]["name"])),
+        external: text(&a["externalUrl"]),
+        to: None,
+    }
+}
+
+/// A manga's latest chapters (its last hundred) in any of these languages,
+/// newest first, each with when it could be read (Unix time): for the
+/// library's calendar. When it could be read, not when it's said to be
+/// published (a publisher's chapter MangaDex only links to can say a year
+/// far ahead); none still to come.
+pub async fn recent(
+    http: &reqwest::Client,
+    manga_id: &str,
+    langs: &[&str],
+    adult: bool,
+) -> Result<Vec<(Chapter, i64)>> {
+    let mut query: Vec<(&str, String)> = langs
+        .iter()
+        .map(|l| ("translatedLanguage[]", (*l).to_owned()))
+        .collect();
+    query.extend([
+        ("order[readableAt]", "desc".to_owned()),
+        ("includeFuturePublishAt", "0".to_owned()),
+        ("includes[]", "scanlation_group".to_owned()),
+        ("limit", "100".to_owned()),
+    ]);
+    query.extend(ratings(adult));
+    let body = get(http, &API, &format!("/manga/{manga_id}/feed"), &query).await?;
+    Ok(dated(&body))
+}
+
+/// [`recent`]'s chapters from MangaDex's answer (any it can't date left
+/// out).
+fn dated(body: &Value) -> Vec<(Chapter, i64)> {
+    (body["data"].as_array().into_iter().flatten())
+        .filter_map(|c| {
+            let at = c["attributes"]["readableAt"].as_str()?;
+            let at = chrono::DateTime::parse_from_rfc3339(at).ok()?;
+            Some((chapter_of(c), at.timestamp()))
+        })
+        .collect()
 }
 
 /// Where a chapter's pages are now (the addresses last a while: ask again
@@ -436,6 +477,31 @@ mod tests {
             "translatedLanguage": "en", "pages": pages, "publishAt": "2024-03-01T00:00:00+00:00",
             "externalUrl": if pages == 0 { json!("https://publisher.example/read") } else { Value::Null }},
             "relationships": [{"type": "scanlation_group", "attributes": {"name": group}}]})
+    }
+
+    /// The calendar's chapters: dated by when they could be read, not by a
+    /// publisher's far-off date; one without a date left out.
+    #[test]
+    fn recent_chapters_dated_by_when_readable() {
+        let mut far = chapter("p9", Some("9"), "Publisher", 0);
+        far["attributes"]["publishAt"] = json!("2037-12-31T15:00:00+00:00");
+        far["attributes"]["readableAt"] = json!("2026-11-30T15:00:00+00:00");
+        let mut near = chapter("a10", Some("10"), "Ink Scans", 20);
+        near["attributes"]["readableAt"] = json!("2026-12-02T09:30:00+00:00");
+        let undated = chapter("a11", Some("11"), "Ink Scans", 20);
+        let got = dated(&json!({"result": "ok", "data": [near, far, undated]}));
+        let seen: Vec<(Option<&str>, i64)> = got
+            .iter()
+            .map(|(c, at)| (c.number.as_deref(), *at))
+            .collect();
+        assert_eq!(
+            seen,
+            [(Some("10"), 1_796_203_800), (Some("9"), 1_796_050_800)]
+        );
+        assert_eq!(
+            got[1].0.external.as_deref(),
+            Some("https://publisher.example/read")
+        );
     }
 
     #[test]
@@ -629,6 +695,55 @@ mod tests {
             let p = pages(&http, &readable.id).await.unwrap();
             println!("{}: {} pages", readable.label(), p.files.len());
             assert_eq!(p.files.len() as u32, readable.pages);
+        });
+    }
+
+    /// The real MangaDex, for the library's calendar: a manga with a
+    /// chapter out lately (the latest in English, whichever it is), and
+    /// its chapters dated (counts and dates only). Two requests.
+    #[test]
+    #[ignore = "network"]
+    fn live_recent_chapters() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("ichioshi/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let latest = get(
+                &http,
+                &API,
+                "/chapter",
+                &[
+                    ("limit", "1".into()),
+                    ("translatedLanguage[]", "en".into()),
+                    ("order[readableAt]", "desc".into()),
+                    ("includeFuturePublishAt", "0".into()),
+                    ("contentRating[]", "safe".into()),
+                ],
+            )
+            .await
+            .unwrap();
+            let manga = (latest["data"][0]["relationships"]
+                .as_array()
+                .unwrap()
+                .iter())
+            .find(|r| r["type"] == "manga")
+            .and_then(|r| r["id"].as_str())
+            .unwrap()
+            .to_owned();
+            let dated = recent(&http, &manga, &["en"], false).await.unwrap();
+            let now = chrono::Utc::now().timestamp();
+            let newest = dated.iter().map(|(_, at)| *at).max().unwrap();
+            println!(
+                "{} chapters dated; newest {} ({}h ago), {:?}",
+                dated.len(),
+                chrono::DateTime::from_timestamp(newest, 0).unwrap(),
+                (now - newest) / 3600,
+                dated[0].0.label()
+            );
+            assert!(now - newest < 7 * 86_400, "out this week");
+            assert!(dated.iter().all(|(_, at)| *at <= now), "none still to come");
         });
     }
 }

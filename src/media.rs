@@ -115,9 +115,21 @@ impl MediaKind {
         }
     }
 
-    /// Whether it airs by season (with a calendar of what's airing).
+    /// Whether it airs by season.
     pub fn airs(self) -> bool {
         self == MediaKind::Anime
+    }
+
+    /// Whether its library has a calendar, a week of what comes out:
+    /// anime's episodes airing (AniList's schedule), manga's chapters put
+    /// up (MangaDex's), visual novels' releases (VNDB's). Novels have none:
+    /// nothing the app reads dates their chapters or volumes (Novel
+    /// Phoenix says only "3 days ago").
+    pub fn has_calendar(self) -> bool {
+        matches!(
+            self,
+            MediaKind::Anime | MediaKind::Manga | MediaKind::VisualNovel
+        )
     }
 
     /// Its page on AniList (a novel's is among its manga).
@@ -163,5 +175,8 @@ mod tests {
             "\"vn\""
         );
         assert_eq!(MediaKind::VisualNovel.short_name(), "VNs");
+        // Calendars: all but novels' (nothing dates their chapters).
+        assert!(MediaKind::Anime.has_calendar() && MediaKind::Manga.has_calendar());
+        assert!(MediaKind::VisualNovel.has_calendar() && !MediaKind::Novel.has_calendar());
     }
 }

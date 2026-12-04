@@ -1072,6 +1072,99 @@ pub async fn remove(http: &reqwest::Client, token: &str, id: u32) -> Result<()> 
     Ok(())
 }
 
+/// A release on its day (the library's calendar): it, and the visual
+/// novels it's of.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Dated {
+    pub release: Release,
+    pub vns: Vec<DatedVn>,
+}
+
+/// A visual novel a release is of, as VNDB names it: its number, main
+/// title, cover, and how explicit that is (0 to 2).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DatedVn {
+    pub id: u32,
+    pub title: String,
+    pub cover: Option<String>,
+    pub cover_sexual: f32,
+}
+
+/// The releases out from `from` to `to` ("2026-11-30", both days in),
+/// oldest first: those of these visual novels (each release once), or
+/// with none given, every one in `lang` (VNDB's code, "en"). A date VNDB
+/// knows only the month or year of isn't on a day: left out.
+pub async fn releases_between(
+    http: &reqwest::Client,
+    from: &str,
+    to: &str,
+    of: Option<&[u32]>,
+    lang: &str,
+) -> Result<Vec<Dated>> {
+    let days = [
+        json!(["released", ">=", from]),
+        json!(["released", "<=", to]),
+    ];
+    let asks: Vec<Value> = match of {
+        Some(ids) => ids
+            .chunks(100)
+            .map(|chunk| {
+                let one = |id: &u32| json!(["id", "=", format!("v{id}")]);
+                let vns = if chunk.len() == 1 {
+                    one(&chunk[0])
+                } else {
+                    let mut or = vec![json!("or")];
+                    or.extend(chunk.iter().map(one));
+                    json!(or)
+                };
+                json!(["and", ["vn", "=", vns], days[0], days[1]])
+            })
+            .collect(),
+        None => vec![json!(["and", days[0], days[1], ["lang", "=", lang]])],
+    };
+    let mut out: Vec<Dated> = Vec::new();
+    for filters in asks {
+        // (A busy week of everything: five hundred at most.)
+        for page in 1..=5 {
+            let body = json!({
+                "filters": filters,
+                "fields": "id, title, released, platforms, languages.lang, minage, official, \
+                           patch, freeware, vns.id, vns.title, vns.image.url, vns.image.sexual",
+                "sort": "released",
+                "results": 100,
+                "page": page,
+            });
+            let v = ask(http, reqwest::Method::POST, "/release", Some(body), None).await?;
+            for r in v["results"].as_array().into_iter().flatten() {
+                let Some(release) = release_of(r) else {
+                    continue;
+                };
+                let on_a_day = (release.released.as_deref())
+                    .is_some_and(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok());
+                if !on_a_day || out.iter().any(|d| d.release.id == release.id) {
+                    continue;
+                }
+                let vns = (r["vns"].as_array().into_iter().flatten())
+                    .filter_map(|v| {
+                        Some(DatedVn {
+                            id: v["id"].as_str()?.strip_prefix('v')?.parse().ok()?,
+                            title: v["title"].as_str().unwrap_or_default().to_owned(),
+                            cover: v["image"]["url"].as_str().map(str::to_owned),
+                            cover_sexual: v["image"]["sexual"].as_f64().unwrap_or(0.0) as f32,
+                        })
+                    })
+                    .collect();
+                out.push(Dated { release, vns });
+            }
+            if !v["more"].as_bool().unwrap_or(false) {
+                break;
+            }
+        }
+    }
+    out.sort_by(|a, b| a.release.released.cmp(&b.release.released));
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1152,6 +1245,99 @@ mod tests {
         assert_eq!((last, more), (9, true));
         let (found, last, more) = rt.block_on(linked_page(&http, "steam", 9)).unwrap();
         assert!(found.is_empty() && last == 9 && !more);
+    }
+
+    /// The calendar's releases: a week's, of your visual novels (asked by
+    /// the hundred, each release once) or everything in a language; one
+    /// VNDB dates only by month left out.
+    #[test]
+    fn releases_of_a_week() {
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let asked: std::sync::Arc<std::sync::Mutex<Vec<Value>>> = Default::default();
+        let log = asked.clone();
+        let server = rt.block_on(mock(move |req| {
+            let body: Value = serde_json::from_slice(&req.body).unwrap();
+            log.lock().unwrap().push(body["filters"].clone());
+            let release = |id: &str, on: &str, vn: &str| {
+                json!({"id": id, "title": format!("Lamp Street {id}"), "released": on,
+                    "patch": id == "r2", "languages": [{"lang": "en"}], "platforms": ["win"],
+                    "vns": [{"id": vn, "title": "Ranpu Doori",
+                             "image": {"url": "https://img.example/v17.jpg", "sexual": 0.2}}]})
+            };
+            let results = if body["page"] == 1 {
+                vec![
+                    release("r2", "2026-12-03", "v17"),
+                    release("r1", "2026-11-30", "v17"),
+                    release("r3", "2026-12", "v17"),
+                ]
+            } else {
+                vec![release("r1", "2026-11-30", "v17")]
+            };
+            Resp::html(
+                200,
+                &json!({"more": body["page"] == 1, "results": results}).to_string(),
+            )
+        }));
+        *BASE.lock().unwrap() = Some(server);
+        let _reset = Reset;
+        let http = reqwest::Client::new();
+        let ids: Vec<u32> = (1..=101).collect();
+        let found = rt
+            .block_on(releases_between(
+                &http,
+                "2026-11-30",
+                "2026-12-06",
+                Some(&ids),
+                "en",
+            ))
+            .unwrap();
+        let got: Vec<(u32, &str, bool)> = found
+            .iter()
+            .map(|d| {
+                (
+                    d.release.id,
+                    d.release.released.as_deref().unwrap(),
+                    d.release.patch,
+                )
+            })
+            .collect();
+        assert_eq!(got, [(1, "2026-11-30", false), (2, "2026-12-03", true)]);
+        assert_eq!(
+            found[0].vns,
+            [DatedVn {
+                id: 17,
+                title: "Ranpu Doori".into(),
+                cover: Some("https://img.example/v17.jpg".into()),
+                cover_sexual: 0.2,
+            }]
+        );
+        let filters = asked.lock().unwrap().clone();
+        // A hundred, then one: each its two pages.
+        assert_eq!(filters.len(), 4);
+        assert_eq!(filters[0][1][2][0], "or");
+        assert_eq!(filters[0][1][2][100], json!(["id", "=", "v100"]));
+        assert_eq!(filters[2][1][2], json!(["id", "=", "v101"]));
+        assert_eq!(filters[0][2], json!(["released", ">=", "2026-11-30"]));
+        // Everything, in English.
+        asked.lock().unwrap().clear();
+        rt.block_on(releases_between(
+            &http,
+            "2026-11-30",
+            "2026-12-06",
+            None,
+            "en",
+        ))
+        .unwrap();
+        assert_eq!(
+            asked.lock().unwrap()[0],
+            json!([
+                "and",
+                ["released", ">=", "2026-11-30"],
+                ["released", "<=", "2026-12-06"],
+                ["lang", "=", "en"]
+            ])
+        );
     }
 
     /// Visual novels' details asked by the hundred: a hundred VNDB didn't
@@ -1470,5 +1656,48 @@ mod tests {
         );
         println!("popular: {} ({more})", popular.len());
         assert!(popular.len() >= 20);
+    }
+
+    /// The real VNDB, for the library's calendar: this week's releases in
+    /// English, then one of their visual novels' alone (counts and dates
+    /// only). A few requests. With ONLINE_QUERY set (any), as `live_vndb`.
+    #[test]
+    #[ignore = "network"]
+    fn live_releases_between() {
+        if std::env::var_os("ONLINE_QUERY").is_none() {
+            return;
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let http = reqwest::Client::new();
+        let today = chrono::Local::now().date_naive();
+        let (from, to) = (
+            (today - chrono::Days::new(7)).to_string(),
+            today.to_string(),
+        );
+        let all = rt
+            .block_on(releases_between(&http, &from, &to, None, "en"))
+            .unwrap();
+        let days: std::collections::BTreeSet<&str> = (all.iter())
+            .filter_map(|d| d.release.released.as_deref())
+            .collect();
+        println!(
+            "{} releases in English {from} to {to}, on {} days; {} patches, {} 18+",
+            all.len(),
+            days.len(),
+            all.iter().filter(|d| d.release.patch).count(),
+            all.iter().filter(|d| d.release.minage == Some(18)).count()
+        );
+        assert!(!all.is_empty());
+        assert!(
+            days.iter()
+                .all(|d| (from.as_str()..=to.as_str()).contains(d))
+        );
+        let one = all[0].vns[0].id;
+        let mine = rt
+            .block_on(releases_between(&http, &from, &to, Some(&[one]), "en"))
+            .unwrap();
+        println!("v{one}: {} of them", mine.len());
+        assert!(!mine.is_empty());
+        assert!(mine.iter().all(|d| d.vns.iter().any(|v| v.id == one)));
     }
 }
