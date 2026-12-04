@@ -1,5 +1,5 @@
-//! The playlist: episodes in order, exported as a dated zip (and uploaded
-//! to Google Drive, if that's set up).
+//! The playlist: episodes in order, exported as a dated zip, or uploaded to
+//! Google Drive (if that's set up) episode by episode, never zipped.
 
 use chrono::Local;
 use iced::widget::{Column, column, container, row, space, text};
@@ -202,17 +202,12 @@ impl Gui {
                 column![text("Export").size(17).font(SEMI).color(TEXT), export].spacing(14),
             ));
         }
-        let exported = pp
-            .export
-            .as_ref()
-            .and_then(|r| r.result.as_ref())
-            .and_then(|r| r.as_ref().ok());
         c = c.push(self.remuxes_section(pp));
         if DESKTOP {
             c = c.push(card(
                 column![
                     text("Google Drive").size(17).font(SEMI).color(TEXT),
-                    self.drive_section(exported),
+                    self.drive_section(true),
                 ]
                 .spacing(14),
             ));

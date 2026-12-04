@@ -1,15 +1,20 @@
 //! Google Drive in the app: setting up the OAuth client, signing in,
-//! choosing the upload folder, and uploading exported playlists.
+//! choosing the upload folder, and uploading the playlist's episodes, each
+//! as a file of its own (never zipped first).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use anyhow::{Context, Result, bail};
+use chrono::Local;
+
 use super::{App, Msg, fmt_duration, fmt_speed};
 use crate::gdrive::{
     self, Account, Drive, Endpoints, Entry, Folder, OAuthClient, Place, SignInExpired, Uploaded,
 };
+use crate::playlist::{self, Item};
 
 pub(super) struct DriveState {
     pub(super) account: Account,
@@ -43,13 +48,24 @@ pub(super) struct FolderBrowser {
     pub(super) link_error: Option<String>,
 }
 
+/// A playlist going up to Drive: each episode as a file of its own, in a
+/// new folder named after the date and time. Nothing is zipped first.
 pub(super) struct UploadRun {
     seq: u64,
     cancel: Arc<AtomicBool>,
+    /// Across all the episodes.
     pub(super) progress: f32,
-    pub(super) file: PathBuf,
+    /// The playlist as it was when the upload started.
+    pub(super) items: Vec<Item>,
+    /// Each episode's name in Drive, `01) <title>.mkv`.
+    pub(super) names: Vec<String>,
+    /// The folder made for them, e.g. `2026-11-21 16-45-03`.
+    pub(super) folder: String,
+    /// Which episode is going up (from 0).
+    pub(super) current: usize,
+    /// The folder, once every episode is up.
     pub(super) result: Option<Result<Uploaded, String>>,
-    /// The file's size, for the time estimate.
+    /// All the episodes' sizes together, for the time estimate.
     size: u64,
     /// The last progress report and when it came.
     last: (f32, Instant),
@@ -118,10 +134,6 @@ impl DriveState {
         self.save();
     }
 
-    pub(super) fn ready_to_upload(&self) -> bool {
-        self.drive.is_some() && self.account.folder.is_some()
-    }
-
     /// How far along a running upload is.
     pub(super) fn upload_progress(&self) -> Option<f32> {
         self.upload
@@ -141,17 +153,25 @@ impl DriveState {
 }
 
 impl UploadRun {
-    fn new(seq: u64, cancel: Arc<AtomicBool>, file: PathBuf, size: u64) -> Self {
+    fn new(seq: u64, cancel: Arc<AtomicBool>, items: Vec<Item>, folder: String, size: u64) -> Self {
         Self {
             seq,
             cancel,
             progress: 0.0,
-            file,
+            names: playlist::export_names(&items),
+            items,
+            folder,
+            current: 0,
             result: None,
             size,
             last: (0.0, Instant::now()),
             speed: None,
         }
+    }
+
+    /// The episode going up now, e.g. `02) Lamp Street - 02.mkv`.
+    pub(super) fn current_name(&self) -> &str {
+        self.names.get(self.current).map_or("", String::as_str)
     }
 
     pub(super) fn running(&self) -> bool {
@@ -268,10 +288,15 @@ impl App {
                     Err(e) => b.link_error = Some(e),
                 }
             }
-            Msg::DriveUploadProgress { seq, fraction } => {
+            Msg::DriveUploadProgress {
+                seq,
+                fraction,
+                current,
+            } => {
                 if let Some(run) = &mut self.drive.upload
                     && run.seq == seq
                 {
+                    run.current = current;
                     run.advance(fraction, Instant::now());
                 }
             }
@@ -280,13 +305,27 @@ impl App {
                 result,
                 expired,
             } => {
-                match &mut self.drive.upload {
-                    Some(run) if run.seq == seq => run.result = Some(result.clone()),
+                let (count, finished, folder) = match &mut self.drive.upload {
+                    Some(run) if run.seq == seq => {
+                        run.result = Some(result.clone());
+                        (run.items.len(), run.current, run.folder.clone())
+                    }
                     _ => return,
-                }
+                };
                 match result {
-                    Ok(file) => self.set_info(format!("Uploaded {} to Google Drive", file.name)),
-                    Err(e) if e == "cancelled" => self.set_info("Upload cancelled"),
+                    Ok(folder) => self.set_info(format!(
+                        "Uploaded {} to Google Drive, in “{}”",
+                        episodes(count),
+                        folder.name
+                    )),
+                    Err(e) if e == "cancelled" => self.set_info(if finished == 0 {
+                        "Upload cancelled".to_owned()
+                    } else {
+                        format!(
+                            "Upload cancelled; {finished} of {count} episodes are in “{folder}” \
+                             in Google Drive"
+                        )
+                    }),
                     Err(_) if expired => self.drive_sign_in_expired(),
                     Err(e) => self.set_error(format!("Upload failed: {e}")),
                 }
@@ -467,14 +506,11 @@ impl App {
         });
     }
 
-    pub(super) fn set_auto_upload(&mut self, on: bool) {
-        self.drive.account.upload_after_export = on;
-        self.drive.save();
-    }
-
-    /// Upload a file to the chosen folder in the background.
-    pub(super) fn start_upload(&mut self, path: PathBuf) {
-        let (Some(drive), Some(folder)) =
+    /// Upload the playlist's episodes to the chosen folder in the background:
+    /// a new folder named after the date and time, holding each episode as a
+    /// file of its own, `01) <title>.mkv`, in playlist order.
+    pub(super) fn upload_playlist(&mut self) {
+        let (Some(drive), Some(parent)) =
             (self.drive.drive.clone(), self.drive.account.folder.clone())
         else {
             return;
@@ -483,26 +519,82 @@ impl App {
             self.set_error("An upload is already running; wait for it or cancel it first");
             return;
         }
+        let items = self.playlist.items.clone();
+        if items.is_empty() {
+            return;
+        }
+        let sizes: Vec<Option<u64>> = items
+            .iter()
+            .map(|i| std::fs::metadata(&i.path).ok().map(|m| m.len()))
+            .collect();
+        let missing: Vec<&str> = items
+            .iter()
+            .zip(&sizes)
+            .filter(|(_, s)| s.is_none())
+            .map(|(i, _)| i.title.as_str())
+            .collect();
+        if !missing.is_empty() {
+            self.set_error(format!(
+                "Couldn't upload: {} missing: {}",
+                if missing.len() == 1 {
+                    "a file is"
+                } else {
+                    "files are"
+                },
+                missing.join(", ")
+            ));
+            return;
+        }
+        let sizes: Vec<u64> = sizes.into_iter().flatten().collect();
         self.drive.seq += 1;
         let seq = self.drive.seq;
         let cancel = Arc::new(AtomicBool::new(false));
-        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        self.drive.upload = Some(UploadRun::new(seq, cancel.clone(), path.clone(), size));
+        let folder = playlist::export_name(&Local::now());
+        let run = UploadRun::new(
+            seq,
+            cancel.clone(),
+            items,
+            folder.clone(),
+            sizes.iter().sum(),
+        );
+        let files: Vec<EpisodeFile> = run
+            .items
+            .iter()
+            .zip(&run.names)
+            .zip(sizes)
+            .map(|((item, name), size)| EpisodeFile {
+                path: item.path.clone(),
+                name: name.clone(),
+                size,
+            })
+            .collect();
+        self.drive.upload = Some(run);
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         self.rt.spawn(async move {
             let send = |msg| {
                 let _ = tx.send(msg);
                 ctx.request_repaint();
             };
-            let mut shown = -1.0f32;
-            let result = drive
-                .upload(&path, &folder.id, &cancel, |fraction| {
-                    if fraction - shown >= 0.005 || fraction >= 1.0 {
-                        shown = fraction;
-                        send(Msg::DriveUploadProgress { seq, fraction });
+            let mut shown = (usize::MAX, -1.0f32);
+            let result = upload_episodes(
+                &drive,
+                &parent.id,
+                &folder,
+                &files,
+                &cancel,
+                |current, fraction| {
+                    // Each new episode, and every half percent.
+                    if current != shown.0 || fraction - shown.1 >= 0.005 || fraction >= 1.0 {
+                        shown = (current, fraction);
+                        send(Msg::DriveUploadProgress {
+                            seq,
+                            fraction,
+                            current,
+                        });
                     }
-                })
-                .await;
+                },
+            )
+            .await;
             let expired = result
                 .as_ref()
                 .is_err_and(|e| e.downcast_ref::<SignInExpired>().is_some());
@@ -521,6 +613,61 @@ impl App {
     }
 }
 
+/// An episode on its way to Drive.
+pub(super) struct EpisodeFile {
+    pub(super) path: PathBuf,
+    /// Its name in Drive, `01) <title>.mkv`.
+    pub(super) name: String,
+    pub(super) size: u64,
+}
+
+/// Make the folder `folder` inside `parent_id`, then upload each episode
+/// into it as a file of its own, in order.
+/// `progress` gets the episode going up (from 0) and how far along the whole
+/// upload is, 0.0–1.0. Episodes already up stay there if a later one fails
+/// or the upload is cancelled. Returns the folder.
+pub(super) async fn upload_episodes(
+    drive: &Drive,
+    parent_id: &str,
+    folder: &str,
+    files: &[EpisodeFile],
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(usize, f32),
+) -> Result<Uploaded> {
+    let total = files.iter().map(|f| f.size).sum::<u64>().max(1) as f64;
+    progress(0, 0.0);
+    let made = drive
+        .create_folder(parent_id, folder)
+        .await
+        .with_context(|| format!("making the folder “{folder}”"))?;
+    let mut done = 0u64;
+    for (i, EpisodeFile { path, name, size }) in files.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            bail!("cancelled");
+        }
+        progress(i, (done as f64 / total) as f32);
+        let sent = drive
+            .upload(path, name, &made.id, cancel, |f| {
+                let up = done as f64 + f64::from(f) * *size as f64;
+                progress(i, (up / total).min(1.0) as f32);
+            })
+            .await;
+        if let Err(e) = sent {
+            if cancel.load(Ordering::Relaxed) {
+                bail!("cancelled");
+            }
+            return Err(e.context(format!("episode {} of {} (“{name}”)", i + 1, files.len())));
+        }
+        done += size;
+    }
+    Ok(made)
+}
+
+/// "1 episode", "12 episodes".
+fn episodes(n: usize) -> String {
+    format!("{n} episode{}", if n == 1 { "" } else { "s" })
+}
+
 /// The one-time Google Cloud setup, shown until a client file is loaded.
 pub(super) const SETUP_STEPS: [&str; 7] = [
     "1. In Google Cloud Console, create a project (any name).",
@@ -533,13 +680,6 @@ pub(super) const SETUP_STEPS: [&str; 7] = [
     "7. Google will say it hasn't verified the app. That's expected for an app you set up yourself: \
      click Advanced, then “Go to (your app name) (unsafe)”, and allow access to Drive.",
 ];
-
-pub(super) fn file_name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
-}
 
 /// "1234…apps.googleusercontent.com" → "1234…".
 pub(super) fn short_client_id(id: &str) -> String {
@@ -608,10 +748,263 @@ mod tests {
 
     use super::*;
 
+    /// A mock Drive that keeps the folders made and each file uploaded
+    /// (metadata, content type, bytes). With `fail_on`, starting that
+    /// file's upload (from 0) fails as when the Drive is full.
+    #[derive(Default)]
+    struct MockDrive {
+        folders: Vec<serde_json::Value>,
+        files: Vec<(serde_json::Value, String, Vec<u8>)>,
+        fail_on: Option<usize>,
+        /// Uploads dropped part way (cancelled), by file.
+        dropped: Vec<usize>,
+    }
+
+    async fn mock_drive(fail_on: Option<usize>) -> (Drive, Arc<std::sync::Mutex<MockDrive>>) {
+        use crate::gdrive::tests::endpoints;
+        use crate::mock_http::{Resp, mock, reply};
+        use serde_json::json;
+        use std::sync::Mutex;
+
+        let state = Arc::new(Mutex::new(MockDrive {
+            fail_on,
+            ..MockDrive::default()
+        }));
+        let at = Arc::new(Mutex::new(String::new()));
+        let base = mock({
+            let (state, at) = (state.clone(), at.clone());
+            move |req| {
+                let mut s = state.lock().unwrap();
+                let path = req.target.split('?').next().unwrap();
+                match (req.method.as_str(), path) {
+                    ("POST", "/token") => {
+                        reply(200, json!({"access_token": "at", "expires_in": 3600}))
+                    }
+                    ("POST", "/drive/v3/files") => {
+                        let meta: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+                        let name = meta["name"].clone();
+                        s.folders.push(meta);
+                        reply(
+                            200,
+                            json!({"id": "dated", "name": name,
+                                "webViewLink": "https://drive.google.com/drive/folders/dated"}),
+                        )
+                    }
+                    ("POST", "/upload/drive/v3/files") => {
+                        let n = s.files.len();
+                        if s.fail_on == Some(n) {
+                            return reply(
+                                403,
+                                json!({"error": {"message": "The user's Drive storage quota has been exceeded."}}),
+                            );
+                        }
+                        let meta: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+                        let kind = req.headers["x-upload-content-type"].clone();
+                        s.files.push((meta, kind, Vec::new()));
+                        let session = format!("{}/session/{n}", at.lock().unwrap());
+                        Resp {
+                            status: 200,
+                            headers: vec![("Location".into(), session)],
+                            body: Vec::new(),
+                        }
+                    }
+                    ("PUT", p) if p.starts_with("/session/") => {
+                        let n: usize = p["/session/".len()..].parse().unwrap();
+                        let range = &req.headers["content-range"];
+                        let total: usize = range.rsplit('/').next().unwrap().parse().unwrap();
+                        s.files[n].2.extend_from_slice(&req.body);
+                        let stored = s.files[n].2.len();
+                        if stored < total {
+                            return Resp {
+                                status: 308,
+                                headers: vec![("Range".into(), format!("bytes=0-{}", stored - 1))],
+                                body: Vec::new(),
+                            };
+                        }
+                        let name = s.files[n].0["name"].clone();
+                        reply(200, json!({"id": format!("file{n}"), "name": name}))
+                    }
+                    ("DELETE", p) if p.starts_with("/session/") => {
+                        s.dropped.push(p["/session/".len()..].parse().unwrap());
+                        Resp {
+                            status: 499,
+                            headers: Vec::new(),
+                            body: Vec::new(),
+                        }
+                    }
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        })
+        .await;
+        *at.lock().unwrap() = base.clone();
+        let client = OAuthClient {
+            id: "id.apps.googleusercontent.com".into(),
+            secret: "secret".into(),
+        };
+        let drive = Drive::new(
+            reqwest::Client::new(),
+            endpoints(&base),
+            client,
+            "rt".into(),
+        )
+        .with_chunk(128 << 10);
+        (drive, state)
+    }
+
+    /// Three episodes of different sizes, as the playlist's upload sends
+    /// them, and each one's bytes.
+    fn episodes_on_disk(dir: &Path) -> (Vec<EpisodeFile>, Vec<Vec<u8>>) {
+        std::fs::create_dir_all(dir).unwrap();
+        let mut items = Vec::new();
+        let mut contents = Vec::new();
+        for n in 1..=3u32 {
+            let path = dir.join(format!("Lamp Street - 0{n}.mkv"));
+            let content: Vec<u8> = (0..300_000 + n * 1000)
+                .map(|i| (i % 251 + n) as u8)
+                .collect();
+            std::fs::write(&path, &content).unwrap();
+            items.push(Item {
+                path,
+                title: format!("Lamp Street - 0{n}"),
+            });
+            contents.push(content);
+        }
+        let files = items
+            .iter()
+            .zip(playlist::export_names(&items))
+            .zip(&contents)
+            .map(|((item, name), c)| EpisodeFile {
+                path: item.path.clone(),
+                name,
+                size: c.len() as u64,
+            })
+            .collect();
+        (files, contents)
+    }
+
+    /// The playlist goes up as its episodes: a new folder named after the
+    /// date and time, holding each episode as a file of its own, named in
+    /// playlist order, with exactly its bytes. Nothing is zipped.
+    #[tokio::test]
+    async fn uploads_each_episode_as_its_own_file() {
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("ichioshi-drive-each-{}", std::process::id()));
+        let (files, contents) = episodes_on_disk(&dir);
+        let (drive, server) = mock_drive(None).await;
+
+        let mut seen: Vec<(usize, f32)> = Vec::new();
+        let folder = upload_episodes(
+            &drive,
+            "anime",
+            "2026-12-04 09-30-00",
+            &files,
+            &AtomicBool::new(false),
+            |i, f| seen.push((i, f)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (folder.id.as_str(), folder.link.as_deref()),
+            (
+                "dated",
+                Some("https://drive.google.com/drive/folders/dated")
+            )
+        );
+
+        let s = server.lock().unwrap();
+        assert_eq!(
+            s.folders,
+            vec![json!({"name": "2026-12-04 09-30-00",
+                "mimeType": "application/vnd.google-apps.folder", "parents": ["anime"]})]
+        );
+        assert_eq!(s.files.len(), 3, "one file in Drive per episode");
+        for (n, (meta, kind, stored)) in s.files.iter().enumerate() {
+            assert_eq!(
+                meta,
+                &json!({"name": format!("{}) Lamp Street - 0{}.mkv", n + 1, n + 1),
+                    "parents": ["dated"]})
+            );
+            assert_eq!(kind, "video/x-matroska", "an episode, not an archive");
+            assert!(*stored == contents[n], "episode {n} must arrive as itself");
+        }
+        assert!(
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().contains(".zip")),
+            "nothing is zipped on the way"
+        );
+
+        // Progress runs from 0 to 1 through each episode in order, never back.
+        assert_eq!(seen.first(), Some(&(0, 0.0)));
+        assert_eq!(seen.last().map(|p| p.1), Some(1.0));
+        assert!(
+            seen.windows(2)
+                .all(|w| w[0].0 <= w[1].0 && w[0].1 <= w[1].1)
+        );
+        assert_eq!(seen.iter().map(|p| p.0).max(), Some(2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// When an episode can't go up, the error says which, and the ones
+    /// before it stay in Drive.
+    #[tokio::test]
+    async fn a_failed_episode_is_named_and_earlier_ones_stay() {
+        let dir = std::env::temp_dir().join(format!("ichioshi-drive-fail-{}", std::process::id()));
+        let (files, contents) = episodes_on_disk(&dir);
+        let (drive, server) = mock_drive(Some(1)).await;
+
+        let err = upload_episodes(
+            &drive,
+            "anime",
+            "2026-12-04 09-30-00",
+            &files,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "episode 2 of 3 (“2) Lamp Street - 02.mkv”): Google Drive: The user's Drive \
+             storage quota has been exceeded."
+        );
+        let s = server.lock().unwrap();
+        assert_eq!(s.files.len(), 1);
+        assert!(s.files[0].2 == contents[0], "the first episode stays up");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A cancelled upload says so, without blaming an episode, and Drive is
+    /// told to drop the episode that was part way up.
+    #[tokio::test]
+    async fn cancelling_stops_before_the_next_episode() {
+        let dir =
+            std::env::temp_dir().join(format!("ichioshi-drive-cancel-{}", std::process::id()));
+        let (files, _) = episodes_on_disk(&dir);
+        let (drive, server) = mock_drive(None).await;
+
+        let cancel = AtomicBool::new(false);
+        let err = upload_episodes(&drive, "anime", "x", &files, &cancel, |i, _| {
+            // Cancel once the second episode starts.
+            if i == 1 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(format!("{err:#}"), "cancelled");
+        let s = server.lock().unwrap();
+        assert_eq!(s.files.len(), 2, "the third episode never starts");
+        assert_eq!(s.dropped, [1], "the second is dropped part way");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn estimates_time_left_from_each_chunk() {
         let start = Instant::now();
-        let mut run = UploadRun::new(1, Arc::default(), "x.zip".into(), 100 << 20);
+        let mut run = UploadRun::new(1, Arc::default(), Vec::new(), "x".into(), 100 << 20);
         run.last.1 = start;
         assert_eq!(run.time_left(start), "estimating time left…");
 
