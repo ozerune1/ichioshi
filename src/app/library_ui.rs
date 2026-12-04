@@ -1167,7 +1167,17 @@ impl App {
         };
         let stopped = downloads.len();
         let result = self.delete_everything(downloads, dirs, files);
-        self.say_removed(&title, "your library", stopped, result);
+        // (Sonarr's or Radarr's: left there, and not brought back from it.)
+        let server = series.remote.as_ref().map(|r| match r.arr {
+            crate::library::ArrRef::Sonarr { .. } => "Sonarr",
+            crate::library::ArrRef::Radarr { .. } => "Radarr",
+        });
+        match (server, &result) {
+            (Some(server), Ok(())) if stopped == 0 => self.set_info(format!(
+                "Removed {title} from your library (it's still in {server}, and won't come back here from it)"
+            )),
+            _ => self.say_removed(&title, "your library", stopped, result),
+        }
         if let Some(d) = series.details {
             self.pages.details.insert(id, d);
         }
