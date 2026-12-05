@@ -3,11 +3,11 @@
 
 use std::path::PathBuf;
 
-use iced::widget::{Column, column, container, mouse_area, row, space, text};
+use iced::widget::{Column, column, container, row, space, text};
 use iced::{Alignment, Element, Fill, Length};
 
 use super::series::{header_row, with_tip};
-use super::{Gui, Message, act, edit};
+use super::{Gui, Message, act, edit, nav};
 use crate::app::remux_page::{FileState, RemuxPage, default_out_dir};
 use crate::app::{Action, Page};
 use crate::remux::{Analysis, Kind, PlannedFile, language_name};
@@ -284,8 +284,16 @@ fn track_choice<'a>(
             );
         }
         let sig = cand.sig.clone();
+        let pick = if locked {
+            Message::Wake
+        } else {
+            on_remux(move |rp| match kind {
+                Kind::Audio => rp.audio = Some(sig.clone()),
+                _ => rp.subs = Some(sig.clone()),
+            })
+        };
         c = c.push(
-            mouse_area(
+            nav::tap(
                 container(item)
                     .padding([6, 10])
                     .width(Fill)
@@ -296,16 +304,9 @@ fn track_choice<'a>(
                             iced::Color::TRANSPARENT
                         })
                     }),
+                pick,
             )
-            .on_press(if locked {
-                Message::Wake
-            } else {
-                on_remux(move |rp| match kind {
-                    Kind::Audio => rp.audio = Some(sig.clone()),
-                    _ => rp.subs = Some(sig.clone()),
-                })
-            })
-            .interaction(iced::mouse::Interaction::Pointer),
+            .radius(8.0),
         );
     }
     if kind == Kind::Subtitles && rp.samples.is_empty() {

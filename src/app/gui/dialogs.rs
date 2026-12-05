@@ -6,7 +6,7 @@ use iced::{Alignment, Element, Fill};
 
 use super::library::rule;
 use super::series::lang_editor;
-use super::{Gui, Message, act, edit};
+use super::{Gui, Message, act, edit, nav};
 use crate::app::usenet_ui::{Check, Dialog};
 use crate::app::{Action, DeleteTarget};
 use crate::gdrive::Place;
@@ -622,30 +622,30 @@ impl Gui {
             }
             Some(Ok(list)) => {
                 for entry in list {
-                    entries = entries.push(
-                        iced::widget::button(
-                            row![
-                                text("▸").size(13).color(ACCENT),
-                                text(entry.name.clone()).size(14).color(TEXT)
-                            ]
-                            .spacing(10),
-                        )
-                        .width(Fill)
-                        .padding([8, 10])
-                        .on_press(act(Action::DriveBrowseInto(entry.clone())))
-                        .style(|_, status| iced::widget::button::Style {
-                            background: Some(fill_color(
-                                if matches!(status, iced::widget::button::Status::Hovered) {
-                                    SURFACE2
-                                } else {
-                                    iced::Color::TRANSPARENT
-                                },
-                            )),
-                            text_color: TEXT,
-                            border: rounded(8.0),
-                            ..Default::default()
-                        }),
-                    );
+                    let into = act(Action::DriveBrowseInto(entry.clone()));
+                    let b = iced::widget::button(
+                        row![
+                            text("▸").size(13).color(ACCENT),
+                            text(entry.name.clone()).size(14).color(TEXT)
+                        ]
+                        .spacing(10),
+                    )
+                    .width(Fill)
+                    .padding([8, 10])
+                    .on_press(into.clone())
+                    .style(|_, status| iced::widget::button::Style {
+                        background: Some(fill_color(
+                            if matches!(status, iced::widget::button::Status::Hovered) {
+                                SURFACE2
+                            } else {
+                                iced::Color::TRANSPARENT
+                            },
+                        )),
+                        text_color: TEXT,
+                        border: rounded(8.0),
+                        ..Default::default()
+                    });
+                    entries = entries.push(nav::target(b, Some(into)).radius(8.0));
                 }
             }
         }

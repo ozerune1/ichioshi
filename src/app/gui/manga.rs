@@ -5,7 +5,7 @@ use iced::widget::{Column, Row, column, container, mouse_area, row, space, stack
 use iced::{Alignment, Background, Color, Element, Fill, gradient};
 
 use super::series::open_url;
-use super::{Gui, Message, act, edit};
+use super::{Gui, Message, act, edit, nav};
 use crate::app::discover_ui::Loaded;
 use crate::app::manga_ui::{MangaAction, MangaPage, facts};
 use crate::app::reader_ui::ReaderAction;
@@ -138,6 +138,7 @@ impl Gui {
             border: rounded(8.0),
             ..Default::default()
         });
+        let back = nav::target(back, Some(act(Action::Back))).radius(8.0);
         let cover = self.images.get(
             m.cover
                 .as_deref()
@@ -361,13 +362,14 @@ impl Gui {
                 }
                 None => format!("▶  Start reading · {}", next.label()),
             };
-            top = top.push(primary(
+            // (With a controller, the focus starts on it.)
+            top = top.push(nav::start(primary(
                 label,
                 Some(reader(ReaderAction::Open {
                     id,
                     key: next.key(),
                 })),
-            ));
+            )));
         }
         // Read or not, it can be saved; or just what's not read yet.
         if chapters.iter().any(saveable) || torrents {
@@ -502,18 +504,27 @@ impl Gui {
                     "Mark it read"
                 },
             );
+            // (With a controller: its name opens it, beside its buttons.)
+            let open = reader(ReaderAction::Open {
+                id,
+                key: key.clone(),
+            });
             let line = row![
                 seen,
-                column![
-                    text(clip(&what, 80)).size(14).font(MEDIUM).color(if read {
-                        MUTED
-                    } else {
-                        TEXT
-                    }),
-                    text(by.join(" · ")).size(12).color(FAINT),
-                ]
-                .spacing(2)
-                .width(Fill),
+                nav::target(
+                    column![
+                        text(clip(&what, 80)).size(14).font(MEDIUM).color(if read {
+                            MUTED
+                        } else {
+                            TEXT
+                        }),
+                        text(by.join(" · ")).size(12).color(FAINT),
+                    ]
+                    .spacing(2)
+                    .width(Fill),
+                    Some(open)
+                )
+                .radius(6.0),
                 right,
             ]
             .spacing(12)
@@ -799,18 +810,20 @@ impl Gui {
             (_, None) => s.kind_name().to_owned(),
         };
         let mut card = column![
-            mouse_area(column![
-                stack![picture(cover, w, h, 12.0), over],
-                space().height(10),
-                text(clip(s.title(), if small { 28 } else { 34 }))
-                    .size(if small { 13 } else { 14 })
-                    .font(SEMI)
-                    .color(TEXT)
-                    .height(if small { 34 } else { 38 }),
-                text(meta).size(if small { 11 } else { 12 }).color(MUTED),
-            ])
-            .on_press(manga(MangaAction::OpenSaved(id)))
-            .interaction(iced::mouse::Interaction::Pointer),
+            nav::tap(
+                column![
+                    stack![picture(cover, w, h, 12.0), over],
+                    space().height(10),
+                    text(clip(s.title(), if small { 28 } else { 34 }))
+                        .size(if small { 13 } else { 14 })
+                        .font(SEMI)
+                        .color(TEXT)
+                        .height(if small { 34 } else { 38 }),
+                    text(meta).size(if small { 11 } else { 12 }).color(MUTED),
+                ],
+                manga(MangaAction::OpenSaved(id))
+            )
+            .radius(12.0),
         ]
         .width(w)
         .spacing(6);

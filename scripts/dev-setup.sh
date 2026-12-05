@@ -1,7 +1,8 @@
 #!/bin/sh
 # What building and testing Ichioshi needs, on Ubuntu or Debian (GitHub's
 # runners, Claude Code's cloud sessions): the system's development files
-# (GStreamer, libass, WebKitGTK for the sign-in window), what tests use
+# (GStreamer, libass, WebKitGTK for the sign-in window, libudev for
+# controllers), what tests use
 # (GStreamer's plugins, ffmpeg, Vulkan in software for GPU tests), and the
 # phone app's npm packages. Safe to run again.
 #   scripts/dev-setup.sh            all of it
@@ -14,7 +15,7 @@ packages="build-essential pkg-config cmake clang curl unzip xz-utils zstd libarc
     libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
     libass-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev glib-networking
-    libxkbcommon-dev libwayland-dev libdbus-1-dev
+    libxkbcommon-dev libwayland-dev libdbus-1-dev libudev-dev
     ffmpeg libvulkan1 mesa-vulkan-drivers"
 missing=""
 for p in $packages; do

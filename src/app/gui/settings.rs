@@ -93,6 +93,12 @@ impl Gui {
                     self.drive_section(false),
                 ))
                 .push(self.player_settings())
+                .push(group(
+                    "Controller",
+                    "A controller's UI (a Steam Deck's, a gamepad's): bigger, moved around \
+                     with the d-pad, its buttons' names along the bottom.",
+                    super::controller::settings(self),
+                ))
                 .push(self.update_settings());
         }
         page(c)

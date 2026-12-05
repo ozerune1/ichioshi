@@ -2,10 +2,10 @@
 //! type, genre, tag and your lists.
 
 use chrono::Datelike;
-use iced::widget::{Column, Row, column, container, mouse_area, row, space, stack, text};
+use iced::widget::{Column, Row, column, container, row, space, stack, text};
 use iced::{Alignment, Color, Element};
 
-use super::{Gui, Message, act, edit};
+use super::{Gui, Message, act, edit, nav};
 use crate::app::discover_ui::{LIST_CHOICES, Loaded, list_choice_name};
 use crate::app::{Action, Origin};
 use crate::browse::{self, COUNTRIES, Filter, GENRES, Media, Season, Sort};
@@ -559,9 +559,6 @@ impl Gui {
                 .color(FAINT),
             );
         }
-        mouse_area(c)
-            .on_press(on_press)
-            .interaction(iced::mouse::Interaction::Pointer)
-            .into()
+        nav::tap(c, on_press).radius(12.0).into()
     }
 }

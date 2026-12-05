@@ -10,7 +10,7 @@ use iced::widget::{
 use iced::{Alignment, Element, Fill, Font, Task, font};
 
 use super::style::*;
-use super::{Gui, Message, act};
+use super::{Gui, Message, act, nav};
 use crate::app::Action;
 use crate::app::novel_reader_ui::{NovelAction, NovelReading};
 use crate::app::reader_ui::ReaderAction;
@@ -114,6 +114,7 @@ impl Gui {
             border: rounded(8.0),
             ..Default::default()
         });
+        let close = nav::target(close, Some(act(Action::Reader(ReaderAction::Close)))).radius(8.0);
         let bar = row![
             close,
             text(clip(&r.part_title(), 48))
@@ -174,29 +175,30 @@ impl Gui {
             .map(|(i, _)| *i);
         for (i, name) in r.book.contents() {
             let on = Some(i) == here;
-            list = list.push(
-                button(
-                    text(name)
-                        .size(15)
-                        .font(if on { SEMI } else { INTER })
-                        .color(if on { ACCENT } else { TEXT }),
-                )
-                .width(Fill)
-                .padding([8, 12])
-                .on_press(novel(NovelAction::Part(i)))
-                .style(move |_, status| button::Style {
-                    background: Some(fill_color(
-                        if on || matches!(status, button::Status::Hovered) {
-                            SURFACE2
-                        } else {
-                            SURFACE
-                        },
-                    )),
-                    text_color: TEXT,
-                    border: rounded(8.0),
-                    ..Default::default()
-                }),
-            );
+            let item = button(
+                text(name)
+                    .size(15)
+                    .font(if on { SEMI } else { INTER })
+                    .color(if on { ACCENT } else { TEXT }),
+            )
+            .width(Fill)
+            .padding([8, 12])
+            .on_press(novel(NovelAction::Part(i)))
+            .style(move |_, status| button::Style {
+                background: Some(fill_color(
+                    if on || matches!(status, button::Status::Hovered) {
+                        SURFACE2
+                    } else {
+                        SURFACE
+                    },
+                )),
+                text_color: TEXT,
+                border: rounded(8.0),
+                ..Default::default()
+            });
+            // (The part you're in first in the controller's focus.)
+            let item = nav::target(item, Some(novel(NovelAction::Part(i)))).radius(8.0);
+            list = list.push(if on { nav::start(item) } else { item.into() });
         }
         if r.book.contents().is_empty() {
             list = list.push(weak("The book has no contents to go by."));

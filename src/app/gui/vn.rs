@@ -2,14 +2,12 @@
 //! your VNDB list; its game, on GOG or Steam), the library of them, and
 //! the accounts (VNDB, Steam, GOG) in Settings › Lists.
 
-use iced::widget::{
-    Column, Row, column, container, mouse_area, rich_text, row, space, span, stack, text,
-};
+use iced::widget::{Column, Row, column, container, rich_text, row, space, span, stack, text};
 use iced::{Alignment, Color, Element, Fill};
 
 use super::library::rule;
 use super::series::open_url;
-use super::{Gui, Message, act, edit};
+use super::{Gui, Message, act, edit, nav};
 use crate::app::discover_ui::Loaded;
 use crate::app::vn_ui::{FileUse, LANGUAGES, VnAction, VnPage};
 use crate::app::{Action, Origin, fmt_bytes};
@@ -313,10 +311,7 @@ impl Gui {
                 .color(FAINT),
             );
         }
-        mouse_area(c)
-            .on_press(on_press)
-            .interaction(iced::mouse::Interaction::Pointer)
-            .into()
+        nav::tap(c, on_press).radius(12.0).into()
     }
 
     pub(super) fn vn_page<'a>(&'a self, p: &'a VnPage) -> Element<'a, Message> {
@@ -589,7 +584,7 @@ impl Gui {
             c = c
                 .push(
                     row![
-                        primary("▶  Play", Some(vn(VnAction::Play(id)))),
+                        nav::start(primary("▶  Play", Some(vn(VnAction::Play(id))))),
                         secondary("Open folder", Some(vn(VnAction::OpenFolder(id)))),
                         link("Delete its files", Some(vn(VnAction::Uninstall(id)))),
                     ]

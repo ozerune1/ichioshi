@@ -3,12 +3,10 @@
 
 use std::collections::BTreeSet;
 
-use iced::widget::{
-    Column, Row, button, column, container, mouse_area, row, scrollable, space, stack, text,
-};
+use iced::widget::{Column, Row, button, column, container, row, scrollable, space, stack, text};
 use iced::{Alignment, Background, Border, Color, Element, Fill, Shadow, Vector, gradient};
 
-use super::{Filter, Gui, Message, act, edit};
+use super::{Filter, Gui, Message, act, edit, nav};
 use crate::app::watching::{PlayerAction, clock, up_next};
 use crate::app::{Action, EngineState, Origin, Page, fmt_bytes};
 use crate::library::Series;
@@ -74,7 +72,9 @@ impl Gui {
     // ── Sidebar ───────────────────────────────────────────────────────
 
     /// Where the app's pages are: (icon, name, badge, is it this one, go).
-    fn places(&self) -> Vec<(&'static str, &'static str, Option<String>, bool, Message)> {
+    pub(super) fn places(
+        &self,
+    ) -> Vec<(&'static str, &'static str, Option<String>, bool, Message)> {
         let page = &self.app.page;
         let in_library = |id: u64| self.app.library.find(id).is_some();
         let came_from = |o: Origin| matches!(page, Page::Anime(ap) if ap.origin == o);
@@ -613,7 +613,9 @@ impl Gui {
             }
             let disk = on_disk(self, s.anilist_id);
             if let Some(next) = up_next(s, disk.iter().copied(), a.list_progress(s.anilist_id)) {
-                shelf = shelf.push(self.continue_card(s, next));
+                // (With a controller, the focus starts on the first.)
+                let card = self.continue_card(s, next);
+                shelf = shelf.push(if shelved == 0 { nav::start(card) } else { card });
                 shelved += 1;
             }
         }
@@ -748,19 +750,21 @@ impl Gui {
             .color(FAINT)
         };
         let mut card = column![
-            mouse_area(column![
-                poster,
-                space().height(10),
-                text(clip(s.title(), if small { 28 } else { 34 }))
-                    .size(if small { 13 } else { 14 })
-                    .font(SEMI)
-                    .color(TEXT)
-                    .height(if small { 34 } else { 38 }),
-                text(meta).size(if small { 11 } else { 12 }).color(MUTED),
-                state,
-            ])
-            .on_press(act(Action::OpenSeries(id)))
-            .interaction(iced::mouse::Interaction::Pointer),
+            nav::tap(
+                column![
+                    poster,
+                    space().height(10),
+                    text(clip(s.title(), if small { 28 } else { 34 }))
+                        .size(if small { 13 } else { 14 })
+                        .font(SEMI)
+                        .color(TEXT)
+                        .height(if small { 34 } else { 38 }),
+                    text(meta).size(if small { 11 } else { 12 }).color(MUTED),
+                    state,
+                ],
+                act(Action::OpenSeries(id))
+            )
+            .radius(12.0),
         ]
         .width(w)
         .spacing(6);
@@ -783,24 +787,25 @@ impl Gui {
             .into_iter()
             .map(|s| StatusChoice(Some(s), kind))
             .collect();
-        let status = iced::widget::pick_list(
-            statuses,
-            Some(StatusChoice(shown.map(|e| e.status), kind)),
-            move |c: StatusChoice| match c.0 {
-                Some(s) if ready => change(id, Change::Status(s)),
-                _ => Message::Wake,
-            },
-        )
-        .text_size(12)
-        .padding([5, 8])
-        .style(pick_style)
-        .menu_style(menu_style);
+        let pick = move |c: StatusChoice| match c.0 {
+            Some(s) if ready => change(id, Change::Status(s)),
+            _ => Message::Wake,
+        };
+        let now = StatusChoice(shown.map(|e| e.status), kind);
+        let status_choices = statuses.iter().map(|c| (c.to_string(), pick(*c))).collect();
+        let status_now = statuses.iter().position(|c| *c == now);
+        let status = iced::widget::pick_list(statuses, Some(now), pick)
+            .text_size(12)
+            .padding([5, 8])
+            .style(pick_style)
+            .menu_style(menu_style);
         let mut r = Row::new().spacing(6).align_y(Alignment::Center);
-        r = r.push(if compact {
+        let status = if compact {
             status.width(iced::Length::FillPortion(3))
         } else {
             status
-        });
+        };
+        r = r.push(nav::choice(status, status_choices, status_now).radius(8.0));
         if let Some(e) = shown {
             let scores: Vec<ScoreChoice> = (0..=10)
                 .rev()
@@ -810,18 +815,20 @@ impl Gui {
                 n: e.score.round().clamp(0.0, 10.0) as u8,
                 short: compact,
             };
-            let score = iced::widget::pick_list(scores, Some(now), move |c: ScoreChoice| {
-                change(id, Change::Score(f32::from(c.n)))
-            })
-            .text_size(12)
-            .padding([5, 8])
-            .style(pick_style)
-            .menu_style(menu_style);
-            r = r.push(if compact {
+            let pick = move |c: ScoreChoice| change(id, Change::Score(f32::from(c.n)));
+            let score_choices = scores.iter().map(|c| (c.to_string(), pick(*c))).collect();
+            let score_now = scores.iter().position(|c| *c == now);
+            let score = iced::widget::pick_list(scores, Some(now), pick)
+                .text_size(12)
+                .padding([5, 8])
+                .style(pick_style)
+                .menu_style(menu_style);
+            let score = if compact {
                 score.width(iced::Length::FillPortion(2))
             } else {
                 score
-            });
+            };
+            r = r.push(nav::choice(score, score_choices, score_now).radius(8.0));
         }
         r.into()
     }
@@ -920,10 +927,15 @@ impl Gui {
             left: 300.0,
             ..Default::default()
         });
-        mouse_area(stack![picture, shade, caption, play])
-            .on_press(act(Action::OpenSeries(id)))
-            .interaction(iced::mouse::Interaction::Pointer)
-            .into()
+        // (With a controller: X plays it.)
+        let play_next = act(Action::Player(PlayerAction::Play { id, episode: next }));
+        nav::tap(
+            stack![picture, shade, caption, play],
+            act(Action::OpenSeries(id)),
+        )
+        .radius(14.0)
+        .also(format!("Play episode {next}"), play_next)
+        .into()
     }
 }
 

@@ -10,7 +10,7 @@ use iced::{
     Vector, font, gradient,
 };
 
-use super::Message;
+use super::{Message, nav};
 use crate::tracking::Status;
 
 pub(super) const BG: Color = Color::from_rgb8(0x0d, 0x0f, 0x14);
@@ -209,7 +209,8 @@ pub(super) fn primary<'a>(
     on_press: Option<Message>,
 ) -> Element<'a, Message> {
     let enabled = on_press.is_some();
-    button(text(label).size(14).font(SEMI).color(Color::WHITE))
+    let press = on_press.clone();
+    let b = button(text(label).size(14).font(SEMI).color(Color::WHITE))
         .padding([10, 18])
         .on_press_maybe(on_press)
         .style(move |_, status| button::Style {
@@ -230,8 +231,8 @@ pub(super) fn primary<'a>(
                 Shadow::default()
             },
             ..button::Style::default()
-        })
-        .into()
+        });
+    nav::target(b, press).into()
 }
 
 /// Other things to do: outlined.
@@ -266,7 +267,8 @@ fn outlined<'a>(
     color: Color,
 ) -> Element<'a, Message> {
     let enabled = on_press.is_some();
-    button(
+    let press = on_press.clone();
+    let b = button(
         text(label)
             .size(size)
             .font(MEDIUM)
@@ -289,8 +291,8 @@ fn outlined<'a>(
             radius: 9.0.into(),
         },
         ..button::Style::default()
-    })
-    .into()
+    });
+    nav::target(b, press).radius(9.0).into()
 }
 
 /// Seen or not (an episode watched, a chapter read), and a tap to mark it
@@ -306,7 +308,7 @@ pub(super) fn seen_toggle<'a>(seen: bool, on_press: Message, tip: &str) -> Eleme
         .center(20),
     )
     .padding(0)
-    .on_press(on_press)
+    .on_press(on_press.clone())
     .style(move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
@@ -324,6 +326,7 @@ pub(super) fn seen_toggle<'a>(seen: bool, on_press: Message, tip: &str) -> Eleme
             ..button::Style::default()
         }
     });
+    let mark = nav::target(mark, Some(on_press)).radius(10.0);
     iced::widget::tooltip(
         mark,
         container(text(tip.to_owned()).size(12).color(TEXT))
@@ -340,7 +343,8 @@ pub(super) fn link<'a>(
     on_press: Option<Message>,
 ) -> Element<'a, Message> {
     let enabled = on_press.is_some();
-    button(text(label).size(13).font(MEDIUM))
+    let press = on_press.clone();
+    let b = button(text(label).size(13).font(MEDIUM))
         .padding([4, 6])
         .on_press_maybe(on_press)
         .style(move |_, status| button::Style {
@@ -353,8 +357,8 @@ pub(super) fn link<'a>(
                 ACCENT
             },
             ..button::Style::default()
-        })
-        .into()
+        });
+    nav::target(b, press).radius(6.0).into()
 }
 
 /// A selectable chip (filters, choices).
@@ -371,7 +375,8 @@ pub(super) fn tri_chip<'a>(
         Some(Choice::Include) => format!("+ {label}"),
         Some(Choice::Exclude) => format!("− {label}"),
     };
-    button(text(shown).size(13).font(MEDIUM).color(match state {
+    let press = on_press.clone();
+    let b = button(text(shown).size(13).font(MEDIUM).color(match state {
         None => MUTED,
         Some(Choice::Include) => Color::WHITE,
         Some(Choice::Exclude) => RED,
@@ -396,8 +401,8 @@ pub(super) fn tri_chip<'a>(
         },
         text_color: TEXT,
         ..button::Style::default()
-    })
-    .into()
+    });
+    nav::target(b, Some(press)).radius(18.0).into()
 }
 
 pub(super) fn chip<'a>(
@@ -405,7 +410,8 @@ pub(super) fn chip<'a>(
     on: bool,
     on_press: Option<Message>,
 ) -> Element<'a, Message> {
-    button(
+    let press = on_press.clone();
+    let b = button(
         text(label)
             .size(13)
             .font(MEDIUM)
@@ -428,8 +434,8 @@ pub(super) fn chip<'a>(
         },
         text_color: TEXT,
         ..button::Style::default()
-    })
-    .into()
+    });
+    nav::target(b, press).radius(18.0).into()
 }
 
 // ── Fields ────────────────────────────────────────────────────────────
@@ -490,14 +496,14 @@ pub(super) fn check<'a>(
                 text_color: Some(TEXT),
             }
         });
-    mouse_area(
+    let area = mouse_area(
         row![boxed, text(label).size(14).color(TEXT)]
             .spacing(10)
             .align_y(Alignment::Center),
     )
-    .on_press(flip)
-    .interaction(iced::mouse::Interaction::Pointer)
-    .into()
+    .on_press(flip.clone())
+    .interaction(iced::mouse::Interaction::Pointer);
+    nav::target(area, Some(flip)).radius(6.0).into()
 }
 
 pub(super) fn pick_style(_: &Theme, _: pick_list::Status) -> pick_list::Style {
@@ -542,12 +548,20 @@ pub(super) fn dropdown<'a, T>(
 where
     T: ToString + PartialEq + Clone + 'a,
 {
-    pick_list(options, selected, on_select)
+    // (With a controller: its options listed to pick from.)
+    let choices = options
+        .iter()
+        .map(|o| (o.to_string(), on_select(o.clone())))
+        .collect();
+    let chosen = selected
+        .as_ref()
+        .and_then(|s| options.iter().position(|o| o == s));
+    let list = pick_list(options, selected, on_select)
         .text_size(13)
         .padding([7, 10])
         .style(pick_style)
-        .menu_style(menu_style)
-        .into()
+        .menu_style(menu_style);
+    nav::choice(list, choices, chosen).into()
 }
 
 pub(super) fn scroll_style(_: &Theme, _: scrollable::Status) -> scrollable::Style {
@@ -809,16 +823,17 @@ pub(super) fn dialog<'a>(
             },
             ..Default::default()
         });
+    // (The controller's focus kept in it while it's open.)
     stack![
         base,
-        opaque(
+        nav::layer(opaque(
             mouse_area(
                 container(opaque(panel))
                     .center(Fill)
                     .style(|_| fill(Color::BLACK.scale_alpha(0.55)))
             )
             .on_press(dismiss)
-        )
+        ))
     ]
     .into()
 }
@@ -869,7 +884,7 @@ fn sheet<'a>(
     .on_press(dismiss);
     stack![
         base,
-        opaque(
+        nav::layer(opaque(
             container(
                 // (A tall sheet still leaves a strip of the page showing.)
                 column![above, opaque(panel)]
@@ -880,7 +895,7 @@ fn sheet<'a>(
                     })
             )
             .style(|_| fill(Color::BLACK.scale_alpha(0.55)))
-        )
+        ))
     ]
     .into()
 }

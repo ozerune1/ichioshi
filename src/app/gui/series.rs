@@ -8,7 +8,7 @@ use iced::widget::{Column, Row, column, container, mouse_area, row, space, stack
 use iced::{Alignment, Background, Color, Element, Fill, Length, gradient};
 
 use super::library::{change, rule};
-use super::{Gui, Message, act, edit};
+use super::{Gui, Message, act, edit, nav};
 use crate::app::library_ui::{Coverage, EpisodeRow as Episode};
 use crate::app::watching::{PlayerAction, clock, up_next};
 use crate::app::{
@@ -154,6 +154,7 @@ impl Gui {
             border: rounded(8.0),
             ..Default::default()
         });
+        let back = nav::target(back, Some(act(Action::Back))).radius(8.0);
         let cover = self.images.get(
             anime
                 .cover_large
@@ -666,7 +667,7 @@ impl Gui {
         if let Some((mark, what)) = self.app.listed_watched(id, n) {
             title = title.push(with_tip(badge(mark, GREEN), what));
         }
-        let mut middle = column![title].spacing(5).width(Fill);
+        let mut middle = column![title].spacing(5);
         // Its file's release: group, BD or WEB, dual audio, censored.
         if present && let Some(r) = self.app.episode_release(id, n).filter(|r| !r.is_empty()) {
             middle = middle.push(release_tags(r));
@@ -859,6 +860,14 @@ impl Gui {
             Some((w, r)) => (w, r),
             None => (space().width(0).into(), space().width(0).into()),
         };
+        // (With a controller: its name plays it, beside its buttons.)
+        let play = act(Action::Player(PlayerAction::Play { id, episode: n }));
+        let middle: Element<'_, Message> = container(middle).width(Fill).into();
+        let middle: Element<'_, Message> = if present {
+            nav::target(middle, Some(play.clone())).radius(6.0).into()
+        } else {
+            middle
+        };
         // A phone's: two lines, the episode, then when and what to do.
         let line: Element<'_, Message> = if compact() {
             column![
@@ -895,7 +904,7 @@ impl Gui {
             });
         if present {
             mouse_area(row)
-                .on_press(act(Action::Player(PlayerAction::Play { id, episode: n })))
+                .on_press(play)
                 .interaction(iced::mouse::Interaction::Pointer)
                 .into()
         } else {
@@ -1666,10 +1675,7 @@ fn release_row<'a>(
             ..Default::default()
         });
     match on_press {
-        Some(m) => mouse_area(boxed)
-            .on_press(m)
-            .interaction(iced::mouse::Interaction::Pointer)
-            .into(),
+        Some(m) => nav::tap(boxed, m).radius(8.0).into(),
         None => boxed.into(),
     }
 }
@@ -1768,7 +1774,8 @@ fn actions_and_lists<'a>(
             .spacing(14)
             .into()
     } else {
-        row![buttons, space::horizontal(), lists]
+        // (With a controller, the focus starts on them: Play.)
+        row![nav::start(buttons), space::horizontal(), lists]
             .align_y(Alignment::Center)
             .into()
     }

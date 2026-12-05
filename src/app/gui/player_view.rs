@@ -18,9 +18,9 @@ use iced::{
 };
 use iced_video_player::VideoPlayer;
 
-use super::Message;
 use super::player::{Msg, Panel, Player, SKIP, SPEEDS, Setting, TrackChoice, clock, speed_label};
 use super::style::{ACCENT, BOLD, MEDIUM, SEMI, fill_color, rounded};
+use super::{Message, nav};
 use crate::player::{Part, TrackKind};
 
 macro_rules! icons {
@@ -115,7 +115,8 @@ fn tool<'a>(handle: &svg::Handle, size: f32, msg: Option<Msg>, on: bool) -> Elem
     } else {
         WHITE
     };
-    button(container(icon(handle, size, color)).center(size + 18.0))
+    let press = msg.clone().map(m);
+    let b = button(container(icon(handle, size, color)).center(size + 18.0))
         .padding(0)
         .on_press_maybe(msg.map(m))
         .style(move |_, status| button::Style {
@@ -128,8 +129,8 @@ fn tool<'a>(handle: &svg::Handle, size: f32, msg: Option<Msg>, on: bool) -> Elem
             },
             border: rounded(999.0),
             ..button::Style::default()
-        })
-        .into()
+        });
+    nav::target(b, press).radius(999.0).into()
 }
 
 fn scrim(top: bool, height: f32) -> Element<'static, Message> {
@@ -236,7 +237,8 @@ impl Player {
                     Panel::Tracks => self.tracks_panel(),
                     Panel::Settings => settings_panel(settings, prefs, own, self.speed, locked),
                 };
-                layers.push(
+                // (A controller's focus kept in it while it's open.)
+                layers.push(nav::layer(
                     container(content)
                         .width(Fill)
                         .height(Fill)
@@ -246,9 +248,8 @@ impl Player {
                             bottom: 150.0,
                             right: 40.0,
                             ..Default::default()
-                        })
-                        .into(),
-                );
+                        }),
+                ));
             }
             layers.push(self.controls(next, prev, fullscreen));
         }
@@ -578,7 +579,8 @@ impl Player {
             .align_x(Alignment::Center)
             .align_y(Alignment::End)
             .padding(iced::Padding {
-                bottom: 28.0,
+                // (Room under it for a controller's hints.)
+                bottom: if nav::shown() { 48.0 } else { 28.0 },
                 left: 24.0,
                 right: 24.0,
                 top: 0.0,
@@ -776,17 +778,24 @@ impl Player {
                     } else {
                         Msg::Subs(c)
                     };
-                    button(row![mark, label].spacing(10).align_y(Alignment::Center))
+                    let b = button(row![mark, label].spacing(10).align_y(Alignment::Center))
                         .width(Fill)
                         .padding([7, 10])
-                        .on_press(m(msg))
+                        .on_press(m(msg.clone()))
                         .style(|_, status| button::Style {
                             background: matches!(status, button::Status::Hovered)
                                 .then(|| fill_color(Color::WHITE.scale_alpha(0.08))),
                             border: rounded(8.0),
                             ..button::Style::default()
-                        })
-                        .into()
+                        });
+                    // (With a controller, the focus starts on the audio
+                    // playing.)
+                    let b = nav::target(b, Some(m(msg))).radius(8.0);
+                    if on && kind == TrackKind::Audio {
+                        nav::start(b)
+                    } else {
+                        b.into()
+                    }
                 })
                 .collect();
             // Subtitles get a delay (as IINA's panel has): Z and X too.
@@ -852,7 +861,8 @@ fn settings_panel<'a>(
     locked: bool,
 ) -> Element<'a, Message> {
     let switch = |label: &'static str, on: bool, which: Setting| {
-        toggler(on)
+        let flip = m(Msg::Setting(which, !on));
+        let t = toggler(on)
             .label(label)
             .text_size(14)
             .size(20)
@@ -878,7 +888,8 @@ fn settings_panel<'a>(
                 text_color: Some(WHITE),
                 border_radius: None,
                 padding_ratio: 0.12,
-            })
+            });
+        nav::target(t, Some(flip)).radius(8.0)
     };
     container(
         column![
@@ -924,7 +935,8 @@ fn settings_panel<'a>(
 fn speed_choices<'a>(speed: f64, locked: bool) -> Element<'a, Message> {
     let chips = SPEEDS.iter().map(|&s| {
         let on = (s - speed).abs() < 1e-6;
-        button(
+        let press = (!locked).then_some(m(Msg::Speed(s)));
+        let b = button(
             text(speed_label(s))
                 .size(13)
                 .font(if on { BOLD } else { MEDIUM })
@@ -943,8 +955,8 @@ fn speed_choices<'a>(speed: f64, locked: bool) -> Element<'a, Message> {
             text_color: WHITE,
             border: rounded(8.0),
             ..button::Style::default()
-        })
-        .into()
+        });
+        nav::target(b, press).radius(8.0).into()
     });
     let row = iced::widget::Row::with_children(chips).spacing(6);
     if locked {

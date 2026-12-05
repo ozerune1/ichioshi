@@ -4,10 +4,10 @@
 //! switch on top of both.
 
 use chrono::{Days, Local};
-use iced::widget::{Column, Row, button, column, container, mouse_area, row, space, text};
+use iced::widget::{Column, Row, button, column, container, row, space, text};
 use iced::{Alignment, Color, Element, Fill, Length};
 
-use super::{Gui, Message, act, edit};
+use super::{Gui, Message, act, edit, nav};
 use crate::app::Action;
 use crate::app::calendar_ui::{CalendarView, Entry, Mark, monday_of};
 
@@ -28,7 +28,7 @@ impl Gui {
     /// calendar.
     fn library_switch(&self, calendar: bool) -> Element<'_, Message> {
         let half = |name: &'static str, on: bool, to: Message| {
-            button(
+            let b = button(
                 container(
                     text(name)
                         .size(14)
@@ -39,7 +39,7 @@ impl Gui {
             )
             .width(Fill)
             .padding([8, 0])
-            .on_press(to)
+            .on_press(to.clone())
             .style(move |_, status| button::Style {
                 background: if on {
                     Some(fill_color(ACCENT.scale_alpha(0.22)))
@@ -51,7 +51,8 @@ impl Gui {
                 text_color: TEXT,
                 border: rounded(9.0),
                 ..button::Style::default()
-            })
+            });
+            nav::target(b, Some(to)).radius(9.0)
         };
         container(
             row![
@@ -270,7 +271,8 @@ impl Gui {
                 Some(ACCENT)
             };
             let color = if d.today { ACCENT } else { TEXT };
-            button(
+            let to = edit(move |g| g.cal_day = Some(date));
+            let b = button(
                 column![
                     text(date.format("%a").to_string()).size(11).color(MUTED),
                     text(date.format("%-d").to_string())
@@ -287,7 +289,7 @@ impl Gui {
             )
             .width(Fill)
             .padding([8, 0])
-            .on_press(edit(move |g| g.cal_day = Some(date)))
+            .on_press(to.clone())
             .style(move |_, _| button::Style {
                 background: picked.then(|| fill_color(ACCENT.scale_alpha(0.18))),
                 text_color: TEXT,
@@ -301,8 +303,8 @@ impl Gui {
                     radius: 10.0.into(),
                 },
                 ..Default::default()
-            })
-            .into()
+            });
+            nav::target(b, Some(to)).into()
         }))
         .spacing(4);
         let legend = Self::legend(&v);
@@ -457,9 +459,6 @@ impl Gui {
                 },
                 ..Default::default()
             });
-        mouse_area(card)
-            .on_press(act(e.open))
-            .interaction(iced::mouse::Interaction::Pointer)
-            .into()
+        nav::tap(card, act(e.open)).radius(8.0).into()
     }
 }

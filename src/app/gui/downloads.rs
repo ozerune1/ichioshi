@@ -5,7 +5,7 @@ use iced::widget::{Column, Row, column, container, row, space, text};
 use iced::{Alignment, Color, Element, Fill};
 use librqbit::TorrentStatsState;
 
-use super::{Gui, Message, act, edit};
+use super::{Gui, Message, act, edit, nav};
 use crate::app::servers_ui::ServersAction;
 use crate::app::{Action, EngineState, Picked, fmt_bytes, fmt_duration, fmt_speed};
 use crate::engine::TorrentHandle;
@@ -719,9 +719,9 @@ fn buttons<'a>(
 }
 
 fn outlined_red<'a>(label: &'a str, m: Message) -> Element<'a, Message> {
-    iced::widget::button(text(label).size(12).font(MEDIUM).color(RED))
+    let b = iced::widget::button(text(label).size(12).font(MEDIUM).color(RED))
         .padding([5, 10])
-        .on_press(m)
+        .on_press(m.clone())
         .style(|_, status| iced::widget::button::Style {
             background: Some(fill_color(
                 if matches!(status, iced::widget::button::Status::Hovered) {
@@ -737,8 +737,8 @@ fn outlined_red<'a>(label: &'a str, m: Message) -> Element<'a, Message> {
                 radius: 9.0.into(),
             },
             ..Default::default()
-        })
-        .into()
+        });
+    nav::target(b, Some(m)).radius(9.0).into()
 }
 
 fn torrent_card<'a>(id: crate::engine::TorrentId, handle: &TorrentHandle, book: bool) -> Card<'a> {

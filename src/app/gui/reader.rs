@@ -16,7 +16,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, Element, Fill, Task};
 
-use super::{Gui, Message, act, edit};
+use super::{Gui, Message, act, edit, nav};
 use crate::app::Action;
 use crate::app::discover_ui::Loaded;
 use crate::app::reader_ui::{ReaderAction, Reading};
@@ -281,23 +281,22 @@ impl Gui {
     pub(super) fn reader_view<'a>(&'a self, r: &'a Reading) -> Element<'a, Message> {
         let n = r.pages();
         let mut bar = Row::new().spacing(8).align_y(Alignment::Center);
-        bar = bar.push(
-            button(
-                row![
-                    text("←").size(14),
-                    text(clip(&r.title, 28)).size(13).font(MEDIUM)
-                ]
-                .spacing(6),
-            )
-            .padding([7, 12])
-            .on_press(reader(ReaderAction::Close))
-            .style(|_, _| button::Style {
-                background: Some(fill_color(SURFACE)),
-                text_color: TEXT,
-                border: rounded(8.0),
-                ..Default::default()
-            }),
-        );
+        let close = button(
+            row![
+                text("←").size(14),
+                text(clip(&r.title, 28)).size(13).font(MEDIUM)
+            ]
+            .spacing(6),
+        )
+        .padding([7, 12])
+        .on_press(reader(ReaderAction::Close))
+        .style(|_, _| button::Style {
+            background: Some(fill_color(SURFACE)),
+            text_color: TEXT,
+            border: rounded(8.0),
+            ..Default::default()
+        });
+        bar = bar.push(nav::target(close, Some(reader(ReaderAction::Close))).radius(8.0));
         let mut label = r.chapter.label();
         if let Some(t) = &r.chapter.title {
             label = format!("{label} · {t}");

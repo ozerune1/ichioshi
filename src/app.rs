@@ -111,6 +111,9 @@ struct Settings {
     torrents: bool,
     /// Novels' text size (points).
     novel_font: f32,
+    /// The controller UI (a Steam Deck's, a gamepad's): when it's up, how
+    /// big, the buttons' names.
+    controller: crate::controller::Settings,
 }
 
 impl Default for Settings {
@@ -135,6 +138,7 @@ impl Default for Settings {
             manga_dir: manga_ui::default_manga_dir(),
             torrents: true,
             novel_font: 18.0,
+            controller: Default::default(),
         }
     }
 }
@@ -2589,7 +2593,7 @@ impl App {
     /// What's downloading, for a phone's notification while the app's in
     /// the background: how many (under way or waiting), and how far along
     /// they are together, in bytes, where that's known.
-    pub(super) fn download_summary(&self) -> (usize, Option<f32>) {
+    pub(crate) fn download_summary(&self) -> (usize, Option<f32>) {
         let mut done = 0u64;
         let mut total = 0u64;
         let mut add = |have: u64, of: u64| {

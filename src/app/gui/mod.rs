@@ -7,6 +7,9 @@
 //! reading lists).
 
 mod calendar;
+mod controller;
+#[cfg(test)]
+mod controller_tests;
 #[cfg(test)]
 mod demo;
 mod dialogs;
@@ -19,7 +22,9 @@ mod images;
 mod library;
 mod manage;
 mod manga;
+mod nav;
 mod novel;
+mod pad;
 mod party;
 #[cfg(test)]
 mod party_tests;
@@ -114,6 +119,7 @@ pub fn run(rt: tokio::runtime::Handle, state_dir: PathBuf) -> iced::Result {
     .title(Gui::title)
     .subscription(Gui::subscription)
     .theme(|_: &Gui, _| Theme::Dark)
+    .scale_factor(Gui::scale_factor)
     .default_font(INTER);
     let app = style::FONTS
         .iter()
@@ -211,8 +217,15 @@ pub(super) enum Message {
     Scale(f32),
     /// The picture-in-picture window's display scale.
     PipScale(f32),
-    /// A window has the keyboard.
+    /// A window has the keyboard, or hasn't.
     Focused(iced::window::Id),
+    Unfocused(iced::window::Id),
+    /// A controller's button, way or stick (gui/pad.rs).
+    Pad(pad::Input),
+    /// What a pass of the controller's focus found (gui/nav.rs).
+    Nav(nav::Event),
+    /// The mouse used again (the controller UI gives way).
+    Pointer,
     DismissNote,
     /// The window is closing: stop downloads cleanly first.
     Close(iced::window::Id),
@@ -223,6 +236,8 @@ impl std::fmt::Debug for Message {
         match self {
             Message::Player(m) => write!(f, "Player({m:?})"),
             Message::Key(k, _) => write!(f, "Key({k:?})"),
+            Message::Pad(i) => write!(f, "Pad({i:?})"),
+            Message::Nav(e) => write!(f, "Nav({e:?})"),
             Message::Image(url, _) => write!(f, "Image({url})"),
             Message::Stream { id, episode, .. } => write!(f, "Stream({id}, {episode})"),
             Message::DirectStream { id, episode, .. } => {
@@ -238,6 +253,8 @@ impl std::fmt::Debug for Message {
                 Message::Scale(_) => "Scale",
                 Message::PipScale(_) => "PipScale",
                 Message::Focused(_) => "Focused",
+                Message::Unfocused(_) => "Unfocused",
+                Message::Pointer => "Pointer",
                 Message::DismissNote => "DismissNote",
                 _ => "Close",
             }),
@@ -323,6 +340,8 @@ pub(super) struct Gui {
     pip: Option<Pip>,
     /// The window with the keyboard.
     focused: Option<iced::window::Id>,
+    /// The controller UI (gui/controller.rs).
+    pad: controller::Pad,
     /// An episode playing in its site's own player (YouTube's), in a
     /// window of its own.
     #[cfg(not(target_os = "android"))]
@@ -372,6 +391,7 @@ impl Gui {
             main_window: None,
             pip: None,
             focused: None,
+            pad: controller::Pad::new(),
             #[cfg(not(target_os = "android"))]
             web_player: None,
         }
@@ -469,8 +489,19 @@ impl Gui {
             }
             Message::Focused(id) => {
                 self.focused = Some(id);
+                self.pad.window_active = true;
                 Task::none()
             }
+            // (Another app has the keyboard: a controller's for it.)
+            Message::Unfocused(id) => {
+                if self.focused.is_none_or(|f| f == id) {
+                    self.pad.window_active = false;
+                }
+                Task::none()
+            }
+            Message::Pad(input) => self.pad_input(input),
+            Message::Nav(event) => self.nav_event(event),
+            Message::Pointer => self.pointer_used(),
             Message::DismissNote => {
                 self.app.status = None;
                 Task::none()
@@ -492,7 +523,8 @@ impl Gui {
         };
         let pages = self.reader_fetch();
         let novel = self.novel_update();
-        Task::batch([task, self.images.fetch(&self.app.http), pages, novel])
+        let focus = self.controller_duties();
+        Task::batch([task, self.images.fetch(&self.app.http), pages, novel, focus])
     }
 
     /// The player in a small window of its own, over other windows.
@@ -726,9 +758,11 @@ impl Gui {
     /// The player's size: the main window's, or its picture-in-picture
     /// window's (subtitles are drawn for the picture's size).
     fn size_player(&mut self) {
+        // (The main window's drawn bigger in the controller UI: its points
+        // are bigger, its pixels the same.)
         let (size, scale) = match &self.pip {
             Some(pip) => (pip.size, pip.scale),
-            None => (self.window, self.scale),
+            None => (self.window, self.scale * self.pad.scale),
         };
         let px = (
             (size.width * scale).round() as u32,
@@ -1505,12 +1539,19 @@ impl Gui {
     }
 
     fn subscription(&self) -> Subscription<Message> {
+        let controllers = if self.app.settings.controller.mode == crate::controller::Mode::Off {
+            Subscription::none()
+        } else {
+            pad::subscription()
+        };
         Subscription::batch([
+            controllers,
             Subscription::run_with(Wakeups(self.wake.clone()), wakeups),
             iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick),
             iced::window::resize_events().map(|(id, size)| Message::Resized(id, size)),
             iced::event::listen_with(|event, _, id| match event {
                 iced::Event::Window(iced::window::Event::Focused) => Some(Message::Focused(id)),
+                iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::Unfocused(id)),
                 _ => None,
             }),
             iced::window::close_requests().map(Message::Close),
@@ -1520,18 +1561,24 @@ impl Gui {
 
     // ── Drawing ───────────────────────────────────────────────────────
 
+    /// The main window: what's on it, with the controller's focus (and
+    /// the mouse watched, to give the usual UI back).
     fn view(&self) -> Element<'_, Message> {
+        nav::root(self.screen(), self.pointer_watch())
+    }
+
+    fn screen(&self) -> Element<'_, Message> {
         // A novel's volume, over everything.
         if let Some(r) = &self.app.reader.novel
             && self.player.is_none()
         {
-            return self.with_note(self.novel_view(r));
+            return self.with_note(self.with_reader_hints(self.novel_view(r)));
         }
         // A manga's chapter, over everything.
         if let Some(r) = &self.app.reader.reading
             && self.player.is_none()
         {
-            return self.with_note(self.reader_view(r));
+            return self.with_note(self.with_reader_hints(self.reader_view(r)));
         }
         // (The player in its picture-in-picture window: the app's pages here.)
         if let Some(p) = &self.player
@@ -1550,6 +1597,11 @@ impl Gui {
                 (own.unwrap_or(&self.app.settings.prefs), own.is_some()),
                 self.app.party_locked(),
             );
+            let view = match self.player_hints() {
+                Some(hints) => stack![view, hints].into(),
+                None => view,
+            };
+            let view = self.chooser(view);
             return self.with_note(match &self.app.discussion {
                 Some(d) => self.discussion(view, d),
                 None => view,
@@ -1570,14 +1622,28 @@ impl Gui {
             Page::Calendar => self.calendar_page(),
             Page::Party => self.party_page(),
         };
+        // (The controller UI's: over the page, between its bars.)
+        if self.controller_ui() && !style::compact() {
+            let page = self.chooser(self.dialogs(page));
+            return self.with_note(self.controller_frame(page));
+        }
         let body: Element<'_, Message> = if style::compact() {
             self.phone_frame(page)
         } else {
             let page = container(page).width(Fill).height(Fill).style(|_| fill(BG));
             row![self.sidebar(), page].into()
         };
-        let page = self.dialogs(body);
+        let page = self.chooser(self.dialogs(body));
         self.with_note(page)
+    }
+
+    /// A reader with what the controller's buttons do there.
+    fn with_reader_hints<'a>(&'a self, view: Element<'a, Message>) -> Element<'a, Message> {
+        let view = self.chooser(view);
+        match self.reader_hints() {
+            Some(hints) => stack![view, hints].into(),
+            None => view,
+        }
     }
 
     /// The page, with the app's note in the corner if there is one.
@@ -1621,6 +1687,8 @@ impl Gui {
             ]
             .into();
         }
+        // (Over the controller UI's hints.)
+        let bottom = if self.controller_ui() { 64.0 } else { 20.0 };
         stack![
             page,
             container(container(toast).max_width(560))
@@ -1628,7 +1696,12 @@ impl Gui {
                 .height(Fill)
                 .align_x(Alignment::End)
                 .align_y(Alignment::End)
-                .padding(20)
+                .padding(iced::Padding {
+                    top: 20.0,
+                    right: 20.0,
+                    bottom,
+                    left: 20.0,
+                })
         ]
         .into()
     }

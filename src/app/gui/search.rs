@@ -1,11 +1,11 @@
 //! Searching: anime on AniList (with what SeaDex has for each), and
 //! picking which files of a release to download.
 
-use iced::widget::{Column, Row, column, container, mouse_area, row, space, text};
+use iced::widget::{Column, Row, column, container, row, space, text};
 use iced::{Alignment, Element, Fill, Length};
 
 use super::series::{header_row, with_tip};
-use super::{Gui, Message, act, edit};
+use super::{Gui, Message, act, edit, nav};
 use crate::app::{Action, FilesPage, Page, Picker, fmt_bytes, is_video};
 use crate::media::MediaKind;
 use crate::seadex::Anime;
@@ -173,14 +173,14 @@ impl Gui {
         if in_library {
             r = r.push(badge("In your library", GREEN));
         }
-        mouse_area(
+        nav::tap(
             container(r)
                 .padding(12)
                 .width(Fill)
                 .style(|_| card_style(SURFACE)),
+            act(Action::OpenAnime(i)),
         )
-        .on_press(act(Action::OpenAnime(i)))
-        .interaction(iced::mouse::Interaction::Pointer)
+        .radius(12.0)
         .into()
     }
 
