@@ -1511,10 +1511,10 @@ fn release_tags<'a>(r: &crate::library::EpisodeRelease) -> Element<'a, Message> 
     if let Some(s) = &r.source {
         tags = tags.push(badge(s.clone(), if s == "BD" { ACCENT } else { MUTED }));
     }
-    match r.dual_audio {
-        Some(true) => tags = tags.push(badge("Dual audio", GREEN)),
-        Some(false) => tags = tags.push(text("Japanese only").size(11).color(FAINT)),
-        None => {}
+    match (r.dual_audio, r.audio_label()) {
+        (Some(true), Some(l)) => tags = tags.push(badge(l, GREEN)),
+        (_, Some(l)) => tags = tags.push(text(l).size(11).color(FAINT)),
+        _ => {}
     }
     match r.censored {
         Some(true) => tags = tags.push(badge("Censored", GOLD)),

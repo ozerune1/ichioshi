@@ -1253,6 +1253,20 @@ mod tests {
             (r.source.as_deref(), r.dual_audio),
             (Some("WEB"), Some(false))
         );
+        // A release named with "Multi-Subs", Japanese audio only: Sonarr
+        // read the file, and that's what it has.
+        let subs: File = serde_json::from_value(json!({"id": 3, "releaseGroup": "VARYG",
+            "relativePath": "Season 01/Lamp Street - S01E06 - WEBDL-1080p.mkv",
+            "sceneName": "Lamp Street S01E06 1080p CR WEB-DL AAC2.0 H 264-VARYG (Lamp Street, Multi-Subs)",
+            "quality": {"quality": {"source": "web"}}, "mediaInfo": {"audioLanguages": "jpn"}}))
+        .unwrap();
+        let r = subs.release();
+        assert_eq!(r.dual_audio, Some(false));
+        assert_eq!(r.audio_label().as_deref(), Some("Japanese only"));
+        let both: File = serde_json::from_value(json!({"id": 4,
+            "mediaInfo": {"audioLanguages": "Japanese/English"}}))
+        .unwrap();
+        assert_eq!(both.release().dual_audio, Some(true));
     }
 
     /// Managing a series: interactive search and grabbing, files, renames,

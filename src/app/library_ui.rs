@@ -183,7 +183,7 @@ impl App {
                 continue;
             };
             for (rel, len) in stats.episodes.values() {
-                if s.releases.get(rel).is_none_or(|d| d.len != *len) {
+                if s.releases.get(rel).is_none_or(|d| !d.current(*len)) {
                     todo.push((s.anilist_id, s.folder.join(rel), rel.clone(), *len));
                     if todo.len() >= 16 {
                         break 'all;
@@ -217,8 +217,15 @@ impl App {
         self.lib.describing = false;
         for (id, rel, len, release) in read {
             if let Some(s) = self.library.find_mut(id) {
-                s.releases
-                    .insert(rel, crate::library::Described { len, release });
+                let version = crate::library::DESCRIBED;
+                s.releases.insert(
+                    rel,
+                    crate::library::Described {
+                        len,
+                        release,
+                        version,
+                    },
+                );
             }
         }
         // Files no longer there take theirs with them.
@@ -244,7 +251,7 @@ impl App {
         let (rel, len) = self.pages.stats.get(&id)?.episodes.get(&n)?;
         s.releases
             .get(rel)
-            .filter(|d| d.len == *len)
+            .filter(|d| d.current(*len))
             .map(|d| &d.release)
     }
 

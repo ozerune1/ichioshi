@@ -455,10 +455,13 @@ fn episode(ui: &mut Ui, id: u64, e: &EpisodeRow, coverage: &Coverage<'_>) -> Val
         if let Some(s) = &r.source {
             tags.push(json!({"label": s, "tone": if s == "BD" { "accent" } else { "muted" }}));
         }
-        match r.dual_audio {
-            Some(true) => tags.push(json!({"label": "Dual audio", "tone": "good"})),
-            Some(false) => tags.push(json!({"label": "Japanese only", "tone": "faint"})),
-            None => {}
+        if let Some(l) = r.audio_label() {
+            let tone = if r.dual_audio == Some(true) {
+                "good"
+            } else {
+                "faint"
+            };
+            tags.push(json!({"label": l, "tone": tone}));
         }
         match r.censored {
             Some(true) => tags.push(json!({"label": "Censored", "tone": "warn"})),
