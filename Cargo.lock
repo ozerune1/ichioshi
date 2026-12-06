@@ -3924,6 +3924,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "chrono",
+ "crc32fast",
  "dirs",
  "dom_query 0.29.0",
  "fancy-regex",

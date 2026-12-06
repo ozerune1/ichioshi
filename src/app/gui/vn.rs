@@ -640,6 +640,23 @@ impl Gui {
                 }
                 c = c.push(line);
             }
+            // On a Steam Deck: in Steam's library, as a non-Steam game
+            // (started there through Ichioshi).
+            if s.steam_deck && game.steam.is_none() {
+                let add = vn(VnAction::AddToSteam(id));
+                c = c.push(if s.in_steam.contains_key(&id) {
+                    line(vec![
+                        weak("In Steam's library, as a non-Steam game (once Steam restarts, if just added)")
+                            .into(),
+                        link("Add again", Some(add)),
+                    ])
+                } else {
+                    line(vec![
+                        secondary("Add to Steam", Some(add)),
+                        weak("To start it from Steam's library, in Game Mode too").into(),
+                    ])
+                });
+            }
         } else if s.gog_owned_product(id).is_some() {
             c = c.push(
                 row![

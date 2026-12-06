@@ -16,6 +16,8 @@ chrono = "0.4"
 dirs = "7"
 fancy-regex = "0.20"
 flate2 = "1"
+# (Steam's app id for a non-Steam game: a CRC-32.)
+crc32fast = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 libc = "0.2"
 # libass is loaded at run time (it draws text subtitles; without it they don't show).

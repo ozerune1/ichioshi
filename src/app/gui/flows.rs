@@ -8584,6 +8584,26 @@ fn visual_novels_from_vndb_and_gog() {
     let dir_of = game.dir.clone();
     save(&h, &out, "3-installed");
 
+    // On a Steam Deck: added to Steam's library, as a non-Steam game that
+    // starts it through Ichioshi; then said.
+    assert!(!shows(&h, "Add to Steam"));
+    let steam = base.path().join("Steam");
+    std::fs::create_dir_all(steam.join("userdata/1002/config")).unwrap();
+    h.app.vn.steam_deck = true;
+    h.app.vn.steam_roots = vec![steam.clone()];
+    click(&mut h, "Add to Steam");
+    let list = steam.join("userdata/1002/config/shortcuts.vdf");
+    assert_eq!(
+        crate::vn::steam_shortcuts::vns(&list).first().map(|v| v.0),
+        Some(17)
+    );
+    assert!(shows(
+        &h,
+        "In Steam's library, as a non-Steam game (once Steam restarts, if just added)"
+    ));
+    save(&h, &out, "3b-in-steam");
+    h.app.vn.steam_deck = false;
+
     // The DLC taken out, then put back.
     h.app
         .perform(Action::Vn(crate::app::vn_ui::VnAction::SetDlc(

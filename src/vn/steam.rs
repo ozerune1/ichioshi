@@ -303,7 +303,7 @@ fn xml(text: &str) -> Result<roxmltree::Document<'_>, roxmltree::Error> {
 }
 
 /// Where Steam keeps its things here.
-fn roots() -> Vec<PathBuf> {
+pub(crate) fn roots() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(home) = dirs::home_dir() {
         out.push(home.join(".local/share/Steam"));

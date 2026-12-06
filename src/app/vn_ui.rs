@@ -22,7 +22,7 @@ use crate::vn::shop::Shop;
 use crate::vn::vndb::{self, Ask, Label, ListEntry, Release, Sort, Vn};
 use crate::vn::{
     VnLibrary, gog, install, itch, jast, locale_remulator, patchmoe, phone_runtime, play, prices,
-    runners, shop, steam, windows_locale,
+    runners, shop, steam, steam_shortcuts, windows_locale,
 };
 
 /// How long a page of visual novels is kept.
@@ -827,6 +827,25 @@ pub(super) struct VnState {
     /// test asks; otherwise a page never asks the real ones.
     #[cfg(test)]
     pub(super) free_sites_in_tests: bool,
+    /// On a Steam Deck: games can be added to Steam's library.
+    pub(super) steam_deck: bool,
+    /// Where Steam is (steam::roots; none in tests, unless a test says).
+    pub(super) steam_roots: Vec<PathBuf>,
+    /// The visual novels added to Steam as non-Steam games (each its app
+    /// id there), as last read, and when.
+    pub(super) in_steam: HashMap<u32, u32>,
+    pub(super) in_steam_read: Option<Instant>,
+    /// Started from Steam's library to play a game (`--play-vn`).
+    pub(super) from_steam: Option<FromSteam>,
+}
+
+/// Ichioshi started from Steam's library to play a visual novel's game
+/// (its non-Steam game: `--play-vn <id>`): whether the game has closed
+/// (Ichioshi closes too, once its saves are synced).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FromSteam {
+    pub(super) id: u32,
+    pub(super) closed: bool,
 }
 
 /// A game's DLC, as its page shows it.
@@ -872,6 +891,14 @@ impl VnState {
             ask: Ask {
                 language: Some("en".into()),
                 ..Default::default()
+            },
+            steam_deck: !cfg!(test)
+                && cfg!(target_os = "linux")
+                && crate::controller::on_steam_deck(),
+            steam_roots: if cfg!(test) {
+                Vec::new()
+            } else {
+                steam::roots()
             },
             ..Default::default()
         };
@@ -1450,6 +1477,9 @@ pub(super) enum VnAction {
     /// Steam: install it, or start it.
     SteamInstall(u32),
     SteamPlay(u32),
+    /// Its game (downloaded by Ichioshi) added to Steam's library as a
+    /// non-Steam game (on a Steam Deck).
+    AddToSteam(u32),
     /// A game GOG doesn't sync: its saves synced by Ichioshi (or not).
     SyncAnyway(u32, bool),
     /// Games' saves synced with GOG (or not).
@@ -1590,6 +1620,8 @@ pub(super) enum VnMsg {
     SalesWaited(u64),
     /// Steam's playtime, as its own record here says.
     SteamPlaytime(HashMap<u32, (u32, i64)>),
+    /// A game's cover put in Steam's library (for a non-Steam game added).
+    SteamCover(Result<(), String>),
     RunnerReleases(Result<Vec<runners::Release>, String>),
     /// A game's DLC on GOG, and all you own there.
     Dlcs {
@@ -1832,6 +1864,14 @@ impl App {
         }
         if let Page::Vn(p) = &self.page {
             let id = p.vn.id;
+            if self.vn.steam_deck
+                && self
+                    .vn
+                    .in_steam_read
+                    .is_none_or(|t| t.elapsed() > Duration::from_secs(30))
+            {
+                self.read_in_steam();
+            }
             self.request_vn_details(id);
             self.request_dlcs(id);
             self.request_jast_files(id);
@@ -2858,6 +2898,16 @@ impl App {
             VnMsg::Closed(id, secs) => {
                 self.record_played(id, secs);
                 self.game_closed(id);
+                if let Some(f) = &mut self.vn.from_steam
+                    && f.id == id
+                {
+                    f.closed = true;
+                }
+            }
+            VnMsg::SteamCover(result) => {
+                if let Err(e) = result {
+                    tracing::warn!("its cover in Steam's library: {e}");
+                }
             }
             VnMsg::Sales(round, store, result) => {
                 // (Its games matched to VNDB: kept, whichever asking.)
@@ -3453,6 +3503,7 @@ impl App {
                     }
                 }
             }
+            VnAction::AddToSteam(id) => self.add_to_steam(id),
             VnAction::SteamInstall(id) | VnAction::SteamPlay(id) => {
                 let Some(app) = self.vn.steam_apps(id).first().copied() else {
                     return;
@@ -4486,6 +4537,130 @@ impl App {
                 self.set_error(format!("Couldn't start it: {err:#}"));
             }
         }
+    }
+
+    /// Which visual novels are in Steam's library as non-Steam games Ichioshi
+    /// added, read from Steam's lists.
+    pub(super) fn read_in_steam(&mut self) {
+        self.vn.in_steam_read = Some(Instant::now());
+        self.vn.in_steam = (steam_shortcuts::files_under(&self.vn.steam_roots).iter())
+            .flat_map(|f| steam_shortcuts::vns(f))
+            .collect();
+    }
+
+    /// A visual novel's game added to Steam's library as a non-Steam game
+    /// (on a Steam Deck): Steam starts Ichioshi with `--play-vn <id>`,
+    /// which plays it as Play does (its saves, its runner, its playtime)
+    /// and closes after; its cover (one that may show with 18+ off, unless
+    /// 18+ is on) its picture there. Steam shows it once it restarts.
+    fn add_to_steam(&mut self, id: u32) {
+        let Some(e) = self.vn.library.find(id) else {
+            return;
+        };
+        if e.installed.is_none() {
+            return;
+        }
+        let vn = e.vn.clone();
+        // (Ichioshi's program: an AppImage's own file, if it's one.)
+        let exe = match std::env::var_os("APPIMAGE").map(PathBuf::from) {
+            Some(p) => Ok(p),
+            None => std::env::current_exe(),
+        };
+        let exe = match exe {
+            Ok(p) => p,
+            Err(err) => {
+                self.set_error(format!("Couldn't add it to Steam: where's Ichioshi? {err}"));
+                return;
+            }
+        };
+        let shortcut = steam_shortcuts::Shortcut {
+            name: vn.title.clone(),
+            start_dir: exe.parent().map(Path::to_owned).unwrap_or_default(),
+            exe,
+            launch_options: steam_shortcuts::play_options(id),
+        };
+        let files = steam_shortcuts::files_under(&self.vn.steam_roots);
+        if files.is_empty() {
+            self.set_error("Couldn't add it to Steam: no Steam account was found here");
+            return;
+        }
+        let mut added = Vec::new();
+        for f in &files {
+            match steam_shortcuts::add(f, &shortcut) {
+                Ok(app) => added.push((f.clone(), app)),
+                Err(err) => {
+                    self.set_error(format!("Couldn't add it to Steam: {err:#}"));
+                    return;
+                }
+            }
+        }
+        self.read_in_steam();
+        self.set_info(format!(
+            "{} is in Steam's library once Steam restarts: switch to Desktop Mode and back \
+             to Game Mode, or restart the Deck",
+            vn.title
+        ));
+        let Some(url) = vn
+            .cover
+            .clone()
+            .filter(|_| vn.cover_safe() || self.adult_on())
+        else {
+            return;
+        };
+        let http = self.http.clone();
+        self.spawn(async move {
+            let result = async {
+                let picture = http
+                    .get(&url)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .bytes()
+                    .await?;
+                for (f, app) in &added {
+                    steam_shortcuts::put_cover(f, *app, &picture)?;
+                }
+                anyhow::Ok(())
+            }
+            .await
+            .map_err(|e| format!("{e:#}"));
+            Msg::Vn(VnMsg::SteamCover(result))
+        });
+    }
+
+    /// Started from Steam's library (`--play-vn <id>`, a non-Steam game
+    /// Ichioshi added): the visual novel's page, and its game played as
+    /// Play does; Ichioshi closes once it's closed (see done_from_steam).
+    /// Its game not here any more (or it's not in the library): its page
+    /// says so, and Ichioshi stays open.
+    pub(super) fn play_from_steam(&mut self, id: u32) {
+        self.set_kind(MediaKind::VisualNovel);
+        let Some(e) = self.vn.library.find(id) else {
+            self.page = Page::Home;
+            self.set_error("That visual novel isn't in Ichioshi's library any more");
+            return;
+        };
+        self.page = Page::Vn(VnPage {
+            vn: e.vn.clone(),
+            origin: Origin::Library,
+        });
+        if e.installed.is_none() {
+            let title = e.vn.title.clone();
+            self.set_error(format!(
+                "{title}'s game isn't downloaded any more: download it again here"
+            ));
+            return;
+        }
+        self.vn.from_steam = Some(FromSteam { id, closed: false });
+        self.play_with_saves(id);
+    }
+
+    /// Started from Steam: its game has closed and its saves are synced,
+    /// so Ichioshi closes (and Steam's library comes back).
+    pub(super) fn done_from_steam(&self) -> bool {
+        self.vn
+            .from_steam
+            .is_some_and(|f| f.closed && !self.vn.saves.get(&f.id).is_some_and(|s| s.busy))
     }
 
     /// The GOG product of a visual novel's game: the one downloaded, or
@@ -5751,6 +5926,73 @@ mod tests {
 #[cfg(test)]
 mod store_filters {
     use super::*;
+
+    /// On a Steam Deck: a downloaded game added to Steam's library (Steam
+    /// to start it through Ichioshi), said on its page; started from Steam,
+    /// its page and its game played, Ichioshi done once it's closed; one
+    /// not downloaded any more, said, and Ichioshi stays.
+    #[test]
+    fn a_game_added_to_steam_and_started_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        let steam = dir.path().join("Steam");
+        std::fs::create_dir_all(steam.join("userdata/1002/config")).unwrap();
+        app.vn.steam_deck = true;
+        app.vn.steam_roots = vec![steam.clone()];
+        let root = dir.path().join("vns");
+        for (id, title) in [(17, "Lamp Street"), (18, "Night Tide")] {
+            let vn = Vn {
+                id,
+                title: title.into(),
+                ..Default::default()
+            };
+            app.vn.known.insert(id, vn.clone());
+            let e = app.vn.library.add(&vn, Vec::new(), &root);
+            if id == 17 {
+                // (Its program isn't there: started, it says so.)
+                e.installed = Some(Installed {
+                    store: Some("file".into()),
+                    dir: root.join("game"),
+                    exe: "Lamp.exe".into(),
+                    ..Default::default()
+                });
+            }
+        }
+        app.vn_action(VnAction::AddToSteam(17));
+        let file = steam.join("userdata/1002/config/shortcuts.vdf");
+        let added = steam_shortcuts::vns(&file);
+        assert_eq!(added.len(), 1, "{:?}", app.status.as_ref().map(|s| &s.text));
+        assert_eq!(added[0].0, 17);
+        assert_eq!(app.vn.in_steam.get(&17), Some(&added[0].1));
+        // (Not downloaded: nothing to add.)
+        app.vn_action(VnAction::AddToSteam(18));
+        assert_eq!(steam_shortcuts::vns(&file).len(), 1);
+        // Started from Steam: its page, its game played (it can't start:
+        // said), not done until it's closed.
+        app.play_from_steam(17);
+        assert!(matches!(&app.page, Page::Vn(p) if p.vn.id == 17));
+        assert_eq!(app.kind(), MediaKind::VisualNovel);
+        assert!(app.vn.errors.contains_key(&17));
+        assert!(!app.done_from_steam());
+        app.handle_vn_msg(VnMsg::Closed(18, 5));
+        assert!(!app.done_from_steam());
+        app.handle_vn_msg(VnMsg::Closed(17, 5));
+        assert!(app.done_from_steam());
+        // One not downloaded any more: said; Ichioshi stays.
+        app.vn.from_steam = None;
+        app.play_from_steam(18);
+        assert!(matches!(&app.page, Page::Vn(p) if p.vn.id == 18));
+        assert!(app.vn.from_steam.is_none());
+        assert!(!app.done_from_steam());
+    }
 
     /// Shiravune's patch for a visual novel (patch.moe's, matched by its
     /// titles): on its page with 18+ on, put in its game once it's

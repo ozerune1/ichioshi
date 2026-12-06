@@ -100,11 +100,16 @@ fn system_fonts() -> &'static [&'static [u8]] {
 }
 
 /// The app's windows: the main one, and the player's picture-in-picture
-/// window while it's open. Closing the main one quits.
-pub fn run(rt: tokio::runtime::Handle, state_dir: PathBuf) -> iced::Result {
+/// window while it's open. Closing the main one quits. `play_vn`: started
+/// from Steam's library to play a visual novel's game (`--play-vn`): it's
+/// played, and the app closes once it's closed.
+pub fn run(rt: tokio::runtime::Handle, state_dir: PathBuf, play_vn: Option<u32>) -> iced::Result {
     let app = iced::daemon(
         move || {
             let mut gui = Gui::new(rt.clone(), state_dir.clone());
+            if let Some(id) = play_vn {
+                gui.app.play_from_steam(id);
+            }
             let (id, open) = iced::window::open(window_settings());
             gui.main_window = Some(id);
             let scale = iced::window::scale_factor(id).map(Message::Scale);
@@ -515,6 +520,12 @@ impl Gui {
             }
         };
         self.duties();
+        // Started from Steam to play a game: it's closed and its saves are
+        // synced, so Ichioshi closes, and Steam's library comes back.
+        if self.app.done_from_steam() {
+            self.close();
+            return iced::exit();
+        }
         // The player closed: so does its picture-in-picture window.
         let task = if self.player.is_none() && self.pip.is_some() {
             Task::batch([task, self.leave_pip()])

@@ -317,7 +317,9 @@ fn state_dir_moved(data: &std::path::Path) -> std::path::PathBuf {
 /// `--version` says which this is, and `--update` updates it without the
 /// window; `--install-update <folder>` is how an update (Windows) puts
 /// itself in place once the app has closed, and `--install-package <file>`
-/// how one installed by a Linux package does.
+/// how one installed by a Linux package does. `--play-vn <id>`: a visual
+/// novel's game played, Ichioshi closing after (how Steam starts one added
+/// to its library).
 #[cfg(all(feature = "gui", not(target_os = "android")))]
 pub fn desktop_main() {
     let args: Vec<String> = std::env::args().collect();
@@ -400,7 +402,12 @@ pub fn desktop_main() {
         .enable_all()
         .build()
         .expect("failed to start the tokio runtime");
-    if let Err(e) = app::gui::run(runtime.handle().clone(), state_dir) {
+    let play_vn = args
+        .iter()
+        .position(|a| a == "--play-vn")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|id| id.parse().ok());
+    if let Err(e) = app::gui::run(runtime.handle().clone(), state_dir, play_vn) {
         eprintln!("{e}");
     }
     runtime.shutdown_timeout(Duration::from_secs(2));
@@ -451,7 +458,7 @@ fn android_main(app: iced_winit::android::AndroidApp) {
         .enable_all()
         .build()
         .expect("failed to start the tokio runtime");
-    if let Err(e) = app::gui::run(runtime.handle().clone(), state_dir) {
+    if let Err(e) = app::gui::run(runtime.handle().clone(), state_dir, None) {
         tracing::error!("{e}");
     }
     runtime.shutdown_timeout(Duration::from_secs(2));
