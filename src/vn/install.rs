@@ -4,8 +4,9 @@
 //! password, with each password given in turn), installers
 //! run silently into the folder (Inno Setup's and
 //! NSIS's: on Windows by themselves, elsewhere under Wine or Proton), and a
-//! game's program found in what it made. A patch goes into its game's own
-//! folder, over its files.
+//! game's program found in what it made (an archive or a disc image in
+//! what it unpacked, with none: opened in turn). A patch goes into its
+//! game's own folder, over its files.
 
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -26,6 +27,9 @@ pub enum Form {
     /// Another Windows program (an installer of another kind, or the
     /// game itself).
     Exe,
+    /// A disc image (ISO 9660 or UDF: an .iso), opened by this computer's
+    /// 7-Zip or bsdtar.
+    Disc,
     Other,
 }
 
@@ -62,10 +66,22 @@ pub fn form_of(path: &Path) -> Result<Form> {
             } else {
                 Form::Exe
             }
+        } else if disc_image(&mut f) {
+            Form::Disc
         } else {
             Form::Other
         },
     )
+}
+
+/// Whether a file is a disc image: ISO 9660's "CD001" (or UDF's "BEA01")
+/// where a disc's volume descriptors start, 32 KB in.
+fn disc_image(f: &mut std::fs::File) -> bool {
+    use std::io::{Seek, SeekFrom};
+    let mut id = [0u8; 5];
+    f.seek(SeekFrom::Start(0x8001)).is_ok()
+        && f.read_exact(&mut id).is_ok()
+        && (&id == b"CD001" || &id == b"BEA01")
 }
 
 /// A path in an archive, made safe to put under its folder (none: one that
@@ -197,6 +213,8 @@ fn unpack_here(archive: &Path, into: &Path, form: Form, password: Option<&str>) 
             .context("its 7z isn't readable")
         }
         Form::Rar => unrar(archive, into, password),
+        Form::Disc => with_tools(archive, into, None)
+            .context("its disc image couldn't be opened (that needs 7-Zip or bsdtar)"),
         _ => bail!("it isn't an archive"),
     }
 }
@@ -879,17 +897,14 @@ fn move_over(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The program that starts a game installed in `dir` (relative to it): a
-/// Ren'Py game's launcher (see renpy_launcher), else its Windows programs
-/// that aren't an uninstaller, a setup or a helper, the one nearest the
-/// top, then named like the game (`title`), then the biggest.
-pub fn guess_exe(dir: &Path, title: &str) -> Option<PathBuf> {
-    if let Some(p) = renpy_launcher(dir) {
-        return Some(p);
-    }
-    if let Some(l) = release_launcher(dir) {
-        return Some(l.program);
-    }
+/// How far down a game's program may be, in the folder it's set up in
+/// (its file counted): past a download site's folder and a release's own.
+const DEEPEST: usize = 6;
+
+/// Why a Windows program (`rel`, in a game's folder) isn't taken for the
+/// game's: an uninstaller's, a setup's or a helper's name, or too far
+/// down. None: it may be the game's.
+fn passed_over(rel: &Path) -> Option<&'static str> {
     const NOT: &[&str] = &[
         "unins",
         "setup",
@@ -913,6 +928,31 @@ pub fn guess_exe(dir: &Path, title: &str) -> Option<PathBuf> {
         "oalinst",
         "physx",
     ];
+    let stem = rel
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if NOT.iter().any(|n| stem.contains(n)) {
+        return Some("a setup's or a helper's name");
+    }
+    if rel.components().count() > DEEPEST {
+        return Some("too far down");
+    }
+    None
+}
+
+/// The program that starts a game installed in `dir` (relative to it): a
+/// Ren'Py game's launcher (see renpy_launcher), else its Windows programs
+/// that aren't an uninstaller, a setup or a helper (see passed_over), the
+/// one nearest the top, then named like the game (`title`), then the
+/// biggest.
+pub fn guess_exe(dir: &Path, title: &str) -> Option<PathBuf> {
+    if let Some(p) = renpy_launcher(dir) {
+        return Some(p);
+    }
+    if let Some(l) = release_launcher(dir) {
+        return Some(l.program);
+    }
     let squeeze = |s: &str| -> String {
         s.chars()
             .filter(|c| c.is_alphanumeric())
@@ -928,17 +968,14 @@ pub fn guess_exe(dir: &Path, title: &str) -> Option<PathBuf> {
         let Ok(rel) = f.strip_prefix(dir) else {
             continue;
         };
+        if passed_over(rel).is_some() {
+            continue;
+        }
         let stem = f
             .file_stem()
             .map(|s| s.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        if NOT.iter().any(|n| stem.contains(n)) {
-            continue;
-        }
         let depth = rel.components().count();
-        if depth > 4 {
-            continue;
-        }
         let named = !wanted.is_empty() && {
             let s = squeeze(&stem);
             !s.is_empty() && (wanted.contains(&s) || s.contains(&wanted))
@@ -955,6 +992,108 @@ pub fn guess_exe(dir: &Path, title: &str) -> Option<PathBuf> {
         }
     }
     best.map(|(_, _, _, p)| p)
+}
+
+/// A game's folder with no program in it, but the game packed again in
+/// it (an archive in the download's archive, or a disc image, two folders
+/// down at most): each opened where it is, into a folder of its name, as
+/// a download is (its installer run, if that's all it holds; with one of
+/// `passwords`), then taken out (a RAR's other parts too). How many.
+pub fn open_packed(dir: &Path, starts: &Starts, passwords: &[String]) -> Result<usize> {
+    let packed: Vec<PathBuf> = (files_in(dir).into_iter())
+        .filter(|f| {
+            f.strip_prefix(dir)
+                .is_ok_and(|r| r.components().count() <= 3)
+        })
+        .filter(|f| {
+            let ext = f
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            ["zip", "7z", "rar", "iso"].contains(&ext.as_str())
+                && crate::vn::free_sites::part_of(f).1 == 1
+        })
+        .filter(|f| {
+            form_of(f).is_ok_and(|k| matches!(k, Form::Zip | Form::SevenZ | Form::Rar | Form::Disc))
+        })
+        .collect();
+    for f in &packed {
+        let (set, _) = crate::vn::free_sites::part_of(f);
+        let into = f.with_file_name(
+            f.file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .map(|s| match s.to_ascii_lowercase().rfind(".part") {
+                    Some(at) => s[..at].to_owned(),
+                    None => s,
+                })
+                .unwrap_or_else(|| "game".into()),
+        );
+        tracing::info!("{}: the game packed again in it: opened", f.display());
+        set_up(f, &into, starts, passwords)
+            .with_context(|| format!("{} in it couldn't be opened", file_name(f)))?;
+        // (It, and its other parts: what it held is beside them now.)
+        let parts: Vec<PathBuf> = (f.parent().map(files_in).unwrap_or_default().into_iter())
+            .filter(|p| p.parent() == f.parent())
+            .filter(|p| {
+                let rar = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("rar"));
+                p == f || (rar && crate::vn::free_sites::part_of(p).0 == set)
+            })
+            .collect();
+        for p in parts {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    Ok(packed.len())
+}
+
+/// A file's name, as said.
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// What's in a game's folder, said when its program can't be found: what
+/// its top holds (folders with a "/"), and the Windows programs in it, each
+/// with why it isn't taken for the game's.
+pub fn what_is_in(dir: &Path) -> String {
+    const SHOWN: usize = 8;
+    let list = |items: Vec<String>| -> String {
+        let more = items.len().saturating_sub(SHOWN);
+        let mut said = items.into_iter().take(SHOWN).collect::<Vec<_>>().join(", ");
+        if more > 0 {
+            said.push_str(&format!(" and {more} more"));
+        }
+        said
+    };
+    let mut top: Vec<String> = (std::fs::read_dir(dir).into_iter().flatten().flatten())
+        .map(|e| {
+            let mut n = e.file_name().to_string_lossy().into_owned();
+            if e.path().is_dir() {
+                n.push('/');
+            }
+            n
+        })
+        .collect();
+    top.sort();
+    if top.is_empty() {
+        return "its folder is empty".into();
+    }
+    let programs: Vec<String> = (files_in(dir).iter())
+        .filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
+        .filter_map(|f| f.strip_prefix(dir).ok())
+        .map(|rel| match passed_over(rel) {
+            Some(why) => format!("{} ({why})", rel.display()),
+            None => rel.display().to_string(),
+        })
+        .collect();
+    let mut said = format!("its folder has {}", list(top));
+    if programs.is_empty() {
+        said.push_str("; no Windows program in it");
+    } else {
+        said.push_str(&format!("; its programs: {}", list(programs)));
+    }
+    said
 }
 
 /// A Ren'Py game's launcher (relative to `dir`): the program beside the
@@ -1163,6 +1302,14 @@ mod tests {
         assert_eq!(at("b.exe", b"MZ....NullsoftInst...."), Form::Nsis);
         assert_eq!(at("c.exe", b"MZ just a program"), Form::Exe);
         assert_eq!(at("readme.txt", b"hello"), Form::Other);
+        // (A disc image: ISO 9660's mark 32 KB in; UDF's.)
+        let mut iso = vec![0u8; 0x8001];
+        iso.extend_from_slice(b"CD001\x01");
+        assert_eq!(at("lamp.iso", &iso), Form::Disc);
+        let mut udf = vec![0u8; 0x8001];
+        udf.extend_from_slice(b"BEA01\x01");
+        assert_eq!(at("lamp.img", &udf), Form::Disc);
+        assert!(!Form::Disc.installer());
         assert!(Form::Inno.installer() && !Form::Zip.installer());
         assert_eq!(
             silent_args(Form::Nsis, r"Z:\games\Lamp"),
@@ -1205,6 +1352,125 @@ mod tests {
             guess_exe(&game, "Lamp Street"),
             Some(PathBuf::from("LampStreet.exe"))
         );
+    }
+
+    /// A game's archive holding the game packed again (its own archive,
+    /// beside a download site's link): no program at first; the inner
+    /// archive opened where it is, then taken out, and its program found.
+    #[test]
+    fn a_game_packed_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("inner.zip");
+        zip_of(
+            &inner,
+            &[
+                ("Lamp Street/LampStreet.exe", b"MZ game".as_slice()),
+                ("Lamp Street/data.xp3", b"data"),
+            ],
+        );
+        let file = dir.path().join("lamp.zip");
+        zip_of(
+            &file,
+            &[
+                ("Lamp Street.zip", std::fs::read(&inner).unwrap().as_slice()),
+                ("Visit the site.url", b"[InternetShortcut]"),
+            ],
+        );
+        let game = dir.path().join("Game");
+        set_up(&file, &game, &Starts::Itself, &[]).unwrap();
+        assert_eq!(guess_exe(&game, "Lamp Street"), None);
+        assert_eq!(open_packed(&game, &Starts::Itself, &[]).unwrap(), 1);
+        assert_eq!(
+            guess_exe(&game, "Lamp Street"),
+            Some(PathBuf::from("Lamp Street/LampStreet.exe"))
+        );
+        assert!(game.join("Lamp Street/data.xp3").is_file());
+        assert!(!game.join("Lamp Street.zip").exists(), "taken out");
+        assert!(!game.join("Lamp Street.unpacking").exists());
+        // (Nothing packed left: nothing opened.)
+        assert_eq!(open_packed(&game, &Starts::Itself, &[]).unwrap(), 0);
+    }
+
+    /// A game on a disc image (in its download's archive): opened with
+    /// this computer's bsdtar, and its program found. (bsdtar makes the
+    /// image too: without it, nothing to try.)
+    #[test]
+    fn a_game_on_a_disc_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let disc = dir.path().join("disc");
+        std::fs::create_dir_all(disc.join("NIGHT")).unwrap();
+        std::fs::write(disc.join("NIGHT/NIGHT.EXE"), b"MZ game").unwrap();
+        std::fs::write(disc.join("AUTORUN.INF"), b"[autorun]").unwrap();
+        let iso = dir.path().join("Night Tide.iso");
+        let made = Command::new("bsdtar")
+            .args(["--format", "iso9660", "-cf"])
+            .arg(&iso)
+            .arg("-C")
+            .arg(&disc)
+            .arg(".")
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("no bsdtar here: not tried");
+            return;
+        }
+        assert_eq!(form_of(&iso).unwrap(), Form::Disc);
+        let file = dir.path().join("night.zip");
+        zip_of(
+            &file,
+            &[(
+                "Night Tide/Night Tide.iso",
+                std::fs::read(&iso).unwrap().as_slice(),
+            )],
+        );
+        let game = dir.path().join("Game");
+        set_up(&file, &game, &Starts::Itself, &[]).unwrap();
+        assert_eq!(guess_exe(&game, "Night Tide"), None);
+        assert_eq!(open_packed(&game, &Starts::Itself, &[]).unwrap(), 1);
+        let exe = guess_exe(&game, "Night Tide").unwrap();
+        assert_eq!(
+            exe.to_string_lossy().to_lowercase(),
+            "night tide/night/night.exe"
+        );
+        assert!(!game.join("Night Tide.iso").exists());
+    }
+
+    /// A game's program found six folders down (a download site's folder,
+    /// then a release's own), not further; what's in a folder with none,
+    /// said: its top, and its programs with why each was passed over.
+    #[test]
+    fn a_folder_with_no_program_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Game");
+        let put = |rel: &str| {
+            let p = game.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"MZ").unwrap();
+        };
+        put("Site/Lamp Street/a/b/c/Lamp.exe");
+        assert_eq!(
+            guess_exe(&game, "Lamp"),
+            Some(PathBuf::from("Site/Lamp Street/a/b/c/Lamp.exe"))
+        );
+        std::fs::remove_dir_all(&game).unwrap();
+        put("Site/Lamp Street/a/b/c/d/Lamp.exe");
+        put("Site/setup.exe");
+        put("Visit the site.url");
+        assert_eq!(guess_exe(&game, "Lamp"), None);
+        assert_eq!(
+            what_is_in(&game),
+            "its folder has Site/, Visit the site.url; its programs: \
+             Site/Lamp Street/a/b/c/d/Lamp.exe (too far down), \
+             Site/setup.exe (a setup's or a helper's name)"
+        );
+        std::fs::remove_dir_all(&game).unwrap();
+        put("readme.txt");
+        assert_eq!(
+            what_is_in(&game),
+            "its folder has readme.txt; no Windows program in it"
+        );
+        std::fs::remove_dir_all(&game).unwrap();
+        std::fs::create_dir_all(&game).unwrap();
+        assert_eq!(what_is_in(&game), "its folder is empty");
     }
 
     /// A Windows program's bytes: its PE header (for this machine), then

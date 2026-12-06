@@ -382,11 +382,20 @@ pub(super) fn set_up_got(s: SetUp, files: &[PathBuf], how: Use) -> anyhow::Resul
         Use::Game(base) => {
             let dir = s.folder.join("Game");
             install::set_up(first, &dir, &starts, &s.passwords)?;
+            // (No program, but the game packed again in what it unpacked:
+            // an archive in the archive, a disc image. Opened in turn.)
+            if install::guess_exe(&dir, &s.title).is_none() {
+                install::open_packed(&dir, &starts, &s.passwords)?;
+            }
             for more in &s.also {
                 install::patch(more, &dir, &starts, &s.passwords)?;
             }
-            let exe = install::guess_exe(&dir, &s.title)
-                .context("couldn't find the game's program in what it set up")?;
+            let exe = install::guess_exe(&dir, &s.title).with_context(|| {
+                format!(
+                    "couldn't find the game's program in what it set up ({})",
+                    install::what_is_in(&dir)
+                )
+            })?;
             let working_dir = exe.parent().map(Path::to_owned).unwrap_or_default();
             Ok(Got::Game(Box::new(Installed {
                 os: s.os,
