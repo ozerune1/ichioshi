@@ -1,6 +1,6 @@
 //! Visual novels: Discover and Search (VNDB's), a visual novel's page
 //! (VNDB's details; where you have it, on Steam or GOG; its posts on the
-//! download sites, Kimochi Gaming and Ryuugames, with 18+ on), the library
+//! download sites, Kimochi Gaming and Ryuugames, 18+ on or off), the library
 //! of them, your VNDB list (with a token from VNDB), and the game itself: a
 //! GOG game downloaded and started by Ichioshi (its own runtime on the
 //! phone), a Steam game installed and started through Steam.
@@ -823,6 +823,10 @@ pub(super) struct VnState {
     /// DLC included.
     pub(super) dlcs: HashMap<u64, (Loaded<Vec<gog::Dlc>>, Instant)>,
     pub(super) gog_owned_ids: HashSet<u64>,
+    /// In tests: the download sites are looked at (their stand-in's), as a
+    /// test asks; otherwise a page never asks the real ones.
+    #[cfg(test)]
+    pub(super) free_sites_in_tests: bool,
 }
 
 /// A game's DLC, as its page shows it.
@@ -4549,12 +4553,11 @@ impl App {
     }
 
     /// A visual novel's posts on the download sites (Kimochi Gaming's,
-    /// Ryuugames'), with 18+ on: each its own box, its game downloaded
-    /// from it in one go; a site that couldn't be asked, said.
+    /// Ryuugames'): each its own box, its game downloaded from it in one
+    /// go; a site that couldn't be asked, said. With 18+ off as well: a
+    /// visual novel's page doesn't say whether it's 18+ (its releases do,
+    /// each its own way), and these sites have both.
     fn vn_free_sites(&self, id: u32) -> Vec<StoreBox> {
-        if !self.adult_on() {
-            return Vec::new();
-        }
         let mut out = Vec::new();
         for site in FreeSite::ALL {
             match self.vn.free_posts.get(&(site, id)) {
@@ -4601,11 +4604,12 @@ impl App {
         out
     }
 
-    /// A visual novel's posts on the download sites (for its page, with
-    /// 18+ on), once its titles are all known (its details read): looked
+    /// A visual novel's posts on the download sites (for its page, 18+ on
+    /// or off), once its titles are all known (its details read): looked
     /// for once in twelve hours (a failure again after ten minutes).
     fn request_free_posts(&mut self, id: u32) {
-        if !self.adult_on() {
+        #[cfg(test)]
+        if !self.vn.free_sites_in_tests {
             return;
         }
         let known = self.vn.library.find(id).is_some()
@@ -6401,7 +6405,9 @@ mod store_filters {
             dir.path().join("state"),
             crate::app::Waker::new(|| {}, |_| {}),
         );
-        app.settings.adult = true;
+        // (18+ off: the download sites are looked at all the same.)
+        app.settings.adult = false;
+        app.vn.free_sites_in_tests = true;
         app.settings.manga_dir = dir.path().join("media").join("Manga");
         let vn = Vn {
             id: 18,
@@ -6491,7 +6497,8 @@ mod store_filters {
             shown[0].rows[0].button.as_deref(),
             Some("↓  Download from Kimochi Gaming")
         );
-        app.settings.adult = false;
-        assert!(boxes(&app).is_empty());
+        // (18+ on: the same.)
+        app.settings.adult = true;
+        assert_eq!(boxes(&app).len(), 2);
     }
 }
