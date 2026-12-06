@@ -115,6 +115,63 @@ pub fn classify(vendor: Option<u16>, product: Option<u16>, name: &str) -> Option
     }
 }
 
+/// Whether a controller's Linux driver gives its buttons an Xbox
+/// controller's codes: an Xbox controller (its maker, its name), or
+/// Steam's virtual one (an Xbox 360 controller's, whatever's behind it).
+pub fn xbox_codes(vendor: Option<u16>, product: Option<u16>, name: &str) -> bool {
+    matches!((vendor, product), (Some(VALVE), Some(STEAM_VIRTUAL)))
+        || name.to_lowercase().contains("steam virtual")
+        || classify(vendor, product, name) == Some(Family::Xbox)
+}
+
+/// How a controller is read when gilrs has no layout of its own for it
+/// (SDL's database doesn't have its model and firmware exactly): on Linux,
+/// gilrs then goes by the driver's codes' names, and an Xbox controller
+/// comes out with X and Y the other way round and its triggers as axes it
+/// calls Z (on a newer firmware than the database knows, this is any Xbox
+/// controller). Read as SDL's database lays such controllers out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unmapped {
+    /// X and Y are each other's: the Linux drivers for Xbox controllers
+    /// (xpad, xone, xpadneo, hid-microsoft) give X the code gilrs takes
+    /// for the top button.
+    pub swap_xy: bool,
+    /// Where LT and RT are, when they're axes.
+    pub triggers: Option<TriggerAxes>,
+    /// The right stick is Z and RZ (an Xbox controller over Bluetooth).
+    pub right_stick_z: bool,
+}
+
+/// The axes a controller's triggers are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriggerAxes {
+    /// Z and RZ (by USB or Microsoft's wireless adapter; its right stick
+    /// being RX and RY).
+    Z,
+    /// The brake and the gas (over Bluetooth, its right stick being Z and
+    /// RZ).
+    BrakeGas,
+}
+
+impl Unmapped {
+    /// A controller gilrs has no layout for: `xbox`, it says it's an Xbox
+    /// controller (its maker, its name); and what gilrs found it has:
+    /// triggers as buttons, a right stick (RX and RY), Z and RZ.
+    pub fn of(xbox: bool, trigger_buttons: bool, right_stick: bool, z: bool) -> Self {
+        let triggers = match (trigger_buttons, right_stick, z) {
+            (true, _, _) => None,
+            (false, true, true) => Some(TriggerAxes::Z),
+            (false, false, _) => Some(TriggerAxes::BrakeGas),
+            (false, true, false) => None,
+        };
+        Unmapped {
+            swap_xy: xbox,
+            triggers,
+            right_stick_z: !right_stick && z,
+        }
+    }
+}
+
 /// A family from SDL's (and Steam's) controller type names ("ps5",
 /// "xboxone", "switchpro").
 pub fn from_type(kind: &str) -> Option<Family> {
@@ -406,6 +463,64 @@ mod tests {
         assert!(!ignored(Some(VALVE), Some(STEAM_VIRTUAL), &[], Some(&only)));
         // Nothing to go by: kept.
         assert!(!ignored(None, None, &list, Some(&only)));
+    }
+
+    /// Controllers gilrs has no layout for, read as SDL's database lays
+    /// them out.
+    #[test]
+    fn controllers_without_a_layout() {
+        // An Xbox controller by USB or the wireless adapter (xpad, xone):
+        // triggers on Z and RZ, the right stick on RX and RY; X and Y
+        // swapped.
+        assert_eq!(
+            Unmapped::of(true, false, true, true),
+            Unmapped {
+                swap_xy: true,
+                triggers: Some(TriggerAxes::Z),
+                right_stick_z: false
+            }
+        );
+        // Over Bluetooth (hid-microsoft): the right stick on Z and RZ, the
+        // triggers the brake and gas.
+        assert_eq!(
+            Unmapped::of(true, false, false, true),
+            Unmapped {
+                swap_xy: true,
+                triggers: Some(TriggerAxes::BrakeGas),
+                right_stick_z: true
+            }
+        );
+        // Triggers that are buttons already (a PlayStation controller's
+        // L2 and R2): left as they are, and so are its buttons.
+        assert_eq!(
+            Unmapped::of(false, true, true, true),
+            Unmapped {
+                swap_xy: false,
+                triggers: None,
+                right_stick_z: false
+            }
+        );
+        // A pad with no Z: no triggers made up.
+        assert_eq!(Unmapped::of(false, false, true, false).triggers, None);
+        // Whose codes are an Xbox controller's: its maker's or its name
+        // says so, or it's Steam's; not a pad nothing's known of.
+        assert!(xbox_codes(Some(MICROSOFT), Some(0x0b12), "Controller"));
+        assert!(xbox_codes(
+            Some(0x20d6),
+            Some(1),
+            "Xbox Series X Controller"
+        ));
+        assert!(xbox_codes(
+            Some(VALVE),
+            Some(STEAM_VIRTUAL),
+            "Steam Virtual Gamepad"
+        ));
+        assert!(!xbox_codes(Some(SONY), Some(0x0ce6), "Wireless Controller"));
+        assert!(!xbox_codes(
+            Some(0x0079),
+            Some(0x0006),
+            "Generic USB Joystick"
+        ));
     }
 
     #[test]
