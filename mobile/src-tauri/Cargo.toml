@@ -1,6 +1,6 @@
 [package]
 name = "ichioshi-mobile"
-version = "0.5.84"
+version = "0.5.85"
 description = "Ichioshi for phones: the app's core, with a web UI (Tauri)"
 edition = "2024"
 
