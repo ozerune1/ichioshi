@@ -202,7 +202,13 @@ pub struct EpisodeRelease {
     pub group: Option<String>,
     /// "BD" or "WEB".
     pub source: Option<String>,
+    /// Two languages' audio (or more): as its audio tracks say when they're
+    /// known, else as its name says.
     pub dual_audio: Option<bool>,
+    /// Its audio's languages (ISO 639-2), as its tracks say: empty when
+    /// they're not known.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub audio: Vec<String>,
     pub censored: Option<bool>,
 }
 
@@ -217,22 +223,41 @@ impl EpisodeRelease {
             .map(|p| p.source.label())
             .find(|l| !l.is_empty())
             .map(str::to_owned);
-        let named_dual = parsed.iter().any(|p| p.dual_audio || p.multi_audio);
-        let dual_audio = match audio {
-            // Japanese and something else (an English dub, say).
-            Some(langs) if !langs.is_empty() => {
-                let mut distinct: Vec<&String> = langs.iter().filter(|l| *l != "und").collect();
-                distinct.sort();
-                distinct.dedup();
-                Some(distinct.len() >= 2 && distinct.iter().any(|l| *l == "jpn") || named_dual)
+        // The tracks' languages, each once; an unlabelled track says nothing.
+        let mut langs: Vec<String> = Vec::new();
+        for l in audio.unwrap_or_default() {
+            let l = audio_language(l);
+            if !matches!(l.as_str(), "und" | "zxx" | "mul" | "mis") && !langs.contains(&l) {
+                langs.push(l);
             }
-            _ => named_dual.then_some(true),
+        }
+        // The tracks are what's in the file: its name (and its group's
+        // habits) only when they aren't known. "Multi-Subs" in a name is
+        // subtitles, and a name can say dual audio of a file that isn't.
+        let dual_audio = if langs.is_empty() {
+            parsed
+                .iter()
+                .any(|p| p.dual_audio || p.multi_audio)
+                .then_some(true)
+        } else {
+            Some(langs.len() >= 2)
         };
         Self {
             group: parsed.iter().find_map(|p| p.group.clone()),
             source,
             dual_audio,
+            audio: langs,
             censored: names.iter().find_map(|n| crate::title::censored(n)),
+        }
+    }
+
+    /// Its audio, in words: "Dual audio", "Japanese only" (`None`: not
+    /// known).
+    pub fn audio_label(&self) -> Option<String> {
+        match (self.dual_audio?, self.audio.as_slice()) {
+            (true, _) => Some("Dual audio".into()),
+            (false, [only]) => Some(format!("{} only", crate::remux::language_name(only))),
+            (false, _) => None,
         }
     }
 
@@ -241,12 +266,40 @@ impl EpisodeRelease {
     }
 }
 
-/// An episode file's release, as read (redone when the file changes size).
+/// A language code ("jpn") from what a track or a server says: a code
+/// ("ja", "jpn") or a name ("Japanese").
+fn audio_language(l: &str) -> String {
+    let code = crate::remux::normalize_language(l);
+    if code.len() <= 3 {
+        return code;
+    }
+    crate::prefs::LANGUAGES
+        .iter()
+        .find(|c| crate::remux::language_name(c).eq_ignore_ascii_case(l.trim()))
+        .map_or(code, |c| (*c).to_owned())
+}
+
+/// How episode files' releases are read now: ones read before are read
+/// again. (2: the audio tracks over the name, which took "Multi-Subs" for
+/// dual audio.)
+pub const DESCRIBED: u32 = 2;
+
+/// An episode file's release, as read (redone when the file changes size,
+/// or when [`DESCRIBED`] does).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Described {
     pub len: u64,
     pub release: EpisodeRelease,
+    /// How it was read: [`DESCRIBED`] (missing in ones read before 2).
+    pub version: u32,
+}
+
+impl Described {
+    /// Whether it's of a file this long, read the way they're read now.
+    pub fn current(&self, len: u64) -> bool {
+        self.len == len && self.version == DESCRIBED
+    }
 }
 
 /// What a file on disk is: from its name, its folders' names (within the
@@ -257,10 +310,12 @@ pub fn describe_file(path: &Path, rel: &str) -> EpisodeRelease {
     if let Some(first) = names.first_mut() {
         *first = first.rsplit_once('.').map_or(*first, |(stem, _)| stem);
     }
+    // (Not commentary or audio description: a director's commentary in
+    // English doesn't make a Japanese-only file dual audio.)
     let audio: Option<Vec<String>> = crate::mkv::probe(path).ok().map(|info| {
         info.tracks
             .iter()
-            .filter(|t| t.kind == crate::mkv::TrackKind::Audio)
+            .filter(|t| t.kind == crate::mkv::TrackKind::Audio && !crate::prefs::audio_extra(t))
             .map(crate::prefs::track_language)
             .collect()
     });
@@ -878,6 +933,7 @@ mod tests {
                 group: Some("Group".into()),
                 source: Some("BD".into()),
                 dual_audio: Some(true),
+                audio: langs(&["jpn", "eng"]),
                 censored: Some(false),
             }
         );
@@ -894,6 +950,63 @@ mod tests {
             Some(false),
             "an unlabelled track isn't a second language"
         );
+
+        // A name that says "Multi-Subs" (or even dual audio) of a file whose
+        // only audio is Japanese: the tracks are what's in the file.
+        for name in [
+            "Lamp Street S01E06 1080p CR WEB-DL AAC2.0 H 264-VARYG (Lamp Street, Multi-Subs)",
+            "[Group] Lamp Street - 06 [Dual-Audio]",
+        ] {
+            let r = EpisodeRelease::from_names(&[name], Some(&langs(&["jpn"])));
+            assert_eq!(r.dual_audio, Some(false), "{name}");
+            assert_eq!(r.audio_label().as_deref(), Some("Japanese only"));
+        }
+        // Not known from the tracks: the name, and "Multi-Subs" isn't audio.
+        let varyg = |name: &str| EpisodeRelease::from_names(&[name], None).dual_audio;
+        assert_eq!(
+            varyg(
+                "Lamp Street S01E06 1080p CR WEB-DL AAC2.0 H 264-VARYG (Lamp Street, Multi-Subs)"
+            ),
+            None
+        );
+        assert_eq!(
+            varyg(
+                "Lamp Street S01E06 1080p CR WEB-DL DUAL AAC2.0 H 264-VARYG (Lamp Street, Dual-Audio, Multi-Subs)"
+            ),
+            Some(true)
+        );
+        // A dub only, a donghua's dual audio, a server's names for languages.
+        let r = EpisodeRelease::from_names(&["Show - 01"], Some(&langs(&["eng"])));
+        assert_eq!(
+            (r.dual_audio, r.audio_label().as_deref()),
+            (Some(false), Some("English only"))
+        );
+        let r = EpisodeRelease::from_names(&["Show - 01"], Some(&langs(&["chi", "eng"])));
+        assert_eq!(r.audio_label().as_deref(), Some("Dual audio"));
+        let r = EpisodeRelease::from_names(&["Show - 01"], Some(&langs(&["Japanese", "Japanese"])));
+        assert_eq!(
+            (r.dual_audio, r.audio.as_slice()),
+            (Some(false), &["jpn".to_owned()][..])
+        );
+        // Nothing known: nothing said.
+        let r = EpisodeRelease::from_names(&["Show - 01"], Some(&langs(&["und"])));
+        assert_eq!((r.dual_audio, r.audio_label()), (None, None));
+    }
+
+    /// Releases read before the tracks came first are read again.
+    #[test]
+    fn old_readings_are_redone() {
+        let old: Described = serde_json::from_str(
+            r#"{"len": 9, "release": {"group": "VARYG", "dual_audio": true}}"#,
+        )
+        .unwrap();
+        assert!(!old.current(9));
+        let now = Described {
+            len: 9,
+            version: DESCRIBED,
+            ..old
+        };
+        assert!(now.current(9) && !now.current(10));
     }
 
     fn new(id: u64, english: &str, year: i32) -> NewSeries {

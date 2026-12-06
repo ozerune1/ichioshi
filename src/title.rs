@@ -101,10 +101,25 @@ re!(
     WEB,
     r"(?i)\b(web|web-?dl|web-?rip|webrip|cr|amzn|nf|dsnp|hidive|adn|b-global|bilibili|baha|funi|yt)\b"
 );
-re!(DUAL_AUDIO, r"(?i)dual[ ._-]?audio|\bDUAL\b");
+// "Dual-Audio", "[Dual]".
+re!(DUAL_AUDIO, r"(?i)dual[ ._-]?audio|[(\[]dual[)\]]");
+// The scene's "WEB-DL DUAL AAC": in capitals (a show called "Dual"
+// something isn't a release that says so), and not "DUAL-SUBS".
+re!(DUAL_WORD, r"\bDUAL\b");
+// "Japanese + English", "JA+EN", "English-Japanese" (TRaSH's ways of saying
+// dual audio); "Japanese, English subs" isn't one: see [`says_dual_audio`].
+re!(
+    LANGUAGE_PAIR,
+    r"(?i)\b(?:japanese|chinese|korean)[ ._+&/-]{1,3}english\b|\benglish[ ._+&/-]{1,3}(?:japanese|chinese|korean)\b|\b(?:ja|jpn?|zh|ko)\s?[+&]\s?en(?:g)?\b|\ben(?:g)?\s?[+&]\s?(?:ja|jpn?|zh|ko)\b"
+);
 re!(UNCENSORED, r"(?i)\b(un-?censored|uncen)\b");
 re!(CENSORED, r"(?i)(?:^|[^a-z-])censored\b");
-re!(MULTI_AUDIO, r"(?i)multi[ ._-]?audio|\bMULTi\b");
+// "Multi-Audio", and the scene's "MULTi"/"MULTI" (in capitals: "Multi-Subs",
+// "MultiSub" and "MULTI-SUBS" are subtitles, not audio).
+re!(MULTI_AUDIO, r"(?i)multi[ ._-]?audio");
+re!(MULTI_WORD, r"\bMULT[Ii]\b");
+// What comes after a word that's about subtitles, not audio.
+re!(SUBS_AFTER, r"(?i)^[ ._-]*(?:soft[ ._-]?)?sub");
 re!(DUB, r"(?i)\b(english\s+dub|dubbed|dub)\b");
 re!(BATCH, r"(?i)\b(batch|complete)\b");
 re!(NON_ALNUM, r"[^\p{L}\p{N}]+");
@@ -189,7 +204,7 @@ pub fn parse(title: &str) -> ParsedTitle {
     } else {
         Source::Unknown
     };
-    let dual_audio = DUAL_AUDIO.is_match(title);
+    let dual_audio = says_dual_audio(title);
 
     ParsedTitle {
         group,
@@ -199,10 +214,25 @@ pub fn parse(title: &str) -> ParsedTitle {
         resolution,
         source,
         dual_audio,
-        multi_audio: MULTI_AUDIO.is_match(title),
+        multi_audio: MULTI_AUDIO.is_match(title) || not_about_subs(&MULTI_WORD, title),
         dub_only: !dual_audio && DUB.is_match(title),
         batch_word: BATCH.is_match(title),
     }
+}
+
+/// Whether a release's name says it has two languages' audio (Japanese and
+/// an English dub, say). Only its name: its files may say otherwise.
+fn says_dual_audio(title: &str) -> bool {
+    DUAL_AUDIO.is_match(title)
+        || not_about_subs(&DUAL_WORD, title)
+        || not_about_subs(&LANGUAGE_PAIR, title)
+}
+
+/// Whether `re` matches somewhere not followed by "subs" ("MULTI-SUBS",
+/// "Japanese-English subtitles").
+fn not_about_subs(re: &Regex, title: &str) -> bool {
+    re.find_iter(title)
+        .any(|m| !SUBS_AFTER.is_match(&title[m.end()..]))
 }
 
 /// Whether a release says it's censored (`Some(true)`) or uncensored;
@@ -388,6 +418,48 @@ mod tests {
         );
         assert_eq!(p.single_episode(), Some(24));
         assert_eq!(p.source, Source::Web);
+    }
+
+    /// What a name says about its audio: subtitles in many languages, or a
+    /// show with "Dual" in its name, aren't two languages' audio.
+    #[test]
+    fn dual_and_multi_audio() {
+        let says = |t: &str| {
+            let p = parse(t);
+            (p.dual_audio, p.multi_audio)
+        };
+        // Japanese only, subtitled in many languages.
+        for t in [
+            "Lamp Street S01E06 1080p CR WEB-DL AAC2.0 H 264-VARYG (Lamp Street, Multi-Subs)",
+            "[Group] Lamp Street - 06 [1080p][HEVC x265 10bit][Multi-Subs]",
+            "[Group] Lamp Street - 06 [1080p CR WEBRip HEVC AAC][MultiSub]",
+            "Lamp.Street.S01E06.1080p.WEB.H264.MULTI-SUBS-Group",
+            "[Group] Lamp Street - 06 [Japanese, English subs]",
+            "[Group] Lamp Street - 06 [Japanese-English Subtitles]",
+            "[Group] Dual Blade Academy - 06 (1080p)",
+            "[Group] Night Tide - 06 [DUAL-SUBS]",
+        ] {
+            assert_eq!(says(t), (false, false), "{t}");
+        }
+        // Two languages' audio.
+        for t in [
+            "Lamp Street S01E06 1080p CR WEB-DL DUAL AAC2.0 H 264-VARYG (Lamp Street, Dual-Audio, Multi-Subs)",
+            "[Group] Lamp Street - 06 [Dual Audio 10bit BD1080p]",
+            "[Group] Lamp Street - 06 (1080p) [Dual]",
+            "[Group] Lamp Street - 06 [Japanese + English]",
+            "[Group] Lamp Street - 06 [JA+EN]",
+            "[Group] Lamp Street - 06 [English & Japanese Audio]",
+        ] {
+            assert!(says(t).0, "{t}");
+        }
+        assert_eq!(
+            says("Lamp.Street.S01E06.MULTi.1080p.WEB.H264-Group"),
+            (false, true)
+        );
+        assert_eq!(
+            says("[Group] Lamp Street - 06 [Multi-Audio][Multi-Subs]"),
+            (false, true)
+        );
     }
 
     #[test]

@@ -782,7 +782,11 @@ async fn reanime_releases(
                 rank,
                 resolution,
                 source: first.source,
-                dual_audio: first.dual_audio,
+                // Each file's own name, not the first's: a group's
+                // files aren't all dual audio because one is.
+                dual_audio: files
+                    .iter()
+                    .all(|f| title::parse(bare(&f.title)).dual_audio),
                 size: files.iter().map(|f| f.size).sum(),
                 min_seeders: 0,
                 max_seeders: 0,

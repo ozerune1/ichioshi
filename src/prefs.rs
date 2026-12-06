@@ -204,7 +204,7 @@ pub fn sub_type_of(name: &str, forced: bool, hearing_impaired: bool, commentary:
 }
 
 /// Commentary or audio description: never the main audio.
-fn audio_extra(t: &TrackInfo) -> bool {
+pub fn audio_extra(t: &TrackInfo) -> bool {
     static EXTRA: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)commentary|description").unwrap());
     t.commentary || EXTRA.is_match(&t.name)
