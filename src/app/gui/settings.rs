@@ -83,6 +83,11 @@ impl Gui {
         if !self.app.debrid.config.enabled {
             c = c.push(self.vpn_settings());
         }
+        // (Where the system can't run Ichioshi's browser by itself: just
+        // before signing in to stores, which needs it.)
+        if DESKTOP && self.app.browser.shown() {
+            c = c.push(self.browser_settings());
+        }
         c = c.push(self.list_settings());
         if DESKTOP {
             c = c
@@ -951,6 +956,52 @@ impl Gui {
 
 impl Gui {
     /// A newer Ichioshi: checking, downloading and installing it.
+    /// Ichioshi's browser on a system without WebKitGTK (SteamOS): GNOME's
+    /// Flatpak runtime, got from Flathub when you say.
+    fn browser_settings(&self) -> Element<'_, Message> {
+        use crate::app::browser_ui::BrowserAction;
+        use crate::web_sign_in::{Engine, GNOME_RUNTIME_SIZE};
+        let b = &self.app.browser;
+        let mut c = column![].spacing(12);
+        c = match &b.engine {
+            _ if b.getting => c.push(weak(
+                "Getting GNOME's runtime from Flathub… (a few minutes: it can be left to it)",
+            )),
+            Some(Engine::Flatpak(r)) => c.push(
+                text(format!("✓ It runs in GNOME's runtime from Flathub ({r})"))
+                    .size(13)
+                    .color(GREEN),
+            ),
+            Some(Engine::Missing { flatpak: false }) => c.push(body(
+                "Install webkit2gtk-4.1 from your system's packages, then start Ichioshi again.",
+            )),
+            _ => c.push(
+                row![
+                    primary(
+                        "Get it from Flathub",
+                        Some(act(Action::Browser(BrowserAction::GetRuntime)))
+                    ),
+                    weak(format!(
+                        "GNOME's runtime, {GNOME_RUNTIME_SIZE}, downloaded once"
+                    )),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            ),
+        };
+        if let Some(e) = b.error.as_ref().filter(|_| !b.getting) {
+            c = c.push(text(format!("Couldn't get it: {e}")).size(13).color(RED));
+        }
+        group(
+            "Ichioshi's browser",
+            "Signing in to stores, and download sites and links with a check (Kimochi \
+             Gaming's, ouo.io's), use Ichioshi's own browser. It needs WebKitGTK, which this \
+             system doesn't have (SteamOS has none), so it runs in GNOME's Flatpak runtime \
+             instead, which has it.",
+            c,
+        )
+    }
+
     pub(super) fn update_settings(&self) -> Element<'_, Message> {
         use crate::app::update_ui::{Status as U, UpdateAction as A};
         use crate::app::{fmt_bytes, servers_ui::ago};

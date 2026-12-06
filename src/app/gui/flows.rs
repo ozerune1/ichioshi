@@ -8783,6 +8783,24 @@ fn visual_novels_from_vndb_and_gog() {
     let _ = h.update(Message::Tick);
     assert!(shows_containing(&h, "Signed in as reader"));
     save(&h, &out, "5-settings");
+    // Ichioshi's browser: nothing said while the system runs it by itself;
+    // on one without WebKitGTK (SteamOS), GNOME's runtime to get, just
+    // before signing in to stores; then, that it runs there.
+    assert!(!shows(&h, "Ichioshi's browser"));
+    h.app.browser.engine = Some(crate::web_sign_in::Engine::Missing { flatpak: true });
+    let _ = h.update(Message::Tick);
+    assert!(shows(&h, "Ichioshi's browser") && shows(&h, "Get it from Flathub"));
+    save(&h, &out, "5b-browser");
+    h.app.browser.engine = Some(crate::web_sign_in::Engine::Flatpak(
+        "org.gnome.Platform/x86_64/51".into(),
+    ));
+    let _ = h.update(Message::Tick);
+    assert!(shows_containing(
+        &h,
+        "It runs in GNOME's runtime from Flathub"
+    ));
+    assert!(!shows(&h, "Get it from Flathub"));
+    h.app.browser.engine = None;
 
     // What you own: kept, shown at once on the next run (before the
     // stores are read again).

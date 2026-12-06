@@ -6,7 +6,7 @@
 
 use std::io::BufRead;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -74,7 +74,9 @@ impl WebPlayer {
         episode: u32,
     ) -> Result<Self, String> {
         let url = format!("{page}?start={}", start.max(0.0).floor() as u64);
-        let mut command = Command::new(program);
+        let engine = crate::web_sign_in::engine(program);
+        let mut command = crate::web_sign_in::window_command(program, &engine, &[])
+            .map_err(|e| format!("{e:#}"))?;
         command
             .arg(title)
             .arg(&url)

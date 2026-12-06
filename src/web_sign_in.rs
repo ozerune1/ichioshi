@@ -143,6 +143,238 @@ pub fn window_program() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
+// ── Its engine: the system's WebKitGTK, or GNOME's Flatpak runtime's ────
+
+/// GNOME's Flatpak runtime, got from Flathub for the sign-in window where
+/// the system has no WebKitGTK 4.1 (SteamOS): the one it was tried with.
+pub const GNOME_RUNTIME: &str = "org.gnome.Platform//51";
+/// About how much getting it downloads (said before you do).
+pub const GNOME_RUNTIME_SIZE: &str = "about 450 MB";
+
+/// How the sign-in window runs on this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Engine {
+    /// By itself, with the system's web view.
+    System,
+    /// In a Flatpak runtime that has WebKitGTK 4.1 (its ref, as Flatpak
+    /// lists it): the system has none (SteamOS).
+    Flatpak(String),
+    /// Neither: no WebKitGTK 4.1 here, nor a runtime with it
+    /// (`flatpak`: whether Flatpak is here, to get GNOME's).
+    Missing { flatpak: bool },
+}
+
+impl Engine {
+    /// Why the sign-in window can't run, when it can't.
+    pub fn missing(&self) -> Option<String> {
+        match self {
+            Engine::Missing { flatpak: true } => Some(
+                "Ichioshi's browser needs WebKitGTK, which this system doesn't have: get \
+                 GNOME's runtime, which has it, in Settings › Ichioshi's browser"
+                    .into(),
+            ),
+            Engine::Missing { flatpak: false } => Some(
+                "Ichioshi's browser needs WebKitGTK 4.1: webkit2gtk-4.1 from your system's \
+                 packages"
+                    .into(),
+            ),
+            _ => None,
+        }
+    }
+}
+
+/// How the sign-in window (`program`) runs here: by itself, if the
+/// system's WebKitGTK is there (always, but on Linux); else in a Flatpak
+/// runtime with WebKitGTK 4.1, if one's installed (the newest GNOME one);
+/// else not. (Asks the system: run off the UI's thread, but for once.)
+pub fn engine(program: &std::path::Path) -> Engine {
+    static BY_ITSELF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !cfg!(any(target_os = "linux", target_os = "freebsd"))
+        || *BY_ITSELF.get_or_init(|| starts_by_itself(program))
+    {
+        return Engine::System;
+    }
+    flatpak_engine()
+}
+
+/// Whether the system can start `program` (the sign-in window): run with
+/// nothing to do, it says how it's used, unless the system can't load it
+/// (its WebKitGTK isn't there): then the loader says so, with 127.
+fn starts_by_itself(program: &std::path::Path) -> bool {
+    std::process::Command::new(program)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .output()
+        .map_or(true, |out| {
+            !libraries_missing(out.status.code(), &out.stderr)
+        })
+}
+
+/// The sign-in window in a Flatpak runtime with WebKitGTK 4.1, if one's
+/// installed (found once; looked for again while there's none).
+fn flatpak_engine() -> Engine {
+    static RUNTIME: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let mut known = RUNTIME.lock().unwrap();
+    if known.is_none() {
+        *known = flatpak_runtime();
+    }
+    match known.clone() {
+        Some(r) => Engine::Flatpak(r),
+        None => Engine::Missing {
+            flatpak: std::process::Command::new("flatpak")
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success()),
+        },
+    }
+}
+
+/// Whether a program didn't start for want of a library (the loader's
+/// "error while loading shared libraries", and 127).
+fn libraries_missing(code: Option<i32>, stderr: &[u8]) -> bool {
+    code == Some(127)
+        && String::from_utf8_lossy(stderr).contains("error while loading shared libraries")
+}
+
+/// The installed Flatpak runtime with WebKitGTK 4.1 in it: the newest
+/// of GNOME's (the user's or the system's installation) that has it.
+fn flatpak_runtime() -> Option<String> {
+    let out = std::process::Command::new("flatpak")
+        .args(["list", "--runtime", "--columns=ref,installation"])
+        .output()
+        .ok()?;
+    let listed = String::from_utf8_lossy(&out.stdout);
+    let mut gnome = gnome_runtimes(&listed);
+    gnome.sort_by_key(|g| std::cmp::Reverse(g.0));
+    gnome.into_iter().find_map(|(_, r, installation)| {
+        let at = std::process::Command::new("flatpak")
+            .arg("info")
+            .arg(format!("--{installation}"))
+            .arg("--show-location")
+            .arg(&r)
+            .output()
+            .ok()?;
+        let files = PathBuf::from(String::from_utf8_lossy(&at.stdout).trim()).join("files/lib");
+        let has = (std::fs::read_dir(files).into_iter().flatten().flatten())
+            .any(|d| d.path().join("libwebkit2gtk-4.1.so.0").exists());
+        has.then_some(r)
+    })
+}
+
+/// GNOME's runtimes in `flatpak list`'s lines (ref, installation): each
+/// its version, ref and installation ("user" or "system").
+fn gnome_runtimes(listed: &str) -> Vec<(u32, String, String)> {
+    (listed.lines())
+        .filter_map(|line| {
+            let mut cols = line.split('\t');
+            let r = cols.next()?.trim();
+            let installation = cols.next().unwrap_or("user").trim();
+            let mut parts = r.trim_start_matches("runtime/").split('/');
+            (parts.next()? == "org.gnome.Platform").then_some(())?;
+            let _arch = parts.next()?;
+            let version = parts.next()?.parse().ok()?;
+            let installation = match installation {
+                "system" => "system",
+                _ => "user",
+            };
+            Some((version, r.to_owned(), installation.to_owned()))
+        })
+        .collect()
+}
+
+/// The command starting the sign-in window (`program`) as `engine` says,
+/// its arguments to follow. In a Flatpak runtime, it has the network, the
+/// display, sound and the GPU, its own folder to read, and only `writes`
+/// to write to (a download's folder); it ends with Ichioshi.
+pub fn window_command(
+    program: &std::path::Path,
+    engine: &Engine,
+    writes: &[&std::path::Path],
+) -> Result<std::process::Command> {
+    if let Some(why) = engine.missing() {
+        bail!(why);
+    }
+    let Engine::Flatpak(runtime) = engine else {
+        return Ok(std::process::Command::new(program));
+    };
+    let mut c = std::process::Command::new("flatpak");
+    c.arg("run").arg("--die-with-parent").args([
+        "--share=network",
+        "--share=ipc",
+        "--socket=x11",
+        "--socket=wayland",
+        "--socket=pulseaudio",
+        "--device=dri",
+    ]);
+    if let Some(dir) = program.parent() {
+        c.arg(format!("--filesystem={}:ro", dir.display()));
+    }
+    for dir in writes {
+        c.arg(format!("--filesystem={}", dir.display()));
+    }
+    c.arg(format!("--command={}", program.display()))
+        .arg(runtime);
+    Ok(c)
+}
+
+/// How the sign-in window runs here, asked off this thread.
+async fn engine_here(program: &std::path::Path) -> Engine {
+    let program = program.to_owned();
+    tokio::task::spawn_blocking(move || engine(&program))
+        .await
+        .unwrap_or(Engine::System)
+}
+
+/// GNOME's Flatpak runtime got from Flathub (for you: in your own
+/// installation, Flathub added there if it isn't), for the sign-in window
+/// on a system without WebKitGTK; how it then runs.
+pub async fn get_gnome_runtime(program: PathBuf) -> Result<Engine> {
+    let flatpak = |args: &[&str]| {
+        let mut c = tokio::process::Command::new("flatpak");
+        c.args(args).stdin(std::process::Stdio::null());
+        c
+    };
+    let said = |out: &std::process::Output| {
+        let err = String::from_utf8_lossy(&out.stderr);
+        (err.lines().rev())
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("it stopped")
+            .to_owned()
+    };
+    let out = flatpak(&[
+        "remote-add",
+        "--user",
+        "--if-not-exists",
+        "flathub",
+        "https://dl.flathub.org/repo/flathub.flatpakrepo",
+    ])
+    .output()
+    .await
+    .context("Flatpak didn't start")?;
+    if !out.status.success() {
+        bail!("Flathub couldn't be added: {}", said(&out));
+    }
+    let out = flatpak(&[
+        "install",
+        "--user",
+        "--noninteractive",
+        "-y",
+        "flathub",
+        GNOME_RUNTIME,
+    ])
+    .output()
+    .await
+    .context("Flatpak didn't start")?;
+    if !out.status.success() {
+        bail!("Flatpak couldn't get it: {}", said(&out));
+    }
+    match engine_here(&program).await {
+        Engine::Missing { .. } => bail!("it's installed, but has no WebKitGTK 4.1"),
+        e => Ok(e),
+    }
+}
+
 /// Signs in on a computer: the sign-in window, until you're signed in (or
 /// close it: "closed").
 pub async fn on_a_computer(page: &Page) -> Result<Session> {
@@ -153,7 +385,8 @@ pub async fn on_a_computer(page: &Page) -> Result<Session> {
 async fn window(page: &Page) -> Result<serde_json::Value> {
     let program = window_program()
         .context("Ichioshi's sign-in window (ichioshi-web) isn't beside the app")?;
-    let out = tokio::process::Command::new(program)
+    let engine = engine_here(&program).await;
+    let out = tokio::process::Command::from(window_command(&program, &engine, &[])?)
         .env(
             "ICHIOSHI_WEB_COOKIES",
             serde_json::to_string(&page.preload).unwrap_or_default(),
@@ -173,6 +406,7 @@ async fn window(page: &Page) -> Result<serde_json::Value> {
             let said = String::from_utf8_lossy(&out.stderr);
             let mut why = said.lines().last().unwrap_or("it stopped").to_owned();
             if cfg!(target_os = "linux")
+                && engine == Engine::System
                 && (why.contains("webkit") || why.is_empty() || !out.status.success())
             {
                 why.push_str(
@@ -337,7 +571,25 @@ pub async fn save_in_browser(
 async fn browse_on_a_computer(b: &Browse) -> Result<Browsed> {
     let program = window_program()
         .context("Ichioshi's sign-in window (ichioshi-web) isn't beside the app")?;
-    let out = tokio::process::Command::new(program)
+    let engine = engine_here(&program).await;
+    browse_with(&program, &engine, b).await
+}
+
+/// The sign-in window (`program`, run as `engine` says) reading a page.
+async fn browse_with(program: &std::path::Path, engine: &Engine, b: &Browse) -> Result<Browsed> {
+    // (A download's folder: one it may write to, in a Flatpak runtime.)
+    let save_in = (!b.save_to.is_empty())
+        .then(|| {
+            std::path::Path::new(&b.save_to)
+                .parent()
+                .map(std::path::Path::to_owned)
+        })
+        .flatten();
+    if let Some(dir) = &save_in {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let writes: Vec<&std::path::Path> = save_in.as_deref().into_iter().collect();
+    let out = tokio::process::Command::from(window_command(program, engine, &writes)?)
         .env(
             "ICHIOSHI_WEB_COOKIES",
             serde_json::to_string(&b.cookies).unwrap_or_default(),
@@ -484,5 +736,208 @@ mod tests {
         );
         let said = serde_json::to_value(page("!login")).unwrap();
         assert!(said.get("preload").is_none(), "{said}");
+    }
+    /// GNOME's runtimes in Flatpak's list (with each one's installation),
+    /// nothing else.
+    #[test]
+    fn gnome_runtimes_in_flatpaks_list() {
+        let listed = "org.freedesktop.Platform.GL.default/x86_64/26.08\tuser\n\
+                      org.gnome.Platform/x86_64/49\tsystem\n\
+                      org.gnome.Platform.Locale/x86_64/51\tuser\n\
+                      org.gnome.Platform/x86_64/51\tuser\n\
+                      org.gnome.Sdk/x86_64/51\tuser\n\
+                      org.gnome.Platform/x86_64/master\tuser\n";
+        assert_eq!(
+            gnome_runtimes(listed),
+            vec![
+                (49, "org.gnome.Platform/x86_64/49".into(), "system".into()),
+                (51, "org.gnome.Platform/x86_64/51".into(), "user".into()),
+            ]
+        );
+    }
+
+    /// The loader's own complaint (127) is what says the system can't
+    /// start it (no WebKitGTK); the window saying how it's used, or
+    /// another failure, isn't.
+    #[test]
+    fn a_window_the_system_cant_start() {
+        let said = b"ichioshi-web: error while loading shared libraries: \
+                     libwebkit2gtk-4.1.so.0: cannot open shared object file: No such file or directory\n";
+        assert!(libraries_missing(Some(127), said));
+        assert!(!libraries_missing(
+            Some(64),
+            b"usage: ichioshi-web <title> <start url>"
+        ));
+        assert!(!libraries_missing(
+            Some(127),
+            b"sh: ichioshi-web: not found"
+        ));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let script = |name: &str, body: &str| {
+                let p = dir.path().join(name);
+                std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+                p
+            };
+            let without = script(
+                "without",
+                "echo \"$0: error while loading shared libraries: libwebkit2gtk-4.1.so.0: \
+                 cannot open shared object file\" >&2; exit 127",
+            );
+            assert!(!starts_by_itself(&without));
+            let with = script("with", "echo 'usage: ichioshi-web' >&2; exit 64");
+            assert!(starts_by_itself(&with));
+        }
+    }
+
+    /// Started by itself; or in a Flatpak runtime, with the network, the
+    /// display, sound and the GPU, its own folder to read, only the
+    /// download's folder to write to, and its own arguments after; with
+    /// neither, why (and where to get it).
+    #[test]
+    fn the_window_in_a_flatpak_runtime() {
+        use std::path::Path;
+        let program = Path::new("/home/deck/.local/bin/ichioshi-web");
+        let c = window_command(program, &Engine::System, &[]).unwrap();
+        assert_eq!(c.get_program(), program);
+        assert_eq!(c.get_args().count(), 0);
+        let save = Path::new("/home/deck/Downloads/Night Tide");
+        let runtime = Engine::Flatpak("org.gnome.Platform/x86_64/51".into());
+        let mut c = window_command(program, &runtime, &[save]).unwrap();
+        c.arg("Ichioshi");
+        assert_eq!(c.get_program(), "flatpak");
+        let args: Vec<String> = (c.get_args())
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "run",
+                "--die-with-parent",
+                "--share=network",
+                "--share=ipc",
+                "--socket=x11",
+                "--socket=wayland",
+                "--socket=pulseaudio",
+                "--device=dri",
+                "--filesystem=/home/deck/.local/bin:ro",
+                "--filesystem=/home/deck/Downloads/Night Tide",
+                "--command=/home/deck/.local/bin/ichioshi-web",
+                "org.gnome.Platform/x86_64/51",
+                "Ichioshi",
+            ]
+        );
+        let e = window_command(program, &Engine::Missing { flatpak: true }, &[]).unwrap_err();
+        assert!(
+            e.to_string().contains("Settings › Ichioshi's browser"),
+            "{e}"
+        );
+        let e = window_command(program, &Engine::Missing { flatpak: false }, &[]).unwrap_err();
+        assert!(e.to_string().contains("webkit2gtk-4.1"), "{e}");
+    }
+
+    /// The real sign-in window (`cargo build -p ichioshi-web` first), in
+    /// GNOME's Flatpak runtime: a page read there (its script run), and a
+    /// file saved by it where it's asked to (the one folder it may write
+    /// to). Needs Flatpak, GNOME's runtime installed, and a display:
+    /// `cargo test -p ichioshi the_window_runs_in_gnomes_runtime -- --ignored`
+    #[test]
+    #[ignore]
+    fn the_window_runs_in_gnomes_runtime() {
+        use std::io::{BufRead, Write};
+        let program =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/ichioshi-web");
+        assert!(
+            program.is_file(),
+            "build it first: cargo build -p ichioshi-web"
+        );
+        let engine = flatpak_engine();
+        assert!(matches!(engine, Engine::Flatpak(_)), "{engine:?}");
+        // A page and a file, served here.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", server.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            for mut stream in server.incoming().flatten() {
+                let mut first = String::new();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let _ = reader.read_line(&mut first);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) <= 2 {
+                        break;
+                    }
+                }
+                let (kind, body) = if first.contains("/file") {
+                    (
+                        "application/octet-stream",
+                        "Lamp Street, chapter one".to_owned(),
+                    )
+                } else {
+                    (
+                        "text/html",
+                        "<!doctype html><title>Night Tide</title><p id=x>as sent</p>\
+                         <script>document.getElementById('x').textContent='made by its script'\
+                         </script>"
+                            .to_owned(),
+                    )
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
+                     {}Connection: close\r\n\r\n{body}",
+                    body.len(),
+                    if first.contains("/file") {
+                        "Content-Disposition: attachment; filename=\"chapter.bin\"\r\n"
+                    } else {
+                        ""
+                    }
+                );
+            }
+        });
+        let read = |url: String, mode: &str, save_to: String| Browse {
+            url,
+            mode: mode.into(),
+            cookies: BTreeMap::new(),
+            cookie_urls: Vec::new(),
+            timeout_secs: 60,
+            quiet: true,
+            save_to,
+            script: String::new(),
+            to_hosts: Vec::new(),
+        };
+        // (Its own requests to this computer: not through a proxy.)
+        for proxy in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"] {
+            unsafe { std::env::remove_var(proxy) };
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let page = rt
+            .block_on(browse_with(
+                &program,
+                &engine,
+                &read(base.clone(), "page", String::new()),
+            ))
+            .unwrap();
+        assert!(page.html.contains("made by its script"), "{page:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("saved").join("chapter.bin");
+        let saved = rt
+            .block_on(browse_with(
+                &program,
+                &engine,
+                &read(
+                    format!("{base}/file"),
+                    "save",
+                    to.to_string_lossy().into_owned(),
+                ),
+            ))
+            .unwrap();
+        assert!(saved.error.is_empty(), "{saved:?}");
+        assert_eq!(
+            std::fs::read_to_string(&to).unwrap(),
+            "Lamp Street, chapter one"
+        );
     }
 }

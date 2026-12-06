@@ -27,6 +27,7 @@ use crate::seadex::{self, Anime, Release};
 use crate::usenet::indexers::NzbLink;
 
 pub(crate) mod bridge;
+pub(crate) mod browser_ui;
 mod calendar_ui;
 mod debrid_ui;
 mod discover_ui;
@@ -225,6 +226,7 @@ enum Msg {
     Manage(manage_ui::ManageMsg),
     Offline(offline_ui::OfflineMsg),
     Update(update_ui::UpdateMsg),
+    Browser(browser_ui::BrowserMsg),
     Import(import_ui::ImportMsg),
     Party(party_ui::PartyMsg),
     /// Episode files' releases, read: by series, path, size.
@@ -640,6 +642,7 @@ enum Action {
     Manage(manage_ui::ManageAction),
     Offline(offline_ui::OfflineAction),
     Update(update_ui::UpdateAction),
+    Browser(browser_ui::BrowserAction),
     Import(import_ui::ImportAction),
     Party(party_ui::PartyAction),
 }
@@ -1067,6 +1070,8 @@ pub struct App {
     offline: offline_ui::OfflineState,
     /// A newer Ichioshi, and getting it.
     update: update_ui::UpdateState,
+    /// Ichioshi's browser, where the system has no WebKitGTK.
+    browser: browser_ui::BrowserState,
     /// A watch party you're hosting or in.
     party: party_ui::PartyState,
     /// Where releases are looked up (GitHub's API; a mock in tests).
@@ -1167,6 +1172,7 @@ impl App {
             manage: None,
             offline: Default::default(),
             update: Default::default(),
+            browser: Default::default(),
             party: Default::default(),
             update_api: crate::update::api_base(),
             import: None,
@@ -1190,6 +1196,7 @@ impl App {
             app.debrid_check();
         }
         app.update_at_start();
+        app.browser_at_start();
         // Discover shows the kind last shown.
         app.discover.set_kind(app.settings.kind);
         // On the phone, the core's own crashes (a panic: the app stops
@@ -1539,6 +1546,7 @@ impl App {
                 Msg::Described(read) => self.handle_described(read),
                 Msg::Offline(msg) => self.handle_offline_msg(msg),
                 Msg::Update(msg) => self.handle_update_msg(msg),
+                Msg::Browser(msg) => self.handle_browser_msg(msg),
                 Msg::Party(msg) => self.handle_party_msg(msg),
                 Msg::Vn(msg) => self.handle_vn_msg(msg),
                 Msg::Import(msg) => self.handle_import_msg(msg),
@@ -1839,6 +1847,7 @@ impl App {
             Action::Manage(action) => self.manage_action(action),
             Action::Offline(action) => self.offline_action(action),
             Action::Update(action) => self.update_action(action),
+            Action::Browser(action) => self.browser_action(action),
             Action::Party(action) => self.party_action(action),
             Action::Import(action) => self.import_action(action),
             Action::DebridCheck => self.debrid_check(),
