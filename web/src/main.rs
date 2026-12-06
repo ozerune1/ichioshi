@@ -39,6 +39,12 @@
 //! the store's check) or {"error": what}. ICHIOSHI_WEB_QUIET=1: never
 //! shown, not even for the check (a read nobody's waiting on).
 //!
+//! No page gets a camera, a microphone, your location or anything else it
+//! asks permission for: every such request is turned down without asking
+//! you, and on Linux the web view has no cameras or microphones to list
+//! (Cloudflare's check lists them, and WebKitGTK then asked the system,
+//! which asked you, while the check waited).
+//!
 //! `ichioshi-web <title> <page> play`: a player's page (YouTube's own
 //! embedded player, served by the app): what the page says through its
 //! IPC (how far it got, an error), printed a line each as it comes, and
@@ -125,6 +131,7 @@ fn main() {
     let start_host = host_of(&start);
     let mut builder = WebViewBuilder::new()
         .with_incognito(true)
+        .with_permission_handler(|_| wry::PermissionResponse::Deny)
         .with_document_title_changed_handler(move |t| *seen_title.borrow_mut() = t)
         .with_on_page_load_handler(move |event, _| {
             seen_load.set(matches!(event, PageLoadEvent::Finished));
@@ -214,6 +221,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    no_media_devices(&webview);
     if !preload.is_empty() {
         for (url, header) in &preload {
             let Some(host) = host_of(url) else {
@@ -512,6 +520,7 @@ fn play(title: &str, page: &str) -> ! {
         .unwrap_or_default();
     let builder = WebViewBuilder::new()
         .with_incognito(true)
+        .with_permission_handler(|_| wry::PermissionResponse::Deny)
         .with_autoplay(true)
         .with_url(page)
         .with_ipc_handler(|req| {
@@ -555,6 +564,7 @@ fn play(title: &str, page: &str) -> ! {
             std::process::exit(1);
         }
     };
+    no_media_devices(&webview);
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let _ = &webview;
@@ -612,4 +622,22 @@ fn bot_check(title: &str) -> bool {
     ]
     .iter()
     .any(|w| t.contains(w))
+}
+
+/// No cameras or microphones for the page, nor WebRTC: on Linux, a page
+/// listing them (as Cloudflare's check does) had WebKitGTK ask the system
+/// for the camera, which asked you, and the page waited on the answer.
+/// (Elsewhere, the permission handler's turning them down is enough.)
+fn no_media_devices(webview: &wry::WebView) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        use webkit2gtk::{SettingsExt, WebViewExt};
+        use wry::WebViewExtUnix;
+        if let Some(settings) = WebViewExt::settings(&webview.webview()) {
+            settings.set_enable_media_stream(false);
+            settings.set_enable_webrtc(false);
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let _ = webview;
 }
