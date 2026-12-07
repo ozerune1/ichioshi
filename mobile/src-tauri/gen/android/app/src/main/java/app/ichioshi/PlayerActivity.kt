@@ -376,6 +376,13 @@ class PlayerActivity : AppCompatActivity(), MPVLib.EventObserver, SurfaceHolder.
     mpv.setOptionString("panscan", if (fill) "1.0" else "0.0")
     mpv.setOptionString("sub-ass-force-margins", if (fill) "yes" else "no")
     mpv.setOptionString("sub-scale", (subScale / 100.0).toString())
+    // Small dialogue made bigger (its own font and colours kept): by the
+    // option's name since mpv 0.37, by its old one before.
+    intent.getStringExtra("subStyles")?.takeIf { it.isNotEmpty() }?.let { styles ->
+      val set: Any? = runCatching { mpv.setOptionString("sub-ass-style-overrides", styles) }.getOrNull()
+      if (set == null || (set is Int && set < 0)) runCatching { mpv.setOptionString("sub-ass-force-style", styles) }
+      log("sub-ass-style-overrides $styles")
+    }
     log("sub-scale ${subScale / 100.0}")
     mpv.init()
     mpvReady = true

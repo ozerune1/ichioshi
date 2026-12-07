@@ -71,6 +71,7 @@ mod storage;
 /// Downloading 18+ anime from streaming sites (hstream.moe, ohentai.org, and
 /// [`sites`]).
 mod streams;
+mod sub_size;
 mod subs;
 #[cfg(test)]
 mod subs_check;

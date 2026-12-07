@@ -976,6 +976,20 @@ pub trait ReadAt {
     fn read_at(&self, at: u64, len: u64) -> impl Future<Output = Result<Vec<u8>>> + Send;
 }
 
+/// A file on this device, read a piece at a time.
+pub struct FileAt(pub std::path::PathBuf);
+
+impl ReadAt for FileAt {
+    async fn read_at(&self, at: u64, len: u64) -> Result<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = std::fs::File::open(&self.0)?;
+        f.seek(SeekFrom::Start(at))?;
+        let mut piece = Vec::new();
+        f.take(len).read_to_end(&mut piece)?;
+        Ok(piece)
+    }
+}
+
 async fn header_at(src: &(impl ReadAt + Sync), at: u64) -> Result<Header> {
     header(&src.read_at(at, 16).await?).context("not a Matroska file, or damaged")
 }

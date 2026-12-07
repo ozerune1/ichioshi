@@ -95,8 +95,10 @@ fn open(
     let mal = app.mal_id(id);
     let (http, rt) = (app.http.clone(), core.rt.clone());
     let (web_title, web_name) = (title.clone(), name.clone());
-    // `subs`: a stream's subtitle files (JSON: path, and language).
-    let send = move |url: String, kind: &str, subs: String| {
+    // `subs`: a stream's subtitle files (JSON: path, and language);
+    // `styles`: where its subtitles' styles are read from, for small
+    // dialogue to be made bigger.
+    let send = move |url: String, kind: &str, subs: String, styles: Styles| {
         let mut request = json!({
                 "subFiles": subs,
                 "id": id,
@@ -119,6 +121,11 @@ fn open(
         let deliver = deliver.clone();
         let http = http.clone();
         rt.spawn(async move {
+            let overrides = crate::sub_size::mpv_overrides(&styles.headers().await);
+            if !overrides.is_empty() {
+                tracing::info!("subtitles' dialogue made bigger: {overrides}");
+                request["subStyles"] = json!(overrides);
+            }
             if let Some(mal) = mal {
                 let asked = crate::aniskip::times(&http, mal, episode);
                 if let Ok(Ok(marks)) =
@@ -148,7 +155,12 @@ fn open(
     // On the servers: its offline copy, else Jellyfin's stream.
     if app.on_servers(id) {
         if let Some(path) = app.offline_copy(id, episode) {
-            send(path.display().to_string(), "file", String::new());
+            send(
+                path.display().to_string(),
+                "file",
+                String::new(),
+                Styles::File(path.clone()),
+            );
             return;
         }
         let Some(j) = app.jellyfin() else {
@@ -170,7 +182,20 @@ fn open(
         let waker = app.ctx.clone();
         core.rt.spawn(async move {
             match j.playable(&item).await {
-                Ok(p) => send(j.stream_url(&p), "stream", String::new()),
+                Ok(p) => {
+                    // (Its styles, for small dialogue to be made bigger:
+                    // a few small requests, not waited on for long.)
+                    let asked = j.subtitle_headers(&p);
+                    let headers = tokio::time::timeout(std::time::Duration::from_secs(3), asked)
+                        .await
+                        .unwrap_or_default();
+                    send(
+                        j.stream_url(&p),
+                        "stream",
+                        String::new(),
+                        Styles::Read(headers),
+                    )
+                }
                 Err(e) => tracing::warn!("couldn't open it from Jellyfin: {e:#}"),
             }
             waker.request_repaint();
@@ -179,7 +204,12 @@ fn open(
     }
     let busy = app.busy_files();
     if let Some(path) = episode_files(series, &busy).remove(&episode) {
-        send(path.display().to_string(), "file", String::new());
+        send(
+            path.display().to_string(),
+            "file",
+            String::new(),
+            Styles::File(path),
+        );
         return;
     }
     // Not on disk: streamed from a direct-download site.
@@ -220,7 +250,13 @@ fn open(
                     .map(|(lang, f)| json!({"path": f, "lang": lang}))
                     .collect();
                 emit("note", json!(p.note()));
-                send(p.url, "stream", Value::Array(subs).to_string());
+                let files = p.subs.iter().map(|(_, f)| f.clone()).collect();
+                send(
+                    p.url,
+                    "stream",
+                    Value::Array(subs).to_string(),
+                    Styles::Files(files),
+                );
             }
             Err(e) => emit(
                 "note",
@@ -229,6 +265,34 @@ fn open(
         }
         waker.request_repaint();
     });
+}
+
+/// Where an episode's subtitles' styles (ASS headers) are read from.
+enum Styles {
+    /// A Matroska file on the phone.
+    File(std::path::PathBuf),
+    /// Read already (Jellyfin's file, by track).
+    Read(std::collections::HashMap<u64, Vec<u8>>),
+    /// A stream's own subtitle files.
+    Files(Vec<std::path::PathBuf>),
+}
+
+impl Styles {
+    async fn headers(self) -> std::collections::HashMap<u64, Vec<u8>> {
+        match self {
+            // (A few small reads from its start.)
+            Styles::File(path) => crate::mkv::subtitle_headers(&crate::mkv::FileAt(path))
+                .await
+                .unwrap_or_default(),
+            Styles::Read(headers) => headers,
+            Styles::Files(files) => (0u64..)
+                .zip(files)
+                .filter_map(|(i, f)| {
+                    Some((i, crate::sub_size::file_header(&std::fs::read(f).ok()?)?))
+                })
+                .collect(),
+        }
+    }
 }
 
 /// How far the player got with an episode; then the next or previous one

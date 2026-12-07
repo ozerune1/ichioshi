@@ -54,6 +54,10 @@ class PlayArgs {
   var skips: String = ""
   /** A stream's subtitle files (JSON: path, lang). */
   var subFiles: String = ""
+  /** The subtitles' small dialogue made bigger: mpv's style overrides
+   *  ("Default.Fontsize=75.6,…"), worked out by the core from the file's
+   *  own styles. */
+  var subStyles: String = ""
   var hasNext: Boolean = false
   var hasPrev: Boolean = false
   /** The series and episode (for the watch party). */
@@ -254,6 +258,7 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       putExtra("skipEndings", args.skipEndings)
       putExtra("skips", args.skips)
       putExtra("subFiles", args.subFiles)
+      putExtra("subStyles", args.subStyles)
       putExtra("hasNext", args.hasNext)
       putExtra("hasPrev", args.hasPrev)
       putExtra("id", args.id)

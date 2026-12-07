@@ -327,8 +327,10 @@ impl Renderer {
                 "S_TEXT/ASS" | "S_TEXT/SSA" | "S_ASS" | "S_SSA"
             );
             self.shift_colors = ass && vsfilter_shifts(&t.codec_private, matrix);
+            // (The file's own styles, its small dialogue made bigger.)
             let header = if ass {
-                t.codec_private.clone()
+                crate::sub_size::with_bigger_dialogue(&t.codec_private)
+                    .unwrap_or_else(|| t.codec_private.clone())
             } else {
                 PLAIN_HEADER.as_bytes().to_vec()
             };
@@ -625,5 +627,52 @@ mod tests {
             (60..=72).contains(&moved) && taller <= 1,
             "{low:?} → {high:?}"
         );
+    }
+
+    /// An ASS track's small dialogue (5% of the picture) drawn as big as
+    /// the same line written at 7%.
+    #[test]
+    fn small_dialogue_drawn_bigger() {
+        if !available() {
+            eprintln!("skipping: no libass");
+            return;
+        }
+        let track = |size: &str| SubTrack {
+            codec_id: "S_TEXT/ASS".into(),
+            codec_private: format!(
+                "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n\
+                 [V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, \
+                 SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, \
+                 StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, \
+                 Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,{size},\
+                 &H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2.5,0,2,\
+                 120,120,40,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, \
+                 MarginR, MarginV, Effect, Text\n"
+            )
+            .into_bytes(),
+            events: vec![SubEvent {
+                start_ms: 0,
+                duration_ms: 4000,
+                data: b"0,0,Default,,0,0,0,,Lamp Street at night".to_vec(),
+            }],
+        };
+        let tall = |size: &str| {
+            let mut r = Renderer::new(&TextSubtitles::default()).unwrap();
+            r.set_track(Some(&track(size)), (1920, 1080), VideoMatrix::Bt709);
+            match r.draw(1000, (1280, 720), 0.0) {
+                Drawn::Image(px) => {
+                    let lit: Vec<usize> = (px.chunks(1280 * 4).enumerate())
+                        .filter(|(_, row)| row.chunks(4).any(|p| p[3] > 128))
+                        .map(|(y, _)| y)
+                        .collect();
+                    lit[lit.len() - 1] - lit[0]
+                }
+                _ => panic!("nothing drawn"),
+            }
+        };
+        let (small, seven) = (tall("54"), tall("75.6"));
+        assert!(small.abs_diff(seven) <= 1, "{small} {seven}");
+        // Big enough already: as it is.
+        assert!(tall("72") < seven, "{} {seven}", tall("72"));
     }
 }
