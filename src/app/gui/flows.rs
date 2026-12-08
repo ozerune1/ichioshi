@@ -374,7 +374,9 @@ fn drive_setup_and_folder() {
         matches!(g.app.engine, EngineState::Ready(_))
     });
 
-    // Not set up yet: how to get a client file.
+    // Not set up yet (a build without Ichioshi's own client): how to get a
+    // client file.
+    h.app.drive.built_in = None;
     click(&mut h, "Playlist");
     for step in SETUP_STEPS {
         assert!(shows(&h, step), "{step}");

@@ -106,9 +106,12 @@ jobs:
           ICHIOSHI_MAL_CLIENT_ID: ${{ secrets.ICHIOSHI_MAL_CLIENT_ID }}
           ICHIOSHI_MAL_CLIENT_SECRET: ${{ secrets.ICHIOSHI_MAL_CLIENT_SECRET }}
           ICHIOSHI_YOUTUBE_API_KEY: ${{ secrets.ICHIOSHI_YOUTUBE_API_KEY }}
+          ICHIOSHI_GOOGLE_CLIENT_ID: ${{ secrets.ICHIOSHI_GOOGLE_CLIENT_ID }}
+          ICHIOSHI_GOOGLE_CLIENT_SECRET: ${{ secrets.ICHIOSHI_GOOGLE_CLIENT_SECRET }}
         run: |
           sh scripts/linux/build.sh 2>&1 | tee build.log
           grep -q 'AniList yes, MyAnimeList yes' build.log || { echo "::error::the API clients aren't built in"; exit 1; }
+          grep -q 'Google Drive yes' build.log || { echo "::error::Google Drive's client isn't built in (secrets ICHIOSHI_GOOGLE_CLIENT_ID, ICHIOSHI_GOOGLE_CLIENT_SECRET)"; exit 1; }
       - name: Packages (deb, rpm, Arch; in their systems' containers)
         run: sh scripts/linux/packages.sh
       - name: Check
@@ -176,9 +179,12 @@ jobs:
           ICHIOSHI_MAL_CLIENT_ID: ${{ secrets.ICHIOSHI_MAL_CLIENT_ID }}
           ICHIOSHI_MAL_CLIENT_SECRET: ${{ secrets.ICHIOSHI_MAL_CLIENT_SECRET }}
           ICHIOSHI_YOUTUBE_API_KEY: ${{ secrets.ICHIOSHI_YOUTUBE_API_KEY }}
+          ICHIOSHI_GOOGLE_CLIENT_ID: ${{ secrets.ICHIOSHI_GOOGLE_CLIENT_ID }}
+          ICHIOSHI_GOOGLE_CLIENT_SECRET: ${{ secrets.ICHIOSHI_GOOGLE_CLIENT_SECRET }}
         run: |
           sh scripts/windows/build.sh 2>&1 | tee build.log
           grep -q 'AniList yes, MyAnimeList yes' build.log || { echo "::error::the API clients aren't built in"; exit 1; }
+          grep -q 'Google Drive yes' build.log || { echo "::error::Google Drive's client isn't built in (secrets ICHIOSHI_GOOGLE_CLIENT_ID, ICHIOSHI_GOOGLE_CLIENT_SECRET)"; exit 1; }
       - name: Check
         run: |
           v=${{ needs.version.outputs.version }}
@@ -255,6 +261,8 @@ jobs:
           ICHIOSHI_MAL_CLIENT_ID: ${{ secrets.ICHIOSHI_MAL_CLIENT_ID }}
           ICHIOSHI_MAL_CLIENT_SECRET: ${{ secrets.ICHIOSHI_MAL_CLIENT_SECRET }}
           ICHIOSHI_YOUTUBE_API_KEY: ${{ secrets.ICHIOSHI_YOUTUBE_API_KEY }}
+          ICHIOSHI_GOOGLE_CLIENT_ID: ${{ secrets.ICHIOSHI_GOOGLE_CLIENT_ID }}
+          ICHIOSHI_GOOGLE_CLIENT_SECRET: ${{ secrets.ICHIOSHI_GOOGLE_CLIENT_SECRET }}
         run: |
           # (Maven Central's "429 Too Many Requests": tried again, up to
           # three times, a minute apart.)
@@ -265,6 +273,7 @@ jobs:
             sleep 60
           done
           grep -q 'AniList yes, MyAnimeList yes' build.log || { echo "::error::the API clients aren't built in"; exit 1; }
+          grep -q 'Google Drive yes' build.log || { echo "::error::Google Drive's client isn't built in (secrets ICHIOSHI_GOOGLE_CLIENT_ID, ICHIOSHI_GOOGLE_CLIENT_SECRET)"; exit 1; }
           mv dist/Ichioshi-android.apk dist/Ichioshi-android-arm64.apk
       - name: Check
         run: |

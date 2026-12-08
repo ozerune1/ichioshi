@@ -1378,6 +1378,30 @@ fn runner_settings() {
     snapshot(&h, &out.join("3-game-page"));
 }
 
+/// Google Drive with Ichioshi's own client built in: "Sign in with Google"
+/// and nothing to set up; your own client can be set up instead, and the
+/// build's gone back to.
+#[test]
+fn drive_with_the_builds_client() {
+    let _net = crate::mock_http::mocked();
+    let base = tempfile::tempdir().unwrap();
+    let mut h = harness(base.path(), &base.path().join("state"));
+    set_size(1280.0, 3000.0);
+    h.app.drive.built_in = Some(crate::gdrive::OAuthClient {
+        id: "42-built.apps.googleusercontent.com".into(),
+        secret: "b".into(),
+    });
+    h.app.perform(Action::OpenPlaylist);
+    assert!(shows(&h, "Sign in with Google"));
+    assert!(!shows(&h, "Load client file…"), "nothing to set up");
+    click(&mut h, "Use your own Google client…");
+    assert!(shows(&h, "Load client file…"));
+    click(&mut h, "Use Ichioshi's client instead");
+    assert!(!h.app.drive.own_client);
+    assert!(shows(&h, "Sign in with Google"));
+    assert!(!shows(&h, "Load client file…"));
+}
+
 /// A phone's settings: More, each group, the library on servers, and the
 /// sheets (screenshots in `$LIVE_TEST_DIR/phone-settings`).
 #[test]

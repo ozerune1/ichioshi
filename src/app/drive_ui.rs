@@ -30,6 +30,12 @@ pub(super) struct DriveState {
     pub(super) upload: Option<UploadRun>,
     /// A client's ID and secret as typed on the phone, until it's used.
     pub(super) typed: OAuthClient,
+    /// The client this build carries (`gdrive::built_in`), used unless
+    /// you've loaded your own (`account.client`).
+    pub(super) built_in: Option<OAuthClient>,
+    /// Setting up your own client though the build has one (until it's
+    /// loaded, or you go back to the build's).
+    pub(super) own_client: bool,
     seq: u64,
 }
 
@@ -103,15 +109,39 @@ impl DriveState {
             browser: None,
             upload: None,
             typed: OAuthClient::default(),
+            built_in: gdrive::built_in(),
+            own_client: false,
             seq: 0,
         };
         state.connect();
         state
     }
 
+    /// The OAuth client to sign in (and stay signed in) with: yours, else
+    /// the one built in.
+    pub(super) fn client(&self) -> Option<&OAuthClient> {
+        self.account.client.as_ref().or(self.built_in.as_ref())
+    }
+
+    /// The setup's to show: no client at all, or you're setting up your
+    /// own instead of the build's.
+    pub(super) fn needs_setup(&self) -> bool {
+        self.account.client.is_none() && (self.built_in.is_none() || self.own_client)
+    }
+
+    /// Back to the build's own client: yours forgotten, and its sign-in
+    /// (Google's tokens belong to the client that got them).
+    pub(super) fn use_built_in(&mut self) {
+        self.own_client = false;
+        self.typed = OAuthClient::default();
+        if self.account.client.take().is_some() {
+            self.sign_out_locally();
+        }
+    }
+
     /// Make the Drive client from the saved sign-in, if there is one.
     fn connect(&mut self) {
-        self.drive = match (&self.account.client, &self.account.refresh_token) {
+        self.drive = match (self.client(), &self.account.refresh_token) {
             (Some(client), Some(token)) => Some(Arc::new(Drive::new(
                 self.http.clone(),
                 self.endpoints.clone(),
@@ -221,6 +251,7 @@ impl App {
         match msg {
             Msg::DriveClientFile(Ok(client)) => {
                 self.drive.account.client = Some(client);
+                self.drive.own_client = false;
                 self.drive.sign_out_locally(); // a new client needs a new sign-in
                 self.set_info("Google OAuth client loaded. Now sign in.");
             }
@@ -357,7 +388,7 @@ impl App {
     }
 
     pub(super) fn drive_sign_in(&mut self) {
-        let Some(client) = self.drive.account.client.clone() else {
+        let Some(client) = self.drive.client().cloned() else {
             return;
         };
         if self.drive.signing_in.is_some() {
@@ -750,6 +781,53 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// The build's own client: signed in with, and again on the next start
+    /// (it isn't saved: the build has it), unless you load your own; going
+    /// back to it forgets yours, and the sign-in yours got.
+    #[test]
+    fn the_builds_client_unless_you_load_your_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let ours = OAuthClient {
+            id: "42-built.apps.googleusercontent.com".into(),
+            secret: "b".into(),
+        };
+        let mut d = DriveState::load(dir.path(), "test");
+        d.built_in = Some(ours.clone());
+        assert!(!d.needs_setup(), "nothing to set up");
+        assert_eq!(d.client(), Some(&ours));
+
+        d.account.refresh_token = Some("rt".into());
+        d.account.email = Some("me@example.com".into());
+        d.save();
+        let mut d = DriveState::load(dir.path(), "test");
+        assert_eq!(d.account.client, None, "the build's client isn't saved");
+        d.built_in = Some(ours.clone());
+        d.connect();
+        assert!(d.drive.is_some(), "still signed in");
+
+        // Your own: the setup until it's loaded, then it's used.
+        d.own_client = true;
+        assert!(d.needs_setup());
+        let mine = OAuthClient {
+            id: "7-mine.apps.googleusercontent.com".into(),
+            secret: "m".into(),
+        };
+        d.account.client = Some(mine.clone());
+        assert!(!d.needs_setup());
+        assert_eq!(d.client(), Some(&mine));
+
+        d.use_built_in();
+        assert_eq!(d.client(), Some(&ours));
+        assert!(!d.own_client && !d.needs_setup());
+        assert_eq!(d.account.refresh_token, None, "yours signed in, not ours");
+        assert!(d.drive.is_none());
+
+        // A build without one: the setup.
+        d.built_in = None;
+        assert!(d.needs_setup());
+        assert_eq!(d.client(), None);
+    }
 
     /// A mock Drive that keeps the folders made and each file uploaded
     /// (metadata, content type, bytes). With `fail_on`, starting that

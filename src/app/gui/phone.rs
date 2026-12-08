@@ -392,7 +392,7 @@ impl Gui {
             },
         ));
         if DESKTOP {
-            sections.push((Section::Drive, "Upload playlist exports".to_owned()));
+            sections.push((Section::Drive, "Upload the playlist's episodes".to_owned()));
             sections.push((Section::Player, "Skipping, autoplay".to_owned()));
         }
         let settings = list_box(

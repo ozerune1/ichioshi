@@ -90,6 +90,28 @@ impl OAuthClient {
     }
 }
 
+/// The OAuth client a release build carries, so uploading needs no Google
+/// Cloud setup: given when building (`ICHIOSHI_GOOGLE_CLIENT_ID` and
+/// `ICHIOSHI_GOOGLE_CLIENT_SECRET`, a "Desktop app" client's), never in the
+/// repository.
+pub fn built_in() -> Option<OAuthClient> {
+    built_in_from(
+        option_env!("ICHIOSHI_GOOGLE_CLIENT_ID"),
+        option_env!("ICHIOSHI_GOOGLE_CLIENT_SECRET"),
+    )
+}
+
+/// A client from what the build was given: both its ID and its secret.
+fn built_in_from(id: Option<&str>, secret: Option<&str>) -> Option<OAuthClient> {
+    fn given(s: Option<&str>) -> Option<&str> {
+        s.map(str::trim).filter(|s| !s.is_empty())
+    }
+    Some(OAuthClient {
+        id: given(id)?.to_owned(),
+        secret: given(secret)?.to_owned(),
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Folder {
     pub id: String,
@@ -846,6 +868,24 @@ pub(crate) mod tests {
             id: "id.apps.googleusercontent.com".into(),
             secret: "secret".into(),
         }
+    }
+
+    /// The build's own client needs both its ID and its secret (as
+    /// given, trimmed); with either missing, the build has none.
+    #[test]
+    fn a_built_in_client_needs_its_id_and_secret() {
+        let id = Some(" 42-x.apps.googleusercontent.com\n");
+        assert_eq!(
+            built_in_from(id, Some("shh ")),
+            Some(OAuthClient {
+                id: "42-x.apps.googleusercontent.com".into(),
+                secret: "shh".into(),
+            })
+        );
+        assert_eq!(built_in_from(id, None), None);
+        assert_eq!(built_in_from(id, Some("  ")), None);
+        assert_eq!(built_in_from(None, Some("shh")), None);
+        assert_eq!(built_in_from(Some(""), Some("shh")), None);
     }
 
     #[test]

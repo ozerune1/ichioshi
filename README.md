@@ -212,11 +212,12 @@ also be run by hand:
 | `scripts/macos/build.sh` | the Mac downloads | a Mac, with GStreamer's runtime and development packages (GStreamer.framework) |
 | `scripts/android/build.sh` | the APK | the Android SDK and NDK, a JDK, Node |
 
-The release builds carry Ichioshi's own AniList and MyAnimeList API
-clients, so signing in is one button; they come from the repository's
-secrets (see `scripts/release-keys.sh`). A build without them asks for
-your own client: make one on AniList or MyAnimeList, with the redirect URL
-Settings shows.
+The release builds carry Ichioshi's own AniList, MyAnimeList and Google
+Drive API clients, so signing in is one button; they come from the
+repository's secrets (see `scripts/release-keys.sh`). A build without them
+asks for your own client: make one on AniList or MyAnimeList, with the
+redirect URL Settings shows, or a "Desktop app" OAuth client in Google
+Cloud for Drive (the steps are in the app).
 
 ## Thanks
 

@@ -1,9 +1,9 @@
-//! Google Drive on the phone, as on the desktop: the one-time setup (the
-//! OAuth client's file, chosen with the phone's own picker, or its ID and
-//! secret typed in), signing in (in the phone's browser), the folder
-//! uploads go to (a sheet), and uploading the playlist's episodes, each as
-//! a file of its own in a new folder named after the date and time, never
-//! zipped.
+//! Google Drive on the phone, as on the desktop: the OAuth client (the
+//! build's own; or yours, its file chosen with the phone's own picker, or
+//! its ID and secret typed in), signing in (in the phone's browser), the
+//! folder uploads go to (a sheet), and uploading the playlist's episodes,
+//! each as a file of its own in a new folder named after the date and
+//! time, never zipped.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -48,7 +48,7 @@ pub(super) fn uploading(run: &UploadRun) -> String {
 pub(super) fn items(ui: &mut Ui, playlist: bool) -> Vec<Value> {
     let app = ui.app;
     let d = &app.drive;
-    let Some(client) = &d.account.client else {
+    let Some(client) = d.client().filter(|_| !d.needs_setup()) else {
         return setup(ui);
     };
     if let Some(job) = &d.signing_in {
@@ -67,11 +67,25 @@ pub(super) fn items(ui: &mut Ui, playlist: bool) -> Vec<Value> {
     }
     let Some(email) = d.account.email.as_ref().filter(|_| d.drive.is_some()) else {
         let sign_in = ui.button("Sign in with Google", Some(Action::DriveSignIn));
+        // The build's own client: nothing to set up.
+        if d.account.client.is_none() {
+            let own = ui.edit(|app| app.drive.own_client = true);
+            return vec![
+                buttons(vec![sign_in], true),
+                small(vec![
+                    json!({"label": "Use your own Google client", "id": own}),
+                ]),
+            ];
+        }
         let change = ui.button("Change client file…", Some(Action::DriveLoadClient));
+        let mut tools = vec![change];
+        if d.built_in.is_some() {
+            tools.push(back_to_built_in(ui));
+        }
         return vec![
             buttons(vec![sign_in], true),
             said(format!("Client {}", short_client_id(&client.id)), "faint"),
-            small(vec![change]),
+            small(tools),
         ];
     };
     let upload = d.upload.as_ref();
@@ -166,7 +180,7 @@ fn setup(ui: &mut Ui) -> Vec<Value> {
     let choose = ui.button("Choose the client file…", Some(Action::DriveLoadClient));
     let can = !typed.id.trim().is_empty() && !typed.secret.trim().is_empty();
     let use_typed = can.then(|| ui.edit(use_typed_client));
-    vec![
+    let mut items = vec![
         text(
             "To upload, Ichioshi needs an OAuth client from your own Google Cloud project \
              (a one-time setup).",
@@ -204,7 +218,17 @@ fn setup(ui: &mut Ui) -> Vec<Value> {
             vec![json!({"label": "Use this client", "id": use_typed})],
             false,
         ),
-    ]
+    ];
+    if app.drive.built_in.is_some() {
+        items.push(small(vec![back_to_built_in(ui)]));
+    }
+    items
+}
+
+/// "Use Ichioshi's client instead" (yours forgotten).
+fn back_to_built_in(ui: &mut Ui) -> Value {
+    let id = ui.edit(|app| app.drive.use_built_in());
+    json!({"label": "Use Ichioshi's client instead", "id": id})
 }
 
 /// A setup step as it's done on the phone.
@@ -361,7 +385,7 @@ mod tests {
     use super::super::view::{Command, command, moving, view};
     use crate::app::drive_ui::{browser_for_test, signed_in_for_test};
     use crate::app::{Action, App, Page, Waker};
-    use crate::gdrive::{Entry, Folder, Place};
+    use crate::gdrive::{Entry, Folder, OAuthClient, Place};
     use crate::playlist::Item;
 
     /// The first thing in `v` (a button, link or field) labelled `label`.
@@ -433,6 +457,8 @@ mod tests {
             emit: Arc::new(move |name, v| into.lock().unwrap().push((name.to_owned(), v))),
             rt: rt.handle().clone(),
         };
+        // (A build without Ichioshi's own client.)
+        app.drive.built_in = None;
         app.page = Page::Settings;
         let v = view(&app, &mut core.handles);
         let drive = (v["page"]["sections"].as_array().unwrap().iter())
@@ -589,6 +615,98 @@ mod tests {
                 .contains("Upload to: My Drive / Anime")
         );
         assert!(find(&v, "Upload 1 episode to Drive").is_some_and(|b| b["id"].is_string()));
+    }
+
+    /// With Ichioshi's own Google client built in, Google Drive on the phone
+    /// is one button: signing in uses that client, nothing to set up. Your
+    /// own can still be set up instead, and the build's gone back to.
+    #[test]
+    fn the_builds_google_client_on_the_phone() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let opened: Arc<Mutex<Vec<String>>> = Arc::default();
+        let into = opened.clone();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            Waker::new(|| {}, move |url| into.lock().unwrap().push(url.to_owned())),
+        );
+        app.drive.built_in = Some(OAuthClient {
+            id: "42-built.apps.googleusercontent.com".into(),
+            secret: "b".into(),
+        });
+        let mut core = Core {
+            handles: Handles::default(),
+            emit: Arc::new(|_, _| {}),
+            rt: rt.handle().clone(),
+        };
+        app.perform(Action::OpenPlaylist);
+        let v = view(&app, &mut core.handles);
+        let drive = v["page"]["sections"][1].to_string();
+        assert!(
+            !drive.contains("Choose the client file…") && !drive.contains("Google Cloud"),
+            "nothing to set up: {drive}"
+        );
+        assert!(find(&v, "Use your own Google client").is_some(), "{drive}");
+
+        // Signing in: the browser opens Google's page for the build's client.
+        press(&mut app, &mut core, "Sign in with Google");
+        for _ in 0..400 {
+            app.duties();
+            if !opened.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let url = opened
+            .lock()
+            .unwrap()
+            .first()
+            .cloned()
+            .expect("Google's page opened");
+        let url = url::Url::parse(&url).unwrap();
+        let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(q["client_id"], "42-built.apps.googleusercontent.com");
+        assert!(q["redirect_uri"].starts_with("http://127.0.0.1:"), "{url}");
+        let v = view(&app, &mut core.handles);
+        assert!(
+            v["page"]
+                .to_string()
+                .contains("Finish signing in in your browser")
+        );
+        press(&mut app, &mut core, "Cancel");
+        assert!(app.drive.signing_in.is_none());
+
+        // Your own instead: the setup, with the way back.
+        press(&mut app, &mut core, "Use your own Google client");
+        let v = view(&app, &mut core.handles);
+        assert!(find(&v, "Choose the client file…").is_some());
+        assert!(find(&v, "Use Ichioshi's client instead").is_some());
+        typing(
+            &mut app,
+            &mut core,
+            "Client ID",
+            "7-mine.apps.googleusercontent.com",
+        );
+        typing(&mut app, &mut core, "Client secret", "m");
+        press(&mut app, &mut core, "Use this client");
+        assert_eq!(
+            app.drive.client().map(|c| c.id.as_str()),
+            Some("7-mine.apps.googleusercontent.com")
+        );
+        let v = view(&app, &mut core.handles);
+        assert!(v["page"].to_string().contains("Client 7-mine.apps.…"));
+        assert!(find(&v, "Change client file…").is_some());
+
+        // And back to the build's.
+        press(&mut app, &mut core, "Use Ichioshi's client instead");
+        assert_eq!(app.drive.account.client, None);
+        assert_eq!(
+            app.drive.client().map(|c| c.id.as_str()),
+            Some("42-built.apps.googleusercontent.com")
+        );
+        let v = view(&app, &mut core.handles);
+        assert!(find(&v, "Use your own Google client").is_some());
     }
 
     /// The playlist goes up from the phone as it does from a computer: each
