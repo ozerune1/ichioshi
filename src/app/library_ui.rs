@@ -967,6 +967,13 @@ impl App {
             Page::Manga(mp) => vec![mp.media.id],
             _ => Vec::new(),
         };
+        // The library's list shows neither recommendations nor trailers:
+        // details saved before those were asked for are asked again only
+        // by the page they're on (a whole library at once, AniList would
+        // refuse, and go on refusing for a while). A page refused tries
+        // again after a minute (AniList's wait), the list after five.
+        let one_page = !matches!(self.page, Page::Home);
+        let retry = Duration::from_secs(if one_page { 60 } else { 300 });
         let now = chrono::Utc::now().timestamp();
         for id in wanted {
             if self.pages.details_loading.len() >= 2 {
@@ -979,13 +986,13 @@ impl App {
                 } else {
                     3 * 86_400
                 };
-                now - d.fetched < max_age && d.asked >= Details::ASKED
+                now - d.fetched < max_age && (d.asked >= Details::ASKED || !one_page)
             });
             let failed_lately = self
                 .pages
                 .details_failed
                 .get(&id)
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(300));
+                .is_some_and(|t| t.elapsed() < retry);
             if fresh || failed_lately || self.pages.details_loading.contains(&id) {
                 continue;
             }
@@ -1566,4 +1573,55 @@ pub(super) fn facts(d: &crate::library::Details) -> String {
         facts.push(line);
     }
     facts.join("   ·   ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Details saved before trailers were asked for aren't asked for again
+    /// by the library's list (a whole library at once, AniList refuses),
+    /// only by the page they're on.
+    #[test]
+    fn only_a_page_asks_again_for_details_saved_before_trailers() {
+        let dir = tempfile::tempdir().unwrap();
+        // (Never run: what's given it to do stays undone, nothing's fetched.)
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        let root = dir.path().join("library");
+        for (id, title) in [(1, "Lamp Street"), (2, "Night Tide"), (3, "Paper Harbour")] {
+            let new = crate::library::NewSeries {
+                anilist_id: id,
+                english: Some(title.into()),
+                ..Default::default()
+            };
+            app.library.add(&new, &root);
+            app.library.find_mut(id).unwrap().details = Some(Details {
+                status: Some("FINISHED".into()),
+                asked: 1,
+                fetched: chrono::Utc::now().timestamp(),
+                ..Default::default()
+            });
+        }
+        app.page = Page::Home;
+        app.request_details();
+        assert!(
+            app.pages.details_loading.is_empty(),
+            "the list asks nothing"
+        );
+        app.open_series(2);
+        app.request_details();
+        assert_eq!(
+            app.pages.details_loading,
+            HashSet::from([2]),
+            "its page does"
+        );
+    }
 }
