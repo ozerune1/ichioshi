@@ -31,7 +31,19 @@ pub(super) fn clock(secs: f64) -> String {
 
 /// A series' episodes on disk, by number (files still downloading left out).
 pub(super) fn episode_files(series: &Series, busy: &HashSet<PathBuf>) -> BTreeMap<u32, PathBuf> {
-    let mut out = BTreeMap::new();
+    every_episode_file(series, busy)
+        .into_iter()
+        .filter_map(|(n, files)| Some((n, files.into_iter().next()?)))
+        .collect()
+}
+
+/// Every file of each episode on disk, by number, in order (two releases
+/// of one: both; the first is the one that plays).
+pub(super) fn every_episode_file(
+    series: &Series,
+    busy: &HashSet<PathBuf>,
+) -> BTreeMap<u32, Vec<PathBuf>> {
+    let mut out: BTreeMap<u32, Vec<PathBuf>> = BTreeMap::new();
     let files: Vec<(PathBuf, String, u64)> = series
         .video_files()
         .into_iter()
@@ -50,7 +62,7 @@ pub(super) fn episode_files(series: &Series, busy: &HashSet<PathBuf>) -> BTreeMa
     let eps = crate::title::episodes_of_files(&named, series.one_episode());
     for ((path, _, _), ep) in files.into_iter().zip(eps) {
         if let Some(ep) = ep {
-            out.entry(ep).or_insert(path);
+            out.entry(ep).or_default().push(path);
         }
     }
     out
@@ -127,6 +139,11 @@ impl super::App {
         }
         if done && !before {
             self.sync_watched(id, episode);
+        }
+        // Watched to its end (this time): deleted once the player's done
+        // with it, if you've said so.
+        if done {
+            self.finished(super::deleting::Finished::Episode(id, episode));
         }
     }
 

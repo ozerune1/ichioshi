@@ -30,6 +30,7 @@ pub(crate) mod bridge;
 pub(crate) mod browser_ui;
 mod calendar_ui;
 mod debrid_ui;
+mod deleting;
 mod discover_ui;
 mod discuss_ui;
 mod drive_ui;
@@ -76,6 +77,13 @@ use vpn_ui::VpnState;
 /// How many Nyaa releases to list.
 const MAX_NYAA_ROWS: usize = 40;
 
+/// What deleting what you've finished does, as Settings says it.
+const DELETE_FINISHED_NOTE: &str = "Off unless you turn it on. An episode's file goes once you've \
+     watched it to its end and the player's closed or moved on; a manga's chapter or a novel's \
+     volume once you've read it to its end and closed it. What you've watched or read is kept, \
+     and it can be downloaded again. Not during a watch party. On your servers, only the \
+     offline copies here go.";
+
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mkv", "mp4", "m4v", "avi", "webm", "mov", "wmv", "ts", "m2ts",
 ];
@@ -117,6 +125,10 @@ struct Settings {
     /// The controller UI (a Steam Deck's, a gamepad's): when it's up, how
     /// big, the buttons' names.
     controller: crate::controller::Settings,
+    /// Episodes watched to their end, and chapters and volumes read to
+    /// theirs, deleted here once you're done with them (off unless you
+    /// turn it on).
+    delete_finished: bool,
 }
 
 impl Default for Settings {
@@ -142,6 +154,7 @@ impl Default for Settings {
             torrents: true,
             novel_font: 18.0,
             controller: Default::default(),
+            delete_finished: false,
         }
     }
 }
@@ -611,6 +624,17 @@ enum Action {
     RemoveSeries(u64),
     /// That, asked first if it has files or downloads here.
     AskRemoveSeries(u64),
+    /// An episode's files deleted from the library (its offline copy, on
+    /// your servers), asked first.
+    AskDeleteEpisode {
+        id: u64,
+        episode: u32,
+    },
+    /// That, once asked.
+    DeleteEpisode {
+        id: u64,
+        episode: u32,
+    },
     OpenLanguages,
     SetSeriesPrefs {
         id: u64,
@@ -680,6 +704,11 @@ enum DeleteTarget {
     Manga(u64),
     /// A visual novel leaving its library, with its game's files.
     Vn(u32),
+    /// An episode's files here (a series' ID, the episode's number): in
+    /// the library, or (on your servers) its offline copy.
+    Episode(u64, u32),
+    /// A chapter or volume saved here (a manga's or novel's ID, its key).
+    Book(u64, String),
     /// A remuxed copy, or a folder of them.
     Remux(PathBuf),
     /// Something in Sonarr's or Radarr's queue.
@@ -1030,6 +1059,12 @@ pub struct App {
 
     confirm_delete: Option<(DeleteTarget, String)>,
     status: Option<Status>,
+    /// Episodes, chapters and volumes finished, to delete once nothing
+    /// has them open (when that's turned on).
+    to_delete: Vec<deleting::Finished>,
+    /// The episode the player has open (the GUI says): never deleted
+    /// from under it.
+    pub(crate) playing: Option<(u64, u32)>,
 
     /// Your series, their folders and preferences.
     library: Library,
@@ -1156,6 +1191,8 @@ impl App {
             starting_download: false,
             confirm_delete: None,
             status: None,
+            to_delete: Vec::new(),
+            playing: None,
             library,
             lib: LibraryState::default(),
             pages: PagesState::default(),
@@ -1303,12 +1340,15 @@ impl App {
         self.manage_tick();
         self.party_tick();
         self.trailers_tick();
+        self.delete_finished(false);
         self.save_settings();
     }
 
     fn shut_down(&mut self) {
         self.party_shut_down();
         self.sweep_trailers();
+        // What you finished last: nothing has it open any more.
+        self.delete_finished(true);
         // Debrid and Usenet downloads resume from their partial files next time.
         self.debrid.manager.stop();
         self.usenet.manager.stop();
@@ -1842,6 +1882,12 @@ impl App {
                 self.remove_series(id);
             }
             Action::AskRemoveSeries(id) => self.ask_remove(DeleteTarget::Series(id)),
+            Action::AskDeleteEpisode { id, episode } => {
+                self.ask_delete_one(DeleteTarget::Episode(id, episode))
+            }
+            Action::DeleteEpisode { id, episode } => {
+                self.delete_one(DeleteTarget::Episode(id, episode))
+            }
             Action::OpenLanguages => self.pages.languages = Some(self.settings.prefs.clone()),
             Action::SetSeriesPrefs { id, prefs } => self.set_series_prefs(id, prefs),
             Action::RemuxLibrary { id, files } => self.remux_library(id, files),

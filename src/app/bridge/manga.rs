@@ -219,6 +219,8 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
         external: bool,
         saved: Option<String>,
         save: bool,
+        /// Saved here: it can be deleted.
+        delete: bool,
         key: String,
         /// A chapter of the volume above it.
         child: bool,
@@ -293,6 +295,7 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
                 external: c.external.is_some() && !here && !app.in_saved_volume(id, c),
                 saved,
                 save: saveable(c),
+                delete: here && !child && in_library.is_some(),
                 key,
                 child,
                 open,
@@ -309,6 +312,7 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
                 // A tap marks it read or not.
                 "mark": ui.act(Action::Manga(MangaAction::MarkRead { id, key: r.key.clone(), read: !r.read })),
                 "save": r.save.then(|| ui.act(Action::Manga(MangaAction::Save { id, key: r.key.clone() }))),
+                "delete": r.delete.then(|| ui.act(Action::Manga(MangaAction::AskDelete { id, key: r.key.clone() }))),
                 "open": ui.act(Action::Reader(ReaderAction::Open { id, key: r.key })),
             })
         })

@@ -583,7 +583,7 @@ impl App {
         if done_now && s.marks.get(&key) == Some(&false) {
             s.marks.remove(&key);
         }
-        let mark = s.read.entry(key).or_insert_with(ReadMark::default);
+        let mark = s.read.entry(key.clone()).or_insert_with(ReadMark::default);
         let newly = done_now && !mark.done;
         *mark = ReadMark {
             page,
@@ -593,6 +593,11 @@ impl App {
             spot: 0.0,
         };
         self.reader.dirty = Some(Instant::now());
+        // Read to its end (this time): deleted once it's closed, if you've
+        // said so.
+        if done_now {
+            self.finished(super::deleting::Finished::Book(id, key));
+        }
         if newly && let Some(chapter) = whole {
             self.sync_watched(id, chapter);
         }

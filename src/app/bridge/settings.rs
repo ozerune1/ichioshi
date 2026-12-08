@@ -162,6 +162,14 @@ fn signed_in_as(app: &App) -> Vec<String> {
 fn library(ui: &mut Ui) -> Vec<Value> {
     let mut items = library_items(ui);
     let app = ui.app;
+    items.push(heading("Once you've finished", None));
+    items.push(check(
+        ui,
+        "Delete episodes, chapters and volumes once you've finished them",
+        app.settings.delete_finished,
+        |app, on| app.settings.delete_finished = on,
+    ));
+    items.push(said(crate::app::DELETE_FINISHED_NOTE, "muted"));
     items.push(heading(
         "18+",
         Some("Left out unless you turn them on.".into()),

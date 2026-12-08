@@ -8939,3 +8939,390 @@ fn youtube_without_its_window_opens_its_page() {
         Some("Episode 1 is open on YouTube")
     );
 }
+
+/// Every web API these tests could ask, pointed nowhere while it's kept
+/// (what they're about is what's here); back after.
+struct Nowhere {
+    _net: std::sync::RwLockWriteGuard<'static, ()>,
+}
+
+impl Nowhere {
+    fn new() -> Self {
+        let _net = crate::mock_http::mocked();
+        let nowhere = || Some("http://127.0.0.1:9".to_owned());
+        *crate::seadex::ANILIST_BASE.lock().unwrap() = nowhere();
+        *crate::seadex::SEADEX_BASE.lock().unwrap() = nowhere();
+        *crate::seadex::KITSU_BASE.lock().unwrap() = nowhere();
+        *crate::discuss::MAL_BASE.lock().unwrap() = nowhere();
+        *crate::mangadex::BASE.lock().unwrap() = nowhere();
+        *crate::nyaa::SEARCH_BASE.lock().unwrap() = nowhere();
+        *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = nowhere();
+        Nowhere { _net }
+    }
+}
+
+impl Drop for Nowhere {
+    fn drop(&mut self) {
+        *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+        *crate::seadex::SEADEX_BASE.lock().unwrap() = None;
+        *crate::seadex::KITSU_BASE.lock().unwrap() = None;
+        *crate::discuss::MAL_BASE.lock().unwrap() = None;
+        *crate::mangadex::BASE.lock().unwrap() = None;
+        *crate::nyaa::SEARCH_BASE.lock().unwrap() = None;
+        *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = None;
+    }
+}
+
+/// A series in the library with these files in its folder (or folders in
+/// it); its folder.
+fn series_with(h: &mut Harness, id: u64, title: &str, files: &[&str]) -> PathBuf {
+    let new = crate::library::NewSeries {
+        anilist_id: id,
+        english: Some(title.into()),
+        episodes: Some(3),
+        ..Default::default()
+    };
+    let root = h.app.library_dir();
+    let folder = h.app.library.add(&new, &root).folder.clone();
+    for f in files {
+        let path = folder.join(f);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"episode").unwrap();
+    }
+    folder
+}
+
+/// A manga (or novel) in its library with these books in its folder:
+/// chapters as .cbz files of two pages (by their numbers), or a novel's
+/// volume as an EPUB (by its name); its folder.
+fn book_with(
+    h: &mut Harness,
+    media: crate::browse::Media,
+    chapters: &[u32],
+    epub: &[&str],
+) -> PathBuf {
+    let root = h.app.book_root(media.kind);
+    let id = media.id;
+    let folder = h.app.manga.library.add(&media, &root).folder.clone();
+    std::fs::create_dir_all(&folder).unwrap();
+    let png = {
+        let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    for n in chapters {
+        crate::manga::files::write_cbz(
+            &folder.join(format!("Ink Road - Ch. {n:03}.cbz")),
+            &[(png.clone(), "png"), (png.clone(), "png")],
+            &crate::manga::files::ComicInfo {
+                number: Some(n.to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    for name in epub {
+        let text = crate::manga::webnovel::Text {
+            heading: Some("Night Tide".into()),
+            paragraphs: vec!["The lamps went out one by one.".into()],
+        };
+        let book = crate::manga::webnovel::epub("Night Tide", name, "volume", &text).unwrap();
+        std::fs::write(folder.join(name), book).unwrap();
+    }
+    h.app.manga.rescan(id, true);
+    folder
+}
+
+/// The torrent engine started (or not, where it can't): what it says
+/// is said before the test's own notes, not over them.
+fn engine_settled(h: &mut Harness) {
+    wait_until(h, "the torrent engine", |g| {
+        matches!(
+            g.app.engine,
+            EngineState::Off | EngineState::Ready(_) | EngineState::Failed(_)
+        )
+    });
+}
+
+fn status_of(h: &Harness) -> Option<String> {
+    h.app.status.as_ref().map(|s| s.text.clone())
+}
+
+/// An episode deleted from its row, asked first: its files (another
+/// release of it too, and the subtitle files beside them) go, and the
+/// folder that emptied, and it leaves the playlist; the other episodes,
+/// and what you've watched of it, stay. One the player has open isn't
+/// deleted.
+#[test]
+fn deletes_one_episode_from_its_row() {
+    const LAMP: u64 = 990_101;
+    let _net = Nowhere::new();
+    let (base, out) = dir("delete-episode");
+    let mut h = app_harness(base.path());
+    engine_settled(&mut h);
+    let folder = series_with(
+        &mut h,
+        LAMP,
+        "Lamp Street",
+        &[
+            "Lamp Street - 01.mkv",
+            "Lamp Street - 01.en.ass",
+            "[Other] Lamp Street/[Other] Lamp Street - 01 [1080p].mkv",
+            "Lamp Street - 02.mkv",
+        ],
+    );
+    let one = folder.join("Lamp Street - 01.mkv");
+    // Watched to its end, and in the playlist.
+    h.app.save_watch(LAMP, 1, 1400.0, 1420.0, true);
+    h.app.playlist.add([crate::playlist::Item {
+        path: one.clone(),
+        title: "Lamp Street - 01".into(),
+    }]);
+
+    send(&mut h, [act(Action::OpenSeries(LAMP))]);
+    wait_until(&mut h, "its episodes on disk", |g| count(g, "Delete…") == 2);
+    click_nth(&mut h, "Delete…", 0);
+    assert!(shows(&h, "Delete episode 1 of Lamp Street?"));
+    for name in [
+        "“Lamp Street - 01.mkv”",
+        "“Lamp Street - 01.en.ass”",
+        "“[Other] Lamp Street - 01 [1080p].mkv”",
+        "What you've watched is kept",
+    ] {
+        assert!(shows_containing(&h, name), "the question says {name}");
+    }
+    save(&h, &out, "1-asked");
+    click(&mut h, "Delete");
+    assert!(h.app.confirm_delete.is_none());
+    assert_eq!(
+        status_of(&h).as_deref(),
+        Some("Deleted episode 1 of Lamp Street")
+    );
+    for gone in [
+        "Lamp Street - 01.mkv",
+        "Lamp Street - 01.en.ass",
+        "[Other] Lamp Street",
+    ] {
+        assert!(!folder.join(gone).exists(), "{gone} deleted");
+    }
+    assert!(folder.join("Lamp Street - 02.mkv").exists());
+    let s = h.app.library.find(LAMP).unwrap();
+    assert!(s.watched.get(&1).is_some_and(|w| w.done), "watched, still");
+    assert!(h.app.playlist.items.is_empty(), "out of the playlist");
+    wait_until(&mut h, "its row without a file", |g| {
+        count(g, "Delete…") == 1
+    });
+    save(&h, &out, "2-deleted");
+
+    // The one the player has open: not from under it.
+    h.app.playing = Some((LAMP, 2));
+    h.app.perform(Action::DeleteEpisode {
+        id: LAMP,
+        episode: 2,
+    });
+    assert!(folder.join("Lamp Street - 02.mkv").exists());
+    assert_eq!(
+        status_of(&h).as_deref(),
+        Some("It's playing: close the player first")
+    );
+}
+
+/// A manga's chapter or a novel's volume saved here, deleted from its row
+/// (asked first): what's been read of it stays; the others stay.
+#[test]
+fn deletes_a_saved_chapter_or_volume() {
+    use crate::app::manga_ui::MangaAction;
+    use crate::media::MediaKind;
+    let _net = Nowhere::new();
+    let (base, out) = dir("delete-chapter");
+    let mut h = app_harness(base.path());
+    engine_settled(&mut h);
+    set_size(1440.0, 1200.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+    let ink = crate::browse::Media {
+        id: 30101,
+        english: Some("Ink Road".into()),
+        ..Default::default()
+    };
+    let folder = book_with(&mut h, ink, &[1, 2], &[]);
+    send(
+        &mut h,
+        [act(Action::Manga(MangaAction::MarkRead {
+            id: 30101,
+            key: "1".into(),
+            read: true,
+        }))],
+    );
+    send(&mut h, [act(Action::Manga(MangaAction::OpenSaved(30101)))]);
+    wait_until(&mut h, "its chapters", |g| count(g, "Delete…") == 2);
+    click_nth(&mut h, "Delete…", 0);
+    assert!(shows(&h, "Delete chapter 1 of Ink Road?"));
+    assert!(shows_containing(&h, "“Ink Road - Ch. 001.cbz”"));
+    assert!(shows_containing(&h, "What you've read is kept"));
+    save(&h, &out, "1-asked");
+    click(&mut h, "Delete");
+    assert_eq!(
+        status_of(&h).as_deref(),
+        Some("Deleted chapter 1 of Ink Road")
+    );
+    assert!(!folder.join("Ink Road - Ch. 001.cbz").exists());
+    assert!(folder.join("Ink Road - Ch. 002.cbz").exists());
+    assert_eq!(
+        h.app.manga.library.find(30101).unwrap().marks.get("1"),
+        Some(&true),
+        "read, still"
+    );
+    assert_eq!(count(&h, "Delete…"), 1);
+
+    // A novel's volume.
+    let tide = crate::browse::Media {
+        id: 40101,
+        kind: MediaKind::Novel,
+        english: Some("Night Tide".into()),
+        format: Some("NOVEL".into()),
+        ..Default::default()
+    };
+    let folder = book_with(&mut h, tide, &[], &["Night Tide v03.epub"]);
+    send(
+        &mut h,
+        [act(Action::Manga(MangaAction::AskDelete {
+            id: 40101,
+            key: "v3".into(),
+        }))],
+    );
+    assert!(shows(&h, "Delete volume 3 of Night Tide?"));
+    click(&mut h, "Delete");
+    assert_eq!(
+        status_of(&h).as_deref(),
+        Some("Deleted volume 3 of Night Tide")
+    );
+    assert!(!folder.join("Night Tide v03.epub").exists());
+    assert!(folder.exists(), "its folder stays");
+}
+
+/// Deleting what you've finished, once it's turned on (Settings): an
+/// episode watched to its end goes once the player's let go of it; a
+/// chapter read to its end once the reader's on to the next; a novel's
+/// volume once it's read through. Part watched, or with it off: they stay.
+#[test]
+fn deletes_what_you_have_finished_once_asked_to() {
+    use crate::app::novel_reader_ui::NovelAction;
+    use crate::app::reader_ui::ReaderAction;
+    use crate::media::MediaKind;
+    const LAMP: u64 = 990_201;
+    let _net = Nowhere::new();
+    let (base, out) = dir("delete-finished");
+    let mut h = app_harness(base.path());
+    engine_settled(&mut h);
+    h.app.settings.manga_dir = base.path().join("Manga");
+    let folder = series_with(
+        &mut h,
+        LAMP,
+        "Lamp Street",
+        &[
+            "Lamp Street - 01.mkv",
+            "Lamp Street - 02.mkv",
+            "Lamp Street - 03.mkv",
+        ],
+    );
+    let here = |n: u32| folder.join(format!("Lamp Street - 0{n}.mkv")).exists();
+
+    // Off (as it starts): watched to its end, it stays.
+    assert!(!h.app.settings.delete_finished);
+    h.app.save_watch(LAMP, 1, 1400.0, 1420.0, true);
+    h.app.duties();
+    assert!(here(1));
+
+    // Turned on in Settings.
+    h.app.page = Page::Settings;
+    click(
+        &mut h,
+        "Delete episodes, chapters and volumes once you've finished them",
+    );
+    assert!(h.app.settings.delete_finished);
+    save(&h, &out, "1-settings");
+
+    // Watched to its end while the player has it: not yet.
+    h.app.playing = Some((LAMP, 2));
+    h.app.save_watch(LAMP, 2, 1400.0, 1420.0, true);
+    h.app.save_watch(LAMP, 3, 300.0, 1420.0, false);
+    h.app.duties();
+    assert!(here(2), "the player still has it");
+    // The player closed: it goes; the one part watched stays.
+    h.app.playing = None;
+    h.app.duties();
+    assert!(!here(2));
+    assert!(here(1) && here(3));
+    assert_eq!(
+        status_of(&h).as_deref(),
+        Some("Deleted episode 2 of Lamp Street: you've finished it")
+    );
+
+    // A manga's chapter, read to its last page: once the reader's on to
+    // the next.
+    let ink = crate::browse::Media {
+        id: 30201,
+        english: Some("Ink Road".into()),
+        ..Default::default()
+    };
+    let books = book_with(&mut h, ink, &[1, 2], &[]);
+    let chapter = |n: u32| books.join(format!("Ink Road - Ch. {n:03}.cbz"));
+    let reader = |a: ReaderAction| act(Action::Reader(a));
+    send(
+        &mut h,
+        [reader(ReaderAction::Open {
+            id: 30201,
+            key: "1".into(),
+        })],
+    );
+    send(&mut h, [reader(ReaderAction::Turn(1))]);
+    assert!(h.app.read_mark(30201, "1").is_some_and(|m| m.done));
+    assert!(chapter(1).exists(), "the reader still has it");
+    send(&mut h, [reader(ReaderAction::Next)]);
+    let r = h.app.reader.reading.as_ref().expect("reading");
+    assert_eq!(r.chapter.key(), "2");
+    assert!(!chapter(1).exists());
+    assert_eq!(
+        status_of(&h).as_deref(),
+        Some("Deleted chapter 1 of Ink Road: you've finished it")
+    );
+    // Closed on its first page: it stays.
+    send(&mut h, [reader(ReaderAction::Close)]);
+    assert!(chapter(2).exists());
+
+    // A novel's volume, read through.
+    let tide = crate::browse::Media {
+        id: 40201,
+        kind: MediaKind::Novel,
+        english: Some("Night Tide".into()),
+        format: Some("NOVEL".into()),
+        ..Default::default()
+    };
+    let novel = book_with(&mut h, tide, &[], &["Night Tide v01.epub"]);
+    send(
+        &mut h,
+        [reader(ReaderAction::Open {
+            id: 40201,
+            key: "v1".into(),
+        })],
+    );
+    assert!(h.app.reader.novel.is_some(), "reading it");
+    for _ in 0..10 {
+        if h.app.reader.novel.is_none() {
+            break;
+        }
+        send(&mut h, [reader(ReaderAction::Novel(NovelAction::Next))]);
+    }
+    assert!(!novel.join("Night Tide v01.epub").exists());
+    assert_eq!(
+        status_of(&h).as_deref(),
+        Some("Deleted volume 1 of Night Tide: you've finished it")
+    );
+
+    // Turned off again: nothing more goes.
+    h.app.settings.delete_finished = false;
+    h.app.save_watch(LAMP, 3, 1400.0, 1420.0, true);
+    h.app.duties();
+    assert!(here(3));
+}

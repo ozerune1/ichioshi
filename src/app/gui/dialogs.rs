@@ -148,6 +148,35 @@ impl Gui {
             ];
             return dialog(base, content.into(), 520.0, cancel);
         }
+        // One episode, chapter or volume: its files.
+        let one = match &target {
+            DeleteTarget::Episode(id, episode) => Some(Action::DeleteEpisode {
+                id: *id,
+                episode: *episode,
+            }),
+            DeleteTarget::Book(id, key) => {
+                Some(Action::Manga(crate::app::manga_ui::MangaAction::Delete {
+                    id: *id,
+                    key: key.clone(),
+                }))
+            }
+            _ => None,
+        };
+        if let Some(confirm) = one {
+            let (title, note) = self
+                .app
+                .delete_one_question(&target)
+                .unwrap_or_else(|| (format!("Delete {name}?"), "It can't be undone.".into()));
+            let content = column![
+                dialog_title(title, Some(note)),
+                gap(20.0),
+                buttons(vec![
+                    secondary("Cancel", Some(cancel.clone())),
+                    danger("Delete", Some(act(confirm))),
+                ]),
+            ];
+            return dialog(base, content.into(), 520.0, cancel);
+        }
         // Sonarr's or Radarr's queue: removing it, maybe for good.
         if let DeleteTarget::Queued(kind, id) = target {
             use crate::app::servers_ui::ServersAction;
@@ -335,6 +364,8 @@ impl Gui {
             DeleteTarget::Series(_)
             | DeleteTarget::Vn(_)
             | DeleteTarget::Manga(_)
+            | DeleteTarget::Episode(..)
+            | DeleteTarget::Book(..)
             | DeleteTarget::Queued(..)
             | DeleteTarget::Many(_)
             | DeleteTarget::ArrFiles(_)

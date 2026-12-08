@@ -665,6 +665,10 @@ impl Gui {
             .as_ref()
             .filter(|p| p.episode == TRAILER)
             .map(|p| p.series);
+        // (The episode the player has open isn't deleted from under it.)
+        self.app.playing = (self.player.as_ref())
+            .filter(|p| p.episode != TRAILER)
+            .map(|p| (p.series, p.episode));
         self.app.duties();
         let mut tasks = Vec::new();
         if let Some(id) = self.app.trailers.to_play.take() {
@@ -682,6 +686,7 @@ impl Gui {
         self.player = None;
         #[cfg(not(target_os = "android"))]
         self.close_web_player();
+        self.app.playing = None;
         self.app.save_settings();
         self.app.shut_down();
     }

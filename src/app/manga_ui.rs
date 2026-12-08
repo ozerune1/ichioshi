@@ -217,6 +217,17 @@ pub(super) enum MangaAction {
     },
     /// That, asked first if it has files or downloads here.
     AskRemove(u64),
+    /// A chapter or volume saved here (by its key) deleted, asked first:
+    /// what's been read of it is kept.
+    AskDelete {
+        id: u64,
+        key: String,
+    },
+    /// That, once asked.
+    Delete {
+        id: u64,
+        key: String,
+    },
     /// A chapter saved to read offline (by its key).
     Save {
         id: u64,
@@ -453,6 +464,10 @@ impl App {
                 });
             }
             MangaAction::AskRemove(id) => self.ask_remove(super::DeleteTarget::Manga(id)),
+            MangaAction::AskDelete { id, key } => {
+                self.ask_delete_one(super::DeleteTarget::Book(id, key))
+            }
+            MangaAction::Delete { id, key } => self.delete_one(super::DeleteTarget::Book(id, key)),
             MangaAction::ToggleVolume { id, key } => {
                 if !self.manga.open_volumes.remove(&(id, key.clone())) {
                     self.manga.open_volumes.insert((id, key));

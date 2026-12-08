@@ -837,6 +837,13 @@ impl Gui {
                     }))
                 )),
                 playlist,
+                with_tip(
+                    small(
+                        "Delete…",
+                        Some(act(Action::AskDeleteEpisode { id, episode: n }))
+                    ),
+                    "Delete its file (what you've watched is kept)".into(),
+                ),
                 container(play).width(80).align_x(Alignment::End),
             ]
             .spacing(10)
