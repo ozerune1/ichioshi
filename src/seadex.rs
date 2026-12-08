@@ -339,6 +339,7 @@ query ($id: Int) {
     nextAiringEpisode { episode airingAt }
     coverImage { large extraLarge }
     bannerImage
+    trailer { id site thumbnail }
     streamingEpisodes { title }
     airingSchedule(perPage: 50) { nodes { episode airingAt } }
     recommendations(sort: RATING_DESC, perPage: 16) {
@@ -567,6 +568,7 @@ pub async fn anilist_details(client: &reqwest::Client, id: u64) -> Result<crate:
             .map(|(e, t)| (e as u32, t)),
         cover: text(&m["coverImage"]["extraLarge"]).or_else(|| text(&m["coverImage"]["large"])),
         banner: text(&m["bannerImage"]),
+        trailer: crate::library::Trailer::of_anilist(&m["trailer"]),
         // Those its users rate up, once each.
         recommendations: {
             let mut seen = std::collections::HashSet::new();
@@ -580,7 +582,7 @@ pub async fn anilist_details(client: &reqwest::Client, id: u64) -> Result<crate:
                 .filter(|r| r.id != 0 && seen.insert(r.id))
                 .collect()
         },
-        recommended: true,
+        asked: crate::library::Details::ASKED,
         fetched: chrono::Utc::now().timestamp(),
     })
 }
@@ -829,6 +831,7 @@ mod tests {
                 "startDate": {"year": 2023, "month": 9, "day": 29}, "endDate": {"year": null, "month": null, "day": null},
                 "nextAiringEpisode": {"episode": 5, "airingAt": 1800000000},
                 "coverImage": {"large": "l.png", "extraLarge": "xl.png"}, "bannerImage": "b.png",
+                "trailer": {"id": "aaaaaaaaa01", "site": "youtube", "thumbnail": "https://i.ytimg.com/vi/aaaaaaaaa01/hqdefault.jpg"},
                 "streamingEpisodes": [{"title": "Episode 2 - It Didn't Have to Be Magic..."}, {"title": "Episode 1 - The Journey's End"}, {"title": "Trailer"}],
                 "airingSchedule": {"nodes": [{"episode": 1, "airingAt": 1695999600}, {"episode": 5, "airingAt": 1800000000}]},
                 "recommendations": {"nodes": [
@@ -874,7 +877,17 @@ mod tests {
             .map(|m| (m.id, m.title()))
             .collect();
         assert_eq!(recs, [(101, "Dungeon Meal")]);
-        assert!(d.recommended);
+        assert_eq!(d.asked, crate::library::Details::ASKED);
+        let trailer = d.trailer.expect("its trailer");
+        assert_eq!(trailer.youtube(), Some("aaaaaaaaa01"));
+        assert_eq!(
+            trailer.page(),
+            "https://www.youtube.com/watch?v=aaaaaaaaa01"
+        );
+        assert_eq!(
+            trailer.picture(),
+            "https://i.ytimg.com/vi/aaaaaaaaa01/hqdefault.jpg"
+        );
     }
 
     /// A second season listed as 25–48 by the streaming sites is 1–24.

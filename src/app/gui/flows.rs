@@ -6500,7 +6500,8 @@ fn discovers_schedules_and_discusses() {
                 200,
                 json!({"data": {"Media": {"idMal": 101, "status": "RELEASING", "format": "TV",
                     "episodes": 2, "genres": [], "studios": {"nodes": []}, "startDate": {},
-                    "endDate": {}, "recommendations": {"nodes": [
+                    "endDate": {}, "trailer": {"id": "aaaaaaaaa03", "site": "youtube", "thumbnail": null},
+                    "recommendations": {"nodes": [
                         {"rating": 9, "mediaRecommendation": show(next, &format!("Recommended {next}"))}]}}}}),
             );
         }
@@ -6605,6 +6606,39 @@ fn discovers_schedules_and_discusses() {
         &mut h,
         "its page",
         |g| matches!(&g.app.page, Page::Anime(ap) if ap.anime.anilist_id == 3 && !ap.entry_loading),
+    );
+    // Its trailer: YouTube's own player's page for it, served here; with
+    // no window for it (none beside the tests), YouTube's page instead.
+    wait_for(&mut h, "Trailer");
+    click(&mut h, "Trailer");
+    assert_eq!(
+        h.app.status.as_ref().map(|s| s.text.as_str()),
+        Some("Opening its trailer…")
+    );
+    // (The GUI's own task, run here.)
+    let served = h
+        ._rt_handle()
+        .block_on(
+            h.app
+                .youtube_player_task("aaaaaaaaa03", "Someone Else's – Trailer"),
+        )
+        .expect("its player's page");
+    assert!(served.starts_with("http://127.0.0.1:"), "{served}");
+    send(
+        &mut h,
+        [Message::Trailer {
+            title: "Someone Else's – Trailer".into(),
+            page: "https://www.youtube.com/watch?v=aaaaaaaaa03".into(),
+            result: Ok(served),
+        }],
+    );
+    assert_eq!(
+        h.app.status.as_ref().map(|s| s.text.as_str()),
+        Some("Its trailer is open on YouTube")
+    );
+    assert!(
+        h.web_player.is_none() && h.app.library.find(3).is_none(),
+        "nothing kept"
     );
     // Its recommendations: one opened, and Back to the page it was on, then
     // where that came from.

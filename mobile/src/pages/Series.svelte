@@ -72,6 +72,16 @@
     <div class="desc" class:more role="button" tabindex="0" onclick={() => (more = !more)} onkeydown={() => (more = !more)}>{@html page.description}</div>
   {/if}
 
+  {#if page.trailer}
+    <button class="trailer" onclick={() => press(page.trailer.play)}>
+      <span class="shot">
+        <img src={page.trailer.picture} alt="" />
+        <span class="play" aria-hidden="true">▶</span>
+      </span>
+      <span class="tcap"><b>Trailer</b><span class="muted small">on {page.trailer.site}</span></span>
+    </button>
+  {/if}
+
   {#if page.library}
     {@const b = page.library}
     <div class="box">
@@ -252,6 +262,11 @@
   .grow { flex: 1; }
   .desc { color: var(--muted); font-size: 14px; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 4; line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
   .desc.more { display: block; }
+  .trailer { align-self: flex-start; width: min(100%, 360px); display: flex; flex-direction: column; gap: 6px; padding: 0; border: none; background: none; color: inherit; font: inherit; text-align: left; }
+  .shot { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: var(--surface2); }
+  .shot img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .play { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 26px; display: grid; place-items: center; font-size: 18px; color: white; background: rgba(13, 15, 20, 0.72); }
+  .tcap { display: flex; align-items: baseline; gap: 8px; font-size: 14px; }
   .check { display: flex; align-items: center; gap: 10px; background: none; border: none; color: var(--text); font: inherit; font-size: 14px; padding: 0; text-align: left; }
   .tick { width: 20px; height: 20px; border-radius: 5px; border: 1px solid var(--line); background: var(--surface2); display: grid; place-items: center; font-size: 13px; flex: none; }
   .tick.on { background: var(--accent); border-color: var(--accent); color: white; }

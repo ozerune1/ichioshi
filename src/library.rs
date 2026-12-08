@@ -63,6 +63,8 @@ pub struct Details {
     pub episode_list: Vec<EpisodeInfo>,
     /// AniList's users' recommendations, most recommended first.
     pub recommendations: Vec<crate::browse::Media>,
+    /// Its trailer, where AniList links one.
+    pub trailer: Option<Trailer>,
     /// A manga's chapters and volumes, as AniList counts them.
     pub chapters: Option<u32>,
     pub volumes: Option<u32>,
@@ -70,9 +72,11 @@ pub struct Details {
     pub country: Option<String>,
     /// Who made it, and what they did ("Story & Art"), most relevant first.
     pub staff: Vec<(String, String)>,
-    /// Whether recommendations were asked for (details saved before they
-    /// were aren't fresh).
-    pub recommended: bool,
+    /// Which of the app's questions to AniList these answer
+    /// ([`Details::ASKED`] is the latest): details saved from an earlier
+    /// one (before recommendations or trailers were asked for) aren't
+    /// fresh.
+    pub asked: u32,
     /// When these were fetched (Unix time).
     pub fetched: i64,
 }
@@ -87,6 +91,10 @@ pub struct EpisodeInfo {
 }
 
 impl Details {
+    /// The latest of the app's questions to AniList (1: recommendations
+    /// asked for; 2: its trailer too).
+    pub const ASKED: u32 = 2;
+
     pub fn episode(&self, number: u32) -> Option<&EpisodeInfo> {
         self.episode_list.iter().find(|e| e.number == number)
     }
@@ -97,6 +105,80 @@ impl Details {
             (_, Some((next, _))) => Some(next.saturating_sub(1)),
             (Some("NOT_YET_RELEASED"), _) => Some(0),
             _ => self.episodes,
+        }
+    }
+}
+
+/// A trailer, as AniList links it: a video on YouTube or Dailymotion.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Trailer {
+    /// "youtube" or "dailymotion".
+    pub site: String,
+    /// The video's ID there.
+    pub id: String,
+    /// A picture from it.
+    pub thumbnail: Option<String>,
+}
+
+impl Trailer {
+    /// AniList's (`trailer { id site thumbnail }`), if it's a video on a
+    /// site it can be played from, with an ID that can only be one.
+    pub fn of_anilist(t: &serde_json::Value) -> Option<Trailer> {
+        let site = t["site"].as_str()?.trim().to_ascii_lowercase();
+        let id = t["id"].as_str()?.trim();
+        let fits = match site.as_str() {
+            "youtube" => crate::ddl::youtube::is_video_id(id),
+            "dailymotion" => {
+                (1..=32).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric())
+            }
+            _ => false,
+        };
+        if !fits {
+            return None;
+        }
+        let thumbnail = t["thumbnail"]
+            .as_str()
+            .map(str::trim)
+            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+            .map(str::to_owned);
+        Some(Trailer {
+            site,
+            id: id.to_owned(),
+            thumbnail,
+        })
+    }
+
+    /// Its site, by name.
+    pub fn site_name(&self) -> &'static str {
+        match self.site.as_str() {
+            "youtube" => "YouTube",
+            _ => "Dailymotion",
+        }
+    }
+
+    /// Its YouTube video (it's played in YouTube's own player).
+    pub fn youtube(&self) -> Option<&str> {
+        (self.site == "youtube" && crate::ddl::youtube::is_video_id(&self.id))
+            .then_some(self.id.as_str())
+    }
+
+    /// Its page on its site.
+    pub fn page(&self) -> String {
+        match self.youtube() {
+            Some(v) => format!("https://www.youtube.com/watch?v={v}"),
+            None => format!("https://www.dailymotion.com/video/{}", self.id),
+        }
+    }
+
+    /// A picture from it: AniList's, or else its site's (YouTube's is
+    /// 4:3 with bars above and below a 16:9 picture: shown cropped to
+    /// 16:9, they're gone).
+    pub fn picture(&self) -> String {
+        match (&self.thumbnail, self.youtube()) {
+            (Some(t), _) => t.clone(),
+            (None, Some(v)) => format!("https://i.ytimg.com/vi/{v}/hqdefault.jpg"),
+            (None, None) => format!("https://www.dailymotion.com/thumbnail/video/{}", self.id),
         }
     }
 }
@@ -871,6 +953,49 @@ fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AniList's trailer: a YouTube or Dailymotion video, by an ID that
+    /// can only be one (anything else isn't offered); its picture, its page.
+    #[test]
+    fn reads_trailers() {
+        use serde_json::json;
+        let t = Trailer::of_anilist(
+            &json!({"id": "aaaaaaaaa01", "site": "youtube", "thumbnail": null}),
+        )
+        .unwrap();
+        assert_eq!(t.youtube(), Some("aaaaaaaaa01"));
+        assert_eq!(t.site_name(), "YouTube");
+        assert_eq!(
+            t.picture(),
+            "https://i.ytimg.com/vi/aaaaaaaaa01/hqdefault.jpg"
+        );
+        let d = Trailer::of_anilist(&json!({"id": "x8abc12", "site": "dailymotion",
+            "thumbnail": "https://www.dailymotion.com/thumbnail/video/x8abc12"}))
+        .unwrap();
+        assert_eq!(d.youtube(), None);
+        assert_eq!(d.page(), "https://www.dailymotion.com/video/x8abc12");
+        assert_eq!(
+            d.picture(),
+            "https://www.dailymotion.com/thumbnail/video/x8abc12"
+        );
+        for bad in [
+            json!(null),
+            json!({"id": "aaaaaaaaa01", "site": "vimeo"}),
+            json!({"id": "a\"><script>", "site": "youtube"}),
+            json!({"id": "../../x", "site": "dailymotion"}),
+            json!({"site": "youtube"}),
+        ] {
+            assert_eq!(Trailer::of_anilist(&bad), None, "{bad}");
+        }
+        // (A picture that isn't a web address isn't fetched.)
+        let odd = Trailer::of_anilist(&json!({"id": "aaaaaaaaa01", "site": "YouTube",
+            "thumbnail": "file:///etc/passwd"}))
+        .unwrap();
+        assert_eq!(
+            odd.picture(),
+            "https://i.ytimg.com/vi/aaaaaaaaa01/hqdefault.jpg"
+        );
+    }
 
     #[test]
     fn renames_folders_named_as_phones_cant() {

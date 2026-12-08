@@ -8,7 +8,14 @@ use crate::library::Series;
 
 #[derive(Debug, Clone)]
 pub(super) enum PlayerAction {
-    Play { id: u64, episode: u32 },
+    Play {
+        id: u64,
+        episode: u32,
+    },
+    /// An anime's trailer (AniList's), from its page.
+    Trailer {
+        id: u64,
+    },
 }
 
 /// "1:23", "1:02:03".

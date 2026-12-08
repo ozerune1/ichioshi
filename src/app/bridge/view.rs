@@ -169,6 +169,7 @@ pub(super) fn command(app: &mut App, core: &mut Core, command: Command) -> Value
 fn act(app: &mut App, core: &mut Core, action: Action) {
     match action {
         Action::Player(PlayerAction::Play { id, episode }) => play::play(app, core, id, episode),
+        Action::Player(PlayerAction::Trailer { id }) => play::trailer(app, core, id),
         // The phone's installer installs the downloaded APK.
         Action::Update(crate::app::update_ui::UpdateAction::Install) => {
             if let crate::app::update_ui::Status::Ready { path, .. } = &app.update.status {

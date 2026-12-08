@@ -4,7 +4,7 @@
   // core on this phone, in a frame. What the page says (how far it got, an
   // error) comes as messages; how far it got goes to the core every half
   // minute and as it's closed. At its end, the next episode (if autoplay's
-  // on, the core says).
+  // on, the core says). An anime's trailer plays here too: nothing kept.
   import { onDestroy, onMount } from "svelte";
   import { command } from "./api";
   import { app, say } from "./store.svelte";
@@ -23,6 +23,7 @@
   let error: string | null = $state(null);
 
   async function save(then: string | null) {
+    if (w.trailer) return;
     if (duration <= 0 && then === null) return;
     savedAt = position;
     await command({ do: "played", id: w.id, episode: w.episode, position, duration, then });

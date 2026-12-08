@@ -2,7 +2,8 @@
 //! Jellyfin's stream, or a direct-download site's) and where to start, for
 //! the UI's player; and how far it got, saved. One from a site that plays
 //! it only in its own player (YouTube's channels) goes to the UI as
-//! "play_web": that player's page, shown in the app's web view.
+//! "play_web": that player's page, shown in the app's web view. So does
+//! an anime's trailer (AniList's, a YouTube video), with nothing to keep.
 
 use std::sync::{Arc, Mutex};
 
@@ -223,11 +224,7 @@ fn open(
         match task.await {
             // Its site's own player, in the app's web view.
             Ok(p) if p.site.embedded() => {
-                // What its player's errors mean (by code; any other).
-                let errors: serde_json::Map<String, Value> = [2, 5, 100, 101, 150, 153]
-                    .into_iter()
-                    .map(|c| (c.to_string(), json!(youtube::error_text(c))))
-                    .collect();
+                let errors = youtube_errors();
                 emit("note", json!(p.note()));
                 emit(
                     "play_web",
@@ -262,6 +259,53 @@ fn open(
                 "note",
                 json!(format!("Couldn't stream episode {episode}: {e}")),
             ),
+        }
+        waker.request_repaint();
+    });
+}
+
+/// What YouTube's player's errors mean (by code; any other).
+fn youtube_errors() -> serde_json::Map<String, Value> {
+    [2, 5, 100, 101, 150, 153]
+        .into_iter()
+        .map(|c| (c.to_string(), json!(youtube::error_text(c))))
+        .collect()
+}
+
+/// An anime's trailer (AniList's): a YouTube video goes to the UI as
+/// "play_web" (YouTube's own player, how far it got not kept); one on
+/// another site opens on its page there.
+pub(super) fn trailer(app: &mut App, core: &mut Core, id: u64) {
+    let Some((trailer, title)) = app.trailer(id) else {
+        app.set_error("AniList doesn't link a trailer for it");
+        return;
+    };
+    let Some(video) = trailer.youtube() else {
+        app.ctx.open_url(&trailer.page());
+        app.set_info(format!("Its trailer is open on {}", trailer.site_name()));
+        return;
+    };
+    let task = app.youtube_player_task(video, &format!("{title} – Trailer"));
+    let page = trailer.page();
+    let (emit, waker) = (core.emit.clone(), app.ctx.clone());
+    core.rt.spawn(async move {
+        match task.await {
+            Ok(url) => emit(
+                "play_web",
+                json!({
+                    "trailer": true,
+                    "id": id,
+                    "title": title,
+                    "name": "Trailer",
+                    "url": url,
+                    "page": page,
+                    "site": "YouTube",
+                    "start": 0,
+                    "errors": youtube_errors(),
+                    "error": youtube::error_text(0),
+                }),
+            ),
+            Err(e) => emit("note", json!(format!("Couldn't play its trailer: {e}"))),
         }
         waker.request_repaint();
     });

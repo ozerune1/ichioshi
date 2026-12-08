@@ -216,6 +216,14 @@ pub(super) enum Message {
         episode: u32,
         result: Result<crate::ddl::Playable, String>,
     },
+    /// An anime's trailer (titled `title`, on YouTube at `page`): the
+    /// address of YouTube's own player's page for it, here.
+    #[cfg(not(target_os = "android"))]
+    Trailer {
+        title: String,
+        page: String,
+        result: Result<String, String>,
+    },
     Key(Key, keyboard::Modifiers),
     /// A window's size (logical), and the main window's display scale.
     Resized(iced::window::Id, iced::Size),
@@ -248,6 +256,8 @@ impl std::fmt::Debug for Message {
             Message::DirectStream { id, episode, .. } => {
                 write!(f, "DirectStream({id}, {episode})")
             }
+            #[cfg(not(target_os = "android"))]
+            Message::Trailer { title, .. } => write!(f, "Trailer({title})"),
             other => f.write_str(match other {
                 Message::Act(_) => "Act",
                 Message::Edit(_) => "Edit",
@@ -468,6 +478,12 @@ impl Gui {
                     Task::none()
                 }
             },
+            #[cfg(not(target_os = "android"))]
+            Message::Trailer {
+                title,
+                page,
+                result,
+            } => self.open_trailer_window(&title, &page, result),
             Message::Key(key, modifiers) => self.key(key, modifiers),
             Message::Resized(id, size) => {
                 match &mut self.pip {
@@ -646,6 +662,7 @@ impl Gui {
     fn act(&mut self, action: Action) -> Task<Message> {
         match action {
             Action::Player(PlayerAction::Play { id, episode }) => self.play(id, episode),
+            Action::Player(PlayerAction::Trailer { id }) => self.play_trailer(id),
             // The update in place: the app closes, and the new version starts.
             Action::Update(crate::app::update_ui::UpdateAction::Install) => {
                 self.app.perform(action);
@@ -992,7 +1009,7 @@ impl Gui {
         let opened = crate::web_sign_in::window_program()
             .ok_or_else(|| "Ichioshi's web window (ichioshi-web) isn't beside the app".to_owned())
             .and_then(|program| {
-                web_player::WebPlayer::open(&program, &p.url, &title, start, id, episode)
+                web_player::WebPlayer::open(&program, &p.url, &title, start, id, Some(episode))
             });
         match opened {
             Ok(w) => {
@@ -1027,7 +1044,8 @@ impl Gui {
         };
         let news = w.poll();
         let (id, episode) = (w.series, w.episode);
-        if let Some((position, duration, done)) = news.progress {
+        // (A trailer's isn't kept.)
+        if let (Some(episode), Some((position, duration, done))) = (episode, news.progress) {
             self.app.save_watch(id, episode, position, duration, done);
         }
         if let Some(e) = news.error {
@@ -1041,6 +1059,7 @@ impl Gui {
         }
         if news.ended
             && self.app.settings.player.autoplay
+            && let Some(episode) = episode
             && let Some(next) = self.neighbour_of(id, episode, true)
         {
             self.close_web_player();
@@ -1055,10 +1074,92 @@ impl Gui {
         let Some(w) = self.web_player.take() else {
             return;
         };
-        if let Some((position, duration, done)) = w.last_progress() {
+        if let (Some(episode), Some((position, duration, done))) = (w.episode, w.last_progress()) {
             self.app
-                .save_watch(w.series, w.episode, position, duration, done);
+                .save_watch(w.series, episode, position, duration, done);
         }
+    }
+
+    /// An anime's trailer (AniList's): a YouTube video in YouTube's own
+    /// player, as an episode from YouTube's channels plays; one on
+    /// another site on its page there, in your browser.
+    fn play_trailer(&mut self, id: u64) -> Task<Message> {
+        let Some((trailer, title)) = self.app.trailer(id) else {
+            self.app.set_error("AniList doesn't link a trailer for it");
+            return Task::none();
+        };
+        let title = format!("{title} – Trailer");
+        match trailer.youtube() {
+            Some(video) => self.open_trailer(video, &title, trailer.page()),
+            None => {
+                self.app.ctx.open_url(&trailer.page());
+                self.app
+                    .set_info(format!("Its trailer is open on {}", trailer.site_name()));
+                Task::none()
+            }
+        }
+    }
+
+    /// Android: YouTube's app (or the browser) plays it.
+    #[cfg(target_os = "android")]
+    fn open_trailer(&mut self, _video: &str, _title: &str, page: String) -> Task<Message> {
+        if let Err(e) = crate::android::view(&page, None) {
+            self.app
+                .set_error(format!("Couldn't open its trailer: {e}"));
+        }
+        Task::none()
+    }
+
+    /// YouTube's player's page for it, served here, then its window.
+    #[cfg(not(target_os = "android"))]
+    fn open_trailer(&mut self, video: &str, title: &str, page: String) -> Task<Message> {
+        self.app.set_info("Opening its trailer…");
+        let title = title.to_owned();
+        Task::perform(self.app.youtube_player_task(video, &title), move |result| {
+            Message::Trailer {
+                title,
+                page,
+                result,
+            }
+        })
+    }
+
+    /// A trailer in YouTube's own player, in a window of its own (any
+    /// such window closes first; the app's player waits, paused). With no
+    /// window, YouTube's page in your browser.
+    #[cfg(not(target_os = "android"))]
+    fn open_trailer_window(
+        &mut self,
+        title: &str,
+        page: &str,
+        served: Result<String, String>,
+    ) -> Task<Message> {
+        if let Some(p) = &mut self.player
+            && !p.paused()
+        {
+            p.update(player::Msg::TogglePause);
+            self.save_progress();
+        }
+        self.close_web_player();
+        let opened = served.and_then(|url| {
+            let program = crate::web_sign_in::window_program().ok_or_else(|| {
+                "Ichioshi's web window (ichioshi-web) isn't beside the app".to_owned()
+            })?;
+            web_player::WebPlayer::open(&program, &url, title, 0.0, 0, None)
+        });
+        match opened {
+            Ok(w) => {
+                self.web_player = Some(w);
+                self.app
+                    .set_info("Its trailer is playing in YouTube's player");
+            }
+            Err(e) => {
+                tracing::warn!("trailer: {e}");
+                self.app.ctx.open_url(page);
+                self.app.set_info("Its trailer is open on YouTube");
+            }
+        }
+        Task::none()
     }
 
     /// Android: an episode's file opens in a player app.

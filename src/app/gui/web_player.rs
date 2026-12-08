@@ -28,7 +28,8 @@ struct Heard {
 /// The player's window, open.
 pub(super) struct WebPlayer {
     pub series: u64,
-    pub episode: u32,
+    /// None: a trailer (how far it got isn't kept).
+    pub episode: Option<u32>,
     child: Child,
     heard: Arc<Mutex<Heard>>,
     /// What was saved last (position, done), and when.
@@ -71,7 +72,7 @@ impl WebPlayer {
         title: &str,
         start: f64,
         series: u64,
-        episode: u32,
+        episode: Option<u32>,
     ) -> Result<Self, String> {
         let url = format!("{page}?start={}", start.max(0.0).floor() as u64);
         let engine = crate::web_sign_in::engine(program);
@@ -264,7 +265,7 @@ mod tests {
         let page = "http://127.0.0.1:9/t/player.html";
         let sh = Path::new("/bin/sh");
         let title = script.to_str().unwrap();
-        let mut w = WebPlayer::open(sh, page, title, 95.9, 9, 3).unwrap();
+        let mut w = WebPlayer::open(sh, page, title, 95.9, 9, Some(3)).unwrap();
         let all = followed(&mut w);
         let progress: Vec<(f64, f64, bool)> = all.iter().filter_map(|n| n.progress).collect();
         assert_eq!(progress.last(), Some(&(1440.0, 1440.0, true)), "{all:?}");
@@ -277,7 +278,7 @@ mod tests {
         let broken = dir.path().join("broken.sh");
         std::fs::write(&broken, "echo 'no display to show it on' >&2\nexit 1\n").unwrap();
         let title = broken.to_str().unwrap();
-        let mut w = WebPlayer::open(sh, page, title, 0.0, 9, 3).unwrap();
+        let mut w = WebPlayer::open(sh, page, title, 0.0, 9, Some(3)).unwrap();
         let all = followed(&mut w);
         let errors: Vec<String> = all.iter().filter_map(|n| n.error.clone()).collect();
         assert_eq!(errors.len(), 1, "{errors:?}");

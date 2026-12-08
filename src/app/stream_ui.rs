@@ -3,7 +3,8 @@
 //! YouTube's channels: first, unless the player's settings say last),
 //! through the stream server here (see `crate::ddl::proxy`), with each
 //! language's best subtitles beside it. YouTube's play in its own player
-//! (a web view), never in a watch party.
+//! (a web view), never in a watch party. So does an anime's trailer
+//! (AniList's, a YouTube video), from its page.
 
 use std::future::Future;
 
@@ -118,5 +119,34 @@ impl App {
             episode.checked_sub(1)?
         };
         (to >= 1 && to <= known && self.streamable(id, to)).then_some(to)
+    }
+
+    /// An anime's trailer, as AniList links it, and the anime's title.
+    pub(super) fn trailer(&self, id: u64) -> Option<(crate::library::Trailer, String)> {
+        let trailer = self.details(id)?.trailer.clone()?;
+        let title = match (self.library.find(id), &self.page) {
+            (Some(s), _) => s.title().to_owned(),
+            (None, Page::Anime(ap)) if ap.anime.anilist_id == id => ap.anime.title.clone(),
+            _ => "Anime".to_owned(),
+        };
+        Some((trailer, title))
+    }
+
+    /// YouTube's own player's page for a video, served here (as an
+    /// episode from YouTube's channels is): its address, to be got.
+    pub(super) fn youtube_player_task(
+        &self,
+        video: &str,
+        title: &str,
+    ) -> impl Future<Output = Result<String, String>> + Send + 'static {
+        let http = self.http.clone();
+        let page = crate::ddl::youtube::player_page(video, title);
+        async move {
+            let served = match page {
+                Ok(html) => crate::ddl::proxy::serve_page(&http, html).await,
+                Err(e) => Err(e),
+            };
+            served.map_err(|e| format!("{e:#}"))
+        }
     }
 }

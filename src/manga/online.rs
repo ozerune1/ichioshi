@@ -1110,7 +1110,7 @@ pub async fn nhentai_details(
         year: when.map(|t| chrono::Datelike::year(&t)),
         cover: media.cover.clone(),
         staff,
-        recommended: true,
+        asked: crate::library::Details::ASKED,
         fetched: chrono::Utc::now().timestamp(),
         ..Default::default()
     };

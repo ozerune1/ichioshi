@@ -40,9 +40,25 @@ impl Gui {
         let side = if compact() { 14 } else { 36 };
         let mut rest = Column::new().spacing(28).padding([8, side]);
         rest = rest.push(self.series_actions(ap));
-        if let Some(d) = self.app.details(id).and_then(|d| d.description.clone()) {
-            rest = rest
-                .push(container(text(d).size(14).line_height(1.55).color(MUTED)).max_width(920));
+        // What it's about, with its trailer beside it (under it, on a phone).
+        let about = self
+            .app
+            .details(id)
+            .and_then(|d| d.description.clone())
+            .map(|d| container(text(d).size(14).line_height(1.55).color(MUTED)).max_width(920));
+        match (about, self.trailer(id)) {
+            // (The description takes what the trailer leaves.)
+            (Some(about), Some(trailer)) if !compact() => {
+                rest = rest.push(row![about.width(Fill), trailer].spacing(32));
+            }
+            (about, trailer) => {
+                if let Some(about) = about {
+                    rest = rest.push(about);
+                }
+                if let Some(trailer) = trailer {
+                    rest = rest.push(trailer);
+                }
+            }
         }
         // On the servers, managing it comes first (as Sonarr's page).
         let servers = self.app.page_on_servers();
@@ -101,6 +117,43 @@ impl Gui {
             ]
             .into(),
         )
+    }
+
+    /// Its trailer (AniList's): a picture from it, to play it from.
+    fn trailer(&self, id: u64) -> Option<Element<'_, Message>> {
+        let trailer = self.app.details(id)?.trailer.as_ref()?;
+        let (w, h) = if compact() {
+            (288.0, 162.0)
+        } else {
+            (320.0, 180.0)
+        };
+        let shown = self.images.get(Some(trailer.picture().as_str()));
+        let play = container(
+            container(text("▶").size(20).color(Color::WHITE))
+                .center(56)
+                .style(|_| container::Style {
+                    background: Some(fill_color(Color { a: 0.72, ..BG })),
+                    border: rounded(999.0),
+                    ..Default::default()
+                }),
+        )
+        .center_x(w)
+        .center_y(h);
+        let card = column![
+            stack![picture(shown, w, h, 12.0), play],
+            row![
+                text("Trailer").size(14).font(SEMI).color(TEXT),
+                text(format!("on {}", trailer.site_name()))
+                    .size(13)
+                    .color(MUTED),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8)
+        .width(w);
+        let press = act(Action::Player(PlayerAction::Trailer { id }));
+        Some(nav::tap(card, press).radius(12.0).into())
     }
 
     // ── Header ────────────────────────────────────────────────────────

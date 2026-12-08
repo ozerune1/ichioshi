@@ -979,7 +979,7 @@ impl App {
                 } else {
                     3 * 86_400
                 };
-                now - d.fetched < max_age && d.recommended
+                now - d.fetched < max_age && d.asked >= Details::ASKED
             });
             let failed_lately = self
                 .pages
