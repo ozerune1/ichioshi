@@ -530,6 +530,50 @@ impl Series {
     }
 }
 
+/// The subtitle files that go with a video: beside it, named as it is
+/// ("<stem>.ass"), or with a language between ("<stem>.en.ass",
+/// "<stem>.pt-BR.srt"), as episodes from streaming sites come. Not another
+/// episode's ("<stem>.5.ass" is episode 1.5's, not 1's).
+pub fn sidecars(video: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(stem)) = (video.parent(), video.file_stem()) else {
+        return Vec::new();
+    };
+    let stem = stem.to_string_lossy();
+    let language = |code: &str| {
+        let mut parts = code.split('-');
+        let first = parts.next().unwrap_or_default();
+        (2..=3).contains(&first.len())
+            && first.chars().all(|c| c.is_ascii_alphabetic())
+            && parts
+                .all(|p| (2..=4).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphanumeric()))
+    };
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let Some(ext) = p
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            else {
+                return false;
+            };
+            if !matches!(ext.as_str(), "ass" | "ssa" | "srt" | "vtt") || !p.is_file() {
+                return false;
+            }
+            let name = p.file_stem().unwrap_or_default().to_string_lossy();
+            name == stem
+                || name
+                    .strip_prefix(&*stem)
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .is_some_and(language)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
 fn collect_videos(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -953,6 +997,45 @@ fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An episode's subtitle files: its name's, with or without a language
+    /// between; not another episode's, nor anything else.
+    #[test]
+    fn finds_an_episodes_subtitle_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        for name in [
+            "Lamp Street - 01.mp4",
+            "Lamp Street - 01.ass",
+            "Lamp Street - 01.en.ass",
+            "Lamp Street - 01.pt-BR.srt",
+            "Lamp Street - 01.jpn.vtt",
+            "Lamp Street - 01.5.ass",
+            "Lamp Street - 01.5.mp4",
+            "Lamp Street - 01.nfo",
+            "Lamp Street - 01 extra.ass",
+            "Lamp Street - 02.en.ass",
+        ] {
+            std::fs::write(d.join(name), b"x").unwrap();
+        }
+        let found: Vec<String> = sidecars(&d.join("Lamp Street - 01.mp4"))
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "Lamp Street - 01.ass",
+                "Lamp Street - 01.en.ass",
+                "Lamp Street - 01.jpn.vtt",
+                "Lamp Street - 01.pt-BR.srt",
+            ]
+        );
+        assert_eq!(
+            sidecars(&d.join("Lamp Street - 01.5.mp4")),
+            [d.join("Lamp Street - 01.5.ass")]
+        );
+    }
 
     /// AniList's trailer: a YouTube or Dailymotion video, by an ID that
     /// can only be one (anything else isn't offered); its picture, its page.

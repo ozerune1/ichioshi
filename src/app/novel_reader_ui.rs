@@ -316,7 +316,7 @@ impl App {
         if through && s.marks.get(&key) == Some(&false) {
             s.marks.remove(&key);
         }
-        let mark = s.read.entry(key).or_insert_with(ReadMark::default);
+        let mark = s.read.entry(key.clone()).or_insert_with(ReadMark::default);
         let newly = through && !mark.done;
         *mark = ReadMark {
             page: part as u32,
@@ -326,6 +326,11 @@ impl App {
             spot,
         };
         self.reader.dirty = Some(Instant::now());
+        // Read to its end (this time): deleted once it's closed, if you've
+        // said so.
+        if through {
+            self.finished(super::deleting::Finished::Book(id, key));
+        }
         // A chapter read: your lists' chapters up to it.
         if newly && let Some(n) = chapter {
             self.sync_watched(id, n);

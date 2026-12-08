@@ -164,21 +164,31 @@ impl App {
                 self.offline_tick();
             }
             OfflineAction::Remove { id, episode } => {
-                let Some(series) = self.library.find_mut(id) else {
-                    return;
-                };
-                if let Some(path) = series.offline.remove(&episode) {
-                    let _ = std::fs::remove_file(&path);
-                    if let Some(dir) = path.parent() {
-                        let _ = std::fs::remove_dir(dir);
-                    }
-                    self.library.save_or_warn();
+                if self.remove_offline_copy(id, episode) {
                     self.set_info(format!(
                         "Removed episode {episode}'s offline copy (Jellyfin still has it)"
                     ));
                 }
             }
         }
+    }
+
+    /// Delete an episode's offline copy (the server keeps its own): was
+    /// there one?
+    pub(super) fn remove_offline_copy(&mut self, id: u64, episode: u32) -> bool {
+        let Some(series) = self.library.find_mut(id) else {
+            return false;
+        };
+        let Some(path) = series.offline.remove(&episode) else {
+            return false;
+        };
+        let _ = std::fs::remove_file(&path);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
+        self.library.save_or_warn();
+        self.playlist.forget(std::slice::from_ref(&path));
+        true
     }
 
     /// Start the next save, if none is under way.

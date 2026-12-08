@@ -145,7 +145,7 @@ impl Gui {
                     "Your servers keep the library; the one on this phone is kept as it was, \
                      for when you switch back."
                 },
-                column![mode, self.servers_settings()].spacing(14),
+                column![mode, self.servers_settings(), self.finished_setting()].spacing(14),
             );
         }
         group(
@@ -171,8 +171,22 @@ impl Gui {
                      releases from the same tier), pick the dual-audio one."
                         .into()
                 ),
+                self.finished_setting(),
             ]
             .spacing(14),
+        )
+    }
+
+    /// Deleting what's been watched or read to its end (off unless you
+    /// turn it on).
+    fn finished_setting(&self) -> Element<'_, Message> {
+        with_tip(
+            check(
+                "Delete episodes, chapters and volumes once you've finished them",
+                self.app.settings.delete_finished,
+                |on| edit(move |g| g.app.settings.delete_finished = on),
+            ),
+            crate::app::DELETE_FINISHED_NOTE.into(),
         )
     }
 

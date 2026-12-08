@@ -646,6 +646,8 @@ impl Gui {
     /// After every message: take in background results, and keep the
     /// library, downloads and lists going.
     fn duties(&mut self) {
+        // (What the player has open isn't deleted from under it.)
+        self.app.playing = self.player.as_ref().map(|p| (p.series, p.episode));
         self.app.duties();
     }
 
@@ -655,6 +657,7 @@ impl Gui {
         self.player = None;
         #[cfg(not(target_os = "android"))]
         self.close_web_player();
+        self.app.playing = None;
         self.app.save_settings();
         self.app.shut_down();
     }

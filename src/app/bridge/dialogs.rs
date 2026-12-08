@@ -88,6 +88,27 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
             close,
         );
     }
+    // One episode, chapter or volume: its files.
+    let one = match &target {
+        DeleteTarget::Episode(id, episode) => Some(Action::DeleteEpisode {
+            id: *id,
+            episode: *episode,
+        }),
+        DeleteTarget::Book(id, key) => {
+            Some(Action::Manga(crate::app::manga_ui::MangaAction::Delete {
+                id: *id,
+                key: key.clone(),
+            }))
+        }
+        _ => None,
+    };
+    if let Some(confirm) = one {
+        let (title, note) = app
+            .delete_one_question(&target)
+            .unwrap_or_else(|| (format!("Delete {name}?"), "It can't be undone.".into()));
+        let buttons = vec![cancel, button(ui, "Delete", "danger", Some(confirm))];
+        return sheet(ui, title, Some(note), Vec::new(), buttons, close);
+    }
     if let DeleteTarget::Queued(kind, id) = target {
         use crate::app::servers_ui::ServersAction;
         let n = kind.name();
@@ -270,6 +291,8 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
         DeleteTarget::Series(_)
         | DeleteTarget::Vn(_)
         | DeleteTarget::Manga(_)
+        | DeleteTarget::Episode(..)
+        | DeleteTarget::Book(..)
         | DeleteTarget::Queued(..)
         | DeleteTarget::Many(_)
         | DeleteTarget::ArrFiles(_)

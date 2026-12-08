@@ -520,6 +520,7 @@ fn episode(ui: &mut Ui, id: u64, e: &EpisodeRow, coverage: &Coverage<'_>) -> Val
                 files: vec![path],
             }),
         ));
+        buttons.push(ui.button("Delete…", Some(Action::AskDeleteEpisode { id, episode: n })));
     } else if !e.out {
         state = json!({"text": "Not out yet"});
     } else if series.and_then(|s| s.remote.as_ref()).is_some_and(|r| {

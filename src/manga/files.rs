@@ -272,11 +272,18 @@ pub fn numbers_in(name: &str) -> (Option<String>, Option<String>) {
 /// pictures, each as the chapter (or volume) it is; and those in folders in
 /// it (a torrent of volumes comes in one); in order.
 pub fn scan(folder: &Path) -> Vec<LocalBook> {
-    let mut out = scan_in(folder, true);
-    out.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+    let mut out = scan_every(folder);
     // The same chapter twice (saved, and in a torrent): the first.
     let mut seen = std::collections::HashSet::new();
     out.retain(|b| seen.insert(b.key.clone()));
+    out
+}
+
+/// What's in a series' folder, as `scan` finds it, but the same chapter
+/// twice too (saved, and in a torrent): what deleting it takes.
+pub fn scan_every(folder: &Path) -> Vec<LocalBook> {
+    let mut out = scan_in(folder, true);
+    out.sort_by(|a, b| natural_cmp(&a.name, &b.name));
     out
 }
 

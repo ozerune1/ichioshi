@@ -99,6 +99,7 @@
             {#if c.saved}<span class="cs saved">{c.saved}</span>{/if}
           </button>
           {#if c.save}<button class="save" onclick={() => press(c.save)} aria-label="Save">↓</button>{/if}
+          {#if c.delete}<button class="save del" onclick={() => press(c.delete)} aria-label="Delete it from this phone">🗑</button>{/if}
         </div>
       {/each}
     </div>
@@ -171,6 +172,7 @@
   .chapter { display: flex; align-items: center; border-radius: 10px; background: var(--surface); }
   .copen { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: none; background: none; color: var(--text); font: inherit; text-align: left; }
   .save { flex: none; width: 44px; align-self: stretch; border: none; border-left: 1px solid var(--line); background: none; color: var(--accent); font-size: 18px; }
+  .del { color: var(--muted); font-size: 16px; }
   .toggle { flex: none; width: 40px; align-self: stretch; border: none; border-right: 1px solid var(--line); background: none; color: var(--accent); font-size: 16px; }
   .chapter.child { margin-left: 24px; }
   /* Read or not: tapped, marked the other way. */

@@ -456,6 +456,19 @@ impl Gui {
                     })),
                 ));
             }
+            // Saved here: deleted, to make room (what's read of it stays).
+            if here && !child && in_library.is_some() {
+                right = right.push(super::series::with_tip(
+                    small(
+                        "Delete…",
+                        Some(manga(MangaAction::AskDelete {
+                            id,
+                            key: key.clone(),
+                        })),
+                    ),
+                    "Delete it from here (what you've read is kept)".into(),
+                ));
+            }
             let mut what = c.label();
             if c.number.is_none() && c.volume.is_some() {
                 what = format!("Volume {}", c.volume.as_deref().unwrap_or_default());

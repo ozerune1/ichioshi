@@ -77,6 +77,15 @@ impl Playlist {
         self.save();
     }
 
+    /// Files deleted: their entries go.
+    pub fn forget(&mut self, paths: &[PathBuf]) {
+        let before = self.items.len();
+        self.items.retain(|i| !paths.contains(&i.path));
+        if self.items.len() != before {
+            self.save();
+        }
+    }
+
     /// A file moved: point its entries at the new place.
     pub fn relocate(&mut self, from: &Path, to: &Path) {
         let mut changed = false;
