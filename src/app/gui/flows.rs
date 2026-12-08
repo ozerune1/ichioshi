@@ -6500,7 +6500,8 @@ fn discovers_schedules_and_discusses() {
                 200,
                 json!({"data": {"Media": {"idMal": 101, "status": "RELEASING", "format": "TV",
                     "episodes": 2, "genres": [], "studios": {"nodes": []}, "startDate": {},
-                    "endDate": {}, "trailer": {"id": "aaaaaaaaa03", "site": "youtube", "thumbnail": null},
+                    "endDate": {}, "description": "Two strangers swap lamps on a rainy street.",
+                    "trailer": {"id": "aaaaaaaaa03", "site": "youtube", "thumbnail": null},
                     "recommendations": {"nodes": [
                         {"rating": 9, "mediaRecommendation": show(next, &format!("Recommended {next}"))}]}}}}),
             );
@@ -6610,6 +6611,7 @@ fn discovers_schedules_and_discusses() {
     // Its trailer: YouTube's own player's page for it, served here; with
     // no window for it (none beside the tests), YouTube's page instead.
     wait_for(&mut h, "Trailer");
+    save(&h, &out, "1d-anime-trailer");
     click(&mut h, "Trailer");
     assert_eq!(
         h.app.status.as_ref().map(|s| s.text.as_str()),
