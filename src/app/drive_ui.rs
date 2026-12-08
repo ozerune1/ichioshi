@@ -28,6 +28,8 @@ pub(super) struct DriveState {
     /// The latest upload. It belongs to the app, not a page, so it keeps
     /// going while you browse.
     pub(super) upload: Option<UploadRun>,
+    /// A client's ID and secret as typed on the phone, until it's used.
+    pub(super) typed: OAuthClient,
     seq: u64,
 }
 
@@ -100,6 +102,7 @@ impl DriveState {
             signing_in: None,
             browser: None,
             upload: None,
+            typed: OAuthClient::default(),
             seq: 0,
         };
         state.connect();

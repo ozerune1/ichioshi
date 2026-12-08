@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 
 use super::ui::{Handler, Handles, Ui};
 use super::{
-    Core, browse, calendar, dialogs, discussion, downloads, library, manga, pages, play, series,
-    settings,
+    Core, browse, calendar, dialogs, discussion, downloads, drive, library, manga, pages, play,
+    series, settings,
 };
 use crate::app::watching::PlayerAction;
 use crate::app::{Action, App, Origin, Page};
@@ -85,6 +85,14 @@ pub enum Command {
         #[serde(default)]
         played: u64,
     },
+    /// Google Drive's OAuth client file, which the phone's picker copied in
+    /// (or what it couldn't, or what wasn't a JSON file).
+    DriveClientPicked {
+        #[serde(default)]
+        failed: Vec<String>,
+        #[serde(default)]
+        other: Vec<String>,
+    },
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +169,7 @@ pub(super) fn command(app: &mut App, core: &mut Core, command: Command) -> Value
         }
         Command::SteamSignedIn { account, apps } => app.steam_phone_signed_in(account, apps),
         Command::GameClosed { played } => app.vn_game_closed(played),
+        Command::DriveClientPicked { failed, other } => drive::client_picked(app, failed, other),
     }
     Value::Null
 }
@@ -192,6 +201,8 @@ fn act(app: &mut App, core: &mut Core, action: Action) {
                 );
             }
         }
+        // Google Drive's client file: the phone's own picker copies it in.
+        Action::DriveLoadClient => drive::pick_client(app, core),
         // A store's own sign-in page (MangaGamer, Johren, DLsite, Denpasoft): the
         // phone's; its session comes back (web_signed_in).
         Action::Vn(crate::app::vn_ui::VnAction::ShopSignIn(shop)) => {
@@ -260,9 +271,10 @@ fn act(app: &mut App, core: &mut Core, action: Action) {
     }
 }
 
-/// Is something moving on its own (downloads), so the view changes?
+/// Is something moving on its own (downloads, an upload to Google Drive),
+/// so the view changes?
 pub(super) fn moving(app: &App) -> bool {
-    app.active_downloads() > 0 || app.update.downloading()
+    app.active_downloads() > 0 || app.update.downloading() || drive::running(app).is_some()
 }
 
 /// The tab a page is under.

@@ -1,5 +1,6 @@
 //! Dialogs, as sheets the phone app shows over the page: confirming a
-//! deletion, the languages, Usenet providers, importing by hand.
+//! deletion, the languages, Usenet providers, importing by hand, Google
+//! Drive's folder.
 
 use serde_json::{Value, json};
 
@@ -13,7 +14,7 @@ use crate::servers::arr::Kind;
 use crate::usenet::Provider;
 
 /// A sheet: what it's about, its items, its buttons; and closing it.
-fn sheet(
+pub(super) fn sheet(
     ui: &mut Ui,
     title: String,
     note: Option<String>,
@@ -56,6 +57,9 @@ pub(super) fn dialog(ui: &mut Ui) -> Value {
     }
     if let Some(d) = &app.usenet.dialog {
         return usenet(ui, d);
+    }
+    if app.drive.browser.is_some() {
+        return super::drive::browser(ui);
     }
     Value::Null
 }

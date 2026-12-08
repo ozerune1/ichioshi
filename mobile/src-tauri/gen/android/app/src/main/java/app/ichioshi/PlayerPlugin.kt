@@ -106,6 +106,8 @@ class DownloadsArgs {
   var text: String = ""
   /** 0–100; -1: not known. */
   var percent: Int = -1
+  /** Only uploading (the playlist to Google Drive), nothing downloading. */
+  var upload: Boolean = false
 }
 
 /** A downloaded update, for the system's installer. */
@@ -470,12 +472,13 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       return
     }
     if (DownloadService.running) {
-      DownloadService.update(context, args.text, args.percent)
+      DownloadService.update(context, args.text, args.percent, args.upload)
     } else {
       askToNotify()
       try {
         context.startForegroundService(
           service.putExtra("text", args.text).putExtra("percent", args.percent)
+            .putExtra("upload", args.upload)
         )
       } catch (e: Exception) {
         // Out of sight (Android 12 and later): next time Ichioshi's open.

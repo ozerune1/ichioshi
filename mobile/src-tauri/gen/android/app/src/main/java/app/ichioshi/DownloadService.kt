@@ -15,7 +15,8 @@ import android.os.Looper
 import android.os.PowerManager
 
 /**
- * Keeps Ichioshi running while it downloads with you in other apps (Android
+ * Keeps Ichioshi running while it downloads (or uploads the playlist to
+ * Google Drive) with you in other apps (Android
  * freezes an app that's out of sight within seconds, unless it has a
  * foreground service, which shows a notification). Started and updated by
  * the app's core (through [PlayerPlugin.downloads]) while anything's
@@ -30,8 +31,11 @@ class DownloadService : Service() {
     /** Running (its notification showing). */
     @Volatile var running = false
 
-    /** Its notification: what's downloading, and how far along (0–100; -1: not known). */
-    fun notification(context: Context, text: String, percent: Int): Notification {
+    /**
+     * Its notification: what's downloading, and how far along (0–100; -1:
+     * not known); [upload]: only uploading.
+     */
+    fun notification(context: Context, text: String, percent: Int, upload: Boolean): Notification {
       val manager = context.getSystemService(NotificationManager::class.java)
       if (manager.getNotificationChannel(CHANNEL) == null) {
         manager.createNotificationChannel(
@@ -48,8 +52,8 @@ class DownloadService : Service() {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
       )
       return Notification.Builder(context, CHANNEL)
-        .setSmallIcon(android.R.drawable.stat_sys_download)
-        .setContentTitle("Downloading")
+        .setSmallIcon(if (upload) android.R.drawable.stat_sys_upload else android.R.drawable.stat_sys_download)
+        .setContentTitle(if (upload) "Uploading" else "Downloading")
         .setContentText(if (percent >= 0) "$text · $percent%" else text)
         .setProgress(100, percent.coerceIn(0, 100), percent < 0)
         .setContentIntent(open)
@@ -60,9 +64,9 @@ class DownloadService : Service() {
     }
 
     /** Its notification, saying how it's going now. */
-    fun update(context: Context, text: String, percent: Int) {
+    fun update(context: Context, text: String, percent: Int, upload: Boolean) {
       context.getSystemService(NotificationManager::class.java)
-        .notify(ID, notification(context, text, percent))
+        .notify(ID, notification(context, text, percent, upload))
     }
   }
 
@@ -80,7 +84,8 @@ class DownloadService : Service() {
     }
     val text = intent.getStringExtra("text") ?: "Downloading"
     val percent = intent.getIntExtra("percent", -1)
-    startForeground(ID, notification(this, text, percent), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    val upload = intent.getBooleanExtra("upload", false)
+    startForeground(ID, notification(this, text, percent, upload), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     running = true
     // The phone's CPU and Wi-Fi kept awake while it downloads (the screen
     // may go off).

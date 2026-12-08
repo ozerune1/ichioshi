@@ -13,6 +13,7 @@ mod calendar;
 mod dialogs;
 mod discussion;
 mod downloads;
+mod drive;
 mod form;
 mod library;
 mod manage;
@@ -238,23 +239,11 @@ impl Bridge {
             .map_err(|_| "the app has stopped".to_owned())
     }
 
-    /// What's downloading, for the phone's notification while the app's
-    /// in the background: whether anything is, what to say, and how far
-    /// along it all is (a percentage; -1: not known).
+    /// What's downloading (or uploading), for the phone's notification
+    /// while the app's in the background: whether anything is, what to
+    /// say, and how far along it all is (a percentage; -1: not known).
     pub async fn downloading(&self) -> Result<Value, String> {
-        self.read(|app, _| {
-            let (count, fraction) = app.download_summary();
-            let text = match count {
-                1 => "1 download".to_owned(),
-                n => format!("{n} downloads"),
-            };
-            serde_json::json!({
-                "active": count > 0,
-                "text": text,
-                "percent": fraction.map_or(-1, |f| (f * 100.0).floor() as i32),
-            })
-        })
-        .await
+        self.read(|app, _| downloading(app)).await
     }
 
     /// Do something (press a button, type into a field, go somewhere…).
@@ -263,6 +252,32 @@ impl Bridge {
         self.write(move |app, core| view::command(app, core, command))
             .await
     }
+}
+
+/// What's downloading, for the downloads' service and its notification:
+/// an upload to Google Drive counts too (`upload`: only that), so a
+/// playlist of big episodes keeps going with Ichioshi out of sight.
+fn downloading(app: &App) -> Value {
+    let (count, fraction) = app.download_summary();
+    let downloads = match count {
+        1 => "1 download".to_owned(),
+        n => format!("{n} downloads"),
+    };
+    let upload = drive::running(app);
+    let (text, fraction) = match upload {
+        Some(run) if count == 0 => (
+            format!("{} to Google Drive", drive::uploading(run)),
+            Some(run.progress),
+        ),
+        Some(_) => (format!("{downloads} · uploading to Google Drive"), fraction),
+        None => (downloads, fraction),
+    };
+    serde_json::json!({
+        "active": count > 0 || upload.is_some(),
+        "upload": count == 0 && upload.is_some(),
+        "text": text,
+        "percent": fraction.map_or(-1, |f| (f * 100.0).floor() as i32),
+    })
 }
 
 /// "%3A" is ":", and so on (what isn't a valid escape stays as it is).

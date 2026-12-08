@@ -57,7 +57,7 @@ impl Default for Endpoints {
 }
 
 /// The user's OAuth client, from the JSON file Google Cloud Console gives.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OAuthClient {
     pub id: String,
     pub secret: String,

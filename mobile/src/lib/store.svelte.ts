@@ -66,16 +66,18 @@ export function start() {
   listen<any>("play_web", (e) => {
     app.web = e.payload;
   });
-  // A series' "Add files…": the phone's own picker, which copies them into
-  // its folder; the core looks again and says what came in.
+  // A series' "Add files…" (or a visual novel's file, or Google Drive's
+  // client file): the phone's own picker, which copies them into the
+  // folder given; the core looks again and says what came in.
   listen<any>("pick", async (e) => {
     const p = e.payload;
     try {
       const r: any = await invoke("pick_files", { request: p });
       if (r?.cancelled) return;
       const said = { id: p.id, added: r?.added ?? 0, failed: r?.failed ?? [], other: r?.other ?? [] };
-      // (A series' files; or a visual novel's game or patch.)
+      // (A series' files; a visual novel's game or patch; Drive's client.)
       if (p.then === "vn_picked") await command({ do: "vn_picked", what: p.what, ...said });
+      else if (p.then === "drive_client_picked") await command({ do: "drive_client_picked", ...said });
       else await command({ do: "picked", ...said });
     } catch (err) {
       say(String(err));

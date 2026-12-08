@@ -1,5 +1,5 @@
-//! The playlist (and the remuxed copies kept for it), and remuxing: built
-//! from the settings' items.
+//! The playlist (uploaded to Google Drive, or exported; and the remuxed
+//! copies kept for it), and remuxing: built from the settings' items.
 
 use serde_json::{Value, json};
 
@@ -40,8 +40,9 @@ pub(super) fn playlist(ui: &mut Ui, pp: &PlaylistPage) -> Value {
             "muted",
         ),
         said(
-            "Episodes in the order you want them. Exporting makes a zip named after the date and \
-             time, holding a folder of the same name with the files numbered “1) title”.",
+            "Episodes in the order you want them. Google Drive gets each as a file of its own; \
+             exporting makes a zip named after the date and time, holding a folder of the same \
+             name with the files numbered “1) title”.",
             "faint",
         ),
     ];
@@ -196,10 +197,12 @@ pub(super) fn playlist(ui: &mut Ui, pp: &PlaylistPage) -> Value {
         }
         remuxed.push(boxed(series));
     }
+    let drive = super::drive::items(ui, true);
     json!({
         "kind": "playlist",
         "sections": [
             {"title": "", "items": list},
+            {"title": "Google Drive", "items": drive},
             {"title": "Export", "items": export},
             {"title": "Remuxed copies", "items": remuxed},
         ],

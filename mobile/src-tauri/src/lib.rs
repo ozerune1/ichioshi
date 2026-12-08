@@ -294,10 +294,11 @@ fn steam_watch(app: tauri::AppHandle, bridge: Bridge) {
         .expect("failed to start Steam's watch");
 }
 
-/// While anything downloads: the downloads' service, so Android doesn't
-/// freeze Ichioshi once you're in another app (its notification says how
-/// it's going); stopped once nothing is. Asked again until it's running
-/// (Android won't start it while Ichioshi's out of sight).
+/// While anything downloads (or the playlist goes up to Google Drive): the
+/// downloads' service, so Android doesn't freeze Ichioshi once you're in
+/// another app (its notification says how it's going); stopped once
+/// nothing is. Asked again until it's running (Android won't start it
+/// while Ichioshi's out of sight).
 #[cfg(target_os = "android")]
 fn downloads_watch(app: tauri::AppHandle, bridge: Bridge) {
     use std::time::Duration;

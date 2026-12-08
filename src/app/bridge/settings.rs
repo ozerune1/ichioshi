@@ -86,6 +86,17 @@ pub(super) fn page(ui: &mut Ui) -> Value {
             party(ui),
         ),
         section(
+            "drive",
+            "☁\u{fe0e}",
+            "Google Drive",
+            match (super::drive::running(app), &app.drive.account.email) {
+                (Some(run), _) => super::drive::uploading(run),
+                (None, Some(email)) if app.drive.drive.is_some() => format!("Signed in as {email}"),
+                _ => "Upload the playlist's episodes".to_owned(),
+            },
+            super::drive::items(ui, false),
+        ),
+        section(
             "player",
             "▶",
             "Player",
@@ -109,7 +120,7 @@ pub(super) fn page(ui: &mut Ui) -> Value {
         "status": status(app),
         "playlist": {
             "note": match playlist {
-                0 => "Episodes to watch in order, or export".to_owned(),
+                0 => "Episodes to watch in order, upload to Google Drive, or export".to_owned(),
                 1 => "1 episode".to_owned(),
                 n => format!("{n} episodes"),
             },
@@ -141,10 +152,19 @@ fn status(app: &App) -> Vec<Value> {
         }
     };
     let episodes: usize = app.pages.stats.values().map(|s| s.files.len()).sum();
-    vec![
-        json!({"text": line, "tone": tone}),
-        json!({"text": format!("{episodes} episodes in the library"), "tone": "faint"}),
-    ]
+    let mut lines = vec![json!({"text": line, "tone": tone})];
+    if let Some(run) = super::drive::running(app) {
+        lines.push(json!({
+            "text": format!(
+                "{} to Google Drive · {:.0}%",
+                super::drive::uploading(run),
+                run.progress * 100.0
+            ),
+            "tone": "muted",
+        }));
+    }
+    lines.push(json!({"text": format!("{episodes} episodes in the library"), "tone": "faint"}));
+    lines
 }
 
 fn signed_in_as(app: &App) -> Vec<String> {
