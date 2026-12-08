@@ -100,6 +100,10 @@ impl super::App {
         duration: f64,
         done: bool,
     ) {
+        // (A trailer's isn't kept.)
+        if episode == super::TRAILER {
+            return;
+        }
         let Some(series) = self.library.find_mut(id) else {
             return;
         };

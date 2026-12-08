@@ -374,7 +374,9 @@ impl Player {
                 border: rounded(999.0),
                 ..button::Style::default()
             });
+        let trailer = self.episode == crate::app::TRAILER;
         let episode = match &self.name {
+            _ if trailer => "Trailer".to_owned(),
             Some(n) => format!("Episode {} · {n}", self.episode),
             None => format!("Episode {}", self.episode),
         };
@@ -412,13 +414,14 @@ impl Player {
                 border: rounded(999.0),
                 ..button::Style::default()
             });
-        container(
-            row![back, titles, space::horizontal(), discuss]
-                .spacing(14)
-                .align_y(Alignment::Center),
-        )
-        .padding([22, 28])
-        .into()
+        // (A trailer has no discussion.)
+        let mut bar = row![back, titles, space::horizontal()]
+            .spacing(14)
+            .align_y(Alignment::Center);
+        if !trailer {
+            bar = bar.push(discuss);
+        }
+        container(bar).padding([22, 28]).into()
     }
 
     /// The floating controls: volume, transport, tools; the timeline.
@@ -692,7 +695,11 @@ impl Player {
                     _ => return None,
                 }
             }
-            _ if !named && show && self.duration() - self.position() > SKIP => {
+            _ if !named
+                && show
+                && self.episode != crate::app::TRAILER
+                && self.duration() - self.position() > SKIP =>
+            {
                 ("Skip 85s", Msg::SeekBy(SKIP))
             }
             _ => return None,

@@ -139,13 +139,17 @@ impl Gui {
         )
         .center_x(w)
         .center_y(h);
+        // While yt-dlp gets it: how far along it is.
+        let note = match self.app.trailer_fetching(id) {
+            Some(Some(f)) => format!("getting it… {:.0}%", f * 100.0),
+            Some(None) => "getting it…".to_owned(),
+            None => format!("on {}", trailer.site_name()),
+        };
         let card = column![
             stack![picture(shown, w, h, 12.0), play],
             row![
                 text("Trailer").size(14).font(SEMI).color(TEXT),
-                text(format!("on {}", trailer.site_name()))
-                    .size(13)
-                    .color(MUTED),
+                text(note).size(13).color(MUTED),
             ]
             .spacing(8)
             .align_y(Alignment::Center),

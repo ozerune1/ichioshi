@@ -136,6 +136,10 @@ pub struct Episode {
     pub episode: u32,
     /// The series' title, as the host has it.
     pub title: String,
+    /// What plays, when it's the series' trailer (episode
+    /// `crate::app::TRAILER`): members get it themselves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailer: Option<crate::library::Trailer>,
 }
 
 /// Whether a member has the episode on disk.
@@ -716,6 +720,36 @@ pub async fn loopback() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A trailer as the party's episode: said only when it is one (a member
+    /// from before trailers reads the episode as it did).
+    #[test]
+    fn a_trailer_said_only_when_chosen() {
+        let episode = Episode {
+            series: 5,
+            episode: 3,
+            title: "Night Tide".into(),
+            trailer: None,
+        };
+        let said = serde_json::to_value(&episode).unwrap();
+        assert_eq!(
+            said,
+            serde_json::json!({"series": 5, "episode": 3, "title": "Night Tide"})
+        );
+        assert_eq!(serde_json::from_value::<Episode>(said).unwrap(), episode);
+        let trailer = Episode {
+            episode: u32::MAX,
+            trailer: Some(crate::library::Trailer {
+                site: "youtube".into(),
+                id: "aaaaaaaaa05".into(),
+                thumbnail: None,
+            }),
+            ..episode
+        };
+        let said = serde_json::to_value(&trailer).unwrap();
+        assert_eq!(said["trailer"]["id"], "aaaaaaaaa05");
+        assert_eq!(serde_json::from_value::<Episode>(said).unwrap(), trailer);
+    }
 
     fn collect<T: Send + 'static>() -> (Arc<Mutex<Vec<T>>>, impl Fn(T) + Send + Sync + 'static) {
         let got: Arc<Mutex<Vec<T>>> = Arc::default();

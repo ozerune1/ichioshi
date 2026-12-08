@@ -949,6 +949,11 @@ fn party(ui: &mut Ui) -> Vec<Value> {
                     format!("You're getting it: {}", have_text(m.me).to_lowercase()),
                     "warn",
                 )),
+                // (A phone can't get a trailer: there's no yt-dlp here.)
+                Have::Missing if e.episode == crate::app::TRAILER => box_items.push(said(
+                    "Trailers play in a party only on computers: watch it from its page.",
+                    "warn",
+                )),
                 Have::Missing => {
                     box_items.push(said(
                         "You don't have it yet: download it from its page.",

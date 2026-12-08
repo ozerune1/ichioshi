@@ -86,6 +86,7 @@ mod vn;
 mod vpn;
 /// Signing in to a store on its own page (its session's cookies).
 mod web_sign_in;
+mod ytdlp;
 
 #[cfg(feature = "gui")]
 use std::time::Duration;

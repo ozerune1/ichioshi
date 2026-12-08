@@ -6608,11 +6608,17 @@ fn discovers_schedules_and_discusses() {
         "its page",
         |g| matches!(&g.app.page, Page::Anime(ap) if ap.anime.anilist_id == 3 && !ap.entry_loading),
     );
-    // Its trailer: YouTube's own player's page for it, served here; with
-    // no window for it (none beside the tests), YouTube's page instead.
+    // Its trailer: in the app's player, with yt-dlp, asked for first; not
+    // wanted, YouTube's own player's page for it, served here (with no
+    // window for it, none beside the tests, YouTube's page instead).
     wait_for(&mut h, "Trailer");
     save(&h, &out, "1d-anime-trailer");
     click(&mut h, "Trailer");
+    assert_eq!(h.app.trailers.asking, Some((3, true)));
+    wait_for(&mut h, "Get yt-dlp");
+    save(&h, &out, "1e-trailer-get-yt-dlp");
+    click(&mut h, "Watch on YouTube");
+    assert_eq!(h.app.trailers.asking, None);
     assert_eq!(
         h.app.status.as_ref().map(|s| s.text.as_str()),
         Some("Opening its trailer…")
@@ -6632,6 +6638,7 @@ fn discovers_schedules_and_discusses() {
             title: "Someone Else's – Trailer".into(),
             page: "https://www.youtube.com/watch?v=aaaaaaaaa03".into(),
             result: Ok(served),
+            why: None,
         }],
     );
     assert_eq!(

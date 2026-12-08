@@ -131,7 +131,12 @@ impl App {
     /// Now and then (with the party's tick): say you're downloading it,
     /// pass on who is (the host), and stop seeding to those who have it.
     pub(super) fn share_tick(&mut self) {
-        let Some(e) = self.party_episode().cloned() else {
+        // (Not a trailer: each app gets its own.)
+        let Some(e) = self
+            .party_episode()
+            .filter(|e| e.episode != super::TRAILER)
+            .cloned()
+        else {
             return;
         };
         let (me, you) = match &self.party.role {

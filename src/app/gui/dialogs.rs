@@ -108,6 +108,9 @@ impl Gui {
                 edit(|g| g.app.usenet.dialog = None),
             );
         }
+        if let Some((id, _)) = a.trailers.asking {
+            return self.trailer_dialog(base, id);
+        }
         if a.drive.browser.is_some() {
             return dialog(
                 base,
@@ -117,6 +120,44 @@ impl Gui {
             );
         }
         base
+    }
+
+    /// Whether yt-dlp may be got, to play trailers in the app's player
+    /// (or this one in YouTube's).
+    fn trailer_dialog<'a>(&'a self, base: Element<'a, Message>, id: u64) -> Element<'a, Message> {
+        use crate::app::trailer_ui::TrailerAction;
+        let party = self
+            .app
+            .party_episode()
+            .is_some_and(|e| e.series == id && e.episode == crate::app::TRAILER);
+        let note = if party {
+            "The party's watching a trailer. To play trailers in Ichioshi's own player, Ichioshi \
+             gets yt-dlp, a free program that downloads videos from YouTube, from its page on \
+             GitHub (25 to 40 MB), and keeps it up to date. Each trailer is deleted once the party \
+             is on to something else."
+        } else {
+            "To play trailers in Ichioshi's own player, Ichioshi gets yt-dlp, a free program that \
+             downloads videos from YouTube, from its page on GitHub (25 to 40 MB), and keeps it \
+             up to date. Each trailer is deleted once you close it."
+        };
+        let cancel = act(Action::Trailer(TrailerAction::Cancel));
+        let mut choices = vec![secondary("Not now", Some(cancel.clone()))];
+        if !party {
+            choices.push(secondary(
+                "Watch on YouTube",
+                Some(act(Action::Trailer(TrailerAction::Youtube))),
+            ));
+        }
+        choices.push(primary(
+            "Get yt-dlp",
+            Some(act(Action::Trailer(TrailerAction::GetTool))),
+        ));
+        let content = column![
+            dialog_title("Get yt-dlp for trailers?".into(), Some(note.into())),
+            gap(20.0),
+            buttons(choices),
+        ];
+        dialog(base, content.into(), 520.0, cancel)
     }
 
     fn confirm_delete<'a>(

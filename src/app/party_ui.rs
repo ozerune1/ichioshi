@@ -607,6 +607,9 @@ impl App {
 
     /// Whether you have an episode on disk (or are getting it).
     fn party_have(&self, series: u64, episode: u32) -> Have {
+        if episode == super::TRAILER {
+            return self.trailer_have(series);
+        }
         let Some(s) = self.library.find(series) else {
             return Have::Missing;
         };
@@ -740,6 +743,9 @@ impl App {
 
     /// The party's episode, as you'd say it.
     pub(crate) fn episode_label(&self, e: &Episode) -> String {
+        if e.episode == super::TRAILER {
+            return format!("{} · Trailer", e.title);
+        }
         let name = self
             .library
             .find(e.series)
@@ -751,6 +757,38 @@ impl App {
         }
     }
 
+    /// An episode (or a trailer), as the host tells the party.
+    fn party_episode_of(&self, series: u64, episode: u32) -> Episode {
+        let trailer = if episode == super::TRAILER {
+            self.trailer(series)
+        } else {
+            None
+        };
+        let title = self
+            .library
+            .find(series)
+            .map(|s| s.title().to_owned())
+            .or_else(|| trailer.as_ref().map(|(_, t)| t.clone()))
+            .unwrap_or_default();
+        Episode {
+            series,
+            episode,
+            title,
+            trailer: trailer.map(|(t, _)| t),
+        }
+    }
+
+    /// The party's trailer, to be got here: you're the host, or your
+    /// player follows the host's.
+    pub(super) fn party_wants_trailer(&self) -> Option<u64> {
+        let (e, follows) = match &self.party.role {
+            Some(Role::Host(h)) => (h.episode.as_ref()?, true),
+            Some(Role::Member(m)) => (m.episode.as_ref()?, m.following),
+            None => return None,
+        };
+        (follows && e.episode == super::TRAILER).then_some(e.series)
+    }
+
     /// A member whose player follows the host's: only the host controls it.
     pub(crate) fn party_locked(&self) -> bool {
         matches!(&self.party.role, Some(Role::Member(m)) if m.following && m.host_playing())
@@ -760,11 +798,7 @@ impl App {
     /// waits until everyone has it (`true`: don't play it yet). A member:
     /// not while the host's player is going.
     pub(crate) fn party_play(&mut self, series: u64, episode: u32) -> bool {
-        let title = self
-            .library
-            .find(series)
-            .map(|s| s.title().to_owned())
-            .unwrap_or_default();
+        let new = self.party_episode_of(series, episode);
         match &mut self.party.role {
             None => false,
             Some(Role::Member(m)) => {
@@ -775,11 +809,6 @@ impl App {
                 false
             }
             Some(Role::Host(h)) => {
-                let new = Episode {
-                    series,
-                    episode,
-                    title,
-                };
                 let changed = h.episode.as_ref() != Some(&new);
                 if changed {
                     h.episode = Some(new.clone());
@@ -822,6 +851,9 @@ impl App {
     /// so): what the player's doing (`watching`), and what the party wants
     /// it to do.
     pub(crate) fn party_player(&mut self, watching: Option<Watching>) -> Option<PlayerCmd> {
+        let other = watching
+            .filter(|_| matches!(self.party.role, Some(Role::Host(_))))
+            .map(|w| self.party_episode_of(w.series, w.episode));
         match &mut self.party.role {
             None => None,
             Some(Role::Host(h)) => {
@@ -848,18 +880,8 @@ impl App {
                             .episode
                             .as_ref()
                             .is_some_and(|e| e.series == w.series && e.episode == w.episode);
-                        if !on {
+                        if !on && let Some(e) = other {
                             // Playing something else: that's the episode now.
-                            let title = self
-                                .library
-                                .find(w.series)
-                                .map(|s| s.title().to_owned())
-                                .unwrap_or_default();
-                            let e = Episode {
-                                series: w.series,
-                                episode: w.episode,
-                                title,
-                            };
                             hosting.send_all(ToMember::Episode(Some(e.clone())));
                             h.episode = Some(e);
                             self.party.share = Default::default();
@@ -985,6 +1007,118 @@ fn join_names(names: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// You, a member of a party (`episode`: what it's watching).
+    fn member(episode: Option<Episode>) -> MemberSide {
+        MemberSide {
+            joined: None,
+            you: 1,
+            members: Vec::new(),
+            episode,
+            playback: None,
+            offset: 0,
+            me: Have::Missing,
+            sent_have: None,
+            following: true,
+            shown: false,
+            told: None,
+            opened: None,
+            reading: None,
+            reads: Have::Missing,
+            reads_sent: None,
+            read_following: true,
+            read_applied: None,
+            read_shown: false,
+            read_opening: None,
+        }
+    }
+
+    /// The party's trailer, got by a member's app as soon as the host's
+    /// chosen it (the anime needn't be in its library); its player follows
+    /// the host's once it's here; kept while it's the party's, gone once
+    /// the party's on to something else. One AniList couldn't have linked
+    /// isn't got.
+    #[cfg(unix)]
+    #[test]
+    fn a_member_gets_the_partys_trailer() {
+        use super::super::TRAILER;
+        use super::super::trailer_ui::tests::{app_with_ytdlp, until};
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = app_with_ytdlp(dir.path(), &rt);
+        let trailer = |id: &str| crate::library::Trailer {
+            site: "youtube".into(),
+            id: id.into(),
+            thumbnail: None,
+        };
+        let chosen = Episode {
+            series: 5,
+            episode: TRAILER,
+            title: "Night Tide".into(),
+            trailer: Some(trailer("aaaaaaaaa05")),
+        };
+        assert_eq!(app.episode_label(&chosen), "Night Tide · Trailer");
+        app.party.role = Some(Role::Member(member(Some(chosen))));
+        until(&mut app, "the party's trailer got", |a| {
+            a.trailer_have(5) == Have::Ready
+        });
+        app.party.looked = None;
+        app.duties();
+        let Some(Role::Member(m)) = &mut app.party.role else {
+            unreachable!()
+        };
+        assert_eq!(m.me, Have::Ready);
+        m.playback = Some(Playback {
+            position: 2.0,
+            playing: true,
+            at: party::now_ms(),
+            speed: 1.0,
+        });
+        match app.party_player(None) {
+            Some(PlayerCmd::Open {
+                series: 5,
+                episode: TRAILER,
+                at: Some(at),
+                playing: true,
+                ..
+            }) => assert!((at - 2.0).abs() < 1.0, "{at}"),
+            other => panic!("{other:?}"),
+        }
+        // Played, and closed: still the party's, so kept.
+        let file = app.open_trailer_file(5).expect("its file");
+        app.trailers.playing = Some(5);
+        app.duties();
+        app.trailers.playing = None;
+        app.duties();
+        assert!(file.exists(), "kept while it's the party's");
+        // On to an episode: gone.
+        if let Some(Role::Member(m)) = &mut app.party.role {
+            m.episode = Some(Episode {
+                series: 5,
+                episode: 1,
+                title: "Night Tide".into(),
+                trailer: None,
+            });
+        }
+        app.duties();
+        assert!(!file.exists(), "gone once the party's moved on");
+        // A "trailer" that's no video AniList could link: not got.
+        if let Some(Role::Member(m)) = &mut app.party.role {
+            m.episode = Some(Episode {
+                series: 6,
+                episode: TRAILER,
+                title: "Paper Harbour".into(),
+                trailer: Some(trailer("../../etc/x")),
+            });
+        }
+        app.duties();
+        assert_eq!(app.trailer_have(6), Have::Missing);
+        assert!(app.trailers.fetching.is_empty());
+    }
 
     #[test]
     fn names_join_as_said() {

@@ -56,6 +56,8 @@ mod servers_ui;
 mod skips_ui;
 mod stream_ui;
 mod tracking_ui;
+mod trailer_ui;
+pub(crate) use trailer_ui::TRAILER;
 pub(crate) mod update_ui;
 mod usenet_ui;
 mod vn_saves;
@@ -229,6 +231,7 @@ enum Msg {
     Browser(browser_ui::BrowserMsg),
     Import(import_ui::ImportMsg),
     Party(party_ui::PartyMsg),
+    Trailer(trailer_ui::TrailerMsg),
     /// Episode files' releases, read: by series, path, size.
     Described(Vec<(u64, String, u64, crate::library::EpisodeRelease)>),
     Engine {
@@ -645,6 +648,8 @@ enum Action {
     Browser(browser_ui::BrowserAction),
     Import(import_ui::ImportAction),
     Party(party_ui::PartyAction),
+    /// An anime's trailer in the app's own player (yt-dlp, asked for).
+    Trailer(trailer_ui::TrailerAction),
 }
 
 /// A download picked on the Downloads page (to remove several at once).
@@ -1074,6 +1079,8 @@ pub struct App {
     browser: browser_ui::BrowserState,
     /// A watch party you're hosting or in.
     party: party_ui::PartyState,
+    /// Trailers got for the app's own player.
+    trailers: trailer_ui::Trailers,
     /// Where releases are looked up (GitHub's API; a mock in tests).
     update_api: String,
     /// Files being imported into Sonarr or Radarr by hand.
@@ -1174,6 +1181,7 @@ impl App {
             update: Default::default(),
             browser: Default::default(),
             party: Default::default(),
+            trailers: Default::default(),
             update_api: crate::update::api_base(),
             import: None,
             discover: Default::default(),
@@ -1197,6 +1205,7 @@ impl App {
         }
         app.update_at_start();
         app.browser_at_start();
+        app.sweep_trailers();
         // Discover shows the kind last shown.
         app.discover.set_kind(app.settings.kind);
         // On the phone, the core's own crashes (a panic: the app stops
@@ -1293,11 +1302,13 @@ impl App {
         self.servers_tick();
         self.manage_tick();
         self.party_tick();
+        self.trailers_tick();
         self.save_settings();
     }
 
     fn shut_down(&mut self) {
         self.party_shut_down();
+        self.sweep_trailers();
         // Debrid and Usenet downloads resume from their partial files next time.
         self.debrid.manager.stop();
         self.usenet.manager.stop();
@@ -1326,7 +1337,8 @@ impl App {
             || self.usenet.dialog.is_some()
             || self.drive.browser.is_some()
             || self.discussion.is_some()
-            || self.import.is_some();
+            || self.import.is_some()
+            || self.trailers.asking.is_some();
         self.close_dialogs();
         open
     }
@@ -1338,6 +1350,7 @@ impl App {
         self.drive.browser = None;
         self.discussion = None;
         self.import = None;
+        self.trailers.close_asking();
     }
 
     /// Write the settings to `settings.json` if they changed.
@@ -1548,6 +1561,7 @@ impl App {
                 Msg::Update(msg) => self.handle_update_msg(msg),
                 Msg::Browser(msg) => self.handle_browser_msg(msg),
                 Msg::Party(msg) => self.handle_party_msg(msg),
+                Msg::Trailer(msg) => self.handle_trailer_msg(msg),
                 Msg::Vn(msg) => self.handle_vn_msg(msg),
                 Msg::Import(msg) => self.handle_import_msg(msg),
                 Msg::ReleaseFiles { id, result } => self.handle_release_files(id, result),
@@ -1849,6 +1863,7 @@ impl App {
             Action::Update(action) => self.update_action(action),
             Action::Browser(action) => self.browser_action(action),
             Action::Party(action) => self.party_action(action),
+            Action::Trailer(action) => self.trailer_action(action),
             Action::Import(action) => self.import_action(action),
             Action::DebridCheck => self.debrid_check(),
             Action::StreamPause(id) => self.streams.pause(id),

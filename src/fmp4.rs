@@ -414,6 +414,12 @@ impl Muxer {
     /// pairs, renumbered. Fails, changing nothing, if it isn't a media
     /// segment of that track.
     pub fn fragments(&mut self, track: usize, segment: &[u8]) -> Result<Vec<u8>> {
+        self.fragments_at(track, segment, 0)
+    }
+
+    /// The same, for a segment that starts `origin` bytes into the file it's
+    /// from (an explicit base data offset counts from that file's start).
+    fn fragments_at(&mut self, track: usize, segment: &[u8], origin: u64) -> Result<Vec<u8>> {
         let joined = self.tracks.get(track).context("no such track")?;
         let (source_id, id) = (joined.source_id, joined.id);
         let top = children(segment, 0..segment.len()).context("reading the media segment")?;
@@ -433,7 +439,7 @@ impl Muxer {
                         source_id,
                         id,
                         sequence,
-                        b.start as u64,
+                        origin + b.start as u64,
                         at,
                     )?;
                     sequence = sequence.wrapping_add(1);
@@ -579,6 +585,143 @@ fn rewrite_moof(
     Ok(time)
 }
 
+/// One track's whole fragmented MP4 file (as YouTube serves a video's
+/// picture and its sound, apart): its init segment, its length (in its
+/// timescale), and its fragments (a `moof` and its `mdat`: where they are,
+/// and the decode time they start at).
+struct Whole {
+    init: Init,
+    duration: u64,
+    fragments: Vec<(u64, Range<usize>)>,
+}
+
+fn whole(bytes: &[u8]) -> Result<Whole> {
+    let top = children(bytes, 0..bytes.len()).context("reading the file")?;
+    let mut head = Vec::new();
+    if let Some(ftyp) = find(&top, b"ftyp") {
+        head.extend_from_slice(&bytes[ftyp.range()]);
+    }
+    let moov = find(&top, b"moov").context("no moov box in the file")?;
+    head.extend_from_slice(&bytes[moov.range()]);
+    let init = Init::parse(head)?;
+    let mut fragments: Vec<(u64, Range<usize>)> = Vec::new();
+    for (i, b) in top.iter().enumerate() {
+        if !b.is(b"moof") {
+            continue;
+        }
+        let mdat = top
+            .get(i + 1)
+            .filter(|m| m.is(b"mdat"))
+            .context("a moof without its mdat")?;
+        // (One without a decode time: right after the one before.)
+        let time = decode_time(bytes, *b)?
+            .or(fragments.last().map(|(t, _)| *t))
+            .unwrap_or(0);
+        fragments.push((time, b.start..mdat.end));
+    }
+    ensure!(
+        !fragments.is_empty(),
+        "no moof + mdat in the file: not a fragmented MP4"
+    );
+    // Its length: its index's (sidx) end; else past its last fragment's
+    // start by as much as the one before it lasted.
+    let indexed = match find(&top, b"sidx") {
+        Some(sidx) => sidx_end(bytes, sidx)?,
+        None => None,
+    };
+    let duration = match indexed {
+        Some((end, timescale)) => rescale(end, timescale, init.timescale),
+        None => {
+            let last = fragments[fragments.len() - 1].0;
+            let before = fragments.len().checked_sub(2).map_or(0, |i| fragments[i].0);
+            last + (last - before.min(last))
+        }
+    };
+    Ok(Whole {
+        init,
+        duration,
+        fragments,
+    })
+}
+
+/// A `moof`'s first track fragment's decode time (`tfdt`).
+fn decode_time(buf: &[u8], moof: Bx) -> Result<Option<u64>> {
+    for b in children(buf, moof.body())? {
+        if !b.is(b"traf") {
+            continue;
+        }
+        if let Some(tfdt) = find(&children(buf, b.body())?, b"tfdt") {
+            let (at, v) = full_box(buf, tfdt, 8, 12)?;
+            return Ok(Some(if v == 1 {
+                be_u64(buf, at + 4)
+            } else {
+                u64::from(be_u32(buf, at + 4))
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// Where a segment index (`sidx`) ends, and its timescale (none if it has
+/// none).
+fn sidx_end(buf: &[u8], sidx: Bx) -> Result<Option<(u64, u32)>> {
+    let (at, v) = full_box(buf, sidx, 24, 32)?;
+    let timescale = be_u32(buf, at + 8);
+    let (earliest, after) = if v == 1 {
+        (be_u64(buf, at + 12), at + 28)
+    } else {
+        (u64::from(be_u32(buf, at + 12)), at + 20)
+    };
+    let count = usize::from(u16::from_be_bytes([buf[after + 2], buf[after + 3]]));
+    let refs = after + 4;
+    ensure!(sidx.end >= refs + 12 * count, "sidx too short");
+    if timescale == 0 {
+        return Ok(None);
+    }
+    let total: u64 = (0..count)
+        .map(|i| u64::from(be_u32(buf, refs + 12 * i + 4)))
+        .sum();
+    Ok(Some((earliest + total, timescale)))
+}
+
+/// Whole files of one track each (a video's picture and its sound, as
+/// YouTube serves them apart) as one file: the picture's track first, the
+/// fragments in time order, so a player reads them together.
+pub fn join_files(files: &[&[u8]]) -> Result<Vec<u8>> {
+    let mut tracks = Vec::new();
+    for (i, f) in files.iter().enumerate() {
+        tracks.push((i, whole(f).with_context(|| format!("file {}", i + 1))?));
+    }
+    tracks.sort_by_key(|(_, w)| w.init.handler() != *b"vide");
+    let (mut muxer, mut out) = Muxer::new(
+        &tracks
+            .iter()
+            .map(|(_, w)| Track {
+                init: w.init.clone(),
+                duration: w.duration,
+            })
+            .collect::<Vec<_>>(),
+    )?;
+    let mut next = vec![0usize; tracks.len()];
+    loop {
+        // The track whose next fragment starts first (in seconds).
+        let soonest = (0..tracks.len())
+            .filter_map(|t| {
+                let (time, _) = tracks[t].1.fragments.get(next[t])?;
+                Some((*time as f64 / f64::from(tracks[t].1.init.timescale), t))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, t)) = soonest else { break };
+        let (file, w) = (&tracks[t].0, &tracks[t].1);
+        let range = w.fragments[next[t]].1.clone();
+        let bytes = files[*file];
+        out.extend(muxer.fragments_at(t, &bytes[range.clone()], range.start as u64)?);
+        next[t] += 1;
+    }
+    out.extend(muxer.finish());
+    Ok(out)
+}
+
 /// Whether `bytes` look like a whole media segment: boxes laid end to end,
 /// a `moof` and an `mdat` among them (a cut-short download doesn't).
 pub fn check_media_segment(bytes: &[u8]) -> Result<()> {
@@ -597,6 +740,12 @@ fn top_level(buf: &[u8]) -> Result<Vec<(String, usize, usize)>> {
         .into_iter()
         .map(|b| (fourcc(b.kind), b.start, b.end - b.start))
         .collect())
+}
+
+/// A sound's file and a picture's, for tests elsewhere.
+#[cfg(test)]
+pub(crate) fn sample_files() -> (Vec<u8>, Vec<u8>) {
+    tests::sound_and_picture()
 }
 
 #[cfg(test)]
@@ -752,6 +901,87 @@ mod tests {
         assert_eq!(mux.position(), file.len() as u64);
         file.extend(mux.finish());
         (file, payloads)
+    }
+
+    /// A whole one-track file, as YouTube serves a video's picture or its
+    /// sound: its init segment, a segment index (`sidx`, each fragment
+    /// lasting `each`), then its fragments (`moof` + `mdat`) at `times`.
+    fn whole_file(init: Vec<u8>, timescale: u32, each: u32, times: &[(u64, Vec<u8>)]) -> Vec<u8> {
+        let mut sidx = u32s(&[1, timescale, 0, 0]);
+        sidx.extend_from_slice(&[0, 0]);
+        sidx.extend_from_slice(&(times.len() as u16).to_be_bytes());
+        for _ in times {
+            sidx.extend(u32s(&[0, each, 0x9000_0000]));
+        }
+        let mut file = cat(&[init, full(b"sidx", 0, 0, &sidx)]);
+        for (time, payload) in times {
+            let seg = segment(*time, payload, false);
+            let top = children(&seg, 0..seg.len()).unwrap();
+            let moof = find(&top, b"moof").unwrap();
+            file.extend_from_slice(&seg[moof.start..]);
+        }
+        file
+    }
+
+    /// A sound's file and a picture's (as YouTube serves them).
+    pub(super) fn sound_and_picture() -> (Vec<u8>, Vec<u8>) {
+        let p = |n: u8| vec![n; 64];
+        let sound = whole_file(
+            init(b"soun", 48000, 0),
+            48000,
+            96000,
+            &[(0, p(1)), (96000, p(2)), (192_000, p(3))],
+        );
+        let picture = whole_file(
+            init(b"vide", 24000, 0),
+            24000,
+            72000,
+            &[(0, p(4)), (72000, p(5))],
+        );
+        (sound, picture)
+    }
+
+    /// A picture's file and a sound's, joined: the picture's track first
+    /// (given second), the fragments in time order, each track's length
+    /// from its index.
+    #[test]
+    fn joins_whole_files_in_time_order() {
+        let (sound, picture) = sound_and_picture();
+        let joined = join_files(&[&sound, &picture]).unwrap();
+        let f = Parsed { buf: joined };
+        let top = f.top();
+        let kinds: Vec<String> = top.iter().map(|b| fourcc(b.kind)).collect();
+        assert_eq!(
+            kinds,
+            [
+                "ftyp", "moov", "moof", "mdat", "moof", "mdat", "moof", "mdat", "moof", "mdat",
+                "moof", "mdat", "mfra"
+            ]
+        );
+        // The picture's track is 1; the fragments: picture 0 s, sound 0 s,
+        // sound 2 s, picture 3 s, sound 4 s.
+        let mdats: Vec<u8> = top
+            .iter()
+            .filter(|b| b.is(b"mdat"))
+            .map(|b| f.buf[b.body().start])
+            .collect();
+        assert_eq!(mdats, [4, 1, 2, 5, 3]);
+        let moov = top[1];
+        let traks: Vec<Bx> = f.kids(moov).into_iter().filter(|b| b.is(b"trak")).collect();
+        assert_eq!(traks.len(), 2);
+        let handler = |trak: Bx| {
+            let mdia = f.kids(trak).into_iter().find(|b| b.is(b"mdia")).unwrap();
+            let hdlr = f.kids(mdia).into_iter().find(|b| b.is(b"hdlr")).unwrap();
+            f.buf[hdlr.body().start + 8..hdlr.body().start + 12].to_vec()
+        };
+        assert_eq!(handler(traks[0]), b"vide");
+        // Its length: the longer track's, 6 s (in milliseconds).
+        let mvhd = f.kids(moov)[0];
+        assert!(mvhd.is(b"mvhd"));
+        assert_eq!(be_u64(&f.buf, mvhd.body().start + 24), 6000);
+        // Not fragmented: said.
+        let plain = init(b"vide", 24000, 0);
+        assert!(join_files(&[&plain]).is_err());
     }
 
     #[test]

@@ -63,7 +63,7 @@ use iced::{Alignment, Element, Fill, Subscription, Task, Theme};
 use tokio::sync::Notify;
 
 use super::watching::{PlayerAction, episode_files};
-use super::{Action, App, Page, Waker};
+use super::{Action, App, Page, TRAILER, Waker};
 use crate::library::Watch;
 use style::*;
 
@@ -223,6 +223,8 @@ pub(super) enum Message {
         title: String,
         page: String,
         result: Result<String, String>,
+        /// Why yt-dlp couldn't get it (it was to play in the app's player).
+        why: Option<String>,
     },
     Key(Key, keyboard::Modifiers),
     /// A window's size (logical), and the main window's display scale.
@@ -483,7 +485,8 @@ impl Gui {
                 title,
                 page,
                 result,
-            } => self.open_trailer_window(&title, &page, result),
+                why,
+            } => self.open_trailer_window(&title, &page, result, why),
             Message::Key(key, modifiers) => self.key(key, modifiers),
             Message::Resized(id, size) => {
                 match &mut self.pip {
@@ -535,7 +538,7 @@ impl Gui {
                 return iced::exit();
             }
         };
-        self.duties();
+        let trailer = self.duties();
         // Started from Steam to play a game: it's closed and its saves are
         // synced, so Ichioshi closes, and Steam's library comes back.
         if self.app.done_from_steam() {
@@ -551,7 +554,14 @@ impl Gui {
         let pages = self.reader_fetch();
         let novel = self.novel_update();
         let focus = self.controller_duties();
-        Task::batch([task, self.images.fetch(&self.app.http), pages, novel, focus])
+        Task::batch([
+            task,
+            trailer,
+            self.images.fetch(&self.app.http),
+            pages,
+            novel,
+            focus,
+        ])
     }
 
     /// The player in a small window of its own, over other windows.
@@ -611,6 +621,9 @@ impl Gui {
     /// A window's title.
     fn title(&self, id: iced::window::Id) -> String {
         match (&self.pip, &self.player) {
+            (Some(pip), Some(p)) if pip.id == id && p.episode == TRAILER => {
+                format!("{} · Trailer · Ichioshi", p.series_title)
+            }
             (Some(pip), Some(p)) if pip.id == id => {
                 format!("{} · Episode {} · Ichioshi", p.series_title, p.episode)
             }
@@ -644,9 +657,23 @@ impl Gui {
     }
 
     /// After every message: take in background results, and keep the
-    /// library, downloads and lists going.
-    fn duties(&mut self) {
+    /// library, downloads and lists going. A trailer got plays (or, not
+    /// got, plays in YouTube's player).
+    fn duties(&mut self) -> Task<Message> {
+        self.app.trailers.playing = self
+            .player
+            .as_ref()
+            .filter(|p| p.episode == TRAILER)
+            .map(|p| p.series);
         self.app.duties();
+        let mut tasks = Vec::new();
+        if let Some(id) = self.app.trailers.to_play.take() {
+            tasks.push(self.play(id, TRAILER));
+        }
+        if let Some((id, why)) = self.app.trailers.instead.take() {
+            tasks.push(self.youtube_trailer(id, Some(why)));
+        }
+        Task::batch(tasks)
     }
 
     /// Stop what's running before the window goes.
@@ -663,6 +690,15 @@ impl Gui {
         match action {
             Action::Player(PlayerAction::Play { id, episode }) => self.play(id, episode),
             Action::Player(PlayerAction::Trailer { id }) => self.play_trailer(id),
+            // Not yt-dlp: this trailer in YouTube's player.
+            Action::Trailer(crate::app::trailer_ui::TrailerAction::Youtube) => {
+                let asked = self.app.trailers.asking.map(|(id, _)| id);
+                self.app.perform(action);
+                match asked {
+                    Some(id) => self.youtube_trailer(id, None),
+                    None => Task::none(),
+                }
+            }
             // The update in place: the app closes, and the new version starts.
             Action::Update(crate::app::update_ui::UpdateAction::Install) => {
                 self.app.perform(action);
@@ -807,6 +843,9 @@ impl Gui {
     /// to the lists.
     fn save_progress(&mut self) {
         let Some(p) = &mut self.player else { return };
+        if p.episode == TRAILER {
+            return;
+        }
         let (pos, dur) = (p.position(), p.duration());
         if dur <= 0.0 {
             return;
@@ -827,6 +866,9 @@ impl Gui {
     /// The next (or previous) episode of a series', on disk (or in
     /// Jellyfin), or streamed.
     fn neighbour_of(&self, id: u64, episode: u32, forward: bool) -> Option<u32> {
+        if episode == TRAILER {
+            return None;
+        }
         let series = self.app.library.find(id)?;
         let streamed = self.app.stream_neighbour(id, episode, forward);
         let files: std::collections::BTreeMap<u32, ()> = match &series.remote {
@@ -863,6 +905,9 @@ impl Gui {
     }
 
     fn play_now(&mut self, id: u64, episode: u32) -> Task<Message> {
+        if episode == TRAILER {
+            return self.play_trailer_file(id);
+        }
         if self.app.on_servers(id) {
             // Its offline copy, if there's one; else Jellyfin's stream.
             return match self.app.offline_copy(id, episode).cloned() {
@@ -930,7 +975,6 @@ impl Gui {
         episode: u32,
         p: crate::ddl::Playable,
     ) -> Task<Message> {
-        use crate::mkv::{TrackInfo, TrackKind};
         if p.site.embedded() {
             return self.open_web_player(id, episode, p);
         }
@@ -938,27 +982,7 @@ impl Gui {
             return Task::none();
         };
         let prefs = self.app.prefs_for(series);
-        let track = |number: u64, kind: TrackKind, codec: &str, language: &str| TrackInfo {
-            number,
-            uid: number,
-            kind,
-            codec_id: codec.into(),
-            language: language.into(),
-            name: String::new(),
-            default: true,
-            forced: false,
-            hearing_impaired: false,
-            commentary: false,
-            channels: None,
-        };
-        let mut info = crate::mkv::MkvInfo {
-            title: None,
-            tracks: vec![
-                track(1, TrackKind::Video, "V_MPEG4/ISO/AVC", "und"),
-                track(2, TrackKind::Audio, "A_AAC", &p.audio),
-            ],
-            chapters: Vec::new(),
-        };
+        let mut info = stream_tracks(&p.audio);
         crate::sidecar::add_tracks(&mut info, &p.subs);
         let described = crate::gst_video::describe_info(&info, Some(&prefs));
         let key = PathBuf::from(format!("stream/{id}/{episode}"));
@@ -1080,21 +1104,88 @@ impl Gui {
         }
     }
 
-    /// An anime's trailer (AniList's): a YouTube video in YouTube's own
-    /// player, as an episode from YouTube's channels plays; one on
-    /// another site on its page there, in your browser.
+    /// An anime's trailer (AniList's), in the app's own player: got by
+    /// yt-dlp first (you're asked before yt-dlp itself is got). In a
+    /// party, it's the party's, and starts once everyone has it.
     fn play_trailer(&mut self, id: u64) -> Task<Message> {
-        let Some((trailer, title)) = self.app.trailer(id) else {
+        if self.app.trailer(id).is_none() {
             self.app.set_error("AniList doesn't link a trailer for it");
+            return Task::none();
+        }
+        if !crate::app::trailer_ui::in_app() {
+            return self.youtube_trailer(id, None);
+        }
+        // Being got already: it plays once it's here.
+        if self.app.trailer_fetching(id).is_some() {
+            self.app.fetch_trailer(id, true);
+            return Task::none();
+        }
+        // No yt-dlp yet: asked first.
+        if !self.app.trailer_tool_here() {
+            self.app.fetch_trailer(id, true);
+            return Task::none();
+        }
+        self.play(id, TRAILER)
+    }
+
+    /// The trailer the party (or you) chose, in the app's player: its file,
+    /// if it's here; else it's got, and plays once it's here.
+    fn play_trailer_file(&mut self, id: u64) -> Task<Message> {
+        if !crate::app::trailer_ui::in_app() {
+            return self.youtube_trailer(id, None);
+        }
+        let Some(path) = self.app.open_trailer_file(id) else {
+            self.app.fetch_trailer(id, true);
+            return Task::none();
+        };
+        self.play_trailer_at(id, path)
+    }
+
+    #[cfg(target_os = "android")]
+    fn play_trailer_at(&mut self, id: u64, _path: PathBuf) -> Task<Message> {
+        self.youtube_trailer(id, None)
+    }
+
+    /// A trailer's file: its picture and its sound.
+    #[cfg(not(target_os = "android"))]
+    fn play_trailer_at(&mut self, id: u64, path: PathBuf) -> Task<Message> {
+        self.save_progress();
+        let uri = match crate::gst_video::file_uri(&path) {
+            Ok(u) => u,
+            Err(e) => {
+                self.app.set_error(format!("Couldn't play it: {e:#}"));
+                return Task::none();
+            }
+        };
+        let described = crate::gst_video::describe_info(&stream_tracks("und"), None);
+        self.start_player(id, TRAILER, &uri, path, described, async { None })
+    }
+
+    /// A trailer on its own site: a YouTube video in YouTube's own player
+    /// (as an episode from YouTube's channels plays), one on another site
+    /// on its page there, in your browser. `why`: yt-dlp couldn't get it.
+    fn youtube_trailer(&mut self, id: u64, why: Option<String>) -> Task<Message> {
+        let Some((trailer, title)) = self.app.trailer(id) else {
+            if let Some(why) = why {
+                self.app
+                    .set_error(format!("Couldn't get its trailer: {why}"));
+            }
             return Task::none();
         };
         let title = format!("{title} – Trailer");
         match trailer.youtube() {
-            Some(video) => self.open_trailer(video, &title, trailer.page()),
+            Some(video) => self.open_trailer(video, &title, trailer.page(), why),
             None => {
                 self.app.ctx.open_url(&trailer.page());
-                self.app
-                    .set_info(format!("Its trailer is open on {}", trailer.site_name()));
+                match why {
+                    Some(why) => self.app.set_error(format!(
+                        "yt-dlp couldn't get its trailer ({why}): it's open on {} instead",
+                        trailer.site_name()
+                    )),
+                    None => self
+                        .app
+                        .set_info(format!("Its trailer is open on {}", trailer.site_name())),
+                }
                 Task::none()
             }
         }
@@ -1102,7 +1193,13 @@ impl Gui {
 
     /// Android: YouTube's app (or the browser) plays it.
     #[cfg(target_os = "android")]
-    fn open_trailer(&mut self, _video: &str, _title: &str, page: String) -> Task<Message> {
+    fn open_trailer(
+        &mut self,
+        _video: &str,
+        _title: &str,
+        page: String,
+        _why: Option<String>,
+    ) -> Task<Message> {
         if let Err(e) = crate::android::view(&page, None) {
             self.app
                 .set_error(format!("Couldn't open its trailer: {e}"));
@@ -1112,7 +1209,13 @@ impl Gui {
 
     /// YouTube's player's page for it, served here, then its window.
     #[cfg(not(target_os = "android"))]
-    fn open_trailer(&mut self, video: &str, title: &str, page: String) -> Task<Message> {
+    fn open_trailer(
+        &mut self,
+        video: &str,
+        title: &str,
+        page: String,
+        why: Option<String>,
+    ) -> Task<Message> {
         self.app.set_info("Opening its trailer…");
         let title = title.to_owned();
         Task::perform(self.app.youtube_player_task(video, &title), move |result| {
@@ -1120,6 +1223,7 @@ impl Gui {
                 title,
                 page,
                 result,
+                why,
             }
         })
     }
@@ -1133,6 +1237,7 @@ impl Gui {
         title: &str,
         page: &str,
         served: Result<String, String>,
+        why: Option<String>,
     ) -> Task<Message> {
         if let Some(p) = &mut self.player
             && !p.paused()
@@ -1147,17 +1252,22 @@ impl Gui {
             })?;
             web_player::WebPlayer::open(&program, &url, title, 0.0, 0, None)
         });
-        match opened {
+        let place = match opened {
             Ok(w) => {
                 self.web_player = Some(w);
-                self.app
-                    .set_info("Its trailer is playing in YouTube's player");
+                "is playing in YouTube's player"
             }
             Err(e) => {
                 tracing::warn!("trailer: {e}");
                 self.app.ctx.open_url(page);
-                self.app.set_info("Its trailer is open on YouTube");
+                "is open on YouTube"
             }
+        };
+        match why {
+            Some(why) => self.app.set_error(format!(
+                "yt-dlp couldn't get its trailer ({why}): it {place} instead"
+            )),
+            None => self.app.set_info(format!("Its trailer {place}")),
         }
         Task::none()
     }
@@ -1315,22 +1425,35 @@ impl Gui {
         described: crate::gst_video::Described,
         subs: impl std::future::Future<Output = Option<crate::mkv::TextSubtitles>> + Send + 'static,
     ) -> Task<Message> {
-        let Some(series) = self.app.library.find(id) else {
+        // (A trailer's anime needn't be in the library.)
+        let trailer = episode == TRAILER;
+        let series = self.app.library.find(id);
+        if series.is_none() && !trailer {
             return Task::none();
-        };
+        }
         let party = self.party_start.take();
         let start = match party {
             Some((Some(at), _, _)) => Some(at),
-            _ => series.watched.get(&episode).and_then(Watch::resume_at),
+            _ => series
+                .and_then(|s| s.watched.get(&episode))
+                .and_then(Watch::resume_at),
         };
         let speed = party.and_then(|(_, _, s)| s).unwrap_or(self.speed);
         let title = match &self.app.page {
             Page::Anime(ap) if ap.anime.anilist_id == id => ap.anime.title.clone(),
-            _ => series.title().to_owned(),
+            _ => series
+                .map(|s| s.title().to_owned())
+                .or_else(|| self.app.trailer(id).map(|(_, t)| t))
+                .or_else(|| {
+                    let e = self.app.party_episode()?;
+                    (e.series == id).then(|| e.title.clone())
+                })
+                .unwrap_or_default(),
         };
         let name = self
             .app
             .details(id)
+            .filter(|_| !trailer)
             .and_then(|d| d.episode(episode))
             .and_then(|e| e.title.clone())
             .filter(|t| !t.starts_with("Episode "));
@@ -1356,13 +1479,15 @@ impl Gui {
             Ok(mut p) => {
                 p.set_speed(speed);
                 // Its chapters don't say where the opening and ending are:
-                // AniSkip's marks might.
-                if !p.chapters.iter().any(|c| {
-                    matches!(
-                        c.part,
-                        crate::player::Part::Opening | crate::player::Part::Ending
-                    )
-                }) {
+                // AniSkip's marks might (not a trailer's).
+                if !trailer
+                    && !p.chapters.iter().any(|c| {
+                        matches!(
+                            c.part,
+                            crate::player::Part::Opening | crate::player::Part::Ending
+                        )
+                    })
+                {
                     self.app.want_skip_marks(id, episode);
                 }
                 self.player = Some(p);
@@ -1825,6 +1950,34 @@ struct Wakeups(Arc<Notify>);
 impl std::hash::Hash for Wakeups {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         "wakeups".hash(state);
+    }
+}
+
+/// A stream's tracks as they're known before it plays: H.264 and AAC
+/// (in `audio`'s language).
+#[cfg(not(target_os = "android"))]
+fn stream_tracks(audio: &str) -> crate::mkv::MkvInfo {
+    use crate::mkv::{TrackInfo, TrackKind};
+    let track = |number: u64, kind: TrackKind, codec: &str, language: &str| TrackInfo {
+        number,
+        uid: number,
+        kind,
+        codec_id: codec.into(),
+        language: language.into(),
+        name: String::new(),
+        default: true,
+        forced: false,
+        hearing_impaired: false,
+        commentary: false,
+        channels: None,
+    };
+    crate::mkv::MkvInfo {
+        title: None,
+        tracks: vec![
+            track(1, TrackKind::Video, "V_MPEG4/ISO/AVC", "und"),
+            track(2, TrackKind::Audio, "A_AAC", audio),
+        ],
+        chapters: Vec::new(),
     }
 }
 

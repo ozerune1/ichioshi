@@ -55,7 +55,7 @@ pub(super) fn harness(base: &Path, state_dir: &Path) -> Harness {
     app.settings.library_dir = base.join("library");
     app.settings.download_dir = base.join("downloads");
     let mut gui = Gui::with(app, wake);
-    gui.duties();
+    let _ = gui.duties();
     Harness { gui, _rt: rt }
 }
 
@@ -447,6 +447,111 @@ fn shows_the_line_a_seek_lands_in() {
     });
     send(&mut h, [Message::Player(player::Msg::SubDelay(3000))]);
     assert!(overlay(&h));
+}
+
+/// An anime's trailer: got by yt-dlp (a stand-in, leaving YouTube's two
+/// files: an H.264 picture and AAC sound apart, fragmented and indexed),
+/// joined, and played in the app's own player, its picture and sound, as
+/// a trailer; nothing of it kept, and its file gone once it's closed.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs GStreamer and ffmpeg"]
+fn plays_a_trailer_in_its_own_player() {
+    if !crate::gst_video::available() {
+        eprintln!("skipping: no GStreamer");
+        return;
+    }
+    let base = tempfile::tempdir().unwrap();
+    let files = base.path().join("youtube");
+    std::fs::create_dir_all(&files).unwrap();
+    let made = |args: &[&str]| {
+        std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-y"])
+            .args(args)
+            .current_dir(&files)
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    let dash = ["-movflags", "dash+global_sidx", "-f", "mp4"];
+    let picture = [
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=size=640x360:rate=24",
+        "-t",
+        "12",
+        "-c:v",
+        "libx264",
+        "-g",
+        "48",
+        "-pix_fmt",
+        "yuv420p",
+        "-an",
+    ];
+    let sound = [
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=44100",
+        "-t",
+        "12",
+        "-c:a",
+        "aac",
+        "-vn",
+        "-frag_duration",
+        "2000000",
+    ];
+    if !made(&[&picture[..], &dash, &["137.mp4"]].concat())
+        || !made(&[&sound[..], &dash, &["140.m4a"]].concat())
+    {
+        eprintln!("skipping: no ffmpeg");
+        return;
+    }
+    let state = one_series(base.path(), &[]);
+    let tools = state.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    crate::ytdlp::tests::stand_in(&tools, &files);
+    std::fs::write(tools.join("yt-dlp.checked"), "").unwrap();
+    let mut h = harness(base.path(), &state);
+    h.app.library.find_mut(9).unwrap().details = Some(crate::library::Details {
+        trailer: Some(crate::library::Trailer {
+            site: "youtube".into(),
+            id: "aaaaaaaaa09".into(),
+            thumbnail: None,
+        }),
+        asked: crate::library::Details::ASKED,
+        fetched: chrono::Utc::now().timestamp(),
+        ..Default::default()
+    });
+    send(
+        &mut h,
+        [act(Action::Player(PlayerAction::Trailer { id: 9 }))],
+    );
+    wait(&mut h, "the trailer playing", |g| {
+        g.player
+            .as_ref()
+            .is_some_and(|p| p.episode == TRAILER && p.position() > 0.5)
+    });
+    let p = h.player.as_ref().unwrap();
+    assert!((p.duration() - 12.0).abs() < 0.5, "{}", p.duration());
+    let sounds: i32 = gstreamer::prelude::ObjectExt::property(&p.video.pipeline(), "n-audio");
+    assert_eq!(sounds, 1, "its sound");
+    assert_eq!(p.series_title, "Show");
+    let file = p.path.clone();
+    assert!(file.is_file());
+    assert!(shows(&h, "Trailer") && !shows(&h, "Discuss"));
+    // It moves about as an episode does (back, and on past its middle).
+    h.player.as_mut().unwrap().seek_to(1.0, true);
+    wait(&mut h, "back at 1 s", |g| {
+        (1.0..3.0).contains(&g.player.as_ref().unwrap().position())
+    });
+    h.player.as_mut().unwrap().seek_to(9.0, true);
+    wait(&mut h, "past 9 s", |g| {
+        g.player.as_ref().unwrap().position() > 9.2
+    });
+    send(&mut h, [Message::Player(player::Msg::Back)]);
+    assert!(!file.parent().unwrap().exists(), "gone once closed");
+    assert!(h.app.library.find(9).unwrap().watched.is_empty());
 }
 
 /// Without chapters, "Skip 85s" jumps an opening's usual length, and

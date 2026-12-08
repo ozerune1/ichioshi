@@ -149,6 +149,16 @@ impl Trailer {
         })
     }
 
+    /// Itself, if it's what AniList could have linked (one from someone
+    /// else, a party's host, is checked as AniList's is).
+    pub fn checked(&self) -> Option<Trailer> {
+        Self::of_anilist(&serde_json::json!({
+            "site": self.site,
+            "id": self.id,
+            "thumbnail": self.thumbnail,
+        }))
+    }
+
     /// Its site, by name.
     pub fn site_name(&self) -> &'static str {
         match self.site.as_str() {

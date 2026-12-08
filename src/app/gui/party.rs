@@ -216,6 +216,28 @@ impl Gui {
                         have_text(m.me).to_lowercase()
                     )))
                 }
+                // (A trailer: got by yt-dlp, on a computer.)
+                Have::Missing if e.episode == crate::app::TRAILER => {
+                    let id = e.series;
+                    c = c.push(if crate::app::trailer_ui::in_app() {
+                        Element::from(
+                            row![
+                                weak("You don't have its trailer yet."),
+                                space::horizontal(),
+                                small(
+                                    "Get it",
+                                    Some(act(Action::Trailer(
+                                        crate::app::trailer_ui::TrailerAction::Get(id)
+                                    )))
+                                ),
+                            ]
+                            .spacing(12)
+                            .align_y(Alignment::Center),
+                        )
+                    } else {
+                        weak("Trailers play in a party only on computers.").into()
+                    });
+                }
                 Have::Missing => {
                     let in_library = app.library.find(e.series).is_some();
                     let id = e.series;
