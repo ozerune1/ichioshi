@@ -119,6 +119,10 @@ jobs:
           test "$("$t/Ichioshi/ichioshi" --version)" = "Ichioshi $v"
           test "$(dpkg-deb -f dist/Ichioshi-linux-x86_64.deb Version)" = "$v"
           tar -I zstd -xOf dist/Ichioshi-linux-x86_64.pkg.tar.zst .PKGINFO | grep -qx "pkgver = $v-1"
+          # yt-dlp comes with it (trailers), in each package.
+          echo "yt-dlp $("$t/Ichioshi/ichioshi-yt-dlp" --version)"
+          dpkg-deb -c dist/Ichioshi-linux-x86_64.deb | grep -q ' ./usr/bin/ichioshi-yt-dlp$'
+          tar -I zstd -tf dist/Ichioshi-linux-x86_64.pkg.tar.zst | grep -qx usr/bin/ichioshi-yt-dlp
           ls -la dist
       - uses: actions/upload-artifact@v4
         with:
@@ -183,7 +187,9 @@ jobs:
           exe = [n for n in z.namelist() if n.lower().endswith("ichioshi.exe")]
           assert exe and v in z.read(exe[0]), "the zip's Ichioshi.exe isn't this version"
           assert v in open("dist/Ichioshi-windows-x86_64-setup.exe", "rb").read(), "setup.exe isn't this version"
-          print("ok:", exe[0])
+          ytdlp = [i for i in z.infolist() if i.filename.lower().endswith("/ichioshi-yt-dlp.exe")]
+          assert ytdlp and ytdlp[0].file_size > 5_000_000, "the zip has no yt-dlp"
+          print("ok:", exe[0], ytdlp[0].filename)
           PY
           ls -la dist
       - uses: actions/upload-artifact@v4

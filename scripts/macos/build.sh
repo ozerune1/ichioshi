@@ -30,6 +30,8 @@ lipo -create -output "$app/Contents/MacOS/ichioshi" \
     target/aarch64-apple-darwin/release/ichioshi target/x86_64-apple-darwin/release/ichioshi
 lipo -create -output "$app/Contents/MacOS/ichioshi-web" \
     target/aarch64-apple-darwin/release/ichioshi-web target/x86_64-apple-darwin/release/ichioshi-web
+# yt-dlp, for trailers (its build runs on both kinds of Mac).
+sh scripts/fetch-yt-dlp.sh yt-dlp_macos "$app/Contents/MacOS/ichioshi-yt-dlp"
 icons=target/macos/ichioshi.iconset
 mkdir -p "$icons"
 for s in 16 32 128 256 512; do
@@ -40,8 +42,10 @@ iconutil -c icns "$icons" -o "$app/Contents/Resources/ichioshi.icns"
 sed "s/@VERSION@/$version/g" assets/macos/Info.plist > "$app/Contents/Info.plist"
 python3 scripts/macos/bundle_gstreamer.py "$app" "$GST"
 # (The sign-in window first: signing the app's program checks the others
-# beside it are signed.)
+# beside it are signed. yt-dlp's build is signed already, and kept as it
+# is: the app compares it with yt-dlp's latest by its checksum.)
 codesign --force --sign - "$app/Contents/MacOS/ichioshi-web"
+codesign --verify --strict "$app/Contents/MacOS/ichioshi-yt-dlp"
 codesign --force --sign - "$app/Contents/MacOS/ichioshi"
 codesign --force --sign - "$app"
 codesign --verify --strict --verbose=1 "$app"

@@ -32,7 +32,8 @@ LOADED = ["libass-9.dll", "libsoup-3.0-0.dll"]
 
 def main():
     exe, root, out = sys.argv[1], sys.argv[2], sys.argv[3]
-    # (Files put in as they are: the sign-in window, WebView2's loader.)
+    # (Files put in as they are: the sign-in window, WebView2's loader,
+    # yt-dlp.)
     extras = sys.argv[4:]
     bin_dir = os.path.join(root, "bin")
     dist = os.path.join(out, "Ichioshi")

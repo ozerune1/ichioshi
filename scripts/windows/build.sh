@@ -16,8 +16,11 @@ cargo zigbuild --release --target x86_64-pc-windows-gnu
 cargo zigbuild --release --target x86_64-pc-windows-gnu -p ichioshi-web
 loader=$(find target/x86_64-pc-windows-gnu/release/build -path '*webview2-com-sys*/out/x64/WebView2Loader.dll' | head -n1)
 [ -n "$loader" ] || { echo "no WebView2Loader.dll was built" >&2; exit 1; }
+# yt-dlp, for trailers.
+sh scripts/fetch-yt-dlp.sh yt-dlp.exe target/x86_64-pc-windows-gnu/release/ichioshi-yt-dlp.exe
 python3 scripts/windows/package.py target/x86_64-pc-windows-gnu/release/ichioshi.exe \
-    "$TOOLS/msys2/ucrt64" dist target/x86_64-pc-windows-gnu/release/ichioshi-web.exe "$loader"
+    "$TOOLS/msys2/ucrt64" dist target/x86_64-pc-windows-gnu/release/ichioshi-web.exe "$loader" \
+    target/x86_64-pc-windows-gnu/release/ichioshi-yt-dlp.exe
 
 # The installer: setup.exe carries the app's folder with the uninstaller
 # put in it (a tar, compressed with zstd).

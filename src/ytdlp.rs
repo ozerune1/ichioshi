@@ -1,10 +1,14 @@
 //! yt-dlp (its own standalone builds; The Unlicense): what gets an anime's
 //! trailer (a YouTube or Dailymotion video) for Ichioshi's own player.
 //!
-//! Ours is in the app's tools folder: got from yt-dlp's GitHub releases
-//! once you've said yes, checked against the release's SHA2-256SUMS, and
-//! looked at again once a day (YouTube changes, and yt-dlp with it). With
-//! none of ours, one already on this computer (on PATH) does.
+//! It comes with Ichioshi, beside its program (`ichioshi-yt-dlp`: the
+//! packages carry it, `scripts/fetch-yt-dlp.sh`). YouTube changes, and
+//! yt-dlp with it, so once a day (when a trailer's got) its latest release
+//! is looked at: a newer build is got into the app's tools folder, checked
+//! against the release's SHA2-256SUMS, and used from then on (and let go of
+//! once what came with the app is the latest again). Nobody's asked: it's
+//! part of the app. A build of the app without it (`cargo run`) gets one
+//! the same way the first time.
 //!
 //! It runs twice: what the video has (`-J`, its formats), then the formats
 //! picked here (`--load-info-json`: the site isn't asked again). Picked: the
@@ -12,7 +16,6 @@
 //! afterwards, `crate::fmp4`: there's no ffmpeg here), or else one file
 //! with both.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -23,7 +26,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
 /// Where its builds are.
 pub const RELEASES: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
-/// How often our copy is looked at again.
+/// How often its latest release is looked at.
 pub const FRESH: Duration = Duration::from_secs(24 * 3600);
 /// How long it may take to say what a video has, and to get it.
 const LOOK: Duration = Duration::from_secs(120);
@@ -55,51 +58,98 @@ fn program_name() -> &'static str {
     }
 }
 
-/// Our own copy, in `tools`.
+/// Its name beside Ichioshi's program (one of its own: a yt-dlp installed
+/// apart is never in its way).
+pub const BUNDLED: &str = if cfg!(windows) {
+    "ichioshi-yt-dlp.exe"
+} else {
+    "ichioshi-yt-dlp"
+};
+
+/// The one that came with Ichioshi, beside its program (none in tests).
+pub fn bundled() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let p = exe.parent()?.join(BUNDLED);
+    p.is_file().then_some(p)
+}
+
+/// A newer one than came with the app, in `tools`.
 pub fn ours(tools: &Path) -> PathBuf {
     tools.join(program_name())
 }
 
-/// Touched whenever ours is found to be the latest.
+/// Touched whenever its latest release has been looked at.
 fn checked_file(tools: &Path) -> PathBuf {
     tools.join("yt-dlp.checked")
 }
 
-/// The yt-dlp to run: ours, else one on PATH (not in tests: theirs is
-/// put in `tools`).
+/// The yt-dlp to run: the newer one got, else the one that came with the
+/// app.
 pub fn find(tools: &Path) -> Option<PathBuf> {
-    find_in(tools, std::env::var_os("PATH").filter(|_| !cfg!(test)))
+    find_in(tools, bundled())
 }
 
-fn find_in(tools: &Path, path: Option<OsString>) -> Option<PathBuf> {
+fn find_in(tools: &Path, bundled: Option<PathBuf>) -> Option<PathBuf> {
     let own = ours(tools);
-    if own.is_file() {
-        return Some(own);
+    if own.is_file() { Some(own) } else { bundled }
+}
+
+/// Whether its latest release is due a look (a day since the last).
+fn due(tools: &Path) -> bool {
+    std::fs::metadata(checked_file(tools))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_none_or(|age| age >= FRESH)
+}
+
+/// The yt-dlp to run, its latest release looked at first if that's due
+/// (got first if there's none: a build of the app without it). Without
+/// yt-dlp's releases (offline), the one here does.
+pub async fn ready(http: &reqwest::Client, tools: &Path) -> Result<PathBuf> {
+    // (One at a time: two trailers got at once don't both update it.)
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    let found = find(tools);
+    if let Some(exe) = &found
+        && !due(tools)
+    {
+        return Ok(exe.clone());
     }
-    std::env::split_paths(&path?)
-        .map(|d| d.join(program_name()))
-        .find(|p| p.is_file())
+    match install(http, tools).await {
+        Ok(exe) => Ok(exe),
+        Err(e) => match found {
+            Some(exe) => {
+                tracing::warn!("yt-dlp's latest wasn't looked at: {e:#}");
+                Ok(exe)
+            }
+            None => Err(e.context("couldn't get yt-dlp")),
+        },
+    }
 }
 
-/// Whether ours is due a look (a day since the last).
-pub fn due(tools: &Path) -> bool {
-    ours(tools).is_file()
-        && std::fs::metadata(checked_file(tools))
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .is_none_or(|age| age >= FRESH)
-}
-
-/// The latest build for this computer, in `tools` (downloaded unless ours
-/// is it already), checked against its release's SHA2-256SUMS.
+/// The latest build for this computer: the one that came with the app if
+/// that's it, else ours in `tools` (downloaded unless it's it already,
+/// checked against its release's SHA2-256SUMS).
 pub async fn install(http: &reqwest::Client, tools: &Path) -> Result<PathBuf> {
+    install_with(http, tools, bundled()).await
+}
+
+async fn install_with(
+    http: &reqwest::Client,
+    tools: &Path,
+    bundled: Option<PathBuf>,
+) -> Result<PathBuf> {
     let Some(build) = build() else {
         bail!("yt-dlp has no build for this computer");
     };
     let base = base();
     let sums = http
         .get(format!("{base}/SHA2-256SUMS"))
+        .timeout(Duration::from_secs(60))
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
@@ -110,37 +160,50 @@ pub async fn install(http: &reqwest::Client, tools: &Path) -> Result<PathBuf> {
         .with_context(|| format!("yt-dlp's latest release doesn't list {build}"))?;
     let own = ours(tools);
     tokio::fs::create_dir_all(tools).await?;
-    let have = {
+    let (have, came) = {
         let own = own.clone();
-        tokio::task::spawn_blocking(move || crate::update::sha256(&own).ok()).await?
+        tokio::task::spawn_blocking(move || {
+            let came = bundled.and_then(|b| Some((crate::update::sha256(&b).ok()?, b)));
+            (crate::update::sha256(&own).ok(), came)
+        })
+        .await?
     };
-    if have.as_deref() != Some(want.as_str()) {
-        let bytes = http
-            .get(format!("{base}/{build}"))
-            .timeout(Duration::from_secs(15 * 60))
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .context("couldn't download yt-dlp")?
-            .bytes()
-            .await
-            .context("couldn't download yt-dlp")?;
-        if hex(ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref()) != want {
-            bail!("yt-dlp's download doesn't match its release's checksum");
+    let exe = match came {
+        // What came with the app is the latest: ours isn't needed.
+        Some((sum, b)) if sum == want => {
+            let _ = tokio::fs::remove_file(&own).await;
+            b
         }
-        let new = tools.join(format!("{}.new", program_name()));
-        tokio::fs::write(&new, &bytes).await?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            tokio::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).await?;
+        _ if have.as_deref() == Some(want.as_str()) => own,
+        _ => {
+            let bytes = http
+                .get(format!("{base}/{build}"))
+                .timeout(Duration::from_secs(15 * 60))
+                .send()
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .context("couldn't download yt-dlp")?
+                .bytes()
+                .await
+                .context("couldn't download yt-dlp")?;
+            if hex(ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref()) != want {
+                bail!("yt-dlp's download doesn't match its release's checksum");
+            }
+            let new = tools.join(format!("{}.new", program_name()));
+            tokio::fs::write(&new, &bytes).await?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                tokio::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).await?;
+            }
+            tokio::fs::rename(&new, &own)
+                .await
+                .context("couldn't put yt-dlp in place")?;
+            own
         }
-        tokio::fs::rename(&new, &own)
-            .await
-            .context("couldn't put yt-dlp in place")?;
-    }
+    };
     tokio::fs::write(checked_file(tools), b"").await?;
-    Ok(own)
+    Ok(exe)
 }
 
 /// A file's checksum in SHA2-256SUMS ("<hex>  <name>" lines).
@@ -446,21 +509,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn found_ours_first_else_on_path() {
+    fn found_ours_first_else_the_apps() {
         let dir = tempfile::tempdir().unwrap();
         let tools = dir.path().join("tools");
-        let elsewhere = dir.path().join("bin");
-        std::fs::create_dir_all(&elsewhere).unwrap();
-        let path = std::env::join_paths([&elsewhere]).unwrap();
-        assert_eq!(find_in(&tools, Some(path.clone())), None);
-        std::fs::write(elsewhere.join(program_name()), "").unwrap();
-        assert_eq!(
-            find_in(&tools, Some(path.clone())),
-            Some(elsewhere.join(program_name()))
-        );
+        let came = dir.path().join(BUNDLED);
+        assert_eq!(find_in(&tools, None), None);
+        assert_eq!(find_in(&tools, Some(came.clone())), Some(came.clone()));
         std::fs::create_dir_all(&tools).unwrap();
         std::fs::write(ours(&tools), "").unwrap();
-        assert_eq!(find_in(&tools, Some(path)), Some(ours(&tools)));
+        assert_eq!(find_in(&tools, Some(came)), Some(ours(&tools)));
         // Never looked at: due; looked at just now: not.
         assert!(due(&tools));
         std::fs::write(checked_file(&tools), "").unwrap();
@@ -655,6 +712,22 @@ done
         assert!(bad.unwrap_err().to_string().contains("checksum"));
         assert_eq!(std::fs::read_to_string(ours(&tools)).unwrap(), "old");
         assert!(!due(&tools));
+        // What came with the app is the latest: it's used, and ours goes.
+        served.lock().unwrap().0 = program.clone();
+        let came = dir.path().join(BUNDLED);
+        std::fs::write(&came, &program).unwrap();
+        *BASE.lock().unwrap() = Some(format!("{base}/latest"));
+        let theirs = rt.block_on(install_with(&http, &tools, Some(came.clone())));
+        let let_go = !ours(&tools).exists();
+        // (Not the latest: ours, got.)
+        std::fs::write(&came, "older").unwrap();
+        let newer = rt.block_on(install_with(&http, &tools, Some(came.clone())));
+        *BASE.lock().unwrap() = None;
+        assert_eq!(theirs.unwrap(), came);
+        assert!(let_go, "ours let go of");
+        assert_eq!(newer.unwrap(), ours(&tools));
+        assert_eq!(std::fs::read(ours(&tools)).unwrap(), program);
+        assert_eq!(served.lock().unwrap().1, 3);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

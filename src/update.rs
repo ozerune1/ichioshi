@@ -483,13 +483,16 @@ pub fn install(unpacked: &Path, exe: &Path) -> Result<std::process::Command> {
         std::fs::copy(&new, &tmp).with_context(|| format!("couldn't write {}", tmp.display()))?;
         std::fs::rename(&tmp, exe)
             .with_context(|| format!("couldn't replace {}", exe.display()))?;
-        // (And the sign-in window beside it, when the update has it.)
-        if let Some(web) = new.parent().map(|d| d.join("ichioshi-web"))
-            && web.is_file()
-        {
-            let tmp = dir.join(".ichioshi-web-update");
-            if std::fs::copy(&web, &tmp).is_ok() {
-                let _ = std::fs::rename(&tmp, dir.join("ichioshi-web"));
+        // (And what comes beside it, when the update has it: the sign-in
+        // window, yt-dlp.)
+        for name in ["ichioshi-web", crate::ytdlp::BUNDLED] {
+            if let Some(file) = new.parent().map(|d| d.join(name))
+                && file.is_file()
+            {
+                let tmp = dir.join(format!(".{name}-update"));
+                if std::fs::copy(&file, &tmp).is_ok() {
+                    let _ = std::fs::rename(&tmp, dir.join(name));
+                }
             }
         }
         Ok(std::process::Command::new(exe))
@@ -957,6 +960,7 @@ mod tests {
         let unpacked = dir.join("unpacked");
         std::fs::create_dir_all(&unpacked).unwrap();
         std::fs::write(unpacked.join("ichioshi"), b"new").unwrap();
+        std::fs::write(unpacked.join("ichioshi-yt-dlp"), b"new yt-dlp").unwrap();
         let app = dir.join("app");
         std::fs::create_dir_all(&app).unwrap();
         let exe = app.join("ichioshi");
@@ -965,6 +969,11 @@ mod tests {
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
         assert_eq!(start.get_program(), exe.as_os_str());
         assert!(!app.join(".ichioshi-update").exists());
+        // (yt-dlp, which comes with it, too.)
+        assert_eq!(
+            std::fs::read(app.join("ichioshi-yt-dlp")).unwrap(),
+            b"new yt-dlp"
+        );
         // A folder it can't write to: says so, and changes nothing.
         let missing = dir.join("nowhere/ichioshi");
         let e = install(&unpacked, &missing).unwrap_err();

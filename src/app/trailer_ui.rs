@@ -25,11 +25,6 @@ const RETRY: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub(crate) struct Trailers {
-    /// Asking whether yt-dlp may be got: for this series' trailer (and
-    /// whether it's to play once it's here).
-    pub(crate) asking: Option<(u64, bool)>,
-    /// yt-dlp being got.
-    pub(crate) getting_tool: bool,
     /// Being got, by series.
     pub(crate) fetching: HashMap<u64, Fetching>,
     /// Got, by series.
@@ -42,8 +37,6 @@ pub(crate) struct Trailers {
     pub(crate) playing: Option<u64>,
     /// When each last couldn't be got.
     failed: HashMap<u64, Instant>,
-    /// The party's trailer, yt-dlp not wanted for it.
-    declined: Option<u64>,
     seq: u64,
 }
 
@@ -74,11 +67,6 @@ impl Drop for TrailerFile {
 }
 
 pub(super) enum TrailerMsg {
-    /// yt-dlp got, and the trailer that waited for it.
-    Tool {
-        result: Result<PathBuf, String>,
-        then: Option<(u64, bool)>,
-    },
     Progress {
         id: u64,
         seq: u64,
@@ -93,23 +81,8 @@ pub(super) enum TrailerMsg {
 
 #[derive(Clone, Debug)]
 pub(crate) enum TrailerAction {
-    /// Yes: get yt-dlp (then the trailer asked for).
-    GetTool,
-    /// Not now (the GUI plays it in YouTube's player instead).
-    Youtube,
-    Cancel,
-    /// A party's trailer: got (again) after all.
+    /// A party's trailer that couldn't be got: tried again now.
     Get(u64),
-}
-
-impl Trailers {
-    /// The question about yt-dlp closed, unanswered (a party's trailer
-    /// isn't asked about again).
-    pub(super) fn close_asking(&mut self) {
-        if let Some((id, _)) = self.asking.take() {
-            self.declined = Some(id);
-        }
-    }
 }
 
 /// Whether trailers play in the app's own player here (a computer's, with
@@ -156,11 +129,6 @@ impl App {
         }
     }
 
-    /// Whether there's a yt-dlp to get trailers with.
-    pub(crate) fn trailer_tool_here(&self) -> bool {
-        crate::ytdlp::find(&self.tools_dir()).is_some()
-    }
-
     /// How much of the trailer of `id` is here, while it's being got.
     pub(crate) fn trailer_fetching(&self, id: u64) -> Option<Option<f32>> {
         self.trailers.fetching.get(&id).map(|f| f.fraction)
@@ -174,8 +142,7 @@ impl App {
         Some(got.file.path.clone())
     }
 
-    /// Get the trailer of `id` (`play`: it plays once it's here). Without
-    /// yt-dlp, you're asked first.
+    /// Get the trailer of `id` (`play`: it plays once it's here).
     pub(crate) fn fetch_trailer(&mut self, id: u64, play: bool) {
         if let Some(f) = self.trailers.fetching.get_mut(&id) {
             f.play |= play;
@@ -185,12 +152,6 @@ impl App {
             self.set_error("AniList doesn't link a trailer for it");
             return;
         };
-        if crate::ytdlp::find(&self.tools_dir()).is_none() {
-            if !self.trailers.getting_tool {
-                self.trailers.asking = Some((id, play));
-            }
-            return;
-        }
         self.trailers.seq += 1;
         let seq = self.trailers.seq;
         self.trailers.fetching.insert(
@@ -227,31 +188,8 @@ impl App {
     }
 
     pub(super) fn trailer_action(&mut self, action: TrailerAction) {
-        let asked = self.trailers.asking;
-        self.trailers.close_asking();
         match action {
-            TrailerAction::GetTool => {
-                self.trailers.declined = None;
-                if self.trailers.getting_tool {
-                    return;
-                }
-                self.trailers.getting_tool = true;
-                self.set_info("Getting yt-dlp…");
-                let http = self.http.clone();
-                let tools = self.tools_dir();
-                self.spawn(async move {
-                    let result = crate::ytdlp::install(&http, &tools)
-                        .await
-                        .map_err(|e| format!("{e:#}"));
-                    Msg::Trailer(TrailerMsg::Tool {
-                        result,
-                        then: asked,
-                    })
-                });
-            }
-            TrailerAction::Youtube | TrailerAction::Cancel => {}
             TrailerAction::Get(id) => {
-                self.trailers.declined = None;
                 self.trailers.failed.remove(&id);
                 self.fetch_trailer(id, false);
             }
@@ -260,17 +198,6 @@ impl App {
 
     pub(super) fn handle_trailer_msg(&mut self, msg: TrailerMsg) {
         match msg {
-            TrailerMsg::Tool { result, then } => {
-                self.trailers.getting_tool = false;
-                match result {
-                    Ok(_) => {
-                        if let Some((id, play)) = then {
-                            self.fetch_trailer(id, play);
-                        }
-                    }
-                    Err(e) => self.set_error(format!("Couldn't get yt-dlp: {e}")),
-                }
-            }
             TrailerMsg::Progress { id, seq, fraction } => {
                 if let Some(f) = self.trailers.fetching.get_mut(&id)
                     && f.seq == seq
@@ -328,9 +255,6 @@ impl App {
             && self.trailer_to_get(id).is_some()
             && !self.trailers.ready.contains_key(&id)
             && !self.trailers.fetching.contains_key(&id)
-            && self.trailers.asking.is_none()
-            && !self.trailers.getting_tool
-            && self.trailers.declined != Some(id)
             && self
                 .trailers
                 .failed
@@ -342,8 +266,8 @@ impl App {
     }
 }
 
-/// The trailer at `url` got into `dir` (yt-dlp looked at again first, once
-/// a day), as one file.
+/// The trailer at `url` got into `dir` (yt-dlp's latest looked at first,
+/// once a day), as one file.
 async fn fetch(
     http: &reqwest::Client,
     tools: &Path,
@@ -351,12 +275,7 @@ async fn fetch(
     dir: PathBuf,
     progress: impl Fn(f32) + Send + Sync,
 ) -> anyhow::Result<TrailerFile> {
-    if crate::ytdlp::due(tools)
-        && let Err(e) = crate::ytdlp::install(http, tools).await
-    {
-        tracing::warn!("yt-dlp wasn't looked at again: {e:#}");
-    }
-    let exe = crate::ytdlp::find(tools).context("yt-dlp isn't here")?;
+    let exe = crate::ytdlp::ready(http, tools).await?;
     // (From here, a failure takes the folder with it.)
     let file = TrailerFile {
         path: dir.join("trailer.mp4"),
@@ -452,7 +371,8 @@ pub(super) mod tests {
 
     /// A trailer got by yt-dlp, its picture and sound joined, played; gone
     /// once the player's closed it. One yt-dlp can't get: YouTube's player
-    /// instead. Leftovers from before: gone when the app starts.
+    /// instead. Leftovers from before: gone when the app starts. No yt-dlp:
+    /// got first, nobody asked.
     #[test]
     fn a_trailer_got_plays_and_goes_once_closed() {
         let dir = tempfile::tempdir().unwrap();
@@ -467,7 +387,6 @@ pub(super) mod tests {
         let mut app = app_with_ytdlp(dir.path(), &rt);
         assert!(!left.exists(), "left from before: gone");
         with_trailer(&mut app, 1, "Lamp Street", "aaaaaaaaa01");
-        assert!(app.trailer_tool_here());
         app.fetch_trailer(1, true);
         assert_eq!(app.trailer_have(1), crate::party::Have::Downloading(None));
         until(&mut app, "the trailer got", |a| {
@@ -512,11 +431,44 @@ pub(super) mod tests {
         let folders = std::fs::read_dir(dir.path().join("state/trailers")).map_or(0, |d| d.count());
         assert_eq!(folders, 0, "its folder's gone too");
 
-        // No yt-dlp: asked first.
-        std::fs::remove_file(crate::ytdlp::ours(&app.tools_dir())).unwrap();
+        // No yt-dlp at all (a build of the app without it): got, without
+        // asking, then the trailer.
+        let _net = crate::mock_http::mocked();
+        let tools = app.tools_dir();
+        let program = std::fs::read(crate::ytdlp::ours(&tools)).unwrap();
+        let sum = crate::update::sha256(&crate::ytdlp::ours(&tools)).unwrap();
+        std::fs::remove_dir_all(&tools).unwrap();
+        let build = crate::ytdlp::build().unwrap();
+        let reachable = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let r = reachable.clone();
+        let base = rt.block_on(crate::mock_http::mock(move |req| {
+            if !r.load(Ordering::Relaxed) {
+                return crate::mock_http::Resp::binary(503, Vec::new());
+            }
+            if req.target.ends_with("/SHA2-256SUMS") {
+                let sums = format!("{sum}  {build}\n");
+                return crate::mock_http::Resp::binary(200, sums.into_bytes());
+            }
+            crate::mock_http::Resp::binary(200, program.clone())
+        }));
+        *crate::ytdlp::BASE.lock().unwrap() = Some(base);
+        app.trailers.instead = None;
         app.fetch_trailer(1, true);
-        assert_eq!(app.trailers.asking, Some((1, true)));
-        assert!(app.close_any_dialog());
-        assert_eq!(app.trailers.asking, None);
+        until(&mut app, "yt-dlp and the trailer got", |a| {
+            a.trailers.to_play.is_some() || a.trailers.instead.is_some()
+        });
+        assert_eq!(app.trailers.to_play, Some(1));
+        assert!(crate::ytdlp::ours(&tools).is_file());
+        // Its releases out of reach too: why, and YouTube's player.
+        app.trailers.to_play = None;
+        app.duties();
+        std::fs::remove_dir_all(&tools).unwrap();
+        reachable.store(false, Ordering::Relaxed);
+        app.fetch_trailer(1, true);
+        until(&mut app, "yt-dlp tried", |a| a.trailers.instead.is_some());
+        *crate::ytdlp::BASE.lock().unwrap() = None;
+        let (id, why) = app.trailers.instead.clone().unwrap();
+        assert_eq!(id, 1);
+        assert!(why.starts_with("couldn't get yt-dlp: "), "{why}");
     }
 }

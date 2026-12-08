@@ -1337,8 +1337,7 @@ impl App {
             || self.usenet.dialog.is_some()
             || self.drive.browser.is_some()
             || self.discussion.is_some()
-            || self.import.is_some()
-            || self.trailers.asking.is_some();
+            || self.import.is_some();
         self.close_dialogs();
         open
     }
@@ -1350,7 +1349,6 @@ impl App {
         self.drive.browser = None;
         self.discussion = None;
         self.import = None;
-        self.trailers.close_asking();
     }
 
     /// Write the settings to `settings.json` if they changed.

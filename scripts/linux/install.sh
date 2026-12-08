@@ -9,6 +9,7 @@ mkdir -p "$bin" "$data/applications" "$data/icons/hicolor/256x256/apps" \
     "$data/icons/hicolor/scalable/apps"
 cp ichioshi "$bin/ichioshi"
 cp ichioshi-web "$bin/ichioshi-web"
+cp ichioshi-yt-dlp "$bin/ichioshi-yt-dlp"
 sed "s|^Exec=.*|Exec=$bin/ichioshi|" ichioshi.desktop > "$data/applications/ichioshi.desktop"
 cp ichioshi.png "$data/icons/hicolor/256x256/apps/ichioshi.png"
 cp ichioshi.svg "$data/icons/hicolor/scalable/apps/ichioshi.svg"

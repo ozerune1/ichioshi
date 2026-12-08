@@ -280,6 +280,26 @@ fn self_test(out: &std::path::Path, video: Option<&std::path::Path>) -> bool {
         Ok(()) => "watch party connection ok".into(),
         Err(e) => format!("watch party connection FAILED: {e:#}"),
     });
+    // yt-dlp, which comes with it (anime trailers): it runs.
+    let ytdlp = ytdlp::bundled()
+        .ok_or_else(|| format!("{} isn't beside the program", ytdlp::BUNDLED))
+        .and_then(|exe| {
+            let out = std::process::Command::new(&exe)
+                .arg("--version")
+                .output()
+                .map_err(|e| e.to_string())?;
+            let said = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if out.status.success() && !said.is_empty() {
+                Ok(said)
+            } else {
+                Err(format!("it stopped ({})", out.status))
+            }
+        });
+    ok &= ytdlp.is_ok();
+    lines.push(match ytdlp {
+        Ok(v) => format!("yt-dlp {v} ok"),
+        Err(e) => format!("yt-dlp FAILED: {e}"),
+    });
     // A video plays through (to nowhere).
     if let Some(video) = video {
         let played = play_through(video);

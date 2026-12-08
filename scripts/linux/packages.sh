@@ -26,6 +26,7 @@ plays it, on your own or in a watch party."
 root=$work/root
 install -Dm755 "$bin" "$root/usr/bin/ichioshi"
 install -Dm755 "$(dirname "$bin")/ichioshi-web" "$root/usr/bin/ichioshi-web"
+install -Dm755 "$(dirname "$bin")/ichioshi-yt-dlp" "$root/usr/bin/ichioshi-yt-dlp"
 install -Dm644 assets/linux/ichioshi.desktop "$root/usr/share/applications/ichioshi.desktop"
 install -Dm644 assets/icon/ichioshi.svg "$root/usr/share/icons/hicolor/scalable/apps/ichioshi.svg"
 for s in 16 24 32 48 64 128 256 512; do
@@ -91,6 +92,7 @@ cp -a /w/rpm/. %{buildroot}/
 %files
 /usr/bin/ichioshi
 /usr/bin/ichioshi-web
+/usr/bin/ichioshi-yt-dlp
 /usr/share/applications/ichioshi.desktop
 /usr/share/icons/hicolor/*/apps/ichioshi.*
 /usr/share/ichioshi

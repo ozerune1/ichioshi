@@ -690,15 +690,6 @@ impl Gui {
         match action {
             Action::Player(PlayerAction::Play { id, episode }) => self.play(id, episode),
             Action::Player(PlayerAction::Trailer { id }) => self.play_trailer(id),
-            // Not yt-dlp: this trailer in YouTube's player.
-            Action::Trailer(crate::app::trailer_ui::TrailerAction::Youtube) => {
-                let asked = self.app.trailers.asking.map(|(id, _)| id);
-                self.app.perform(action);
-                match asked {
-                    Some(id) => self.youtube_trailer(id, None),
-                    None => Task::none(),
-                }
-            }
             // The update in place: the app closes, and the new version starts.
             Action::Update(crate::app::update_ui::UpdateAction::Install) => {
                 self.app.perform(action);
@@ -1105,8 +1096,8 @@ impl Gui {
     }
 
     /// An anime's trailer (AniList's), in the app's own player: got by
-    /// yt-dlp first (you're asked before yt-dlp itself is got). In a
-    /// party, it's the party's, and starts once everyone has it.
+    /// yt-dlp (it comes with the app) first. In a party, it's the party's,
+    /// and starts once everyone has it.
     fn play_trailer(&mut self, id: u64) -> Task<Message> {
         if self.app.trailer(id).is_none() {
             self.app.set_error("AniList doesn't link a trailer for it");
@@ -1117,11 +1108,6 @@ impl Gui {
         }
         // Being got already: it plays once it's here.
         if self.app.trailer_fetching(id).is_some() {
-            self.app.fetch_trailer(id, true);
-            return Task::none();
-        }
-        // No yt-dlp yet: asked first.
-        if !self.app.trailer_tool_here() {
             self.app.fetch_trailer(id, true);
             return Task::none();
         }
@@ -1179,7 +1165,7 @@ impl Gui {
                 self.app.ctx.open_url(&trailer.page());
                 match why {
                     Some(why) => self.app.set_error(format!(
-                        "yt-dlp couldn't get its trailer ({why}): it's open on {} instead",
+                        "Couldn't get its trailer ({why}): it's open on {} instead",
                         trailer.site_name()
                     )),
                     None => self
@@ -1265,7 +1251,7 @@ impl Gui {
         };
         match why {
             Some(why) => self.app.set_error(format!(
-                "yt-dlp couldn't get its trailer ({why}): it {place} instead"
+                "Couldn't get its trailer ({why}): it {place} instead"
             )),
             None => self.app.set_info(format!("Its trailer {place}")),
         }
