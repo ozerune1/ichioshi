@@ -77,6 +77,51 @@ pub fn pipeline(uri: &str, frames: Frames) -> Result<(gst::Pipeline, gst_app::Ap
     Ok((pipeline, appsink))
 }
 
+/// Hardware decoders set aside, with the ranks they had.
+pub type SetAside = Vec<(gst::ElementFactory, gst::Rank)>;
+
+/// Video decoded without the graphics card from now on (until Ichioshi
+/// closes, or they're put back): GStreamer's hardware decoders (NVIDIA's,
+/// VA-API's, …), which it picks first, ranked below everything, so playbin
+/// picks the software ones (libav's). Those set aside (none: none here, or
+/// done already).
+pub fn software_decoding() -> SetAside {
+    if gst::init().is_err() {
+        return Vec::new();
+    }
+    let mut aside = Vec::new();
+    for feature in gst::Registry::get().features(gst::ElementFactory::static_type()) {
+        let Ok(factory) = feature.downcast::<gst::ElementFactory>() else {
+            continue;
+        };
+        let klass = factory.klass();
+        let rank = factory.rank();
+        if klass.contains("Decoder")
+            && klass.contains("Video")
+            && klass.contains("Hardware")
+            && rank > gst::Rank::NONE
+        {
+            factory.set_rank(gst::Rank::NONE);
+            aside.push((factory, rank));
+        }
+    }
+    if !aside.is_empty() {
+        let names: Vec<_> = aside.iter().map(|(f, _)| f.name()).collect();
+        tracing::info!(
+            "decoding video without the graphics card: {}",
+            names.join(", ")
+        );
+    }
+    aside
+}
+
+/// Hardware decoders set aside put back (decoding without them didn't help).
+pub fn hardware_decoding(aside: SetAside) {
+    for (factory, rank) in aside {
+        factory.set_rank(rank);
+    }
+}
+
 /// What the player needs to know about a file's tracks and chapters.
 #[derive(Debug, Default)]
 pub struct Described {
@@ -407,6 +452,69 @@ pub(crate) mod tests {
             .status()
             .is_ok_and(|s| s.success());
         ok.then_some(out)
+    }
+
+    /// Decoding without the graphics card: no hardware video decoder is
+    /// picked before the others any more (once done, nothing's left to
+    /// do; put back, they're as they were), and a clip plays, decoded by
+    /// software.
+    #[test]
+    fn software_decoding_picks_no_hardware_decoder() {
+        if !available() {
+            return;
+        }
+        let video_decoder =
+            |f: &gst::ElementFactory| f.klass().contains("Decoder") && f.klass().contains("Video");
+        let hardware_first = || -> Vec<String> {
+            gst::Registry::get()
+                .features(gst::ElementFactory::static_type())
+                .into_iter()
+                .filter_map(|f| f.downcast::<gst::ElementFactory>().ok())
+                .filter(|f| {
+                    video_decoder(f) && f.klass().contains("Hardware") && f.rank() > gst::Rank::NONE
+                })
+                .map(|f| f.name().to_string())
+                .collect()
+        };
+        let aside = software_decoding();
+        assert!(hardware_first().is_empty(), "{:?}", hardware_first());
+        assert!(software_decoding().is_empty(), "done already");
+        let ranks: Vec<_> = aside.iter().map(|(f, r)| (f.name(), *r)).collect();
+        hardware_decoding(aside);
+        assert!(
+            ranks
+                .iter()
+                .all(|(name, rank)| gst::ElementFactory::find(name)
+                    .is_some_and(|f| f.rank() == *rank)),
+            "put back"
+        );
+        assert_eq!(software_decoding().len(), ranks.len());
+
+        let dir = tempfile::tempdir().unwrap();
+        let Some(file) = plain_sample(dir.path(), 2) else {
+            return;
+        };
+        let (pipeline, _frames) = pipeline(&file_uri(&file).unwrap(), Frames::Nv12).unwrap();
+        pipeline.set_state(gst::State::Paused).unwrap();
+        let (got, state, _) = pipeline.state(gst::ClockTime::from_seconds(10));
+        assert!(
+            got.is_ok() && state == gst::State::Paused,
+            "{got:?} {state:?}"
+        );
+        let decoders: Vec<gst::ElementFactory> = pipeline
+            .iterate_recurse()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.factory())
+            .filter(video_decoder)
+            .collect();
+        let _ = pipeline.set_state(gst::State::Null);
+        assert!(!decoders.is_empty(), "no video decoder");
+        assert!(
+            decoders.iter().all(|f| !f.klass().contains("Hardware")),
+            "{:?}",
+            decoders.iter().map(|f| f.name()).collect::<Vec<_>>()
+        );
     }
 
     #[test]

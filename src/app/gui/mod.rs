@@ -1476,11 +1476,17 @@ impl Gui {
                 {
                     self.app.want_skip_marks(id, episode);
                 }
+                let note = p.note.take();
                 self.player = Some(p);
                 self.size_player();
-                if let Some(at) = start {
-                    self.app
-                        .set_info(format!("Resuming at {}", player::clock(at)));
+                let resuming = start.map(|at| format!("Resuming at {}", player::clock(at)));
+                match (resuming, note) {
+                    (Some(r), Some(n)) => self.app.set_info(format!("{r} · {n}")),
+                    (r, n) => {
+                        if let Some(text) = r.or(n) {
+                            self.app.set_info(text);
+                        }
+                    }
                 }
                 Task::perform(
                     async move { (key, subs.await.map(Arc::new)) },

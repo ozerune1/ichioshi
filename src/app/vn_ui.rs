@@ -4480,6 +4480,16 @@ impl App {
             self.vn.playing = Some(id);
             return;
         }
+        // NVIDIA's driver updated and not yet running: no game can draw
+        // with the graphics card (Vulkan and OpenGL find none, so Proton's
+        // and Wine's Direct3D can't start), and it would close at once,
+        // with nothing said.
+        if let Some(stale) = crate::gpu::nvidia_stale() {
+            let err = format!("{}, then play", stale.advice());
+            self.vn.errors.insert(id, err.clone());
+            self.set_error(format!("Couldn't start it: {err}"));
+            return;
+        }
         let title = e.vn.title.clone();
         let locale = e.locale.over(&self.vn.settings.locale);
         let olang = e.vn.olang.clone();
@@ -6001,6 +6011,79 @@ mod store_filters {
         assert!(matches!(&app.page, Page::Vn(p) if p.vn.id == 18));
         assert!(app.vn.from_steam.is_none());
         assert!(!app.done_from_steam());
+    }
+
+    /// NVIDIA's driver updated and not yet running: a game isn't started
+    /// (it couldn't draw, and would close at once, unsaid); restarting the
+    /// computer is said. Once it's running, the game starts.
+    #[cfg(unix)]
+    #[test]
+    fn no_game_started_on_a_driver_not_yet_running() {
+        use crate::gpu::{Stale, TEST_STALE};
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _rt = rt.enter();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        let root = dir.path().join("vns");
+        let game = root.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("start.sh"), "touch started\n").unwrap();
+        let vn = Vn {
+            id: 17,
+            title: "Lamp Street".into(),
+            ..Default::default()
+        };
+        app.vn.known.insert(17, vn.clone());
+        app.vn.library.add(&vn, Vec::new(), &root).installed = Some(Installed {
+            store: Some("file".into()),
+            os: play::os_here().into(),
+            dir: game.clone(),
+            exe: "start.sh".into(),
+            ..Default::default()
+        });
+        // (Within `ms`: a game started runs at once.)
+        let started = |ms: u64| {
+            let deadline = Instant::now() + std::time::Duration::from_millis(ms);
+            while Instant::now() < deadline {
+                if game.join("started").exists() {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            false
+        };
+
+        TEST_STALE.with(|s| {
+            *s.borrow_mut() = Some(Stale {
+                running: "620.73.04".into(),
+                installed: "620.85.02".into(),
+            })
+        });
+        app.start_game(17);
+        let said = app
+            .status
+            .as_ref()
+            .map(|s| s.text.clone())
+            .unwrap_or_default();
+        assert!(
+            said.contains("620.85.02") && said.contains("restart the computer"),
+            "{said}"
+        );
+        assert!(app.vn.errors.contains_key(&17));
+        assert!(!started(500), "not started");
+
+        TEST_STALE.with(|s| *s.borrow_mut() = None);
+        app.vn.errors.clear();
+        app.start_game(17);
+        assert!(started(5000), "{:?}", app.status.as_ref().map(|s| &s.text));
+        assert!(!app.vn.errors.contains_key(&17));
     }
 
     /// Shiravune's patch for a visual novel (patch.moe's, matched by its

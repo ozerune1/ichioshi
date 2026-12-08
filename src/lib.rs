@@ -33,6 +33,8 @@ mod fallback;
 mod fmp4;
 mod fsutil;
 mod gdrive;
+/// The graphics card's driver: NVIDIA's, updated and not yet running.
+mod gpu;
 #[cfg(all(feature = "gui", not(target_os = "android")))]
 mod gst_video;
 /// HLS streams downloaded into one file (MPEG-TS remuxed into MP4).

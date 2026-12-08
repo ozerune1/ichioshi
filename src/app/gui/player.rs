@@ -66,6 +66,9 @@ pub struct Player {
     pub speed: f64,
     /// In its picture-in-picture window (no controls to clear).
     pub in_pip: bool,
+    /// Something to say about how it plays (without the graphics card's
+    /// decoder, and why), once it's opened.
+    pub note: Option<String>,
 }
 
 impl Player {
@@ -84,7 +87,46 @@ impl Player {
         volume: f64,
     ) -> anyhow::Result<Self> {
         let path = key;
-        let (pipeline, sink) = gst_video::pipeline(uri, Frames::Nv12)?;
+        // NVIDIA's driver updated and not yet running: its decoder hangs,
+        // so it's not tried.
+        let stale = crate::gpu::nvidia_stale();
+        if stale.is_some() {
+            gst_video::software_decoding();
+        }
+        let open = || -> anyhow::Result<Video> {
+            let (pipeline, sink) = gst_video::pipeline(uri, Frames::Nv12)?;
+            Video::from_gst_pipeline(pipeline, sink, None).map_err(|e| anyhow!("{e}"))
+        };
+        // A graphics card's decoder that didn't start (the video never
+        // got under way): once more, without it. (No better without it:
+        // something else is wrong, and it's put back.)
+        let (mut video, note) = match open() {
+            Ok(v) => (v, None),
+            Err(e) => {
+                let aside = gst_video::software_decoding();
+                if aside.is_empty() {
+                    return Err(e);
+                }
+                tracing::warn!("{e:#}: trying again without the graphics card's decoder");
+                match open() {
+                    Ok(v) => (
+                        v,
+                        Some("Playing without the graphics card's video decoder (it didn't start)"),
+                    ),
+                    Err(_) => {
+                        gst_video::hardware_decoding(aside);
+                        return Err(e);
+                    }
+                }
+            }
+        };
+        let note = match stale {
+            Some(s) => Some(format!(
+                "{} to use the graphics card's video decoder again (playing without it)",
+                s.advice()
+            )),
+            None => note.map(str::to_owned),
+        };
         let gst_video::Described {
             tracks,
             chapters,
@@ -93,8 +135,6 @@ impl Player {
             sub_tracks,
             info,
         } = described;
-        let mut video =
-            Video::from_gst_pipeline(pipeline, sink, None).map_err(|e| anyhow!("{e}"))?;
         if let Some(a) = audio {
             gst_video::set_audio(&video.pipeline(), a);
         }
@@ -140,6 +180,7 @@ impl Player {
             sub_delay_ms: 0,
             speed: 1.0,
             in_pip: false,
+            note,
             info,
         })
     }
