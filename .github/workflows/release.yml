@@ -121,8 +121,10 @@ jobs:
           tar -I zstd -xOf dist/Ichioshi-linux-x86_64.pkg.tar.zst .PKGINFO | grep -qx "pkgver = $v-1"
           # yt-dlp comes with it (trailers), in each package.
           echo "yt-dlp $("$t/Ichioshi/ichioshi-yt-dlp" --version)"
-          dpkg-deb -c dist/Ichioshi-linux-x86_64.deb | grep -q ' ./usr/bin/ichioshi-yt-dlp$'
-          tar -I zstd -tf dist/Ichioshi-linux-x86_64.pkg.tar.zst | grep -qx usr/bin/ichioshi-yt-dlp
+          # (grep reads all of it: -q would stop the listing, a failure
+          # under pipefail.)
+          dpkg-deb -c dist/Ichioshi-linux-x86_64.deb | grep ' ./usr/bin/ichioshi-yt-dlp$' >/dev/null
+          tar -I zstd -tf dist/Ichioshi-linux-x86_64.pkg.tar.zst | grep -x usr/bin/ichioshi-yt-dlp >/dev/null
           ls -la dist
       - uses: actions/upload-artifact@v4
         with:
