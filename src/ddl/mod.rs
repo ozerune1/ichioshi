@@ -6,8 +6,8 @@
 //! plain text). Asked as their own pages ask; a site that asks for a
 //! browser check is left be.
 //!
-//! Official services (Pluto TV) are streamed the same way, but only
-//! streamed: never downloaded, their ads left in, nothing with DRM.
+//! Official services (Pluto TV, Tubi) are streamed the same way, but only
+//! streamed: never downloaded, ads in the stream left in, nothing with DRM.
 //! Official YouTube channels' episodes play only in YouTube's own
 //! embedded player (see `youtube`).
 
@@ -15,6 +15,7 @@ pub mod anipm;
 pub mod anizone;
 pub mod pluto;
 pub mod proxy;
+pub mod tubi;
 pub mod youtube;
 
 use std::path::{Path, PathBuf};
@@ -164,6 +165,7 @@ pub async fn stream(http: &reqwest::Client, ep: &StreamEpisode) -> Result<Stream
         StreamSite::AniPm => anipm::stream(http, &ep.url, ep.episode).await,
         StreamSite::AniZone => anizone::stream(http, &ep.url).await,
         StreamSite::PlutoTv => pluto::stream(http, &ep.url).await,
+        StreamSite::Tubi => tubi::stream(http, &ep.url).await,
         StreamSite::YouTube => bail!("YouTube's videos play only in its own player"),
         other => bail!("{} isn't a direct-download site", other.name()),
     }
@@ -287,8 +289,10 @@ impl Playable {
             );
         }
         let mut note = format!("Streaming from {}", self.site.name());
-        if self.site.official() {
+        if self.site.ads_in_stream() {
             note.push_str(", free with its ads");
+        } else if self.site.official() {
+            note.push_str(", free");
         }
         if self.audio != "jpn" && self.audio != "und" {
             note.push_str(&format!(
@@ -301,14 +305,14 @@ impl Playable {
 }
 
 /// Where a show's episodes are on the sites (by AniList ID): AniZone's,
-/// then ani.pm's, then the official services' (Pluto TV's, YouTube's);
-/// kept a while.
+/// then ani.pm's, then the official services' (Pluto TV's, Tubi's,
+/// YouTube's); kept a while.
 type Kept = Vec<(u64, std::time::Instant, Vec<StreamEpisode>)>;
 static FOUND: std::sync::Mutex<Kept> = std::sync::Mutex::new(Vec::new());
 
 /// A show's episodes on the sites (AniZone's, then ani.pm's, then Pluto
-/// TV's, then the YouTube channels', where you are as Pluto's session
-/// says: see `youtube`).
+/// TV's, then Tubi's, then the YouTube channels', where you are as Pluto's
+/// session says: see `youtube`).
 pub async fn episodes(
     http: &reqwest::Client,
     anilist: u64,
@@ -331,14 +335,15 @@ pub async fn episodes(
         let country = pluto::country(http).await;
         (found, youtube::find(http, want, country.as_deref()).await)
     };
-    let (zone, pm, (pluto, youtube)) = tokio::join!(
+    let (zone, pm, (pluto, youtube), tubi) = tokio::join!(
         anizone::find(http, want),
         anipm::find(http, anilist, &want.title),
-        official
+        official,
+        tubi::find(http, want)
     );
     let mut out = Vec::new();
     let mut failed = Vec::new();
-    for found in [zone, pm, pluto, youtube] {
+    for found in [zone, pm, pluto, tubi, youtube] {
         match found {
             Ok(Some(f)) => out.extend(f.episodes),
             Ok(None) => {}

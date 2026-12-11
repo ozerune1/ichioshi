@@ -34,6 +34,7 @@ pub enum StreamSite {
     AniZone,
     /// Official services, streamed only (see `ddl`): free, with their ads.
     PlutoTv,
+    Tubi,
     /// Official YouTube channels' uploads, played only in YouTube's own
     /// embedded player (see `ddl::youtube`).
     YouTube,
@@ -63,13 +64,23 @@ impl StreamSite {
             StreamSite::AniPm => "ani.pm",
             StreamSite::AniZone => "AniZone",
             StreamSite::PlutoTv => "Pluto TV",
+            StreamSite::Tubi => "Tubi",
             StreamSite::YouTube => "YouTube",
         }
     }
 
     /// An official service's (it has the rights to what it streams).
     pub fn official(self) -> bool {
-        matches!(self, StreamSite::PlutoTv | StreamSite::YouTube)
+        matches!(
+            self,
+            StreamSite::PlutoTv | StreamSite::Tubi | StreamSite::YouTube
+        )
+    }
+
+    /// Its ads are in what it streams (spliced in), so they play here
+    /// (Tubi's are its own player's).
+    pub fn ads_in_stream(self) -> bool {
+        matches!(self, StreamSite::PlutoTv)
     }
 
     /// Streamed, never downloaded (its terms allow only its own players).
@@ -90,6 +101,7 @@ impl StreamSite {
             StreamSite::ReAnime => "https://reanime.cz/download".to_owned(),
             StreamSite::AniPm => "https://ani.pm/".to_owned(),
             StreamSite::PlutoTv => "https://pluto.tv/".to_owned(),
+            StreamSite::Tubi => "https://tubitv.com/".to_owned(),
             StreamSite::YouTube => format!("https://www.youtube.com/watch?v={}", episode.url),
             _ => episode.url.clone(),
         }
@@ -146,6 +158,7 @@ pub async fn find(
         | StreamSite::AniPm
         | StreamSite::AniZone
         | StreamSite::PlutoTv
+        | StreamSite::Tubi
         | StreamSite::YouTube => {
             return Ok(None);
         }
@@ -660,7 +673,7 @@ impl Manager {
             (self.notify)();
         };
         match job.episode.site {
-            StreamSite::PlutoTv | StreamSite::YouTube => {
+            StreamSite::PlutoTv | StreamSite::Tubi | StreamSite::YouTube => {
                 bail!("{} is streamed, not downloaded", job.episode.site.name())
             }
             StreamSite::AniPm | StreamSite::AniZone => {
