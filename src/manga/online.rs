@@ -1,7 +1,8 @@
 //! Manga sites besides MangaDex to read and save chapters from directly:
 //! the publishers' own, their free chapters (MANGA Plus: Shueisha's, the
 //! first and latest of each series; WEBTOON's Originals; VIZ: Shonen
-//! Jump's and VIZ Manga's first and latest), Weeb Central (its official
+//! Jump's and VIZ Manga's first and latest; Kodansha's, and Omoi's, a
+//! store of several publishers': what each has free now), Weeb Central (its official
 //! translations, as lossless pictures), MangaPill and Mangadot (its API:
 //! series known by their AniList IDs, chapters publishers put up among
 //! them); and for 18+ manga, nhentai (its API, as its docs ask: the app
@@ -11,6 +12,7 @@
 //! reader undoes (XOR'd, its tiles shuffled) is undone here as it does,
 //! before it's shown or saved; what's only its members' isn't listed.
 
+mod azuki;
 mod mangaplus;
 mod viz;
 mod webtoon;
@@ -30,6 +32,8 @@ static MANGADOT_API: Throttle = Throttle::new(Duration::from_millis(400));
 static MANGAPLUS_API: Throttle = Throttle::new(Duration::from_millis(1000));
 static WEBTOON_PAGES: Throttle = Throttle::new(Duration::from_millis(1000));
 static VIZ_PAGES: Throttle = Throttle::new(Duration::from_millis(500));
+static KODANSHA_API: Throttle = Throttle::new(Duration::from_millis(500));
+static OMOI_API: Throttle = Throttle::new(Duration::from_millis(500));
 // nhentai's limits for apps without an account: 20 galleries and 10
 // searches a minute.
 static NHENTAI_API: Throttle = Throttle::new(Duration::from_millis(3200));
@@ -42,6 +46,8 @@ pub static MANGADOT_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static MANGAPLUS_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static WEBTOON_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static VIZ_BASE: Mutex<Option<String>> = Mutex::new(None);
+pub static KODANSHA_BASE: Mutex<Option<String>> = Mutex::new(None);
+pub static OMOI_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static NHENTAI_BASE: Mutex<Option<String>> = Mutex::new(None);
 
 /// The browsers' own, as the sites see most.
@@ -60,6 +66,8 @@ pub enum Site {
     MangaPlus,
     Webtoon,
     Viz,
+    Kodansha,
+    Omoi,
     WeebCentral,
     MangaPill,
     Mangadot,
@@ -68,10 +76,12 @@ pub enum Site {
 
 /// The sites for manga (where two have a chapter as good, the first's: a
 /// publisher's own before another's copy).
-pub const SITES: [Site; 6] = [
+pub const SITES: [Site; 8] = [
     Site::MangaPlus,
     Site::Webtoon,
     Site::Viz,
+    Site::Kodansha,
+    Site::Omoi,
     Site::WeebCentral,
     Site::MangaPill,
     Site::Mangadot,
@@ -85,6 +95,8 @@ impl Site {
             Site::MangaPlus => "MANGA Plus",
             Site::Webtoon => "WEBTOON",
             Site::Viz => "VIZ",
+            Site::Kodansha => "Kodansha",
+            Site::Omoi => "Omoi",
             Site::WeebCentral => "Weeb Central",
             Site::MangaPill => "MangaPill",
             Site::Mangadot => "Mangadot",
@@ -98,6 +110,8 @@ impl Site {
             Site::MangaPlus => "mplus:",
             Site::Webtoon => "wt:",
             Site::Viz => "viz:",
+            Site::Kodansha => "kds:",
+            Site::Omoi => "omoi:",
             Site::WeebCentral => "wc:",
             Site::MangaPill => "mp:",
             Site::Mangadot => "dot:",
@@ -126,6 +140,8 @@ impl Site {
             Site::MangaPlus => (&MANGAPLUS_BASE, mangaplus::API),
             Site::Webtoon => (&WEBTOON_BASE, webtoon::WEB),
             Site::Viz => (&VIZ_BASE, viz::WEB),
+            Site::Kodansha => (&KODANSHA_BASE, azuki::API),
+            Site::Omoi => (&OMOI_BASE, azuki::API),
             Site::WeebCentral => (&WEEB_CENTRAL_BASE, "https://weebcentral.com"),
             Site::MangaPill => (&MANGAPILL_BASE, "https://mangapill.com"),
             Site::Mangadot => (&MANGADOT_BASE, "https://mangadot.net"),
@@ -151,6 +167,8 @@ impl Site {
         let base = self.base();
         match self {
             Site::MangaPlus if base == mangaplus::API => mangaplus::WEB.to_owned(),
+            Site::Kodansha if base == azuki::API => azuki::KODANSHA_WEB.to_owned(),
+            Site::Omoi if base == azuki::API => azuki::OMOI_WEB.to_owned(),
             _ => base,
         }
     }
@@ -161,11 +179,22 @@ impl Site {
     }
 
     /// What it's asked with besides (MANGA Plus: its reader's session;
-    /// VIZ, a picture's address: as its reader asks).
+    /// VIZ, a picture's address: as its reader asks; Kodansha's and Omoi's
+    /// service: which of them asks).
     fn headers(self, path: &str) -> &'static [(&'static str, &'static str)] {
         static MANGAPLUS: LazyLock<[(&str, &str); 2]> = LazyLock::new(mangaplus::headers);
+        static KODANSHA: LazyLock<[(&str, &str); 1]> = LazyLock::new(|| {
+            [(
+                "azuki-organization-key",
+                azuki::organization(Site::Kodansha),
+            )]
+        });
+        static OMOI: LazyLock<[(&str, &str); 1]> =
+            LazyLock::new(|| [("azuki-organization-key", azuki::organization(Site::Omoi))]);
         match self {
             Site::MangaPlus => &*MANGAPLUS,
+            Site::Kodansha => &*KODANSHA,
+            Site::Omoi if !path.contains("/discover?") => &*OMOI,
             Site::Viz if path.contains("/manga/get_manga_url") => &[
                 ("X-Client-Login", "false"),
                 ("X-Requested-With", "XMLHttpRequest"),
@@ -179,6 +208,8 @@ impl Site {
             Site::MangaPlus => &MANGAPLUS_API,
             Site::Webtoon => &WEBTOON_PAGES,
             Site::Viz => &VIZ_PAGES,
+            Site::Kodansha => &KODANSHA_API,
+            Site::Omoi => &OMOI_API,
             Site::WeebCentral => &WEEB_CENTRAL_PAGES,
             Site::MangaPill => &MANGAPILL_PAGES,
             Site::Mangadot => &MANGADOT_API,
@@ -193,6 +224,10 @@ impl Site {
         Some(match site {
             Site::MangaPlus => format!("{}/viewer/{rest}", site.home()),
             Site::Webtoon | Site::Viz => format!("{}{rest}", site.base()),
+            Site::Kodansha | Site::Omoi => {
+                let uuid = azuki::chapter_uuid(rest);
+                format!("{}{}", site.home(), &rest[uuid.len()..])
+            }
             Site::WeebCentral => format!("{}/chapters/{rest}", site.base()),
             Site::MangaPill => format!("{}{rest}", site.base()),
             Site::Mangadot => {
@@ -652,6 +687,12 @@ pub async fn find(
                 webtoon::search(&get(http, site, &format!("/en/search?keyword={query}")).await?)
             }
             Site::Viz => viz::search(&get(http, site, &format!("/search?search={query}")).await?),
+            Site::Kodansha => {
+                azuki::search(&get(http, site, &azuki::search_path(site, &site.home(), &q)).await?)
+            }
+            Site::Omoi => azuki::discover(
+                &get(http, site, &azuki::search_path(site, &site.home(), &q)).await?,
+            ),
             Site::Mangadot | Site::NHentai | Site::MangaPlus => return Ok(None),
         };
         if let Some(s) = found
@@ -682,6 +723,17 @@ pub async fn chapters(http: &reqwest::Client, series: &Series) -> Result<Vec<Cha
             .await?,
         ),
         Site::Viz => viz::chapters(&get(http, series.site, &series.path).await?),
+        Site::Kodansha | Site::Omoi => {
+            let (uuid, slug) = azuki::ids(&series.path);
+            // (Omoi's chapters are read without their volumes.)
+            let volumes = if series.site == Site::Kodansha {
+                azuki::volumes(&get(http, series.site, &azuki::volumes_path(uuid)).await?)
+            } else {
+                Default::default()
+            };
+            let list = get(http, series.site, &azuki::chapters_path(uuid)).await?;
+            azuki::chapters(series.site, slug, &list, &volumes, chrono::Utc::now())
+        }
         Site::WeebCentral => {
             let id = series
                 .path
@@ -742,6 +794,23 @@ pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<(Vec<Stri
                 );
             };
             viz::pages(&site.base(), rest, last)
+        }
+        Site::Kodansha | Site::Omoi => {
+            let path = azuki::pages_path(azuki::chapter_uuid(rest));
+            let body = get(http, site, &path).await.map_err(|e| {
+                let e = format!("{e:#}");
+                if e.contains(" 401") || e.contains(" 403") {
+                    anyhow::anyhow!(
+                        "{} sells this chapter; it isn't free to read now",
+                        site.name()
+                    )
+                } else if e.contains(" 404") {
+                    anyhow::anyhow!("{} doesn't have this chapter any more", site.name())
+                } else {
+                    anyhow::anyhow!(e)
+                }
+            })?;
+            azuki::pages(site, &body)?
         }
         Site::Mangadot => {
             let Some((source, id)) = mangadot_source(rest) else {
@@ -858,7 +927,7 @@ pub async fn picture(http: &reqwest::Client, url: &str, referer: &str) -> Result
 /// another site's. Bigger is better.
 pub fn rank(c: &Chapter) -> u8 {
     match Site::of(&c.id) {
-        Some(Site::MangaPlus | Site::Webtoon | Site::Viz) => 3,
+        Some(Site::MangaPlus | Site::Webtoon | Site::Viz | Site::Kodansha | Site::Omoi) => 3,
         Some(Site::WeebCentral | Site::Mangadot)
             if c.group.as_deref().is_some_and(|g| g.ends_with("official")) =>
         {
@@ -1593,6 +1662,130 @@ mod tests {
         );
     }
 
+    /// Kodansha and Omoi, through their service: found, their free
+    /// chapters listed, a chapter's pages, a picture undone; one sold is
+    /// said so.
+    #[test]
+    fn reads_kodansha_and_omoi() {
+        let _net = crate::mock_http::mocked();
+        use crate::mock_http::{Resp, mock};
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *KODANSHA_BASE.lock().unwrap() = None;
+                *OMOI_BASE.lock().unwrap() = None;
+            }
+        }
+        let png = {
+            let img = image::RgbaImage::from_pixel(4, 6, image::Rgba([60, 160, 90, 255]));
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        let xored: Vec<u8> = png.iter().map(|b| b ^ 0xae).collect();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(mock(move |req| {
+            let path = req.target.split('?').next().unwrap();
+            let json = |v: serde_json::Value| Resp::html(200, &v.to_string());
+            let key = req.headers.get("azuki-organization-key").map(String::as_str);
+            let free = "2020-01-01T00:00:00.000Z";
+            match path {
+                "/discover" => {
+                    assert_eq!(req.query()["q"], "ink road");
+                    assert_eq!(key, None, "its site's page, not the service");
+                    Resp::html(
+                        200,
+                        r#"<ol class="o-series-card-list"><li><a class="a-card-link"
+                           href="/series/ink-road" data-ga-item-id="series-om-1">Ink Road</a></li></ol>"#,
+                    )
+                }
+                "/mangas/v1" => {
+                    assert_eq!(key, Some("fff36c1f-9b3d-418e-b3a9-d2a537ddac06"));
+                    assert_eq!(req.query()["search_string"], "ink road");
+                    json(serde_json::json!({"total_count": "1", "mangas": [
+                        {"uuid": "kd-1", "slug": "ink-road", "name": "Ink Road"}]}))
+                }
+                "/mangas/kd-1/volumes/v0" => {
+                    json(serde_json::json!({"volumes": [{"uuid": "v1", "label": "1"}]}))
+                }
+                "/mangas/kd-1/chapters/v4" | "/mangas/om-1/chapters/v4" => {
+                    let omoi = path.contains("om-1");
+                    assert_eq!(
+                        key,
+                        Some(if omoi {
+                            "199e5a19-a236-49f5-81f4-43d4a541748a"
+                        } else {
+                            "fff36c1f-9b3d-418e-b3a9-d2a537ddac06"
+                        })
+                    );
+                    json(serde_json::json!({"chapters": [
+                        {"uuid": "c1", "label": "1", "volume_uuid": "v1", "free_published_date": free},
+                        {"uuid": "c2", "label": "2", "volume_uuid": "v1", "free_published_date": free},
+                        {"uuid": "c3", "label": "3", "volume_uuid": "v1"},
+                    ]}))
+                }
+                "/chapters/c1/pages/v1" => json(serde_json::json!({"data": {"pages": [
+                    {"image": {"webp": [{"url": format!("http://{}/p/800_a.webp",
+                        req.headers["host"]), "width": 800}]}}]}})),
+                "/chapters/c2/pages/v1" => Resp::html(403, "{}"),
+                "/p/2400_a.webp" => {
+                    assert_eq!(req.query()["drm"], "1");
+                    Resp::binary(200, xored.clone())
+                }
+                other => panic!("unexpected {other}"),
+            }
+        }));
+        *KODANSHA_BASE.lock().unwrap() = Some(server.clone());
+        *OMOI_BASE.lock().unwrap() = Some(server.clone());
+        let _reset = Reset;
+        let http = reqwest::Client::new();
+        let names = vec!["Ink Road".to_owned()];
+
+        let series = rt
+            .block_on(find(&http, Site::Kodansha, None, &names))
+            .unwrap()
+            .expect("found");
+        assert_eq!(series.path, "kd-1/ink-road");
+        let list = rt.block_on(chapters(&http, &series)).unwrap();
+        let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "kds:c1/reader/series/ink-road/volume-1/chapter-1/",
+                "kds:c2/reader/series/ink-road/volume-1/chapter-2/",
+            ],
+            "the bought-only one left out"
+        );
+        assert_eq!(rank(&list[0]), 3);
+        assert_eq!(
+            Site::web(&list[0].id),
+            Some(format!(
+                "{server}/reader/series/ink-road/volume-1/chapter-1/"
+            ))
+        );
+        let err = rt.block_on(pages(&http, &list[1].id)).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Kodansha sells this chapter; it isn't free to read now"
+        );
+
+        let series = rt
+            .block_on(find(&http, Site::Omoi, None, &names))
+            .unwrap()
+            .expect("found");
+        assert_eq!(series.path, "om-1/ink-road");
+        let list = rt.block_on(chapters(&http, &series)).unwrap();
+        assert_eq!(list[0].id, "omoi:c1/series/ink-road/read/c1");
+        assert_eq!(
+            Site::web(&list[0].id),
+            Some(format!("{server}/series/ink-road/read/c1"))
+        );
+        let (urls, referer) = rt.block_on(pages(&http, &list[0].id)).unwrap();
+        assert_eq!(urls, [format!("{server}/p/2400_a.webp?drm=1#xor=ae")]);
+        let bytes = rt.block_on(picture(&http, &urls[0], &referer)).unwrap();
+        assert_eq!(bytes, png, "undone as its reader does");
+    }
+
     #[test]
     fn official_translations_first() {
         let c = |id: &str, group: &str| Chapter {
@@ -1771,7 +1964,8 @@ mod tests {
     }
 
     /// The publishers' own sites, as they answer: a series found by its
-    /// name (`ONLINE_MANGAPLUS`, `ONLINE_WEBTOON`, `ONLINE_VIZ`; with
+    /// name (`ONLINE_MANGAPLUS`, `ONLINE_WEBTOON`, `ONLINE_VIZ`,
+    /// `ONLINE_KODANSHA`, `ONLINE_OMOI`; with
     /// `ONLINE_QUERY` set, which lets tests reach the real sites), its
     /// chapters, a chapter's page list, and one picture, undone as its
     /// reader does (saved in `ONLINE_SAVE`, a folder, to look at).
@@ -1787,6 +1981,8 @@ mod tests {
             (Site::MangaPlus, "ONLINE_MANGAPLUS"),
             (Site::Webtoon, "ONLINE_WEBTOON"),
             (Site::Viz, "ONLINE_VIZ"),
+            (Site::Kodansha, "ONLINE_KODANSHA"),
+            (Site::Omoi, "ONLINE_OMOI"),
         ] {
             let Ok(name) = std::env::var(var) else {
                 continue;
