@@ -83,6 +83,16 @@ impl StreamSite {
         matches!(self, StreamSite::PlutoTv)
     }
 
+    /// The resolution its clear streams go up to, where that's low
+    /// (Tubi's: 480p; only Widevine's go higher). Such a site's stream
+    /// plays only if no other has a better one, official or not.
+    pub fn low_resolution(self) -> Option<u32> {
+        match self {
+            StreamSite::Tubi => Some(480),
+            _ => None,
+        }
+    }
+
     /// Streamed, never downloaded (its terms allow only its own players).
     pub fn stream_only(self) -> bool {
         self.official()
