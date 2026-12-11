@@ -958,7 +958,7 @@ impl Gui {
                     |on| edit(move |g| g.app.settings.player.autoplay = on)
                 ),
                 check(
-                    "Stream from official services first (Pluto TV, Tubi, TVer, YouTube: free)",
+                    "Stream from official services first (Pluto TV, Tubi, TVer, Niconico, YouTube: free)",
                     p.official_first,
                     |on| edit(move |g| g.app.settings.player.official_first = on)
                 ),
