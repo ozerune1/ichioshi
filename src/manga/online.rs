@@ -4,7 +4,8 @@
 //! Jump's and VIZ Manga's first and latest; Kodansha's, and Omoi's, a
 //! store of several publishers': what each has free now); for those who
 //! read Japanese, the Japanese publishers' (the GigaViewer sites: Shonen
-//! Jump+ and others; KadoComi; Manga UP! Japan: what each has free now); Weeb Central (its official
+//! Jump+ and others; KadoComi; Manga UP! Japan; Zebrack: what each has
+//! free now); Weeb Central (its official
 //! translations, as lossless pictures), MangaPill and Mangadot (its API:
 //! series known by their AniList IDs, chapters publishers put up among
 //! them); and for 18+ manga, nhentai (its API, as its docs ask: the app
@@ -20,8 +21,10 @@ mod japanese;
 mod kadocomi;
 mod mangaplus;
 mod mangaup_japan;
+mod proto;
 mod viz;
 mod webtoon;
+mod zebrack;
 
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -42,6 +45,7 @@ static KODANSHA_API: Throttle = Throttle::new(Duration::from_millis(500));
 static OMOI_API: Throttle = Throttle::new(Duration::from_millis(500));
 static KADOCOMI_API: Throttle = Throttle::new(Duration::from_millis(500));
 static MANGAUP_JAPAN_PAGES: Throttle = Throttle::new(Duration::from_millis(700));
+static ZEBRACK_API: Throttle = Throttle::new(Duration::from_millis(700));
 // nhentai's limits for apps without an account: 20 galleries and 10
 // searches a minute.
 static NHENTAI_API: Throttle = Throttle::new(Duration::from_millis(3200));
@@ -60,6 +64,7 @@ pub static OMOI_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static GIGAVIEWER_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static KADOCOMI_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static MANGAUP_JAPAN_BASE: Mutex<Option<String>> = Mutex::new(None);
+pub static ZEBRACK_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static NHENTAI_BASE: Mutex<Option<String>> = Mutex::new(None);
 
 /// The browsers' own, as the sites see most.
@@ -84,6 +89,7 @@ pub enum Site {
     Giga(u8),
     KadoComi,
     MangaUpJapan,
+    Zebrack,
     WeebCentral,
     MangaPill,
     Mangadot,
@@ -103,14 +109,15 @@ pub const SITES: [Site; 8] = [
     Site::Mangadot,
 ];
 /// The Japanese publishers' (in Japanese: asked for those who read it).
-pub const JAPANESE_SITES: [Site; gigaviewer::COUNT + 2] = {
-    let mut s = [Site::KadoComi; gigaviewer::COUNT + 2];
+pub const JAPANESE_SITES: [Site; gigaviewer::COUNT + 3] = {
+    let mut s = [Site::KadoComi; gigaviewer::COUNT + 3];
     let mut i = 0;
     while i < gigaviewer::COUNT {
         s[i] = gigaviewer::SITES[i];
         i += 1;
     }
     s[gigaviewer::COUNT + 1] = Site::MangaUpJapan;
+    s[gigaviewer::COUNT + 2] = Site::Zebrack;
     s
 };
 /// Those for 18+ manga.
@@ -142,6 +149,7 @@ impl Site {
             Site::Giga(i) => gigaviewer::GIGAS[usize::from(i)].name,
             Site::KadoComi => "KadoComi",
             Site::MangaUpJapan => "Manga UP! (Japan)",
+            Site::Zebrack => "Zebrack",
             Site::WeebCentral => "Weeb Central",
             Site::MangaPill => "MangaPill",
             Site::Mangadot => "Mangadot",
@@ -160,6 +168,7 @@ impl Site {
             Site::Giga(i) => gigaviewer::GIGAS[usize::from(i)].prefix,
             Site::KadoComi => "kado:",
             Site::MangaUpJapan => "mupj:",
+            Site::Zebrack => "zb:",
             Site::WeebCentral => "wc:",
             Site::MangaPill => "mp:",
             Site::Mangadot => "dot:",
@@ -212,6 +221,7 @@ impl Site {
             Site::NHentai => (&NHENTAI_BASE, "https://nhentai.net"),
             Site::KadoComi => (&KADOCOMI_BASE, kadocomi::WEB),
             Site::MangaUpJapan => (&MANGAUP_JAPAN_BASE, mangaup_japan::WEB),
+            Site::Zebrack => (&ZEBRACK_BASE, zebrack::API),
             Site::Giga(_) => unreachable!("asked above"),
         };
         // Tests reach the real sites only when asked (the live check):
@@ -236,6 +246,7 @@ impl Site {
             Site::MangaPlus if base == mangaplus::API => mangaplus::WEB.to_owned(),
             Site::Kodansha if base == azuki::API => azuki::KODANSHA_WEB.to_owned(),
             Site::Omoi if base == azuki::API => azuki::OMOI_WEB.to_owned(),
+            Site::Zebrack if base == zebrack::API => zebrack::WEB.to_owned(),
             _ => base,
         }
     }
@@ -281,6 +292,7 @@ impl Site {
             Site::Giga(i) => &gigaviewer::THROTTLES[usize::from(i)],
             Site::KadoComi => &KADOCOMI_API,
             Site::MangaUpJapan => &MANGAUP_JAPAN_PAGES,
+            Site::Zebrack => &ZEBRACK_API,
             Site::WeebCentral => &WEEB_CENTRAL_PAGES,
             Site::MangaPill => &MANGAPILL_PAGES,
             Site::Mangadot => &MANGADOT_API,
@@ -308,6 +320,7 @@ impl Site {
                 )
             }
             Site::MangaUpJapan => format!("{}{}", site.base(), mangaup_japan::chapter_path(rest)?),
+            Site::Zebrack => format!("{}{}", site.home(), zebrack::chapter_page(rest)?),
             Site::WeebCentral => format!("{}/chapters/{rest}", site.base()),
             Site::MangaPill => format!("{}{rest}", site.base()),
             Site::Mangadot => {
@@ -810,7 +823,8 @@ pub async fn find(
             | Site::MangaPlus
             | Site::Giga(_)
             | Site::KadoComi
-            | Site::MangaUpJapan => {
+            | Site::MangaUpJapan
+            | Site::Zebrack => {
                 return Ok(None);
             }
         };
@@ -851,6 +865,9 @@ async fn find_japanese(
             Site::KadoComi => kadocomi::search(&get(http, site, &kadocomi::search_path(&q)).await?),
             Site::MangaUpJapan => {
                 mangaup_japan::search(&get(http, site, &mangaup_japan::search_path(&q)).await?)
+            }
+            Site::Zebrack => {
+                zebrack::search(&get_bytes(http, site, &zebrack::search_path(&q)).await?)
             }
             _ => return Ok(None),
         };
@@ -935,6 +952,12 @@ pub async fn chapters(http: &reqwest::Client, series: &Series) -> Result<Vec<Cha
                 .map_err(|e| refused_here(series.site, e))?;
             mangaup_japan::chapters(&series.path, &body, &series.titles)?
         }
+        Site::Zebrack => {
+            let body = get_bytes(http, series.site, &zebrack::chapters_path(&series.path))
+                .await
+                .map_err(|e| refused_here(series.site, e))?;
+            zebrack::chapters(&body, &series.titles)
+        }
         Site::WeebCentral => {
             let id = series
                 .path
@@ -1006,6 +1029,19 @@ pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<(Vec<Stri
                 .await
                 .map_err(|e| refused_here(site, e))?;
             mangaup_japan::pages(&body, &site.base())?
+        }
+        Site::Zebrack => {
+            let Some((title, chapter)) = zebrack::ids(rest) else {
+                bail!("not a Zebrack chapter");
+            };
+            let form = Some((
+                "application/x-www-form-urlencoded",
+                zebrack::viewer_form(title, chapter),
+            ));
+            let body = ask(http, site, zebrack::VIEWER, form)
+                .await
+                .map_err(|e| refused_here(site, e))?;
+            zebrack::pages(&body)?
         }
         Site::Webtoon => webtoon::pages(&get(http, site, rest).await?),
         Site::Viz => {
@@ -1162,7 +1198,8 @@ pub fn rank(c: &Chapter) -> u8 {
             | Site::Omoi
             | Site::Giga(_)
             | Site::KadoComi
-            | Site::MangaUpJapan,
+            | Site::MangaUpJapan
+            | Site::Zebrack,
         ) => 3,
         Some(Site::WeebCentral | Site::Mangadot)
             if c.group.as_deref().is_some_and(|g| g.ends_with("official")) =>
@@ -2304,6 +2341,87 @@ mod tests {
         );
         let (urls, _) = rt.block_on(pages(&http, &list[0].id)).unwrap();
         assert_eq!(urls, [format!("{server}/img/1.jpg")]);
+    }
+
+    /// Zebrack: found by the manga's Japanese name, its free chapters
+    /// (protobuf), a chapter's pages asked with no secret, a picture undone
+    /// with its key.
+    #[test]
+    fn reads_zebrack() {
+        let _net = crate::mock_http::mocked();
+        use crate::mock_http::{Resp, mock};
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *ZEBRACK_BASE.lock().unwrap() = None;
+            }
+        }
+        let png = {
+            let img = image::RgbaImage::from_pixel(4, 6, image::Rgba([60, 160, 90, 255]));
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        let key = [0xa1, 0xb2, 0xc3];
+        let xored: Vec<u8> = (png.iter().zip(key.iter().cycle()))
+            .map(|(b, k)| b ^ k)
+            .collect();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(mock(move |req| {
+            let path = req.target.split('?').next().unwrap();
+            match path {
+                "/api/v3/title_search" => {
+                    assert_eq!(req.query()["keyword"], "灯の街");
+                    Resp::binary(
+                        200,
+                        zebrack::tests::search_answer(&[(
+                            "garaku://title_detail?titleId=12",
+                            "灯の街",
+                        )]),
+                    )
+                }
+                "/api/v3/title_chapter_list" => {
+                    assert_eq!(req.query()["title_id"], "12");
+                    Resp::binary(
+                        200,
+                        zebrack::tests::chapter_list(12, &[(101, "第1話", 0), (102, "第2話", 60)]),
+                    )
+                }
+                "/api/v3/chapter_viewer" => {
+                    assert_eq!(req.method, "POST");
+                    let form = req.form();
+                    assert_eq!(form["chapter_id"], "101");
+                    assert!(!form.contains_key("secret"));
+                    let img = format!("http://{}/img/1.png", req.headers["host"]);
+                    Resp::binary(200, zebrack::tests::viewer(&[(&img, "a1b2c3")]))
+                }
+                "/img/1.png" => Resp::binary(200, xored.clone()),
+                other => panic!("unexpected {other}"),
+            }
+        }));
+        *ZEBRACK_BASE.lock().unwrap() = Some(server.clone());
+        let _reset = Reset;
+        let http = reqwest::Client::new();
+        let site = Site::Zebrack;
+        assert!(site.japanese());
+        let names = vec!["灯の街".to_owned()];
+        let series = rt
+            .block_on(find(&http, site, None, &names))
+            .unwrap()
+            .expect("found");
+        assert_eq!(series.path, "12");
+        let list = rt.block_on(chapters(&http, &series)).unwrap();
+        assert_eq!(list.len(), 1, "the one with a price left out");
+        assert_eq!(list[0].id, "zb:12/101");
+        assert_eq!(rank(&list[0]), 3);
+        assert_eq!(
+            Site::web(&list[0].id),
+            Some(format!("{server}/title/12/chapter/101/viewer"))
+        );
+        let (urls, referer) = rt.block_on(pages(&http, &list[0].id)).unwrap();
+        assert_eq!(urls, [format!("{server}/img/1.png#xor=a1b2c3")]);
+        let bytes = rt.block_on(picture(&http, &urls[0], &referer)).unwrap();
+        assert_eq!(bytes, png, "undone as its reader does");
     }
 
     #[test]
