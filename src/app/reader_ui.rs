@@ -711,6 +711,7 @@ impl App {
             return;
         }
         let japanese_first = self.reads_japanese();
+        let public_domain = novel && self.novel_public_domain(id);
         let http = self.http.clone();
         self.reader
             .online
@@ -718,12 +719,19 @@ impl App {
         self.spawn(async move {
             // A novel: its chapters on Novel Phoenix (a web novel's, or one
             // translated chapter by chapter), or a Japanese one's on
-            // Kakuyomu (its own, in Japanese).
+            // Kakuyomu (its own, in Japanese); an old one's book on Project
+            // Gutenberg.
             if novel {
-                let result =
-                    crate::manga::webnovel::look(&http, &names, total, japanese, japanese_first)
-                        .await
-                        .map_err(|e: anyhow::Error| format!("{e:#}"));
+                let result = crate::manga::webnovel::look(
+                    &http,
+                    &names,
+                    total,
+                    japanese,
+                    japanese_first,
+                    public_domain,
+                )
+                .await
+                .map_err(|e: anyhow::Error| format!("{e:#}"));
                 return Msg::OnlineChapters { id, result };
             }
             if adult {

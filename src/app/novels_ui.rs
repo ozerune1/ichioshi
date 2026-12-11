@@ -429,7 +429,11 @@ impl App {
         if self.book_kind(id) != MediaKind::Novel {
             return None;
         }
-        let sites = webnovel::sites(self.novel_japanese(id), self.reads_japanese());
+        let sites = webnovel::sites(
+            self.novel_japanese(id),
+            self.reads_japanese(),
+            self.novel_public_domain(id),
+        );
         match self.reader.online.get(&id).map(|(l, _)| l) {
             Some(Loaded::Loading) => Some((format!("Looking on {}…", sites.join(" and ")), false)),
             Some(Loaded::Failed(e)) => {
@@ -478,6 +482,19 @@ impl App {
                 .iter()
                 .any(|n| n.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c))),
         }
+    }
+
+    /// Whether a novel's old enough to be in the public domain (by the
+    /// year it started), so Project Gutenberg may have its book.
+    pub(super) fn novel_public_domain(&self, id: u64) -> bool {
+        let shown = match &self.page {
+            Page::Manga(mp) if mp.media.id == id => mp.media.year,
+            _ => None,
+        };
+        let year = shown
+            .or_else(|| self.manga.library.find(id).and_then(|s| s.year))
+            .or_else(|| self.details(id).and_then(|d| d.year));
+        crate::manga::gutenberg::public_domain(year)
     }
 
     /// Where a book's saved files go, and what may be put there.
