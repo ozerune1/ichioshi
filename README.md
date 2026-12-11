@@ -58,7 +58,7 @@ Discover and Search; Downloads, Settings and the watch party are shared.
   Central, MangaPill and Mangadot filling its gaps (official translations
   first), so no chapter is skipped. If you read Japanese, the Japanese
   publishers' free episodes too (Shonen Jump+, Tonari no Young Jump, Comic
-  Days, Sunday Webry and the other GigaViewer sites).
+  Days, Sunday Webry and the other GigaViewer sites; KadoComi).
 - **Saves volumes and chapters** as .cbz files: each volume from the best
   torrent that has it (the publisher's digital release first), the rest
   from the sites. Your own .cbz and .zip files work too.

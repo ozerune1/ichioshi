@@ -4,7 +4,7 @@
 //! Jump's and VIZ Manga's first and latest; Kodansha's, and Omoi's, a
 //! store of several publishers': what each has free now); for those who
 //! read Japanese, the Japanese publishers' (the GigaViewer sites: Shonen
-//! Jump+ and others, what each has free now); Weeb Central (its official
+//! Jump+ and others; KadoComi: what each has free now); Weeb Central (its official
 //! translations, as lossless pictures), MangaPill and Mangadot (its API:
 //! series known by their AniList IDs, chapters publishers put up among
 //! them); and for 18+ manga, nhentai (its API, as its docs ask: the app
@@ -17,6 +17,7 @@
 mod azuki;
 mod gigaviewer;
 mod japanese;
+mod kadocomi;
 mod mangaplus;
 mod viz;
 mod webtoon;
@@ -38,6 +39,7 @@ static WEBTOON_PAGES: Throttle = Throttle::new(Duration::from_millis(1000));
 static VIZ_PAGES: Throttle = Throttle::new(Duration::from_millis(500));
 static KODANSHA_API: Throttle = Throttle::new(Duration::from_millis(500));
 static OMOI_API: Throttle = Throttle::new(Duration::from_millis(500));
+static KADOCOMI_API: Throttle = Throttle::new(Duration::from_millis(500));
 // nhentai's limits for apps without an account: 20 galleries and 10
 // searches a minute.
 static NHENTAI_API: Throttle = Throttle::new(Duration::from_millis(3200));
@@ -54,6 +56,7 @@ pub static KODANSHA_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static OMOI_BASE: Mutex<Option<String>> = Mutex::new(None);
 /// (Each GigaViewer site's is this and its prefix: "…/gv-sjp".)
 pub static GIGAVIEWER_BASE: Mutex<Option<String>> = Mutex::new(None);
+pub static KADOCOMI_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static NHENTAI_BASE: Mutex<Option<String>> = Mutex::new(None);
 
 /// The browsers' own, as the sites see most.
@@ -76,6 +79,7 @@ pub enum Site {
     Omoi,
     /// A GigaViewer site (which: its place in `gigaviewer::GIGAS`).
     Giga(u8),
+    KadoComi,
     WeebCentral,
     MangaPill,
     Mangadot,
@@ -95,7 +99,15 @@ pub const SITES: [Site; 8] = [
     Site::Mangadot,
 ];
 /// The Japanese publishers' (in Japanese: asked for those who read it).
-pub const JAPANESE_SITES: [Site; gigaviewer::COUNT] = gigaviewer::SITES;
+pub const JAPANESE_SITES: [Site; gigaviewer::COUNT + 1] = {
+    let mut s = [Site::KadoComi; gigaviewer::COUNT + 1];
+    let mut i = 0;
+    while i < gigaviewer::COUNT {
+        s[i] = gigaviewer::SITES[i];
+        i += 1;
+    }
+    s
+};
 /// Those for 18+ manga.
 pub const ADULT_SITES: [Site; 1] = [Site::NHentai];
 
@@ -123,6 +135,7 @@ impl Site {
             Site::Kodansha => "Kodansha",
             Site::Omoi => "Omoi",
             Site::Giga(i) => gigaviewer::GIGAS[usize::from(i)].name,
+            Site::KadoComi => "KadoComi",
             Site::WeebCentral => "Weeb Central",
             Site::MangaPill => "MangaPill",
             Site::Mangadot => "Mangadot",
@@ -139,6 +152,7 @@ impl Site {
             Site::Kodansha => "kds:",
             Site::Omoi => "omoi:",
             Site::Giga(i) => gigaviewer::GIGAS[usize::from(i)].prefix,
+            Site::KadoComi => "kado:",
             Site::WeebCentral => "wc:",
             Site::MangaPill => "mp:",
             Site::Mangadot => "dot:",
@@ -189,6 +203,7 @@ impl Site {
             Site::MangaPill => (&MANGAPILL_BASE, "https://mangapill.com"),
             Site::Mangadot => (&MANGADOT_BASE, "https://mangadot.net"),
             Site::NHentai => (&NHENTAI_BASE, "https://nhentai.net"),
+            Site::KadoComi => (&KADOCOMI_BASE, kadocomi::WEB),
             Site::Giga(_) => unreachable!("asked above"),
         };
         // Tests reach the real sites only when asked (the live check):
@@ -255,6 +270,7 @@ impl Site {
             Site::Kodansha => &KODANSHA_API,
             Site::Omoi => &OMOI_API,
             Site::Giga(i) => &gigaviewer::THROTTLES[usize::from(i)],
+            Site::KadoComi => &KADOCOMI_API,
             Site::WeebCentral => &WEEB_CENTRAL_PAGES,
             Site::MangaPill => &MANGAPILL_PAGES,
             Site::Mangadot => &MANGADOT_API,
@@ -274,6 +290,13 @@ impl Site {
                 format!("{}{}", site.home(), &rest[uuid.len()..])
             }
             Site::Giga(_) => format!("{}{}", site.base(), gigaviewer::episode_path(rest)),
+            Site::KadoComi => {
+                format!(
+                    "{}{}",
+                    site.base(),
+                    &rest[kadocomi::episode_id(rest).len()..]
+                )
+            }
             Site::WeebCentral => format!("{}/chapters/{rest}", site.base()),
             Site::MangaPill => format!("{}{rest}", site.base()),
             Site::Mangadot => {
@@ -771,7 +794,7 @@ pub async fn find(
             Site::Omoi => azuki::discover(
                 &get(http, site, &azuki::search_path(site, &site.home(), &q)).await?,
             ),
-            Site::Mangadot | Site::NHentai | Site::MangaPlus | Site::Giga(_) => {
+            Site::Mangadot | Site::NHentai | Site::MangaPlus | Site::Giga(_) | Site::KadoComi => {
                 return Ok(None);
             }
         };
@@ -809,6 +832,7 @@ async fn find_japanese(
                 )
                 .await?,
             ),
+            Site::KadoComi => kadocomi::search(&get(http, site, &kadocomi::search_path(&q)).await?),
             _ => return Ok(None),
         };
         if let Some(s) = found
@@ -880,6 +904,12 @@ pub async fn chapters(http: &reqwest::Client, series: &Series) -> Result<Vec<Cha
             }
             gigaviewer::chapters(series.site, &series.titles, found)
         }
+        Site::KadoComi => {
+            let body = get(http, series.site, &kadocomi::work_path(&series.path))
+                .await
+                .map_err(|e| refused_here(series.site, e))?;
+            kadocomi::chapters(&body, &series.titles)?
+        }
         Site::WeebCentral => {
             let id = series
                 .path
@@ -935,6 +965,13 @@ pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<(Vec<Stri
                 .await
                 .map_err(|e| refused_here(site, e))?;
             gigaviewer::pages(site, &html)?
+        }
+        Site::KadoComi => {
+            let path = kadocomi::viewer_path(kadocomi::episode_id(rest));
+            let body = get(http, site, &path)
+                .await
+                .map_err(|e| refused_here(site, e))?;
+            kadocomi::pages(&body)?
         }
         Site::Webtoon => webtoon::pages(&get(http, site, rest).await?),
         Site::Viz => {
@@ -1089,7 +1126,8 @@ pub fn rank(c: &Chapter) -> u8 {
             | Site::Viz
             | Site::Kodansha
             | Site::Omoi
-            | Site::Giga(_),
+            | Site::Giga(_)
+            | Site::KadoComi,
         ) => 3,
         Some(Site::WeebCentral | Site::Mangadot)
             if c.group.as_deref().is_some_and(|g| g.ends_with("official")) =>
@@ -2083,6 +2121,85 @@ mod tests {
             let (a, b) = (back.get_pixel(x, y)[0], page.get_pixel(x, y)[0]);
             assert!(a.abs_diff(b) < 6, "at {x},{y}: {a} for {b}");
         }
+    }
+
+    /// KadoComi: found by the manga's Japanese name, its free episodes,
+    /// an episode's pages and a picture undone with its key.
+    #[test]
+    fn reads_kadocomi() {
+        let _net = crate::mock_http::mocked();
+        use crate::mock_http::{Resp, mock};
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *KADOCOMI_BASE.lock().unwrap() = None;
+            }
+        }
+        let png = {
+            let img = image::RgbaImage::from_pixel(4, 6, image::Rgba([60, 160, 90, 255]));
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        let key = [0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x5f, 0x60, 0x71];
+        let xored: Vec<u8> = (png.iter().zip(key.iter().cycle()))
+            .map(|(b, k)| b ^ k)
+            .collect();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(mock(move |req| {
+            let path = req.target.split('?').next().unwrap();
+            let json = |v: serde_json::Value| Resp::html(200, &v.to_string());
+            match path {
+                "/api/search/keywords" => {
+                    assert_eq!(req.query()["keywords"], "灯の街");
+                    json(serde_json::json!({"result": [
+                        {"code": "W0", "title": "灯の街 アンソロジー"},
+                        {"code": "W1", "title": "灯の街"}]}))
+                }
+                "/api/contents/details/work" => {
+                    assert_eq!(req.query()["workCode"], "W1");
+                    json(
+                        serde_json::json!({"work": {"code": "W1", "title": "灯の街"},
+                        "latestEpisodes": {"result": [
+                            {"id": "e2", "code": "c2", "title": "第2話", "isActive": false,
+                             "internal": {"episodeNo": 2}},
+                            {"id": "e1", "code": "c1", "title": "第1話", "isActive": true,
+                             "internal": {"episodeNo": 1}}]}}),
+                    )
+                }
+                "/api/contents/viewer" => {
+                    assert_eq!(req.query()["episodeId"], "e1");
+                    json(serde_json::json!({"manuscripts": [{"drmMode": "xor",
+                        "drmHash": "0a1b2c3d4e5f6071",
+                        "drmImageUrl": format!("http://{}/img/1.png", req.headers["host"])}]}))
+                }
+                "/img/1.png" => Resp::binary(200, xored.clone()),
+                other => panic!("unexpected {other}"),
+            }
+        }));
+        *KADOCOMI_BASE.lock().unwrap() = Some(server.clone());
+        let _reset = Reset;
+        let http = reqwest::Client::new();
+        assert!(Site::KadoComi.japanese());
+        let names = vec!["Lamp Street".to_owned(), "灯の街".to_owned()];
+        let series = rt
+            .block_on(find(&http, Site::KadoComi, None, &names))
+            .unwrap()
+            .expect("found");
+        assert_eq!(series.path, "W1");
+        let list = rt.block_on(chapters(&http, &series)).unwrap();
+        assert_eq!(list.len(), 1, "the one not free left out");
+        assert_eq!(list[0].id, "kado:e1/detail/W1/episodes/c1");
+        assert_eq!(list[0].number.as_deref(), Some("1"));
+        assert_eq!(rank(&list[0]), 3);
+        assert_eq!(
+            Site::web(&list[0].id),
+            Some(format!("{server}/detail/W1/episodes/c1"))
+        );
+        let (urls, referer) = rt.block_on(pages(&http, &list[0].id)).unwrap();
+        assert_eq!(urls, [format!("{server}/img/1.png#xor=0a1b2c3d4e5f6071")]);
+        let bytes = rt.block_on(picture(&http, &urls[0], &referer)).unwrap();
+        assert_eq!(bytes, png, "undone as its reader does");
     }
 
     #[test]
