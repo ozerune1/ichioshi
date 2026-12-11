@@ -35,8 +35,9 @@ Discover and Search; Downloads, Settings and the watch party are shared.
 - **Streams what you haven't saved.** An episode that's out but not
   downloaded plays straight from the direct-download sites, or free from
   official services (Pluto TV, Tubi, TVer and Niconico's free anime episodes
-  in Japan, and studios' YouTube channels; never anything under DRM), with
-  your progress and lists kept as for saved ones.
+  in Japan, Bilibili TV where it's shown, and studios' YouTube channels;
+  never anything under DRM), with your progress and lists kept as for saved
+  ones.
 - **Keeps a library.** Each series gets a folder, with every episode
   listed, including ones you don't have yet. Set audio and subtitle
   languages (for all series or per series), remux copies that keep only

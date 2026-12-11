@@ -1,6 +1,6 @@
 //! Anime episodes played without saving them: from the direct-download
 //! sites (AniZone's, then ani.pm's) and the official services (Pluto TV, Tubi,
-//! TVer, Niconico, YouTube's channels: first, unless the player's settings say last),
+//! TVer, Niconico, Bilibili TV, YouTube's channels: first, unless the player's settings say last),
 //! through the stream server here (see `crate::ddl::proxy`), with each
 //! language's best subtitles beside it. YouTube's play in its own player
 //! (a web view), never in a watch party. So does an anime's trailer

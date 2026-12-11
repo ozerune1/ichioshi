@@ -6,7 +6,10 @@
 //! files). Each playlist's addresses become its own, and only those it gave
 //! out are fetched: it's no open proxy. A playlist whose keys are DRM's
 //! isn't passed on (nothing here plays it), and an address is logged
-//! without its query (a stream's token may be in it). A cookie a stream's
+//! without its query (a stream's token may be in it). A part of a file
+//! (a playlist's byte range) gets an address of its own, and is asked of
+//! the site as that range. A playlist made here (a site's DASH files made
+//! HLS: Bilibili TV's) is served as if its site had it. A cookie a stream's
 //! site set for it (Niconico's) goes with what's asked of that site's
 //! hosts only, and is never logged.
 //!
@@ -16,6 +19,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -35,20 +39,63 @@ struct Entry {
     referer: Option<String>,
     /// A cookie for the stream, and the domain whose hosts it goes to.
     cookie: Option<(String, String)>,
-    urls: Vec<Url>,
-    numbers: HashMap<Url, usize>,
+    /// Each address given out, and the bytes of it meant (none: all).
+    urls: Vec<Part>,
+    numbers: HashMap<Part, usize>,
 }
+
+/// An address, and the bytes of it meant (none: all of it).
+type Part = (Url, Option<Range<u64>>);
 
 impl Entry {
     /// The number an address goes by (given it, if it's new).
     fn number(&mut self, url: &Url) -> usize {
-        if let Some(n) = self.numbers.get(url) {
+        self.part(url, None)
+    }
+
+    /// The number a part of an address goes by (given it, if it's new).
+    fn part(&mut self, url: &Url, range: Option<Range<u64>>) -> usize {
+        let part = (url.clone(), range);
+        if let Some(n) = self.numbers.get(&part) {
             return *n;
         }
-        self.urls.push(url.clone());
-        self.numbers.insert(url.clone(), self.urls.len() - 1);
+        self.urls.push(part.clone());
+        self.numbers.insert(part, self.urls.len() - 1);
         self.urls.len() - 1
     }
+}
+
+/// Playlists made here (by the address they're served as if they were
+/// at), the oldest let go.
+static MADE: Mutex<VecDeque<(String, String)>> = Mutex::new(VecDeque::new());
+
+/// Says that `address` (one no site has, such as `made://…`) is the
+/// playlist `text`: served, and read, as if a site had it there.
+pub fn make(address: &str, text: String) {
+    let mut m = MADE.lock().unwrap();
+    m.retain(|(a, _)| a != address);
+    m.push_back((address.to_owned(), text));
+    while m.len() > KEPT * 4 {
+        m.pop_front();
+    }
+}
+
+/// The playlist made here for `address`, if it's one.
+pub(crate) fn made(address: &str) -> Option<String> {
+    (MADE.lock().unwrap().iter())
+        .find(|(a, _)| a == address)
+        .map(|(_, t)| t.clone())
+}
+
+/// A byte range as a playlist writes it ("<length>[@<start>]"), where
+/// one with no start follows the last part of the same file.
+fn byte_range(spec: &str, after: Option<u64>) -> Option<Range<u64>> {
+    let spec = spec.trim().trim_matches('"');
+    let (len, start) = match spec.split_once('@') {
+        Some((l, s)) => (l.trim().parse::<u64>().ok()?, s.trim().parse::<u64>().ok()?),
+        None => (spec.parse::<u64>().ok()?, after.unwrap_or(0)),
+    };
+    (len > 0).then(|| start..start + len)
 }
 
 struct Proxy {
@@ -239,6 +286,9 @@ fn rewrite(e: &mut Entry, token: &str, url: &Url, text: &str) -> Result<String> 
     let local = |e: &mut Entry, u: &Url, playlist: bool| {
         format!("/{token}/{}{}", e.number(u), ending(u, playlist))
     };
+    let local_part = |e: &mut Entry, u: &Url, range: Option<Range<u64>>| {
+        format!("/{token}/{}{}", e.part(u, range), ending(u, false))
+    };
     match m3u8::parse(text, url)? {
         Playlist::Master(m) => {
             let v = m
@@ -285,8 +335,33 @@ fn rewrite(e: &mut Entry, token: &str, url: &Url, text: &str) -> Result<String> 
         }
         Playlist::Media(_) => {
             let mut out = String::with_capacity(text.len());
+            // A byte range said for the next segment, and where each
+            // file's last part ended (a part each, given out whole).
+            let mut range: Option<String> = None;
+            let mut ends: HashMap<Url, u64> = HashMap::new();
             for line in text.lines() {
                 let line = line.trim_end();
+                if let Some(spec) = line.strip_prefix("#EXT-X-BYTERANGE:") {
+                    range = Some(spec.to_owned());
+                    continue;
+                }
+                if line.starts_with("#EXT-X-MAP:") && line.contains("BYTERANGE=") {
+                    // An init section that's part of a file.
+                    let quoted = |name: &str| {
+                        let at = line.find(&format!("{name}=\""))? + name.len() + 2;
+                        let len = line[at..].find('"')?;
+                        Some(&line[at..at + len])
+                    };
+                    let u = url.join(quoted("URI").context("an init section with no URI")?)?;
+                    let r = quoted("BYTERANGE")
+                        .and_then(|spec| byte_range(spec, Some(0)))
+                        .context("an init section's byte range isn't one")?;
+                    out.push_str(&format!(
+                        "#EXT-X-MAP:URI=\"{}\"\n",
+                        local_part(e, &u, Some(r))
+                    ));
+                    continue;
+                }
                 if line.starts_with('#') {
                     // A key's, an init section's address.
                     match line.find("URI=\"") {
@@ -306,7 +381,15 @@ fn rewrite(e: &mut Entry, token: &str, url: &Url, text: &str) -> Result<String> 
                     out.push('\n');
                 } else {
                     let u = url.join(line.trim())?;
-                    let at = local(e, &u, u.path().ends_with(".m3u8"));
+                    let at = match range.take() {
+                        Some(spec) => {
+                            let r = byte_range(&spec, ends.get(&u).copied())
+                                .context("a segment's byte range isn't one")?;
+                            ends.insert(u.clone(), r.end);
+                            local_part(e, &u, Some(r))
+                        }
+                        None => local(e, &u, u.path().ends_with(".m3u8")),
+                    };
                     out.push_str(&at);
                     out.push('\n');
                 }
@@ -386,15 +469,39 @@ async fn handle(p: Arc<Proxy>, mut sock: TcpStream) -> Result<()> {
     let found = n.and_then(|n| {
         let s = p.streams.lock().unwrap();
         let e = s.0.get(token)?;
-        let url = e.urls.get(n)?.clone();
+        let (url, range) = e.urls.get(n)?.clone();
         let cookie = (e.cookie.as_ref())
             .filter(|(domain, _)| on_domain(&url, domain))
             .map(|(_, c)| c.clone());
-        Some((url, e.referer.clone(), cookie))
+        Some((url, range, e.referer.clone(), cookie))
     });
-    let Some((url, referer, cookie)) = found else {
+    let Some((url, range, referer, cookie)) = found else {
         return respond(&mut sock, "404 Not Found", "text/plain", b"", only_head).await;
     };
+    // A playlist made here.
+    if let Some(text) = made(url.as_str()) {
+        let made = {
+            let mut s = p.streams.lock().unwrap();
+            s.0.get_mut(token).map(|e| rewrite(e, token, &url, &text))
+        };
+        return match made {
+            Some(Ok(t)) => {
+                respond(
+                    &mut sock,
+                    "200 OK",
+                    "application/vnd.apple.mpegurl",
+                    t.as_bytes(),
+                    only_head,
+                )
+                .await
+            }
+            Some(Err(e)) => {
+                tracing::info!("stream: {}: {e:#}", logged(&url));
+                respond(&mut sock, "502 Bad Gateway", "text/plain", b"", only_head).await
+            }
+            None => respond(&mut sock, "404 Not Found", "text/plain", b"", only_head).await,
+        };
+    }
     let mut req = p
         .http
         .get(url.clone())
@@ -402,6 +509,12 @@ async fn handle(p: Arc<Proxy>, mut sock: TcpStream) -> Result<()> {
         .timeout(Duration::from_secs(60));
     if let Some(r) = &referer {
         req = req.header(reqwest::header::REFERER, r);
+    }
+    if let Some(r) = &range {
+        req = req.header(
+            reqwest::header::RANGE,
+            format!("bytes={}-{}", r.start, r.end - 1),
+        );
     }
     if let Some(c) = &cookie {
         req = req.header(reqwest::header::COOKIE, c);
@@ -423,11 +536,23 @@ async fn handle(p: Arc<Proxy>, mut sock: TcpStream) -> Result<()> {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("application/octet-stream")
         .to_owned();
-    let body = resp
+    let whole = resp.status() != reqwest::StatusCode::PARTIAL_CONTENT;
+    let mut body = resp
         .bytes()
         .await
         .map_err(reqwest::Error::without_url)
         .context("the stream's part didn't come")?;
+    if let Some(r) = &range {
+        // A site that sent all of it: the part meant.
+        if whole {
+            let (start, end) = (r.start as usize, (r.end as usize).min(body.len()));
+            if start >= end {
+                return respond(&mut sock, "502 Bad Gateway", "text/plain", b"", only_head).await;
+            }
+            body = body.slice(start..end);
+        }
+        return respond(&mut sock, "200 OK", &kind, &body, only_head).await;
+    }
     let playlist = kind.to_ascii_lowercase().contains("mpegurl") || body.starts_with(b"#EXTM3U");
     if playlist {
         let text = String::from_utf8_lossy(&body).into_owned();

@@ -6,14 +6,15 @@
 //! plain text). Asked as their own pages ask; a site that asks for a
 //! browser check is left be.
 //!
-//! Official services (Pluto TV, Tubi, TVer, Niconico) are streamed the same
-//! way, but only streamed: never downloaded, ads in the stream left in, nothing
-//! with DRM.
+//! Official services (Pluto TV, Tubi, TVer, Niconico, Bilibili TV) are
+//! streamed the same way, but only streamed: never downloaded, ads in the
+//! stream left in, nothing with DRM.
 //! Official YouTube channels' episodes play only in YouTube's own
 //! embedded player (see `youtube`).
 
 pub mod anipm;
 pub mod anizone;
+pub mod bilibili;
 pub(crate) mod ja;
 pub mod niconico;
 pub mod pluto;
@@ -102,7 +103,11 @@ pub(crate) async fn resolution(
     site: &'static str,
 ) -> Option<u32> {
     let master = url::Url::parse(&s.master).ok()?;
-    if let Some((_, cookie)) = proxy::cookie_for(&s.master) {
+    // A playlist made here (see `proxy::make`), or one its site gives only
+    // with the cookie it set for the stream (see `proxy::cookie_for`).
+    let text = if let Some(text) = proxy::made(&s.master) {
+        Some(text)
+    } else if let Some((_, cookie)) = proxy::cookie_for(&s.master) {
         let mut req = http
             .get(master.clone())
             .header(reqwest::header::USER_AGENT, AGENT)
@@ -111,7 +116,11 @@ pub(crate) async fn resolution(
         if let Some(r) = &s.referer {
             req = req.header(reqwest::header::REFERER, r);
         }
-        let text = req.send().await.ok()?.text().await.ok()?;
+        Some(req.send().await.ok()?.text().await.ok()?)
+    } else {
+        None
+    };
+    if let Some(text) = text {
         return match crate::hls::m3u8::parse(&text, &master).ok()? {
             crate::hls::m3u8::Playlist::Master(m) => m
                 .best_variant(None)?
@@ -190,6 +199,7 @@ pub async fn stream(http: &reqwest::Client, ep: &StreamEpisode) -> Result<Stream
         StreamSite::Tubi => tubi::stream(http, &ep.url).await,
         StreamSite::TVer => tver::stream(http, &ep.url).await,
         StreamSite::Niconico => niconico::stream(http, &ep.url).await,
+        StreamSite::BilibiliTv => bilibili::stream(http, &ep.url).await,
         StreamSite::YouTube => bail!("YouTube's videos play only in its own player"),
         other => bail!("{} isn't a direct-download site", other.name()),
     }
@@ -251,13 +261,32 @@ async fn subtitle_ass(http: &reqwest::Client, s: &Stream, sub: &Sub) -> Option<S
     let ass = if sub.ass {
         body
     } else {
-        let cues = crate::hls::vtt::cues(&body, 0.0);
+        let cues = json_cues(&body).unwrap_or_else(|| crate::hls::vtt::cues(&body, 0.0));
         if cues.is_empty() {
             return None;
         }
         crate::hls::vtt::ass(&cues)
     };
     (!ass.trim().is_empty()).then_some(ass)
+}
+
+/// Subtitles written as a JSON list of cues (Bilibili TV's: `body`, each
+/// with `from` and `to` in seconds and its `content`).
+fn json_cues(text: &str) -> Option<Vec<crate::hls::vtt::Cue>> {
+    let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let cues: Vec<crate::hls::vtt::Cue> = (v["body"].as_array()?.iter())
+        .filter_map(|c| {
+            let (start, end) = (c["from"].as_f64()?, c["to"].as_f64()?);
+            // Its lines as ASS's (plain text: no override braces).
+            let text = (c["content"].as_str()?.lines())
+                .map(|l| l.trim().replace('{', "(").replace('}', ")"))
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join("\\N");
+            (end > start && !text.is_empty()).then_some(crate::hls::vtt::Cue { start, end, text })
+        })
+        .collect();
+    (!cues.is_empty()).then_some(cues)
 }
 
 /// The stream's best subtitles beside the video (in place of any the
@@ -330,14 +359,14 @@ impl Playable {
 
 /// Where a show's episodes are on the sites (by AniList ID): AniZone's,
 /// then ani.pm's, then the official services' (Pluto TV's, Tubi's,
-/// TVer's, Niconico's, YouTube's); kept a while.
+/// TVer's, Niconico's, Bilibili TV's, YouTube's); kept a while.
 type Kept = Vec<(u64, std::time::Instant, Vec<StreamEpisode>)>;
 static FOUND: std::sync::Mutex<Kept> = std::sync::Mutex::new(Vec::new());
 
 /// A show's episodes on the sites (AniZone's, then ani.pm's, then Pluto
 /// TV's, then Tubi's, then TVer's (in Japan), then Niconico's (mostly in
-/// Japan), then the YouTube channels', where you are as Pluto's session says:
-/// see `youtube`).
+/// Japan), then Bilibili TV's (where it's shown), then the YouTube
+/// channels', where you are as Pluto's session says: see `youtube`).
 pub async fn episodes(
     http: &reqwest::Client,
     anilist: u64,
@@ -360,17 +389,18 @@ pub async fn episodes(
         let country = pluto::country(http).await;
         (found, youtube::find(http, want, country.as_deref()).await)
     };
-    let (zone, pm, (pluto, youtube), tubi, tver, niconico) = tokio::join!(
+    let (zone, pm, (pluto, youtube), tubi, tver, niconico, bilibili) = tokio::join!(
         anizone::find(http, want),
         anipm::find(http, anilist, &want.title),
         official,
         tubi::find(http, want),
         tver::find(http, want),
-        niconico::find(http, want)
+        niconico::find(http, want),
+        bilibili::find(http, want)
     );
     let mut out = Vec::new();
     let mut failed = Vec::new();
-    for found in [zone, pm, pluto, tubi, tver, niconico, youtube] {
+    for found in [zone, pm, pluto, tubi, tver, niconico, bilibili, youtube] {
         match found {
             Ok(Some(f)) => out.extend(f.episodes),
             Ok(None) => {}
@@ -529,6 +559,24 @@ mod tests {
             got,
             [("eng", "English [Fansub]"), ("spa", "Spanish (European)")]
         );
+    }
+
+    #[test]
+    fn reads_json_subtitles() {
+        let cues = json_cues(
+            r#"{"font_size":0.4,"body":[{"from":1.5,"to":3.0,"content":"Lamps on\n{the} street"},{"from":4.0,"to":4.0,"content":"x"},{"from":5.0,"to":6.0,"content":" "}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cues,
+            [crate::hls::vtt::Cue {
+                start: 1.5,
+                end: 3.0,
+                text: "Lamps on\\N(the) street".into()
+            }]
+        );
+        assert!(json_cues("WEBVTT\n\n00:01.000 --> 00:02.000\nhi").is_none());
+        assert!(json_cues("{\"body\": []}").is_none());
     }
 
     #[test]
