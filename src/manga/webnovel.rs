@@ -6,9 +6,10 @@
 //! Asked politely (spaced); a browser check is left alone.
 //!
 //! The other sites a novel's chapters come from (Kakuyomu's, in Japanese;
-//! Project Gutenberg's books, old enough to be anyone's) are read the same way: what's here about a chapter (`is_chapter`,
-//! `chapter_text`, `epub`, `site_of`) is any of theirs, and `look` finds a
-//! novel on the first of them that has it.
+//! Standard Ebooks' and Project Gutenberg's books, old enough to be
+//! anyone's) are read the same way: what's here about a chapter
+//! (`is_chapter`, `chapter_text`, `epub`, `site_of`) is any of theirs, and
+//! `look` finds a novel on the first of them that has it.
 
 use std::io::Write;
 use std::sync::{LazyLock, Mutex};
@@ -45,7 +46,10 @@ fn base() -> String {
 
 /// Whether a chapter's a web novel's (from any of the sites).
 pub fn is_chapter(id: &str) -> bool {
-    id.starts_with(PREFIX) || super::kakuyomu::is_chapter(id) || super::gutenberg::is_chapter(id)
+    id.starts_with(PREFIX)
+        || super::kakuyomu::is_chapter(id)
+        || super::gutenberg::is_chapter(id)
+        || super::standard_ebooks::is_chapter(id)
 }
 
 /// The site a web novel's chapter is from ("Novel Phoenix").
@@ -54,6 +58,8 @@ pub fn site_of(id: &str) -> &'static str {
         super::kakuyomu::NAME
     } else if super::gutenberg::is_chapter(id) {
         super::gutenberg::NAME
+    } else if super::standard_ebooks::is_chapter(id) {
+        super::standard_ebooks::NAME
     } else {
         NAME
     }
@@ -75,6 +81,9 @@ pub fn web(id: &str) -> Option<String> {
     }
     if super::gutenberg::is_chapter(id) {
         return super::gutenberg::web(id);
+    }
+    if super::standard_ebooks::is_chapter(id) {
+        return super::standard_ebooks::web(id);
     }
     Some(format!("{}{}", base(), id.strip_prefix(PREFIX)?))
 }
@@ -340,15 +349,16 @@ pub async fn chapters(http: &reqwest::Client, slug: &str) -> Result<Vec<Chapter>
 /// The sites a novel's chapters are looked for on, in order: Novel
 /// Phoenix (in English); a Japanese novel's (`japanese`) own site too,
 /// Kakuyomu (in Japanese): first when you read Japanese (`japanese_first`),
-/// else after; a novel in the public domain (`public_domain`), Project
-/// Gutenberg's book of it before them all (the whole book, published).
+/// else after; a novel in the public domain (`public_domain`), its book
+/// on Standard Ebooks and on Project Gutenberg before them all (the whole
+/// book, published; Standard Ebooks' editions the more carefully made).
 pub fn sites(japanese: bool, japanese_first: bool, public_domain: bool) -> Vec<&'static str> {
     let mut sites = vec![NAME];
     if japanese {
         sites.insert(usize::from(!japanese_first), super::kakuyomu::NAME);
     }
     if public_domain {
-        sites.insert(0, super::gutenberg::NAME);
+        sites.splice(0..0, [super::standard_ebooks::NAME, super::gutenberg::NAME]);
     }
     sites
 }
@@ -365,10 +375,16 @@ pub async fn look(
     japanese_first: bool,
     public_domain: bool,
 ) -> Result<Vec<Chapter>> {
-    use super::{gutenberg, kakuyomu};
+    use super::{gutenberg, kakuyomu, standard_ebooks};
     let mut failed: Option<anyhow::Error> = None;
     for site in sites(japanese, japanese_first, public_domain) {
-        let found = if site == gutenberg::NAME {
+        let found = if site == standard_ebooks::NAME {
+            match standard_ebooks::find(http, names).await {
+                Ok(Some(book)) => standard_ebooks::chapters(http, &book).await,
+                Ok(None) => Ok(Vec::new()),
+                Err(e) => Err(e),
+            }
+        } else if site == gutenberg::NAME {
             match gutenberg::find(http, names).await {
                 Ok(Some(book)) => gutenberg::chapters(http, book).await,
                 Ok(None) => Ok(Vec::new()),
@@ -442,6 +458,9 @@ pub async fn chapter_text(http: &reqwest::Client, id: &str) -> Result<Text> {
     }
     if super::gutenberg::is_chapter(id) {
         return super::gutenberg::chapter_text(http, id).await;
+    }
+    if super::standard_ebooks::is_chapter(id) {
+        return super::standard_ebooks::chapter_text(http, id).await;
     }
     let Some(path) = id.strip_prefix(PREFIX) else {
         bail!("not a {NAME} chapter");
@@ -537,6 +556,18 @@ pub fn title_of(c: &Chapter) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn looks_on_the_right_sites_in_order() {
+        use super::super::{gutenberg, kakuyomu, standard_ebooks};
+        assert_eq!(sites(false, false, false), [NAME]);
+        assert_eq!(sites(true, true, false), [kakuyomu::NAME, NAME]);
+        assert_eq!(
+            sites(true, false, true),
+            [standard_ebooks::NAME, gutenberg::NAME, NAME, kakuyomu::NAME],
+            "an old novel's book first, the more carefully made edition before the other"
+        );
+    }
 
     #[test]
     fn reads_its_pages() {

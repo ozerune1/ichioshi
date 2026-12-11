@@ -1,6 +1,6 @@
 //! Anime episodes played without saving them: from the direct-download
 //! sites (AniZone's, then ani.pm's) and the official services (Pluto TV, Tubi,
-//! YouTube's channels: first, unless the player's settings say last),
+//! TVer, Niconico, YouTube's channels: first, unless the player's settings say last),
 //! through the stream server here (see `crate::ddl::proxy`), with each
 //! language's best subtitles beside it. YouTube's play in its own player
 //! (a web view), never in a watch party. So does an anime's trailer
@@ -48,6 +48,9 @@ impl App {
         .flatten()
         .collect();
         names.extend(details.map(|d| d.synonyms.clone()).unwrap_or_default());
+        // Its Japanese name last (Japan's services know it by that; the
+        // others search the ones before it first).
+        names.extend(details.and_then(|d| d.native.clone()));
         names.dedup();
         let title = series
             .map(|s| s.title().to_owned())

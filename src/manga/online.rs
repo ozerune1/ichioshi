@@ -3,10 +3,11 @@
 //! first and latest of each series; WEBTOON's Originals; VIZ: Shonen
 //! Jump's and VIZ Manga's first and latest; Kodansha's, and Omoi's, a
 //! store of several publishers'; Manga UP!, Square Enix's: what each has
-//! free now); for those who
-//! read Japanese, the Japanese publishers' (the GigaViewer sites: Shonen
-//! Jump+ and others; KadoComi; Manga UP! Japan; Zebrack: what each has
-//! free now); Weeb Central (its official
+//! free now; Manta's and Tappytoon's first episodes of their webtoons,
+//! Tappytoon's asked as a guest); for those who read Japanese, the
+//! Japanese publishers' (the GigaViewer sites: Shonen Jump+ and others;
+//! KadoComi; Manga UP! Japan; Zebrack: what each has free now); Weeb
+//! Central (its official
 //! translations, as lossless pictures), MangaPill and Mangadot (its API:
 //! series known by their AniList IDs, chapters publishers put up among
 //! them); and for 18+ manga, nhentai (its API, as its docs ask: the app
@@ -23,7 +24,9 @@ mod kadocomi;
 mod mangaplus;
 mod mangaup;
 mod mangaup_japan;
+mod manta;
 mod proto;
+mod tappytoon;
 mod viz;
 mod webtoon;
 mod zebrack;
@@ -49,6 +52,8 @@ static MANGAUP_API: Throttle = Throttle::new(Duration::from_millis(700));
 static KADOCOMI_API: Throttle = Throttle::new(Duration::from_millis(500));
 static MANGAUP_JAPAN_PAGES: Throttle = Throttle::new(Duration::from_millis(700));
 static ZEBRACK_API: Throttle = Throttle::new(Duration::from_millis(700));
+static TAPPYTOON_API: Throttle = Throttle::new(Duration::from_millis(500));
+static MANTA_API: Throttle = Throttle::new(Duration::from_millis(500));
 // nhentai's limits for apps without an account: 20 galleries and 10
 // searches a minute.
 static NHENTAI_API: Throttle = Throttle::new(Duration::from_millis(3200));
@@ -69,6 +74,8 @@ pub static GIGAVIEWER_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static KADOCOMI_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static MANGAUP_JAPAN_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static ZEBRACK_BASE: Mutex<Option<String>> = Mutex::new(None);
+pub static TAPPYTOON_BASE: Mutex<Option<String>> = Mutex::new(None);
+pub static MANTA_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static NHENTAI_BASE: Mutex<Option<String>> = Mutex::new(None);
 
 /// The browsers' own, as the sites see most.
@@ -89,6 +96,8 @@ pub enum Site {
     Viz,
     Kodansha,
     Omoi,
+    Tappytoon,
+    Manta,
     MangaUp,
     /// A GigaViewer site (which: its place in `gigaviewer::GIGAS`).
     Giga(u8),
@@ -103,12 +112,14 @@ pub enum Site {
 
 /// The sites for manga (where two have a chapter as good, the first's: a
 /// publisher's own before another's copy).
-pub const SITES: [Site; 9] = [
+pub const SITES: [Site; 11] = [
     Site::MangaPlus,
     Site::Webtoon,
     Site::Viz,
     Site::Kodansha,
     Site::Omoi,
+    Site::Tappytoon,
+    Site::Manta,
     Site::MangaUp,
     Site::WeebCentral,
     Site::MangaPill,
@@ -152,6 +163,8 @@ impl Site {
             Site::Viz => "VIZ",
             Site::Kodansha => "Kodansha",
             Site::Omoi => "Omoi",
+            Site::Tappytoon => "Tappytoon",
+            Site::Manta => "Manta",
             Site::MangaUp => "Manga UP!",
             Site::Giga(i) => gigaviewer::GIGAS[usize::from(i)].name,
             Site::KadoComi => "KadoComi",
@@ -172,6 +185,8 @@ impl Site {
             Site::Viz => "viz:",
             Site::Kodansha => "kds:",
             Site::Omoi => "omoi:",
+            Site::Tappytoon => "tt:",
+            Site::Manta => "manta:",
             Site::MangaUp => "mup:",
             Site::Giga(i) => gigaviewer::GIGAS[usize::from(i)].prefix,
             Site::KadoComi => "kado:",
@@ -223,6 +238,8 @@ impl Site {
             Site::Viz => (&VIZ_BASE, viz::WEB),
             Site::Kodansha => (&KODANSHA_BASE, azuki::API),
             Site::Omoi => (&OMOI_BASE, azuki::API),
+            Site::Tappytoon => (&TAPPYTOON_BASE, tappytoon::API),
+            Site::Manta => (&MANTA_BASE, manta::WEB),
             Site::MangaUp => (&MANGAUP_BASE, mangaup::API),
             Site::WeebCentral => (&WEEB_CENTRAL_BASE, "https://weebcentral.com"),
             Site::MangaPill => (&MANGAPILL_BASE, "https://mangapill.com"),
@@ -257,6 +274,7 @@ impl Site {
             Site::Omoi if base == azuki::API => azuki::OMOI_WEB.to_owned(),
             Site::Zebrack if base == zebrack::API => zebrack::WEB.to_owned(),
             Site::MangaUp if base == mangaup::API => mangaup::WEB.to_owned(),
+            Site::Tappytoon if base == tappytoon::API => tappytoon::WEB.to_owned(),
             _ => base,
         }
     }
@@ -268,7 +286,7 @@ impl Site {
 
     /// What it's asked with besides (MANGA Plus: its reader's session;
     /// VIZ, a picture's address: as its reader asks; Kodansha's and Omoi's
-    /// service: which of them asks).
+    /// service: which of them asks; Manta's API: as its site asks it).
     fn headers(self, path: &str) -> &'static [(&'static str, &'static str)] {
         static MANGAPLUS: LazyLock<[(&str, &str); 2]> = LazyLock::new(mangaplus::headers);
         static KODANSHA: LazyLock<[(&str, &str); 1]> = LazyLock::new(|| {
@@ -284,6 +302,7 @@ impl Site {
             Site::Kodansha => &*KODANSHA,
             Site::Omoi if !path.contains("/discover?") => &*OMOI,
             Site::MangaUpJapan if mangaup_japan::for_scripts(path) => &[("rsc", "1")],
+            Site::Manta => &[("Origin", manta::WEB), ("Accept-Language", "en")],
             Site::Viz if path.contains("/manga/get_manga_url") => &[
                 ("X-Client-Login", "false"),
                 ("X-Requested-With", "XMLHttpRequest"),
@@ -299,6 +318,8 @@ impl Site {
             Site::Viz => &VIZ_PAGES,
             Site::Kodansha => &KODANSHA_API,
             Site::Omoi => &OMOI_API,
+            Site::Tappytoon => &TAPPYTOON_API,
+            Site::Manta => &MANTA_API,
             Site::MangaUp => &MANGAUP_API,
             Site::Giga(i) => &gigaviewer::THROTTLES[usize::from(i)],
             Site::KadoComi => &KADOCOMI_API,
@@ -322,6 +343,8 @@ impl Site {
                 let uuid = azuki::chapter_uuid(rest);
                 format!("{}{}", site.home(), &rest[uuid.len()..])
             }
+            Site::Tappytoon => format!("{}/en/chapters/{rest}", site.home()),
+            Site::Manta => format!("{}/episodes/{rest}", site.base()),
             Site::Giga(_) => format!("{}{}", site.base(), gigaviewer::episode_path(rest)),
             Site::KadoComi => {
                 format!(
@@ -726,6 +749,15 @@ async fn ask(
         for (k, v) in site.headers(&url) {
             req = req.header(*k, *v);
         }
+        // (Tappytoon's API: with the guest session its site gave.)
+        if site == Site::Tappytoon && !url.contains(tappytoon::GUEST_PAGE) {
+            let guest = tappytoon::GUEST.lock().unwrap().clone();
+            if let Some(g) = guest {
+                req = req
+                    .header(reqwest::header::AUTHORIZATION, g.authorization)
+                    .header("X-Device-Uuid", g.device);
+            }
+        }
         let resp = req
             .timeout(Duration::from_secs(30))
             .send()
@@ -762,13 +794,46 @@ async fn ask(
     Ok(body)
 }
 
+/// Tappytoon's API asked as a guest: with the guest session its site's
+/// page gives every visitor, asked for first, and again once when it has
+/// run out (its API says 401).
+async fn tappytoon_get(http: &reqwest::Client, path: &str) -> Result<String> {
+    let fresh = tappytoon::GUEST.lock().unwrap().is_none();
+    if fresh {
+        tappytoon_guest(http).await?;
+    }
+    match get(http, Site::Tappytoon, path).await {
+        Err(e) if !fresh && format!("{e:#}").contains(" 401") => {
+            tappytoon_guest(http).await?;
+            get(http, Site::Tappytoon, path).await
+        }
+        answer => answer,
+    }
+}
+
+/// A guest session on Tappytoon's API, from its site's page.
+async fn tappytoon_guest(http: &reqwest::Client) -> Result<()> {
+    let site = Site::Tappytoon;
+    let page = get(
+        http,
+        site,
+        &format!("{}{}", site.home(), tappytoon::GUEST_PAGE),
+    )
+    .await?;
+    let guest = tappytoon::guest(&page).context("Tappytoon's page gave no guest session")?;
+    *tappytoon::GUEST.lock().unwrap() = Some(guest);
+    Ok(())
+}
+
 /// The manga on a site: the first of its search results (by each of the
-/// manga's names in turn) with one of its names.
+/// manga's names in turn) with one of its names. A series its site rates
+/// 18+ is only found with the 18+ setting on (`adult`).
 pub async fn find(
     http: &reqwest::Client,
     site: Site,
     anilist: Option<u64>,
     names: &[String],
+    adult: bool,
 ) -> Result<Option<Series>> {
     let wanted: Vec<String> = names
         .iter()
@@ -833,6 +898,11 @@ pub async fn find(
             Site::Omoi => azuki::discover(
                 &get(http, site, &azuki::search_path(site, &site.home(), &q)).await?,
             ),
+            Site::Tappytoon => tappytoon::search(
+                &tappytoon_get(http, &tappytoon::search_path(&q)).await?,
+                adult,
+            ),
+            Site::Manta => manta::search(&get(http, site, &manta::search_path(&q)).await?, adult),
             Site::MangaUp => {
                 mangaup::search(&get_bytes(http, site, &mangaup::search_path(&q)).await?)
             }
@@ -939,6 +1009,13 @@ pub async fn chapters(http: &reqwest::Client, series: &Series) -> Result<Vec<Cha
             let list = get(http, series.site, &azuki::chapters_path(uuid)).await?;
             azuki::chapters(series.site, slug, &list, &volumes, chrono::Utc::now())
         }
+        Site::Tappytoon => tappytoon::chapters(
+            &tappytoon_get(http, &tappytoon::chapters_path(tappytoon::id(&series.path))).await?,
+        ),
+        Site::Manta => manta::episodes(
+            &get(http, series.site, &manta::series_path(&series.path)).await?,
+            chrono::Utc::now(),
+        ),
         Site::MangaUp => mangaup::chapters(
             &series.path,
             &get_bytes(http, series.site, &mangaup::detail_path(&series.path)).await?,
@@ -1117,6 +1194,31 @@ pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<(Vec<Stri
             })?;
             azuki::pages(site, &body)?
         }
+        Site::Tappytoon => {
+            // Its very high quality pictures, where the series has them
+            // (others answer 404), else its high quality ones.
+            let mut urls = Vec::new();
+            for variant in ["super_high", "high"] {
+                match tappytoon_get(http, &tappytoon::pages_path(rest, variant)).await {
+                    Ok(body) => {
+                        urls = tappytoon::pages(&body)?;
+                        if !urls.is_empty() {
+                            break;
+                        }
+                    }
+                    Err(_) if variant == "super_high" => {}
+                    Err(e) => {
+                        let e = format!("{e:#}");
+                        if [" 401", " 402", " 403"].iter().any(|s| e.contains(s)) {
+                            bail!("Tappytoon sells this episode; it isn't free to read now");
+                        }
+                        bail!(e);
+                    }
+                }
+            }
+            urls
+        }
+        Site::Manta => manta::pages(&get(http, site, &manta::episode_path(rest)).await?)?,
         Site::Mangadot => {
             let Some((source, id)) = mangadot_source(rest) else {
                 bail!("not a Mangadot chapter");
@@ -1246,6 +1348,8 @@ pub fn rank(c: &Chapter) -> u8 {
             | Site::Viz
             | Site::Kodansha
             | Site::Omoi
+            | Site::Tappytoon
+            | Site::Manta
             | Site::MangaUp
             | Site::Giga(_)
             | Site::KadoComi
@@ -1922,7 +2026,7 @@ mod tests {
         let http = reqwest::Client::new();
         let names = vec!["Ink Road".to_owned()];
         let series = rt
-            .block_on(find(&http, Site::Mangadot, Some(222), &names))
+            .block_on(find(&http, Site::Mangadot, Some(222), &names, false))
             .unwrap()
             .expect("found");
         assert_eq!(series.path, "8", "the one AniList's 222 is on");
@@ -1980,7 +2084,7 @@ mod tests {
         );
         // Of its name, but AniList's ID on neither: none.
         assert!(
-            rt.block_on(find(&http, Site::Mangadot, Some(333), &names))
+            rt.block_on(find(&http, Site::Mangadot, Some(333), &names, false))
                 .unwrap()
                 .is_none()
         );
@@ -2066,7 +2170,7 @@ mod tests {
         let names = vec!["Ink Road".to_owned()];
 
         let series = rt
-            .block_on(find(&http, Site::Kodansha, None, &names))
+            .block_on(find(&http, Site::Kodansha, None, &names, false))
             .unwrap()
             .expect("found");
         assert_eq!(series.path, "kd-1/ink-road");
@@ -2094,7 +2198,7 @@ mod tests {
         );
 
         let series = rt
-            .block_on(find(&http, Site::Omoi, None, &names))
+            .block_on(find(&http, Site::Omoi, None, &names, false))
             .unwrap()
             .expect("found");
         assert_eq!(series.path, "om-1/ink-road");
@@ -2198,7 +2302,7 @@ mod tests {
         assert!(sites(true).contains(&site));
         let names = vec!["Lamp Street".to_owned(), "灯の街".to_owned()];
         let series = rt
-            .block_on(find(&http, site, None, &names))
+            .block_on(find(&http, site, None, &names, false))
             .unwrap()
             .expect("found");
         assert_eq!(series.path, "12", "the one of its name, not the spin-off");
@@ -2306,7 +2410,7 @@ mod tests {
         assert!(Site::KadoComi.japanese());
         let names = vec!["Lamp Street".to_owned(), "灯の街".to_owned()];
         let series = rt
-            .block_on(find(&http, Site::KadoComi, None, &names))
+            .block_on(find(&http, Site::KadoComi, None, &names, false))
             .unwrap()
             .expect("found");
         assert_eq!(series.path, "W1");
@@ -2378,7 +2482,7 @@ mod tests {
         assert!(site.japanese());
         let names = vec!["Lamp Street".to_owned(), "灯の街".to_owned()];
         let series = rt
-            .block_on(find(&http, site, None, &names))
+            .block_on(find(&http, site, None, &names, false))
             .unwrap()
             .expect("found");
         assert_eq!(series.path, "78");
@@ -2457,7 +2561,7 @@ mod tests {
         assert!(site.japanese());
         let names = vec!["灯の街".to_owned()];
         let series = rt
-            .block_on(find(&http, site, None, &names))
+            .block_on(find(&http, site, None, &names, false))
             .unwrap()
             .expect("found");
         assert_eq!(series.path, "12");
@@ -2542,7 +2646,7 @@ mod tests {
         assert!(!site.japanese() && SITES.contains(&site));
         let names = vec!["Ink Road".to_owned()];
         let series = rt
-            .block_on(find(&http, site, None, &names))
+            .block_on(find(&http, site, None, &names, false))
             .unwrap()
             .expect("found");
         assert_eq!(series.path, "7");
@@ -2561,6 +2665,304 @@ mod tests {
         assert_eq!(urls, [format!("{server}/p/1.png#aes={key}&iv={iv}")]);
         let bytes = rt.block_on(picture(&http, &urls[0], &referer)).unwrap();
         assert_eq!(bytes, png, "decrypted as its reader does");
+    }
+
+    /// Manta: found (its 18+ version only with the 18+ setting on, then
+    /// before the other), its free episodes listed, a free one's pictures
+    /// without the series' banner after them; a locked one said so.
+    #[test]
+    fn reads_manta() {
+        let _net = crate::mock_http::mocked();
+        use crate::mock_http::{Resp, mock};
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *MANTA_BASE.lock().unwrap() = None;
+            }
+        }
+        let png = {
+            let img = image::RgbaImage::from_pixel(4, 6, image::Rgba([60, 160, 90, 255]));
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let picture_bytes = png.clone();
+        let server = rt.block_on(mock(move |req| {
+            let path = req.target.split('?').next().unwrap();
+            let json = |v: serde_json::Value| Resp::html(200, &v.to_string());
+            let host = req.headers["host"].clone();
+            if path.starts_with("/front/") || path.starts_with("/manta/") {
+                assert_eq!(req.query()["lang"], "en");
+                assert_eq!(
+                    req.headers.get("accept-language").map(String::as_str),
+                    Some("en")
+                );
+            }
+            match path {
+                "/manta/v1/search/series" => {
+                    assert_eq!(req.query()["q"], "night tide");
+                    json(serde_json::json!({"data": [
+                        {"id": 7, "type": 40, "data": {"title": {"en": "Night Tide"},
+                            "ageRating": {"rate": 30}}},
+                        {"id": 8, "type": 10, "data": {"title": {"en": "Night Tide"},
+                            "ageRating": {"rate": 30}}},
+                        {"id": 9, "type": 10, "data": {"title": {"en": "Night Tide [Full ver.]"},
+                            "ageRating": {"rate": 40}}},
+                    ]}))
+                }
+                "/front/v1/series/8" => json(serde_json::json!({"data": {"id": 8, "episodes": [
+                    {"id": 103, "ord": 3, "data": {"title": "Episode 2"},
+                        "openAt": "2024-01-03T00:00:00.000Z", "lockData": {"state": 30}},
+                    {"id": 102, "ord": 2, "data": {"title": "Episode 1"},
+                        "openAt": "2024-01-02T00:00:00.000Z", "lockData": {"state": 110}},
+                    {"id": 101, "ord": 1, "data": {"title": "Prologue"},
+                        "openAt": "2024-01-01T00:00:00.000Z"},
+                    {"id": 104, "ord": 4, "data": {"title": "Side Story 1"},
+                        "openAt": "2024-01-04T00:00:00.000Z", "lockData": {"state": 130}},
+                    {"id": 105, "ord": 5, "data": {"title": "S2 Episode 3: The Harbor"},
+                        "openAt": "2024-01-05T00:00:00.000Z", "lockData": {"state": 130}},
+                    {"id": 106, "ord": 6, "data": {"title": "Episode 4"},
+                        "openAt": "2999-01-01T00:00:00.000Z"},
+                ]}})),
+                "/front/v1/episodes/102" => json(serde_json::json!({"data": {
+                "isPreview": false,
+                "cutImages": [
+                    {"id": 1, "downloadUrl": format!("http://{host}/cut/1.jpg?sign=a")},
+                    {"id": 2, "downloadUrl": format!("http://{host}/cut/2.jpg?sign=b")},
+                    {"downloadUrl": format!("http://{host}/banner.jpg")},
+                ]}})),
+                "/front/v1/episodes/103" => json(serde_json::json!({"data": {
+                "cutImages": [
+                    {"id": 1, "downloadUrl": format!("http://{host}/cut/1.jpg?sign=a")},
+                    {"id": 2, "downloadUrl": format!("http://{host}/just-black.jpg")},
+                ]}})),
+                "/cut/1.jpg" => Resp::binary(200, picture_bytes.clone()),
+                other => panic!("unexpected {other}"),
+            }
+        }));
+        *MANTA_BASE.lock().unwrap() = Some(server.clone());
+        let _reset = Reset;
+        let http = reqwest::Client::new();
+        let names = vec!["Night Tide".to_owned()];
+
+        let series = rt
+            .block_on(find(&http, Site::Manta, None, &names, false))
+            .unwrap()
+            .expect("found");
+        assert_eq!(
+            series.path, "8",
+            "its comic, not its novel nor its 18+ version"
+        );
+        let grown = rt
+            .block_on(find(&http, Site::Manta, None, &names, true))
+            .unwrap()
+            .expect("found");
+        assert_eq!(grown.path, "9", "with the 18+ setting on, its full version");
+        assert_eq!(grown.titles, ["Night Tide"]);
+
+        let list = rt.block_on(chapters(&http, &series)).unwrap();
+        let shown: Vec<(&str, Option<&str>, Option<&str>)> = list
+            .iter()
+            .map(|c| (c.id.as_str(), c.number.as_deref(), c.title.as_deref()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("manta:101", Some("0"), Some("Prologue")),
+                ("manta:102", Some("1"), None),
+                ("manta:105", Some("3"), Some("S2 Episode 3: The Harbor")),
+            ],
+            "free ones only, oldest first; locked, unnumbered and coming ones left out"
+        );
+        assert_eq!(rank(&list[0]), 3);
+        assert_eq!(
+            Site::web(&list[1].id),
+            Some(format!("{server}/episodes/102"))
+        );
+
+        let (urls, referer) = rt.block_on(pages(&http, &list[1].id)).unwrap();
+        assert_eq!(
+            urls,
+            [
+                format!("{server}/cut/1.jpg?sign=a"),
+                format!("{server}/cut/2.jpg?sign=b"),
+            ],
+            "the series' banner left out"
+        );
+        let bytes = rt.block_on(picture(&http, &urls[0], &referer)).unwrap();
+        assert_eq!(bytes, png);
+        let err = rt.block_on(pages(&http, "manta:103")).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Manta sells this episode; it isn't free to read now"
+        );
+    }
+
+    /// Tappytoon, as a guest: its guest session read from its site's page
+    /// (and read again once it's run out), a series found (one for adults
+    /// only with the 18+ setting on; one a guest can't read never), its
+    /// free episodes listed, an episode's best pictures; a sold one said
+    /// so.
+    #[test]
+    fn reads_tappytoon() {
+        let _net = crate::mock_http::mocked();
+        use crate::mock_http::{Resp, mock};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *TAPPYTOON_BASE.lock().unwrap() = None;
+                *tappytoon::GUEST.lock().unwrap() = None;
+            }
+        }
+        let png = {
+            let img = image::RgbaImage::from_pixel(4, 6, image::Rgba([60, 160, 90, 255]));
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let pages_asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let guests = std::sync::Arc::new(AtomicUsize::new(0));
+        let (asked, given, picture_bytes) = (pages_asked.clone(), guests.clone(), png.clone());
+        let server = rt.block_on(mock(move |req| {
+            let path = req.target.split('?').next().unwrap();
+            let json = |v: serde_json::Value| Resp::html(200, &v.to_string());
+            let host = req.headers["host"].clone();
+            let auth = req.headers.get("authorization").cloned();
+            if path == "/en/comics/discover" {
+                assert_eq!(auth, None, "its page asked as a browser would");
+                let n = given.fetch_add(1, Ordering::SeqCst) + 1;
+                let data = serde_json::json!({"props": {"initialState": {"axios": {
+                    "baseURL": "https://api.example",
+                    "headers": {"Authorization": format!("Bearer guest-{n}"),
+                                "X-Device-Uuid": "device-1"}}}}});
+                return Resp::html(
+                    200,
+                    &format!(
+                        r#"<html><script id="__NEXT_DATA__" type="application/json">{data}</script></html>"#
+                    ),
+                );
+            }
+            if path.starts_with("/cut/") {
+                return Resp::binary(200, picture_bytes.clone());
+            }
+            // (The first guest session has run out.)
+            if auth.as_deref() != Some("Bearer guest-1") {
+                return Resp::html(401, r#"{"message": "expired"}"#);
+            }
+            assert_eq!(req.headers.get("x-device-uuid").map(String::as_str), Some("device-1"));
+            assert_eq!(req.query()["locale"], "en");
+            match path {
+                "/comics" => {
+                    assert_eq!(req.query()["keyword"], "lamp street");
+                    json(serde_json::json!([
+                        {"id": 5, "slug": "lamp-street-mature", "title": "Lamp Street",
+                         "isAccessible": true,
+                         "ageRating": {"name": "Mature", "canUserRead": false}},
+                        {"id": 6, "slug": "lamp-street", "title": "Lamp Street",
+                         "isAccessible": true,
+                         "ageRating": {"name": "Teen", "canUserRead": true}},
+                    ]))
+                }
+                "/comics/6/chapters" => json(serde_json::json!([
+                    {"id": 63, "order": 2, "title": "Episode 2", "subtitle": "",
+                     "isAccessible": true, "isFree": false},
+                    {"id": 62, "order": 1, "title": "Episode 1", "subtitle": "The Lamplighter",
+                     "isAccessible": true, "isFree": true},
+                    {"id": 61, "order": 0, "title": "Prologue", "subtitle": "",
+                     "isAccessible": true, "isFree": true,
+                     "willAccessibleAt": "2024-01-01T00:00:00Z"},
+                    {"id": 64, "order": 3, "title": "Special", "subtitle": "",
+                     "isAccessible": true, "isFree": true},
+                    {"id": 65, "order": 4, "title": "Episode 4", "subtitle": "",
+                     "isAccessible": false, "isFree": true},
+                ])),
+                "/content-delivery/contents" => {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    match (req.query()["chapterId"].as_str(), req.query()["variant"].as_str()) {
+                        ("62", "super_high") => Resp::html(404, r#"{"message": "none"}"#),
+                        ("62", "high") => json(serde_json::json!({"media": [
+                            {"path": format!("http://{host}/cut/1.jpg")},
+                            {"path": format!("http://{host}/cut/2.jpg")},
+                        ]})),
+                        ("63", _) => Resp::html(403, r#"{"message": "locked"}"#),
+                        other => panic!("unexpected {other:?}"),
+                    }
+                }
+                other => panic!("unexpected {other}"),
+            }
+        }));
+        *TAPPYTOON_BASE.lock().unwrap() = Some(server.clone());
+        let _reset = Reset;
+        // An earlier guest session, run out by now.
+        *tappytoon::GUEST.lock().unwrap() = Some(tappytoon::Guest {
+            authorization: "Bearer guest-0".into(),
+            device: "device-0".into(),
+        });
+        let http = reqwest::Client::new();
+        let names = vec!["Lamp Street".to_owned()];
+
+        let series = rt
+            .block_on(find(&http, Site::Tappytoon, None, &names, false))
+            .unwrap()
+            .expect("found");
+        assert_eq!(
+            series.path, "6/lamp-street",
+            "not the one a guest can't read"
+        );
+        assert_eq!(
+            guests.load(Ordering::SeqCst),
+            1,
+            "its guest session asked again"
+        );
+        let grown = rt
+            .block_on(find(&http, Site::Tappytoon, None, &names, true))
+            .unwrap()
+            .expect("found");
+        assert_eq!(
+            grown.path, "6/lamp-street",
+            "a guest can't read it, 18+ or not"
+        );
+
+        let list = rt.block_on(chapters(&http, &series)).unwrap();
+        let shown: Vec<(&str, Option<&str>, Option<&str>)> = list
+            .iter()
+            .map(|c| (c.id.as_str(), c.number.as_deref(), c.title.as_deref()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("tt:61", Some("0"), Some("Prologue")),
+                ("tt:62", Some("1"), Some("The Lamplighter")),
+            ],
+            "free ones only, oldest first; an unnumbered one left out"
+        );
+        assert_eq!(rank(&list[0]), 3);
+        assert_eq!(
+            Site::web(&list[1].id),
+            Some(format!("{server}/en/chapters/62"))
+        );
+
+        let (urls, referer) = rt.block_on(pages(&http, &list[1].id)).unwrap();
+        assert_eq!(
+            urls,
+            [format!("{server}/cut/1.jpg"), format!("{server}/cut/2.jpg")]
+        );
+        assert_eq!(
+            pages_asked.load(Ordering::SeqCst),
+            2,
+            "its best first, then high"
+        );
+        let bytes = rt.block_on(picture(&http, &urls[0], &referer)).unwrap();
+        assert_eq!(bytes, png);
+        let err = rt.block_on(pages(&http, "tt:63")).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Tappytoon sells this episode; it isn't free to read now"
+        );
+        assert_eq!(guests.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -2715,7 +3117,13 @@ mod tests {
             let anilist = std::env::var("ONLINE_ANILIST")
                 .ok()
                 .and_then(|a| a.parse().ok());
-            let found = rt.block_on(find(&http, site, anilist, std::slice::from_ref(&query)));
+            let found = rt.block_on(find(
+                &http,
+                site,
+                anilist,
+                std::slice::from_ref(&query),
+                std::env::var_os("ONLINE_ADULT").is_some(),
+            ));
             println!(
                 "{}: {:?}",
                 site.name(),
@@ -2756,7 +3164,7 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let http = reqwest::Client::new();
         for site in JAPANESE_SITES {
-            let found = rt.block_on(find(&http, site, None, std::slice::from_ref(&name)));
+            let found = rt.block_on(find(&http, site, None, std::slice::from_ref(&name), false));
             let series = match found {
                 Ok(Some(s)) => s,
                 other => {
@@ -2783,7 +3191,8 @@ mod tests {
 
     /// The publishers' own sites, as they answer: a series found by its
     /// name (`ONLINE_MANGAPLUS`, `ONLINE_WEBTOON`, `ONLINE_VIZ`,
-    /// `ONLINE_KODANSHA`, `ONLINE_OMOI`, `ONLINE_MANGAUP`; with
+    /// `ONLINE_KODANSHA`, `ONLINE_OMOI`, `ONLINE_TAPPYTOON`, `ONLINE_MANTA`,
+    /// `ONLINE_MANGAUP`; with
     /// `ONLINE_QUERY` set, which lets tests reach the real sites), its
     /// chapters, a chapter's page list, and one picture, undone as its
     /// reader does (saved in `ONLINE_SAVE`, a folder, to look at).
@@ -2801,12 +3210,20 @@ mod tests {
             (Site::Viz, "ONLINE_VIZ"),
             (Site::Kodansha, "ONLINE_KODANSHA"),
             (Site::Omoi, "ONLINE_OMOI"),
+            (Site::Tappytoon, "ONLINE_TAPPYTOON"),
+            (Site::Manta, "ONLINE_MANTA"),
             (Site::MangaUp, "ONLINE_MANGAUP"),
         ] {
             let Ok(name) = std::env::var(var) else {
                 continue;
             };
-            let found = rt.block_on(find(&http, site, None, std::slice::from_ref(&name)));
+            let found = rt.block_on(find(
+                &http,
+                site,
+                None,
+                std::slice::from_ref(&name),
+                std::env::var_os("ONLINE_ADULT").is_some(),
+            ));
             let series = match found {
                 Ok(Some(s)) => s,
                 other => panic!("{}: {other:?}", site.name()),

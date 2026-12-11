@@ -485,7 +485,8 @@ impl App {
     }
 
     /// Whether a novel's old enough to be in the public domain (by the
-    /// year it started), so Project Gutenberg may have its book.
+    /// year it started), so Standard Ebooks and Project Gutenberg may have
+    /// its book.
     pub(super) fn novel_public_domain(&self, id: u64) -> bool {
         let shown = match &self.page {
             Page::Manga(mp) if mp.media.id == id => mp.media.year,

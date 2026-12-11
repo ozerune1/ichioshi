@@ -723,6 +723,8 @@ impl App {
         }
         let japanese_first = self.reads_japanese();
         let public_domain = novel && self.novel_public_domain(id);
+        // (A site's own 18+ series: only with the 18+ setting on.)
+        let adult_on = self.adult_on();
         let http = self.http.clone();
         self.reader
             .online
@@ -730,8 +732,8 @@ impl App {
         self.spawn(async move {
             // A novel: its chapters on Novel Phoenix (a web novel's, or one
             // translated chapter by chapter), or a Japanese one's on
-            // Kakuyomu (its own, in Japanese); an old one's book on Project
-            // Gutenberg.
+            // Kakuyomu (its own, in Japanese); an old one's book on Standard
+            // Ebooks or Project Gutenberg.
             if novel {
                 let result = crate::manga::webnovel::look(
                     &http,
@@ -760,7 +762,9 @@ impl App {
                 .map(|site| {
                     let (http, names) = (http.clone(), names.clone());
                     tokio::spawn(async move {
-                        match crate::manga::online::find(&http, site, Some(id), &names).await? {
+                        match crate::manga::online::find(&http, site, Some(id), &names, adult_on)
+                            .await?
+                        {
                             Some(series) => crate::manga::online::chapters(&http, &series).await,
                             None => Ok(Vec::new()),
                         }
