@@ -2,7 +2,9 @@
 //! the publishers' own, their free chapters (MANGA Plus: Shueisha's, the
 //! first and latest of each series; WEBTOON's Originals; VIZ: Shonen
 //! Jump's and VIZ Manga's first and latest; Kodansha's, and Omoi's, a
-//! store of several publishers': what each has free now), Weeb Central (its official
+//! store of several publishers': what each has free now); for those who
+//! read Japanese, the Japanese publishers' (the GigaViewer sites: Shonen
+//! Jump+ and others, what each has free now); Weeb Central (its official
 //! translations, as lossless pictures), MangaPill and Mangadot (its API:
 //! series known by their AniList IDs, chapters publishers put up among
 //! them); and for 18+ manga, nhentai (its API, as its docs ask: the app
@@ -13,6 +15,8 @@
 //! before it's shown or saved; what's only its members' isn't listed.
 
 mod azuki;
+mod gigaviewer;
+mod japanese;
 mod mangaplus;
 mod viz;
 mod webtoon;
@@ -48,6 +52,8 @@ pub static WEBTOON_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static VIZ_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static KODANSHA_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static OMOI_BASE: Mutex<Option<String>> = Mutex::new(None);
+/// (Each GigaViewer site's is this and its prefix: "…/gv-sjp".)
+pub static GIGAVIEWER_BASE: Mutex<Option<String>> = Mutex::new(None);
 pub static NHENTAI_BASE: Mutex<Option<String>> = Mutex::new(None);
 
 /// The browsers' own, as the sites see most.
@@ -68,6 +74,8 @@ pub enum Site {
     Viz,
     Kodansha,
     Omoi,
+    /// A GigaViewer site (which: its place in `gigaviewer::GIGAS`).
+    Giga(u8),
     WeebCentral,
     MangaPill,
     Mangadot,
@@ -86,8 +94,25 @@ pub const SITES: [Site; 8] = [
     Site::MangaPill,
     Site::Mangadot,
 ];
+/// The Japanese publishers' (in Japanese: asked for those who read it).
+pub const JAPANESE_SITES: [Site; gigaviewer::COUNT] = gigaviewer::SITES;
 /// Those for 18+ manga.
 pub const ADULT_SITES: [Site; 1] = [Site::NHentai];
+
+/// The sites a manga's chapters are looked for on: the Japanese
+/// publishers' too when you read Japanese.
+pub fn sites(japanese: bool) -> Vec<Site> {
+    let mut sites = SITES.to_vec();
+    if japanese {
+        sites.extend(JAPANESE_SITES);
+    }
+    sites
+}
+
+/// Every site, 18+ ones too.
+pub fn all_sites() -> impl Iterator<Item = Site> {
+    SITES.into_iter().chain(JAPANESE_SITES).chain(ADULT_SITES)
+}
 
 impl Site {
     pub fn name(self) -> &'static str {
@@ -97,6 +122,7 @@ impl Site {
             Site::Viz => "VIZ",
             Site::Kodansha => "Kodansha",
             Site::Omoi => "Omoi",
+            Site::Giga(i) => gigaviewer::GIGAS[usize::from(i)].name,
             Site::WeebCentral => "Weeb Central",
             Site::MangaPill => "MangaPill",
             Site::Mangadot => "Mangadot",
@@ -112,6 +138,7 @@ impl Site {
             Site::Viz => "viz:",
             Site::Kodansha => "kds:",
             Site::Omoi => "omoi:",
+            Site::Giga(i) => gigaviewer::GIGAS[usize::from(i)].prefix,
             Site::WeebCentral => "wc:",
             Site::MangaPill => "mp:",
             Site::Mangadot => "dot:",
@@ -121,10 +148,12 @@ impl Site {
 
     /// The site a chapter's from, if it's one of these.
     pub fn of(chapter_id: &str) -> Option<Site> {
-        SITES
-            .into_iter()
-            .chain(ADULT_SITES)
-            .find(|s| chapter_id.starts_with(s.prefix()))
+        all_sites().find(|s| chapter_id.starts_with(s.prefix()))
+    }
+
+    /// Whether it's in Japanese (a Japanese publisher's).
+    pub fn japanese(self) -> bool {
+        JAPANESE_SITES.contains(&self)
     }
 
     /// What it's asked as.
@@ -136,6 +165,20 @@ impl Site {
     }
 
     fn base(self) -> String {
+        if let Site::Giga(i) = self {
+            let giga = &gigaviewer::GIGAS[usize::from(i)];
+            #[cfg(test)]
+            {
+                if let Some(b) = GIGAVIEWER_BASE.lock().unwrap().clone() {
+                    return format!("{b}/{}", giga.prefix.trim_end_matches(':'));
+                }
+                if std::env::var_os("ONLINE_QUERY").is_none() {
+                    return "http://127.0.0.1:9".to_owned();
+                }
+            }
+            let _ = &GIGAVIEWER_BASE;
+            return format!("https://{}", giga.host);
+        }
         let (stand_in, real) = match self {
             Site::MangaPlus => (&MANGAPLUS_BASE, mangaplus::API),
             Site::Webtoon => (&WEBTOON_BASE, webtoon::WEB),
@@ -146,6 +189,7 @@ impl Site {
             Site::MangaPill => (&MANGAPILL_BASE, "https://mangapill.com"),
             Site::Mangadot => (&MANGADOT_BASE, "https://mangadot.net"),
             Site::NHentai => (&NHENTAI_BASE, "https://nhentai.net"),
+            Site::Giga(_) => unreachable!("asked above"),
         };
         // Tests reach the real sites only when asked (the live check):
         // otherwise their stand-in, or nowhere.
@@ -210,6 +254,7 @@ impl Site {
             Site::Viz => &VIZ_PAGES,
             Site::Kodansha => &KODANSHA_API,
             Site::Omoi => &OMOI_API,
+            Site::Giga(i) => &gigaviewer::THROTTLES[usize::from(i)],
             Site::WeebCentral => &WEEB_CENTRAL_PAGES,
             Site::MangaPill => &MANGAPILL_PAGES,
             Site::Mangadot => &MANGADOT_API,
@@ -228,6 +273,7 @@ impl Site {
                 let uuid = azuki::chapter_uuid(rest);
                 format!("{}{}", site.home(), &rest[uuid.len()..])
             }
+            Site::Giga(_) => format!("{}{}", site.base(), gigaviewer::episode_path(rest)),
             Site::WeebCentral => format!("{}/chapters/{rest}", site.base()),
             Site::MangaPill => format!("{}{rest}", site.base()),
             Site::Mangadot => {
@@ -568,6 +614,29 @@ async fn get(http: &reqwest::Client, site: Site, path_and_query: &str) -> Result
 /// What a site answers, as it is (MANGA Plus's isn't text), asked as
 /// `get` does.
 async fn get_bytes(http: &reqwest::Client, site: Site, path_and_query: &str) -> Result<Vec<u8>> {
+    ask(http, site, path_and_query, None).await
+}
+
+/// What a site answers to what's sent it (its type, and it), asked as
+/// `get` does (a GraphQL search).
+async fn post(
+    http: &reqwest::Client,
+    site: Site,
+    path_and_query: &str,
+    kind: &'static str,
+    body: Vec<u8>,
+) -> Result<String> {
+    let body = ask(http, site, path_and_query, Some((kind, body))).await?;
+    String::from_utf8(body).with_context(|| format!("{}'s answer wasn't text", site.name()))
+}
+
+/// A site asked, as a browser asks it: with what's sent (a POST), or not.
+async fn ask(
+    http: &reqwest::Client,
+    site: Site,
+    path_and_query: &str,
+    sent: Option<(&'static str, Vec<u8>)>,
+) -> Result<Vec<u8>> {
     let throttle = if site == Site::NHentai && path_and_query.starts_with("/api/v2/search") {
         &NHENTAI_SEARCH
     } else {
@@ -583,10 +652,15 @@ async fn get_bytes(http: &reqwest::Client, site: Site, path_and_query: &str) -> 
     let mut tries = 0;
     let resp = loop {
         throttle.wait().await;
-        let mut req = http
-            .get(&url)
-            .header(reqwest::header::USER_AGENT, site.agent())
-            .header(reqwest::header::REFERER, site.referer());
+        let mut req = match &sent {
+            Some((kind, body)) => http
+                .post(&url)
+                .header(reqwest::header::CONTENT_TYPE, *kind)
+                .body(body.clone()),
+            None => http.get(&url),
+        }
+        .header(reqwest::header::USER_AGENT, site.agent())
+        .header(reqwest::header::REFERER, site.referer());
         for (k, v) in site.headers(&url) {
             req = req.header(*k, *v);
         }
@@ -643,6 +717,10 @@ pub async fn find(
     if site == Site::MangaPlus {
         return mangaplus::find(http, &wanted).await;
     }
+    // A Japanese publisher's: by its Japanese names first.
+    if site.japanese() {
+        return find_japanese(http, site, names).await;
+    }
     // Asked by its names in Latin letters (the sites' titles are), the
     // first three.
     let latin = |n: &&String| {
@@ -693,7 +771,9 @@ pub async fn find(
             Site::Omoi => azuki::discover(
                 &get(http, site, &azuki::search_path(site, &site.home(), &q)).await?,
             ),
-            Site::Mangadot | Site::NHentai | Site::MangaPlus => return Ok(None),
+            Site::Mangadot | Site::NHentai | Site::MangaPlus | Site::Giga(_) => {
+                return Ok(None);
+            }
         };
         if let Some(s) = found
             .into_iter()
@@ -706,6 +786,53 @@ pub async fn find(
         return mangadot_find(http, anilist, &wanted, &asked).await;
     }
     Ok(None)
+}
+
+/// The manga on a Japanese publisher's site: the first of its search
+/// results (asked by the manga's Japanese names, then one in Latin
+/// letters) titled as one of its names is (widths and marks aside).
+async fn find_japanese(
+    http: &reqwest::Client,
+    site: Site,
+    names: &[String],
+) -> Result<Option<Series>> {
+    for q in japanese::queries(names) {
+        let found = match site {
+            Site::Giga(_) => gigaviewer::search(
+                site,
+                &post(
+                    http,
+                    site,
+                    gigaviewer::GRAPHQL,
+                    "application/json",
+                    gigaviewer::search_body(&q),
+                )
+                .await?,
+            ),
+            _ => return Ok(None),
+        };
+        if let Some(s) = found
+            .into_iter()
+            .find(|s| s.titles.iter().any(|t| japanese::named(t, names)))
+        {
+            return Ok(Some(s));
+        }
+    }
+    Ok(None)
+}
+
+/// A Japanese publisher's refusal said plainly: some of what they show is
+/// for Japan only.
+fn refused_here(site: Site, e: anyhow::Error) -> anyhow::Error {
+    let text = format!("{e:#}");
+    if text.contains(" 403") || text.contains(" 451") {
+        anyhow::anyhow!(
+            "{} refused it (some of what it shows is for Japan only)",
+            site.name()
+        )
+    } else {
+        e
+    }
 }
 
 /// A manga's chapters on a site.
@@ -733,6 +860,25 @@ pub async fn chapters(http: &reqwest::Client, series: &Series) -> Result<Vec<Cha
             };
             let list = get(http, series.site, &azuki::chapters_path(uuid)).await?;
             azuki::chapters(series.site, slug, &list, &volumes, chrono::Utc::now())
+        }
+        Site::Giga(_) => {
+            // Its episodes a page at a time, newest first, until one comes
+            // empty.
+            let mut found = Vec::new();
+            let mut offset = 0;
+            for _ in 0..40 {
+                let path = gigaviewer::episodes_path(&series.path, offset);
+                let body = get(http, series.site, &path)
+                    .await
+                    .map_err(|e| refused_here(series.site, e))?;
+                let (n, free) = gigaviewer::episodes(series.site, &body)?;
+                found.extend(free);
+                if n == 0 {
+                    break;
+                }
+                offset += n;
+            }
+            gigaviewer::chapters(series.site, &series.titles, found)
         }
         Site::WeebCentral => {
             let id = series
@@ -784,6 +930,12 @@ pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<(Vec<Stri
             .await?,
         ),
         Site::MangaPill => mangapill_pages(&get(http, site, rest).await?),
+        Site::Giga(_) => {
+            let html = get(http, site, &gigaviewer::episode_path(rest))
+                .await
+                .map_err(|e| refused_here(site, e))?;
+            gigaviewer::pages(site, &html)?
+        }
         Site::Webtoon => webtoon::pages(&get(http, site, rest).await?),
         Site::Viz => {
             // (Not shown where you are: its page says so, not its pages.)
@@ -841,7 +993,8 @@ pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<(Vec<Stri
 /// (the app's alone: a browser never sends what's after it), as
 /// `key=value` pairs: "xor" (a key in hex, the picture XOR'd with it),
 /// "vw" (MANGA Plus's viewer's token, sent with it), "viz" (the address
-/// is where VIZ is asked the picture's; its tiles shuffled).
+/// is where VIZ is asked the picture's; its tiles shuffled), "gv" (a
+/// GigaViewer site's, its tiles shuffled).
 fn with_how(url: &str, how: &[(&str, String)]) -> String {
     if how.is_empty() {
         return url.to_owned();
@@ -881,7 +1034,7 @@ fn unxor(bytes: &mut [u8], key: &str) -> Result<()> {
 
 /// A picture of a page (undone, if its site's reader does).
 pub async fn picture(http: &reqwest::Client, url: &str, referer: &str) -> Result<Vec<u8>> {
-    let agent = (SITES.into_iter().chain(ADULT_SITES))
+    let agent = all_sites()
         .find(|s| s.referer() == referer)
         .map_or(AGENT, |s| s.agent());
     let (url, how) = how_of(url);
@@ -916,6 +1069,9 @@ pub async fn picture(http: &reqwest::Client, url: &str, referer: &str) -> Result
     if viz {
         bytes = tokio::task::spawn_blocking(move || viz::unscramble(&bytes)).await??;
     }
+    if said("gv").is_some() {
+        bytes = tokio::task::spawn_blocking(move || gigaviewer::unscramble(&bytes)).await??;
+    }
     if super::pages::mime(&bytes).is_none() {
         bail!("the page isn't a picture");
     }
@@ -927,7 +1083,14 @@ pub async fn picture(http: &reqwest::Client, url: &str, referer: &str) -> Result
 /// another site's. Bigger is better.
 pub fn rank(c: &Chapter) -> u8 {
     match Site::of(&c.id) {
-        Some(Site::MangaPlus | Site::Webtoon | Site::Viz | Site::Kodansha | Site::Omoi) => 3,
+        Some(
+            Site::MangaPlus
+            | Site::Webtoon
+            | Site::Viz
+            | Site::Kodansha
+            | Site::Omoi
+            | Site::Giga(_),
+        ) => 3,
         Some(Site::WeebCentral | Site::Mangadot)
             if c.group.as_deref().is_some_and(|g| g.ends_with("official")) =>
         {
@@ -1786,6 +1949,142 @@ mod tests {
         assert_eq!(bytes, png, "undone as its reader does");
     }
 
+    /// A GigaViewer site: found by the manga's Japanese name, the
+    /// episodes free now listed (numbered from their titles, the shut and
+    /// bought ones left out), an episode's pages, a shuffled one put back.
+    #[test]
+    fn reads_gigaviewer() {
+        let _net = crate::mock_http::mocked();
+        use crate::mock_http::{Resp, mock};
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *GIGAVIEWER_BASE.lock().unwrap() = None;
+            }
+        }
+        let (page, shuffled) = gigaviewer::tests::shuffled();
+        let png = {
+            let mut out = std::io::Cursor::new(Vec::new());
+            shuffled
+                .write_to(&mut out, image::ImageFormat::Png)
+                .unwrap();
+            out.into_inner()
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(mock(move |req| {
+            let path = req.target.split('?').next().unwrap();
+            let json = |v: serde_json::Value| Resp::html(200, &v.to_string());
+            let free = |id: &str, title: &str, can: bool| {
+                serde_json::json!({"readable_product_id": id, "title": title,
+                    "display_open_at": "2026-01-01T00:00:00+09:00",
+                    "viewer_uri": format!("https://example.invalid/episode/{id}"),
+                    "purchase_info": {"can_read": can, "unavailable": false},
+                    "status": {"label": "is_free"}})
+            };
+            match path {
+                "/gv-sjp/graphql" => {
+                    assert_eq!(req.method, "POST");
+                    let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+                    assert_eq!(body["variables"]["keyword"], "灯の街");
+                    json(serde_json::json!({"data": {"searchSeries": {"edges": [
+                        {"node": {"databaseId": "11", "title": "灯の街 外伝",
+                            "firstEpisode": {"permalink": "https://x/episode/9"}}},
+                        {"node": {"databaseId": "12", "title": "灯の街",
+                            "firstEpisode": {"permalink": "https://x/episode/1"}}},
+                    ]}}}))
+                }
+                "/gv-sjp/api/viewer/pagination_readable_products" => {
+                    let q = req.query();
+                    assert_eq!(q["aggregate_id"], "12");
+                    assert_eq!(q["type"], "episode");
+                    match q["offset"].as_str() {
+                        "0" => json(serde_json::json!([
+                            free("e5", "[第4話]夜の潮", false),
+                            free("e4", "[第3話]灯の街", true),
+                            free("e3", "第2話（後編）", true),
+                        ])),
+                        "3" => json(serde_json::json!([
+                            free("e2", "第2話（前編）", true),
+                            free("e1", "[第1話]灯の街", true),
+                            free("e0", "読切", true),
+                        ])),
+                        _ => json(serde_json::json!([])),
+                    }
+                }
+                "/gv-sjp/episode/e1" => {
+                    let data = serde_json::json!({"readableProduct": {"isPublic": true,
+                        "pageStructure": {"choJuGiga": "baku", "pages": [
+                            {"type": "main", "src": format!("http://{}/img/1.png",
+                                req.headers["host"])}]}}})
+                    .to_string()
+                    .replace('"', "&quot;");
+                    Resp::html(
+                        200,
+                        &format!(r#"<script id="episode-json" data-value="{data}"></script>"#),
+                    )
+                }
+                "/gv-sjp/episode/e4" => Resp::html(403, "no"),
+                "/img/1.png" => Resp::binary(200, png.clone()),
+                other => panic!("unexpected {other}"),
+            }
+        }));
+        *GIGAVIEWER_BASE.lock().unwrap() = Some(server.clone());
+        let _reset = Reset;
+        let http = reqwest::Client::new();
+        let site = Site::Giga(0);
+        assert!(site.japanese());
+        assert!(!sites(false).contains(&site));
+        assert!(sites(true).contains(&site));
+        let names = vec!["Lamp Street".to_owned(), "灯の街".to_owned()];
+        let series = rt
+            .block_on(find(&http, site, None, &names))
+            .unwrap()
+            .expect("found");
+        assert_eq!(series.path, "12", "the one of its name, not the spin-off");
+        let list = rt.block_on(chapters(&http, &series)).unwrap();
+        let shown: Vec<(&str, &str, Option<&str>)> = list
+            .iter()
+            .map(|c| {
+                (
+                    c.id.as_str(),
+                    c.number.as_deref().unwrap(),
+                    c.title.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("gv-sjp:e1", "1", None),
+                ("gv-sjp:e2", "2", Some("(前編)")),
+                ("gv-sjp:e3", "2.1", Some("(後編)")),
+                ("gv-sjp:e4", "3", None),
+            ],
+            "oldest first; the one not free and the one-shot left out"
+        );
+        assert_eq!(list[0].lang, "ja");
+        assert_eq!(list[0].group.as_deref(), Some("Shonen Jump+ · official"));
+        assert_eq!(rank(&list[0]), 3);
+        assert_eq!(Site::of("gv-sjp:e1"), Some(site));
+        assert_eq!(
+            Site::web(&list[0].id),
+            Some(format!("{server}/gv-sjp/episode/e1"))
+        );
+        let err = rt.block_on(pages(&http, &list[3].id)).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Shonen Jump+ refused it (some of what it shows is for Japan only)"
+        );
+        let (urls, referer) = rt.block_on(pages(&http, &list[0].id)).unwrap();
+        assert_eq!(urls, [format!("{server}/img/1.png#gv=1")]);
+        let bytes = rt.block_on(picture(&http, &urls[0], &referer)).unwrap();
+        let back = image::load_from_memory(&bytes).unwrap().to_luma8();
+        for (x, y) in [(8, 12), (40, 60), (66, 99)] {
+            let (a, b) = (back.get_pixel(x, y)[0], page.get_pixel(x, y)[0]);
+            assert!(a.abs_diff(b) < 6, "at {x},{y}: {a} for {b}");
+        }
+    }
+
     #[test]
     fn official_translations_first() {
         let c = |id: &str, group: &str| Chapter {
@@ -1959,6 +2258,47 @@ mod tests {
             if let Some(c) = list.first() {
                 let (urls, _) = rt.block_on(pages(&http, &c.id)).unwrap();
                 println!("  chapter {:?}: {} pages", c.number, urls.len());
+            }
+        }
+    }
+
+    /// The Japanese publishers' sites, as they answer: a series found by
+    /// its Japanese name (`ONLINE_JAPANESE`, with `ONLINE_QUERY` set) on
+    /// each that has it, its free episodes, a page list, and one picture,
+    /// put back as its reader does (saved in `ONLINE_SAVE`, a folder).
+    #[test]
+    #[ignore = "network"]
+    fn live_japanese() {
+        let (Some(_), Ok(name)) = (
+            std::env::var_os("ONLINE_QUERY"),
+            std::env::var("ONLINE_JAPANESE"),
+        ) else {
+            return;
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let http = reqwest::Client::new();
+        for site in JAPANESE_SITES {
+            let found = rt.block_on(find(&http, site, None, std::slice::from_ref(&name)));
+            let series = match found {
+                Ok(Some(s)) => s,
+                other => {
+                    println!("{}: {:?}", site.name(), other.map(|_| ()));
+                    continue;
+                }
+            };
+            println!("{}: {} ({:?})", site.name(), series.path, series.titles);
+            let list = rt.block_on(chapters(&http, &series)).unwrap();
+            let shown: Vec<String> = (list.iter().take(8))
+                .map(|c| format!("{} {:?}", c.number.as_deref().unwrap_or("-"), c.title))
+                .collect();
+            println!("  {} free: {shown:?}", list.len());
+            let Some(c) = list.first() else { continue };
+            let (urls, referer) = rt.block_on(pages(&http, &c.id)).unwrap();
+            println!("  episode {:?}: {} pages", c.number, urls.len());
+            let bytes = rt.block_on(picture(&http, &urls[0], &referer)).unwrap();
+            if let Ok(dir) = std::env::var("ONLINE_SAVE") {
+                let name = format!("{}.jpg", site.prefix().trim_end_matches(':'));
+                std::fs::write(std::path::Path::new(&dir).join(name), &bytes).unwrap();
             }
         }
     }
