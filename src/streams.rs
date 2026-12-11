@@ -35,6 +35,9 @@ pub enum StreamSite {
     /// Official services, streamed only (see `ddl`): free, with their ads.
     PlutoTv,
     Tubi,
+    /// Bilibili TV (bilibili.tv, Bilibili's international service): its
+    /// anime free to a guest, where it's shown.
+    BilibiliTv,
     /// Official YouTube channels' uploads, played only in YouTube's own
     /// embedded player (see `ddl::youtube`).
     YouTube,
@@ -65,6 +68,7 @@ impl StreamSite {
             StreamSite::AniZone => "AniZone",
             StreamSite::PlutoTv => "Pluto TV",
             StreamSite::Tubi => "Tubi",
+            StreamSite::BilibiliTv => "Bilibili TV",
             StreamSite::YouTube => "YouTube",
         }
     }
@@ -73,7 +77,7 @@ impl StreamSite {
     pub fn official(self) -> bool {
         matches!(
             self,
-            StreamSite::PlutoTv | StreamSite::Tubi | StreamSite::YouTube
+            StreamSite::PlutoTv | StreamSite::Tubi | StreamSite::BilibiliTv | StreamSite::YouTube
         )
     }
 
@@ -84,11 +88,13 @@ impl StreamSite {
     }
 
     /// The resolution its clear streams go up to, where that's low
-    /// (Tubi's: 480p; only Widevine's go higher). Such a site's stream
-    /// plays only if no other has a better one, official or not.
+    /// (Tubi's: 480p; only Widevine's go higher. Bilibili TV's: 480p for a
+    /// guest, more being for those signed in). Such a site's stream plays
+    /// only if no other has a better one, official or not (as its playlist
+    /// says).
     pub fn low_resolution(self) -> Option<u32> {
         match self {
-            StreamSite::Tubi => Some(480),
+            StreamSite::Tubi | StreamSite::BilibiliTv => Some(480),
             _ => None,
         }
     }
@@ -112,6 +118,7 @@ impl StreamSite {
             StreamSite::AniPm => "https://ani.pm/".to_owned(),
             StreamSite::PlutoTv => "https://pluto.tv/".to_owned(),
             StreamSite::Tubi => "https://tubitv.com/".to_owned(),
+            StreamSite::BilibiliTv => "https://www.bilibili.tv/".to_owned(),
             StreamSite::YouTube => format!("https://www.youtube.com/watch?v={}", episode.url),
             _ => episode.url.clone(),
         }
@@ -169,6 +176,7 @@ pub async fn find(
         | StreamSite::AniZone
         | StreamSite::PlutoTv
         | StreamSite::Tubi
+        | StreamSite::BilibiliTv
         | StreamSite::YouTube => {
             return Ok(None);
         }
@@ -683,7 +691,10 @@ impl Manager {
             (self.notify)();
         };
         match job.episode.site {
-            StreamSite::PlutoTv | StreamSite::Tubi | StreamSite::YouTube => {
+            StreamSite::PlutoTv
+            | StreamSite::Tubi
+            | StreamSite::BilibiliTv
+            | StreamSite::YouTube => {
                 bail!("{} is streamed, not downloaded", job.episode.site.name())
             }
             StreamSite::AniPm | StreamSite::AniZone => {
