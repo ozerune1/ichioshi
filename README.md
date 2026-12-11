@@ -54,9 +54,9 @@ Discover and Search; Downloads, Settings and the watch party are shared.
 ### Manga
 
 - **Reads chapters online** from MangaDex, with the publishers' own free
-  chapters (MANGA Plus, WEBTOON's Originals, VIZ, Kodansha, Omoi, Manta),
-  Weeb Central, MangaPill and Mangadot filling its gaps (official
-  translations first), so no chapter is skipped.
+  chapters (MANGA Plus, WEBTOON's Originals, VIZ, Kodansha, Omoi, Manta,
+  Tappytoon), Weeb Central, MangaPill and Mangadot filling its gaps
+  (official translations first), so no chapter is skipped.
 - **Saves volumes and chapters** as .cbz files: each volume from the best
   torrent that has it (the publisher's digital release first), the rest
   from the sites. Your own .cbz and .zip files work too.
