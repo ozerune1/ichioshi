@@ -10,6 +10,7 @@ pub mod kakuyomu;
 pub mod library;
 pub mod online;
 pub mod pages;
+pub mod standard_ebooks;
 pub mod volumes;
 pub mod webnovel;
 

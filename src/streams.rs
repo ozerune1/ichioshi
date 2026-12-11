@@ -35,6 +35,11 @@ pub enum StreamSite {
     /// Official services, streamed only (see `ddl`): free, with their ads.
     PlutoTv,
     Tubi,
+    /// Japanese broadcast TV's catch-up (Japan only).
+    TVer,
+    /// d Anime Store's Niconico branch: its episodes free to a guest
+    /// (mostly Japan only).
+    Niconico,
     /// Bilibili TV (bilibili.tv, Bilibili's international service): its
     /// anime free to a guest, where it's shown.
     BilibiliTv,
@@ -68,6 +73,8 @@ impl StreamSite {
             StreamSite::AniZone => "AniZone",
             StreamSite::PlutoTv => "Pluto TV",
             StreamSite::Tubi => "Tubi",
+            StreamSite::TVer => "TVer",
+            StreamSite::Niconico => "Niconico",
             StreamSite::BilibiliTv => "Bilibili TV",
             StreamSite::YouTube => "YouTube",
         }
@@ -77,7 +84,12 @@ impl StreamSite {
     pub fn official(self) -> bool {
         matches!(
             self,
-            StreamSite::PlutoTv | StreamSite::Tubi | StreamSite::BilibiliTv | StreamSite::YouTube
+            StreamSite::PlutoTv
+                | StreamSite::Tubi
+                | StreamSite::TVer
+                | StreamSite::Niconico
+                | StreamSite::BilibiliTv
+                | StreamSite::YouTube
         )
     }
 
@@ -88,13 +100,15 @@ impl StreamSite {
     }
 
     /// The resolution its clear streams go up to, where that's low
-    /// (Tubi's: 480p; only Widevine's go higher. Bilibili TV's: 480p for a
-    /// guest, more being for those signed in). Such a site's stream plays
-    /// only if no other has a better one, official or not (as its playlist
-    /// says).
+    /// (Tubi's: 480p; only Widevine's go higher. Niconico's: 720p at most
+    /// for a guest, its higher ones being for its paying members. Bilibili
+    /// TV's: 480p for a guest, more being for those signed in). Such a
+    /// site's stream plays only if no other has a better one, official or
+    /// not (as its playlist says).
     pub fn low_resolution(self) -> Option<u32> {
         match self {
             StreamSite::Tubi | StreamSite::BilibiliTv => Some(480),
+            StreamSite::Niconico => Some(720),
             _ => None,
         }
     }
@@ -118,6 +132,8 @@ impl StreamSite {
             StreamSite::AniPm => "https://ani.pm/".to_owned(),
             StreamSite::PlutoTv => "https://pluto.tv/".to_owned(),
             StreamSite::Tubi => "https://tubitv.com/".to_owned(),
+            StreamSite::TVer => format!("https://tver.jp/episodes/{}", episode.url),
+            StreamSite::Niconico => format!("https://www.nicovideo.jp/watch/{}", episode.url),
             StreamSite::BilibiliTv => "https://www.bilibili.tv/".to_owned(),
             StreamSite::YouTube => format!("https://www.youtube.com/watch?v={}", episode.url),
             _ => episode.url.clone(),
@@ -176,6 +192,8 @@ pub async fn find(
         | StreamSite::AniZone
         | StreamSite::PlutoTv
         | StreamSite::Tubi
+        | StreamSite::TVer
+        | StreamSite::Niconico
         | StreamSite::BilibiliTv
         | StreamSite::YouTube => {
             return Ok(None);
@@ -693,6 +711,8 @@ impl Manager {
         match job.episode.site {
             StreamSite::PlutoTv
             | StreamSite::Tubi
+            | StreamSite::TVer
+            | StreamSite::Niconico
             | StreamSite::BilibiliTv
             | StreamSite::YouTube => {
                 bail!("{} is streamed, not downloaded", job.episode.site.name())
