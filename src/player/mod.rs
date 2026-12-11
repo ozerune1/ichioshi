@@ -17,8 +17,8 @@ pub struct Settings {
     pub autoplay: bool,
     pub volume: f64,
     /// An episode streamed (not on disk): from the official services (Pluto
-    /// TV, YouTube's channels: free, with their ads) before the other
-    /// sites; off, after them.
+    /// TV, Tubi, YouTube's channels: free) before the other sites; off,
+    /// after them. Either way a better stream wins over Tubi's 480p.
     pub official_first: bool,
 }
 

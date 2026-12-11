@@ -6,8 +6,8 @@
 //! plain text). Asked as their own pages ask; a site that asks for a
 //! browser check is left be.
 //!
-//! Official services (Pluto TV) are streamed the same way, but only
-//! streamed: never downloaded, their ads left in, nothing with DRM.
+//! Official services (Pluto TV, Tubi) are streamed the same way, but only
+//! streamed: never downloaded, ads in the stream left in, nothing with DRM.
 //! Official YouTube channels' episodes play only in YouTube's own
 //! embedded player (see `youtube`).
 
@@ -15,6 +15,7 @@ pub mod anipm;
 pub mod anizone;
 pub mod pluto;
 pub mod proxy;
+pub mod tubi;
 pub mod youtube;
 
 use std::path::{Path, PathBuf};
@@ -164,6 +165,7 @@ pub async fn stream(http: &reqwest::Client, ep: &StreamEpisode) -> Result<Stream
         StreamSite::AniPm => anipm::stream(http, &ep.url, ep.episode).await,
         StreamSite::AniZone => anizone::stream(http, &ep.url).await,
         StreamSite::PlutoTv => pluto::stream(http, &ep.url).await,
+        StreamSite::Tubi => tubi::stream(http, &ep.url).await,
         StreamSite::YouTube => bail!("YouTube's videos play only in its own player"),
         other => bail!("{} isn't a direct-download site", other.name()),
     }
@@ -287,8 +289,10 @@ impl Playable {
             );
         }
         let mut note = format!("Streaming from {}", self.site.name());
-        if self.site.official() {
+        if self.site.ads_in_stream() {
             note.push_str(", free with its ads");
+        } else if self.site.official() {
+            note.push_str(", free");
         }
         if self.audio != "jpn" && self.audio != "und" {
             note.push_str(&format!(
@@ -301,14 +305,14 @@ impl Playable {
 }
 
 /// Where a show's episodes are on the sites (by AniList ID): AniZone's,
-/// then ani.pm's, then the official services' (Pluto TV's, YouTube's);
-/// kept a while.
+/// then ani.pm's, then the official services' (Pluto TV's, Tubi's,
+/// YouTube's); kept a while.
 type Kept = Vec<(u64, std::time::Instant, Vec<StreamEpisode>)>;
 static FOUND: std::sync::Mutex<Kept> = std::sync::Mutex::new(Vec::new());
 
 /// A show's episodes on the sites (AniZone's, then ani.pm's, then Pluto
-/// TV's, then the YouTube channels', where you are as Pluto's session
-/// says: see `youtube`).
+/// TV's, then Tubi's, then the YouTube channels', where you are as Pluto's
+/// session says: see `youtube`).
 pub async fn episodes(
     http: &reqwest::Client,
     anilist: u64,
@@ -331,14 +335,15 @@ pub async fn episodes(
         let country = pluto::country(http).await;
         (found, youtube::find(http, want, country.as_deref()).await)
     };
-    let (zone, pm, (pluto, youtube)) = tokio::join!(
+    let (zone, pm, (pluto, youtube), tubi) = tokio::join!(
         anizone::find(http, want),
         anipm::find(http, anilist, &want.title),
-        official
+        official,
+        tubi::find(http, want)
     );
     let mut out = Vec::new();
     let mut failed = Vec::new();
-    for found in [zone, pm, pluto, youtube] {
+    for found in [zone, pm, pluto, tubi, youtube] {
         match found {
             Ok(Some(f)) => out.extend(f.episodes),
             Ok(None) => {}
@@ -365,7 +370,9 @@ pub fn episodes_known(anilist: u64) -> Option<u32> {
 /// (the next if one can't give it; the official services first, or
 /// last; of those, one played in its own player last, and only if
 /// `embedded`: not in a watch party), through this computer's stream
-/// server, its subtitles in `dir`.
+/// server, its subtitles in `dir`. Quality comes before being official: a
+/// site whose clear streams are low resolution (Tubi's, 480p) plays only
+/// if no site after it has a better one.
 pub async fn playable(
     http: &reqwest::Client,
     anilist: u64,
@@ -376,9 +383,12 @@ pub async fn playable(
     embedded: bool,
 ) -> Result<Playable> {
     let all = episodes(http, anilist, want).await?;
-    let mut failed = Vec::new();
     let mut these: Vec<&StreamEpisode> = all.iter().filter(|e| e.episode == episode).collect();
     these.sort_by_key(|e| (e.site.official() != official_first, e.site.embedded()));
+    let mut failed = Vec::new();
+    // A low-resolution site's stream, kept until a better one is found
+    // after it (its resolution as its playlist says).
+    let mut low: Option<(&StreamEpisode, Stream, u32)> = None;
     for ep in these {
         if ep.site.embedded() {
             if !embedded {
@@ -388,6 +398,7 @@ pub async fn playable(
                 ));
                 continue;
             }
+            // (Its resolution isn't known: taken to be better.)
             let title = format!("{} – Episode {episode}", want.title);
             let html = youtube::player_page(&ep.url, &title)?;
             return Ok(Playable {
@@ -405,32 +416,61 @@ pub async fn playable(
                 continue;
             }
         };
-        let url = proxy::serve(http, &s.master, s.referer.as_deref()).await?;
-        let _ = tokio::fs::remove_dir_all(dir).await;
-        tokio::fs::create_dir_all(dir)
-            .await
-            .with_context(|| format!("couldn't make {}", dir.display()))?;
-        let mut subs = Vec::new();
-        for (lang, sub) in best_subtitles(&s.subtitles) {
-            if let Some(ass) = subtitle_ass(http, &s, &sub).await {
-                let path = dir.join(format!("episode.{lang}.ass"));
-                if tokio::fs::write(&path, ass).await.is_ok() {
-                    subs.push((lang, path));
-                }
+        if let Some(cap) = ep.site.low_resolution() {
+            if low.is_none() {
+                let height = resolution(http, &s, ep.site.name()).await.unwrap_or(cap);
+                low = Some((ep, s, height));
             }
+            continue;
         }
-        return Ok(Playable {
-            url,
-            subs,
-            site: ep.site,
-            audio: s.language.clone().unwrap_or_else(|| "jpn".to_owned()),
-            page: None,
-        });
+        if let Some((_, _, height)) = &low
+            && resolution(http, &s, ep.site.name())
+                .await
+                .is_some_and(|h| h <= *height)
+        {
+            // No better: the low one (it came first) unless one after is.
+            continue;
+        }
+        return served(http, ep, &s, dir).await;
+    }
+    if let Some((ep, s, _)) = low {
+        return served(http, ep, &s, dir).await;
     }
     if failed.is_empty() {
         bail!("no direct-download site has episode {episode}");
     }
     bail!("{}", failed.join("; "))
+}
+
+/// An episode's stream, through this computer's stream server, its best
+/// subtitles in `dir`.
+async fn served(
+    http: &reqwest::Client,
+    ep: &StreamEpisode,
+    s: &Stream,
+    dir: &Path,
+) -> Result<Playable> {
+    let url = proxy::serve(http, &s.master, s.referer.as_deref()).await?;
+    let _ = tokio::fs::remove_dir_all(dir).await;
+    tokio::fs::create_dir_all(dir)
+        .await
+        .with_context(|| format!("couldn't make {}", dir.display()))?;
+    let mut subs = Vec::new();
+    for (lang, sub) in best_subtitles(&s.subtitles) {
+        if let Some(ass) = subtitle_ass(http, s, &sub).await {
+            let path = dir.join(format!("episode.{lang}.ass"));
+            if tokio::fs::write(&path, ass).await.is_ok() {
+                subs.push((lang, path));
+            }
+        }
+    }
+    Ok(Playable {
+        url,
+        subs,
+        site: ep.site,
+        audio: s.language.clone().unwrap_or_else(|| "jpn".to_owned()),
+        page: None,
+    })
 }
 
 #[cfg(test)]
@@ -484,6 +524,122 @@ mod tests {
     /// official service), or last when the player's settings say so; its
     /// note says where it's from and that it has its ads. Pluto's is never
     /// downloaded.
+    /// Quality before being official: Tubi's 480p plays only if nothing
+    /// after it is better, even with the official services first. A
+    /// better stream from AniZone wins; one no better (as good, or worse)
+    /// doesn't, and Tubi's plays.
+    #[test]
+    fn tubis_low_resolution_never_wins_over_a_better_stream() {
+        let _net = crate::mock_http::mocked();
+        use crate::mock_http::{Resp, mock, reply};
+        use serde_json::json;
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *anizone::BASE.lock().unwrap() = None;
+                *tubi::BASE.lock().unwrap() = None;
+                *anipm::BASES.lock().unwrap() = None;
+            }
+        }
+        let _reset = Reset;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let here = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let at = here.clone();
+        // AniZone's stream's resolution, as its playlist says.
+        let anizone_res = std::sync::Arc::new(std::sync::Mutex::new("1920x1080".to_owned()));
+        let res = anizone_res.clone();
+        let server = rt.block_on(mock(move |req| {
+            let me = at.lock().unwrap().clone();
+            let path = req.target.split('?').next().unwrap();
+            let q = req.query();
+            match path {
+                // AniZone.
+                "/anime" => Resp::html(
+                    200,
+                    "<div x-data=\"{ items: JSON.parse('[{\\u0022slug\\u0022:\\u0022lamp1\\u0022,\\u0022main_title\\u0022:\\u0022Lamp Street\\u0022,\\u0022type\\u0022:\\u0022TV Series\\u0022,\\u0022start_year\\u0022:2031,\\u0022episode_count\\u0022:2}]') }\">",
+                ),
+                "/anime/lamp1/1" | "/anime/lamp1/2" => Resp::html(
+                    200,
+                    &format!(
+                        "<div x-data=\"vidstackPlayer(JSON.parse('{{\\u0022src\\u0022:\\u0022{me}/az/master.m3u8\\u0022}}'))\">"
+                    ),
+                ),
+                "/az/master.m3u8" => Resp::html(
+                    200,
+                    &format!(
+                        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION={}\nv.m3u8\n",
+                        res.lock().unwrap()
+                    ),
+                ),
+                // Tubi.
+                "/device/anonymous/signing_key" => {
+                    reply(200, json!({"id": "k", "key": "c2VjcmV0"}))
+                }
+                "/device/anonymous/token" => {
+                    reply(200, json!({"access_token": "tok-t", "expires_in": 3600}))
+                }
+                "/api/v3/search" => reply(
+                    200,
+                    json!({
+                        "containers": [{"items": ["0700"]}],
+                        "contents": {"0700": {"id": "0700", "type": "s", "title": "Lamp Street", "year": 2031, "tags": ["Anime"]}}
+                    }),
+                ),
+                "/api/v3/series/700/episodes" => {
+                    reply(200, json!({"episodes_by_season": [{"season": 1}]}))
+                }
+                "/api/v3/content" if q["content_id"] == "700" => reply(
+                    200,
+                    json!({"children": [{"children": [
+                        {"id": "7001", "episode_number": 1},
+                        {"id": "7002", "episode_number": 2},
+                    ]}]}),
+                ),
+                "/api/v3/content" => reply(
+                    200,
+                    json!({"video_resources": [{"type": "hlsv3", "resolution": "VIDEO_RESOLUTION_480P", "manifest": {"url": format!("{me}/tubi/{}.m3u8", q["content_id"])}}]}),
+                ),
+                "/tubi/7002.m3u8" => Resp::html(
+                    200,
+                    "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=854x480\nv.m3u8\n",
+                ),
+                other => Resp::html(404, &format!("no {other}")),
+            }
+        }));
+        *here.lock().unwrap() = server.clone();
+        *anizone::BASE.lock().unwrap() = Some(server.clone());
+        *tubi::BASE.lock().unwrap() = Some(server.clone());
+        // (ani.pm: not there; Pluto TV: not reached.)
+        *anipm::BASES.lock().unwrap() = Some((server.clone(), server.clone()));
+        let http = reqwest::Client::new();
+        let want = anizone::Wanted {
+            names: vec!["Lamp Street".into()],
+            year: Some(2031),
+            format: Some("TV".into()),
+            episodes: Some(2),
+            title: "Lamp Street".into(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let play = |anilist: u64, first: bool| {
+            rt.block_on(playable(&http, anilist, &want, 2, dir.path(), first, true))
+                .unwrap()
+        };
+        // Both there; the official services first: AniZone's 1080p wins.
+        let all = rt.block_on(episodes(&http, 990_101, &want)).unwrap();
+        assert!(all.iter().any(|e| e.site == StreamSite::Tubi));
+        assert!(all.iter().any(|e| e.site == StreamSite::AniZone));
+        assert_eq!(play(990_101, true).site, StreamSite::AniZone);
+        assert_eq!(play(990_101, false).site, StreamSite::AniZone);
+        // AniZone's no better (as good, then worse): Tubi's, which is
+        // official, with its note.
+        *anizone_res.lock().unwrap() = "854x480".into();
+        let p = play(990_101, true);
+        assert_eq!(p.site, StreamSite::Tubi);
+        assert_eq!(p.note(), "Streaming from Tubi, free");
+        *anizone_res.lock().unwrap() = "640x360".into();
+        assert_eq!(play(990_101, true).site, StreamSite::Tubi);
+    }
+
     #[test]
     fn official_services_first_or_last_and_never_downloaded() {
         let _net = crate::mock_http::mocked();

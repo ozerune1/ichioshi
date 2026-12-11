@@ -211,7 +211,8 @@ async fn api(http: &reqwest::Client, s: &Session, url: &str) -> Result<Option<Va
 
 /// A title's name without what Pluto adds to say its language ("Lamp
 /// Street (English Dubbed)" is "Lamp Street"), and whether it's a dub.
-fn bare_name(name: &str) -> (String, bool) {
+/// (Tubi names its titles the same way.)
+pub(super) fn bare_name(name: &str) -> (String, bool) {
     static LANG: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?i)\s*\(([^()]*\b(?:english|japanese|dub|dubbed|sub|subbed|subtitled|original|language|version)\b[^()]*)\)\s*$",
@@ -236,14 +237,17 @@ fn slug_year(slug: &str) -> Option<i32> {
     YEAR.captures(slug)?[1].parse().ok()
 }
 
-/// One of Pluto's episodes of a series (or a film, its one).
+/// One of an official service's episodes of a series (or a film, its
+/// one): Pluto's, Tubi's.
 #[derive(Clone, Debug, PartialEq)]
-struct Episode {
-    season: u32,
-    number: u32,
-    slug: String,
-    /// Its stream's path ("/stitch/hls/episode/<id>/master.m3u8").
-    path: String,
+pub(super) struct Episode {
+    pub season: u32,
+    pub number: u32,
+    /// The year it aired, where the service says (Pluto in its address).
+    pub year: Option<i32>,
+    /// What streams it (Pluto: its stream's path,
+    /// "/stitch/hls/episode/<id>/master.m3u8"; Tubi: its ID).
+    pub path: String,
 }
 
 /// Its episodes as AniList numbers them: (AniList's number, its stream's
@@ -251,7 +255,7 @@ struct Episode {
 /// season's year is the entry's (a sequel AniList has apart); a year that
 /// can't be either isn't this show. With no year to go by, only an anime
 /// (or as many episodes as AniList has) is taken to be it.
-fn numbered(eps: &[Episode], want: &Wanted, anime: bool) -> Vec<(u32, String)> {
+pub(super) fn numbered(eps: &[Episode], want: &Wanted, anime: bool) -> Vec<(u32, String)> {
     let mut eps: Vec<&Episode> = eps.iter().filter(|e| e.number > 0).collect();
     eps.sort_by_key(|e| (e.season, e.number));
     let Some(first) = eps.first() else {
@@ -260,7 +264,7 @@ fn numbered(eps: &[Episode], want: &Wanted, anime: bool) -> Vec<(u32, String)> {
     let season_year = |s: u32| {
         eps.iter()
             .filter(|e| e.season == s)
-            .filter_map(|e| slug_year(&e.slug))
+            .filter_map(|e| e.year)
             .min()
     };
     let mut seasons: Vec<u32> = eps.iter().map(|e| e.season).collect();
@@ -340,7 +344,7 @@ async fn series(
                     .or(season["number"].as_u64())
                     .unwrap_or(1) as u32,
                 number: e["number"].as_u64().unwrap_or(0) as u32,
-                slug: e["slug"].as_str().unwrap_or("").to_owned(),
+                year: e["slug"].as_str().and_then(slug_year),
                 path,
             });
         }
@@ -370,7 +374,7 @@ async fn film(
         vec![Episode {
             season: 1,
             number: 1,
-            slug: item["slug"].as_str().unwrap_or("").to_owned(),
+            year: item["slug"].as_str().and_then(slug_year),
             path,
         }],
         anime,
@@ -493,28 +497,32 @@ pub async fn stream(http: &reqwest::Client, path: &str) -> Result<Stream> {
     if super::drm(&text) {
         bail!("{SITE} offers this one only with DRM, which Ichioshi doesn't play");
     }
-    let language = match crate::hls::m3u8::parse(&text, &master) {
-        Ok(crate::hls::m3u8::Playlist::Master(m)) => {
-            let group = m.best_variant(None).and_then(|v| v.audio.clone());
-            let mut audio: Vec<&crate::hls::m3u8::Rendition> = (m.renditions.iter())
-                .filter(|r| r.kind == crate::hls::m3u8::RenditionKind::Audio)
-                .filter(|r| group.as_ref().is_none_or(|g| r.group_id == *g))
-                .collect();
-            audio.sort_by_key(|r| !r.default);
-            audio
-                .first()
-                .and_then(|r| r.language.as_deref())
-                .map(crate::remux::normalize_language)
-                .filter(|l| l != "und")
-        }
-        _ => None,
-    };
+    let language = audio_language(&text, &master);
     Ok(Stream {
         master: master.to_string(),
         referer: Some(REFERER.to_owned()),
         subtitles: Vec::new(),
         language,
     })
+}
+
+/// A master playlist's audio's language (ISO 639-2): its best variant's
+/// default audio (none if it doesn't say). Tubi's too.
+pub(super) fn audio_language(text: &str, master: &url::Url) -> Option<String> {
+    let Ok(crate::hls::m3u8::Playlist::Master(m)) = crate::hls::m3u8::parse(text, master) else {
+        return None;
+    };
+    let group = m.best_variant(None).and_then(|v| v.audio.clone());
+    let mut audio: Vec<&crate::hls::m3u8::Rendition> = (m.renditions.iter())
+        .filter(|r| r.kind == crate::hls::m3u8::RenditionKind::Audio)
+        .filter(|r| group.as_ref().is_none_or(|g| r.group_id == *g))
+        .collect();
+    audio.sort_by_key(|r| !r.default);
+    audio
+        .first()
+        .and_then(|r| r.language.as_deref())
+        .map(crate::remux::normalize_language)
+        .filter(|l| l != "und")
 }
 
 #[cfg(test)]
@@ -527,7 +535,7 @@ mod tests {
         Episode {
             season,
             number,
-            slug: slug.into(),
+            year: slug_year(slug),
             path: format!("/stitch/hls/episode/s{season}e{number}/master.m3u8"),
         }
     }
