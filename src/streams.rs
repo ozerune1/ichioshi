@@ -35,6 +35,8 @@ pub enum StreamSite {
     /// Official services, streamed only (see `ddl`): free, with their ads.
     PlutoTv,
     Tubi,
+    /// Japanese broadcast TV's catch-up (Japan only).
+    TVer,
     /// Official YouTube channels' uploads, played only in YouTube's own
     /// embedded player (see `ddl::youtube`).
     YouTube,
@@ -65,6 +67,7 @@ impl StreamSite {
             StreamSite::AniZone => "AniZone",
             StreamSite::PlutoTv => "Pluto TV",
             StreamSite::Tubi => "Tubi",
+            StreamSite::TVer => "TVer",
             StreamSite::YouTube => "YouTube",
         }
     }
@@ -73,7 +76,7 @@ impl StreamSite {
     pub fn official(self) -> bool {
         matches!(
             self,
-            StreamSite::PlutoTv | StreamSite::Tubi | StreamSite::YouTube
+            StreamSite::PlutoTv | StreamSite::Tubi | StreamSite::TVer | StreamSite::YouTube
         )
     }
 
@@ -112,6 +115,7 @@ impl StreamSite {
             StreamSite::AniPm => "https://ani.pm/".to_owned(),
             StreamSite::PlutoTv => "https://pluto.tv/".to_owned(),
             StreamSite::Tubi => "https://tubitv.com/".to_owned(),
+            StreamSite::TVer => format!("https://tver.jp/episodes/{}", episode.url),
             StreamSite::YouTube => format!("https://www.youtube.com/watch?v={}", episode.url),
             _ => episode.url.clone(),
         }
@@ -169,6 +173,7 @@ pub async fn find(
         | StreamSite::AniZone
         | StreamSite::PlutoTv
         | StreamSite::Tubi
+        | StreamSite::TVer
         | StreamSite::YouTube => {
             return Ok(None);
         }
@@ -683,7 +688,7 @@ impl Manager {
             (self.notify)();
         };
         match job.episode.site {
-            StreamSite::PlutoTv | StreamSite::Tubi | StreamSite::YouTube => {
+            StreamSite::PlutoTv | StreamSite::Tubi | StreamSite::TVer | StreamSite::YouTube => {
                 bail!("{} is streamed, not downloaded", job.episode.site.name())
             }
             StreamSite::AniPm | StreamSite::AniZone => {

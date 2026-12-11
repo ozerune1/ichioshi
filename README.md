@@ -34,9 +34,9 @@ Discover and Search; Downloads, Settings and the watch party are shared.
     original files, then AniZone and ani.pm.
 - **Streams what you haven't saved.** An episode that's out but not
   downloaded plays straight from the direct-download sites, or free from
-  official services (Pluto TV, Tubi and studios' YouTube channels; never
-  anything under DRM), with your progress and lists kept as for saved
-  ones.
+  official services (Pluto TV, Tubi, TVer in Japan and studios' YouTube
+  channels; never anything under DRM), with your progress and lists kept
+  as for saved ones.
 - **Keeps a library.** Each series gets a folder, with every episode
   listed, including ones you don't have yet. Set audio and subtitle
   languages (for all series or per series), remux copies that keep only
