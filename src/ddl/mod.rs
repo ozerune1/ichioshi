@@ -6,8 +6,8 @@
 //! plain text). Asked as their own pages ask; a site that asks for a
 //! browser check is left be.
 //!
-//! Official services (Pluto TV, Tubi, Niconico) are streamed the same way,
-//! but only streamed: never downloaded, ads in the stream left in, nothing
+//! Official services (Pluto TV, Tubi, TVer, Niconico) are streamed the same
+//! way, but only streamed: never downloaded, ads in the stream left in, nothing
 //! with DRM.
 //! Official YouTube channels' episodes play only in YouTube's own
 //! embedded player (see `youtube`).
@@ -19,6 +19,7 @@ pub mod niconico;
 pub mod pluto;
 pub mod proxy;
 pub mod tubi;
+pub mod tver;
 pub mod youtube;
 
 use std::path::{Path, PathBuf};
@@ -187,6 +188,7 @@ pub async fn stream(http: &reqwest::Client, ep: &StreamEpisode) -> Result<Stream
         StreamSite::AniZone => anizone::stream(http, &ep.url).await,
         StreamSite::PlutoTv => pluto::stream(http, &ep.url).await,
         StreamSite::Tubi => tubi::stream(http, &ep.url).await,
+        StreamSite::TVer => tver::stream(http, &ep.url).await,
         StreamSite::Niconico => niconico::stream(http, &ep.url).await,
         StreamSite::YouTube => bail!("YouTube's videos play only in its own player"),
         other => bail!("{} isn't a direct-download site", other.name()),
@@ -328,13 +330,14 @@ impl Playable {
 
 /// Where a show's episodes are on the sites (by AniList ID): AniZone's,
 /// then ani.pm's, then the official services' (Pluto TV's, Tubi's,
-/// Niconico's, YouTube's); kept a while.
+/// TVer's, Niconico's, YouTube's); kept a while.
 type Kept = Vec<(u64, std::time::Instant, Vec<StreamEpisode>)>;
 static FOUND: std::sync::Mutex<Kept> = std::sync::Mutex::new(Vec::new());
 
 /// A show's episodes on the sites (AniZone's, then ani.pm's, then Pluto
-/// TV's, then Tubi's, then Niconico's (mostly in Japan), then the YouTube
-/// channels', where you are as Pluto's session says: see `youtube`).
+/// TV's, then Tubi's, then TVer's (in Japan), then Niconico's (mostly in
+/// Japan), then the YouTube channels', where you are as Pluto's session says:
+/// see `youtube`).
 pub async fn episodes(
     http: &reqwest::Client,
     anilist: u64,
@@ -357,16 +360,17 @@ pub async fn episodes(
         let country = pluto::country(http).await;
         (found, youtube::find(http, want, country.as_deref()).await)
     };
-    let (zone, pm, (pluto, youtube), tubi, niconico) = tokio::join!(
+    let (zone, pm, (pluto, youtube), tubi, tver, niconico) = tokio::join!(
         anizone::find(http, want),
         anipm::find(http, anilist, &want.title),
         official,
         tubi::find(http, want),
+        tver::find(http, want),
         niconico::find(http, want)
     );
     let mut out = Vec::new();
     let mut failed = Vec::new();
-    for found in [zone, pm, pluto, tubi, niconico, youtube] {
+    for found in [zone, pm, pluto, tubi, tver, niconico, youtube] {
         match found {
             Ok(Some(f)) => out.extend(f.episodes),
             Ok(None) => {}
