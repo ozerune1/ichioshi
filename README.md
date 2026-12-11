@@ -54,7 +54,8 @@ Discover and Search; Downloads, Settings and the watch party are shared.
 ### Manga
 
 - **Reads chapters online** from MangaDex, with the publishers' own free
-  chapters (MANGA Plus, WEBTOON's Originals, VIZ, Kodansha, Omoi), Weeb
+  chapters (MANGA Plus, WEBTOON's Originals, VIZ, Kodansha, Omoi, Manga
+  UP!), Weeb
   Central, MangaPill and Mangadot filling its gaps (official translations
   first), so no chapter is skipped. If you read Japanese, the Japanese
   publishers' free episodes too (Shonen Jump+, Tonari no Young Jump, Comic

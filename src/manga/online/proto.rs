@@ -1,6 +1,6 @@
 //! Protobuf, as little as needed: a message's fields read as they come
-//! (MANGA Plus's and Zebrack's APIs answer in it), without knowing its
-//! schema; which field is which, each site's module says.
+//! (MANGA Plus's, Zebrack's and Manga UP!'s APIs answer in it), without
+//! knowing its schema; which field is which, each site's module says.
 
 /// A field's value: a number, or bytes (a string, or a message inside).
 #[derive(Clone, Copy, Debug, PartialEq)]
