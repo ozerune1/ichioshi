@@ -6,7 +6,9 @@
 //! files). Each playlist's addresses become its own, and only those it gave
 //! out are fetched: it's no open proxy. A playlist whose keys are DRM's
 //! isn't passed on (nothing here plays it), and an address is logged
-//! without its query (a stream's token may be in it).
+//! without its query (a stream's token may be in it). A cookie a stream's
+//! site set for it (Niconico's) goes with what's asked of that site's
+//! hosts only, and is never logged.
 //!
 //! It serves a player's page too (YouTube's embedded player, see
 //! `youtube`): from here, an address of this device's, the page's embed
@@ -31,6 +33,8 @@ const KEPT: usize = 6;
 /// out (by number).
 struct Entry {
     referer: Option<String>,
+    /// A cookie for the stream, and the domain whose hosts it goes to.
+    cookie: Option<(String, String)>,
     urls: Vec<Url>,
     numbers: HashMap<Url, usize>,
 }
@@ -56,6 +60,41 @@ struct Proxy {
 }
 
 static PROXY: tokio::sync::OnceCell<Arc<Proxy>> = tokio::sync::OnceCell::const_new();
+
+/// Cookies streams are to be played with (by their master playlist's
+/// address): the domain whose hosts each goes to, and the cookie.
+type Cookies = std::collections::VecDeque<(String, String, String)>;
+static COOKIES: Mutex<Cookies> = Mutex::new(std::collections::VecDeque::new());
+
+/// Says that `master`, and everything it leads to on `domain`'s hosts, is
+/// asked with `cookie` ("name=value": one its site set for this stream,
+/// as Niconico's does).
+pub fn send_cookie(master: &str, domain: &str, cookie: String) {
+    let mut c = COOKIES.lock().unwrap();
+    c.retain(|(m, _, _)| m != master);
+    c.push_back((
+        master.to_owned(),
+        domain.trim_start_matches('.').to_ascii_lowercase(),
+        cookie,
+    ));
+    while c.len() > KEPT * 2 {
+        c.pop_front();
+    }
+}
+
+/// The cookie `master` is to be asked with (and the domain it's for).
+pub(crate) fn cookie_for(master: &str) -> Option<(String, String)> {
+    (COOKIES.lock().unwrap().iter())
+        .find(|(m, _, _)| m == master)
+        .map(|(_, d, c)| (d.clone(), c.clone()))
+}
+
+/// Whether `url` is on `domain` or a host under it.
+fn on_domain(url: &Url, domain: &str) -> bool {
+    url.host_str()
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|h| h == domain || h.ends_with(&format!(".{domain}")))
+}
 
 /// A token no one can guess.
 fn token() -> String {
@@ -133,6 +172,7 @@ pub async fn serve(http: &reqwest::Client, master: &str, referer: Option<&str>) 
     let token = token();
     let mut entry = Entry {
         referer: referer.map(str::to_owned),
+        cookie: cookie_for(master),
         urls: Vec::new(),
         numbers: HashMap::new(),
     };
@@ -346,9 +386,13 @@ async fn handle(p: Arc<Proxy>, mut sock: TcpStream) -> Result<()> {
     let found = n.and_then(|n| {
         let s = p.streams.lock().unwrap();
         let e = s.0.get(token)?;
-        Some((e.urls.get(n)?.clone(), e.referer.clone()))
+        let url = e.urls.get(n)?.clone();
+        let cookie = (e.cookie.as_ref())
+            .filter(|(domain, _)| on_domain(&url, domain))
+            .map(|(_, c)| c.clone());
+        Some((url, e.referer.clone(), cookie))
     });
-    let Some((url, referer)) = found else {
+    let Some((url, referer, cookie)) = found else {
         return respond(&mut sock, "404 Not Found", "text/plain", b"", only_head).await;
     };
     let mut req = p
@@ -358,6 +402,9 @@ async fn handle(p: Arc<Proxy>, mut sock: TcpStream) -> Result<()> {
         .timeout(Duration::from_secs(60));
     if let Some(r) = &referer {
         req = req.header(reqwest::header::REFERER, r);
+    }
+    if let Some(c) = &cookie {
+        req = req.header(reqwest::header::COOKIE, c);
     }
     let resp = match req.send().await {
         Ok(r) if r.status().is_success() => r,
@@ -504,6 +551,65 @@ mod tests {
             .next()
             .unwrap();
         assert_eq!(get(&format!("http://127.0.0.1:{port}/0123/0.m3u8")).0, 404);
+    }
+
+    /// A stream its site set a cookie for: the cookie goes with what's
+    /// asked of that site's hosts (its playlists, its key, its segments),
+    /// not with what's asked of another host.
+    #[test]
+    fn sends_a_streams_cookie_to_its_site_only() {
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let site = rt.block_on(mock(|req| {
+            let cookie = req.headers.get("cookie").map(String::as_str);
+            let host = req.headers.get("host").map(String::as_str).unwrap_or("");
+            if host.starts_with("localhost") {
+                assert_eq!(cookie, None, "{}", req.target);
+            } else {
+                assert_eq!(cookie, Some("bid=tok"), "{}", req.target);
+            }
+            match req.target.as_str() {
+                "/m/master.m3u8" => Resp::html(
+                    200,
+                    "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=1280x720\nv.m3u8\n",
+                ),
+                "/m/v.m3u8" => {
+                    let port = host.rsplit(':').next().unwrap();
+                    Resp::html(
+                        200,
+                        &format!(
+                            "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k.key\"\n#EXTINF:4,\ns0.ts\n#EXTINF:4,\nhttp://localhost:{port}/other/s1.ts\n#EXT-X-ENDLIST\n"
+                        ),
+                    )
+                }
+                "/m/k.key" => Resp::binary(200, vec![1; 16]),
+                "/m/s0.ts" | "/other/s1.ts" => Resp::binary(200, b"part".to_vec()),
+                other => panic!("unexpected {other}"),
+            }
+        }));
+        let http = reqwest::Client::new();
+        let master = format!("{site}/m/master.m3u8");
+        send_cookie(&master, "127.0.0.1", "bid=tok".to_owned());
+        assert_eq!(
+            cookie_for(&master),
+            Some(("127.0.0.1".to_owned(), "bid=tok".to_owned()))
+        );
+        let local = rt.block_on(serve(&http, &master, None)).unwrap();
+        let base = local.rsplit_once('/').unwrap().0.to_owned();
+        let get = |url: String| {
+            rt.block_on(async {
+                let r = reqwest::get(url).await.unwrap();
+                (r.status().as_u16(), r.bytes().await.unwrap().to_vec())
+            })
+        };
+        assert_eq!(get(local.clone()).0, 200);
+        let (status, media) = get(format!("{base}/1.m3u8"));
+        assert_eq!(status, 200);
+        let media = String::from_utf8(media).unwrap();
+        assert!(media.contains("2.key"), "{media}");
+        assert_eq!(get(format!("{base}/2.key")), (200, vec![1; 16]));
+        assert_eq!(get(format!("{base}/3.ts")), (200, b"part".to_vec()));
+        assert_eq!(get(format!("{base}/4.ts")), (200, b"part".to_vec()));
     }
 
     /// A player's page: served as HTML at its own address (where it starts
