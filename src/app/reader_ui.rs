@@ -721,8 +721,8 @@ impl App {
         self.spawn(async move {
             // A novel: its chapters on Novel Phoenix (a web novel's, or one
             // translated chapter by chapter), or a Japanese one's on
-            // Kakuyomu (its own, in Japanese); an old one's book on Project
-            // Gutenberg.
+            // Kakuyomu (its own, in Japanese); an old one's book on Standard
+            // Ebooks or Project Gutenberg.
             if novel {
                 let result = crate::manga::webnovel::look(
                     &http,

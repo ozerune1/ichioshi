@@ -34,9 +34,9 @@ Discover and Search; Downloads, Settings and the watch party are shared.
     original files, then AniZone and ani.pm.
 - **Streams what you haven't saved.** An episode that's out but not
   downloaded plays straight from the direct-download sites, or free from
-  official services (Pluto TV, Tubi and studios' YouTube channels; never
-  anything under DRM), with your progress and lists kept as for saved
-  ones.
+  official services (Pluto TV, Tubi, TVer in Japan and studios' YouTube
+  channels; never anything under DRM), with your progress and lists kept
+  as for saved ones.
 - **Keeps a library.** Each series gets a folder, with every episode
   listed, including ones you don't have yet. Set audio and subtitle
   languages (for all series or per series), remux copies that keep only
@@ -54,7 +54,7 @@ Discover and Search; Downloads, Settings and the watch party are shared.
 ### Manga
 
 - **Reads chapters online** from MangaDex, with the publishers' own free
-  chapters (MANGA Plus, WEBTOON's Originals, VIZ, Kodansha, Omoi,
+  chapters (MANGA Plus, WEBTOON's Originals, VIZ, Kodansha, Omoi, Manta,
   Tappytoon), Weeb Central, MangaPill and Mangadot filling its gaps
   (official translations first), so no chapter is skipped.
 - **Saves volumes and chapters** as .cbz files: each volume from the best
@@ -69,8 +69,8 @@ Discover and Search; Downloads, Settings and the watch party are shared.
 - **Light novels and web novels:** their e-book volumes from torrents, or
   your own files (EPUB, PDF, MOBI, AZW3, FB2…); web novels chapter by
   chapter from Novel Phoenix and Kakuyomu, and novels old enough to be in
-  the public domain from Project Gutenberg, saved as small EPUBs to read
-  offline.
+  the public domain from Standard Ebooks and Project Gutenberg, saved as
+  small EPUBs to read offline.
 - **Reads EPUBs in the app,** in a serif made for reading, at the size you
   choose, with the book's pictures, and opens where you left off.
 
