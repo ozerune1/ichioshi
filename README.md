@@ -69,8 +69,8 @@ Discover and Search; Downloads, Settings and the watch party are shared.
 - **Light novels and web novels:** their e-book volumes from torrents, or
   your own files (EPUB, PDF, MOBI, AZW3, FB2…); web novels chapter by
   chapter from Novel Phoenix and Kakuyomu, and novels old enough to be in
-  the public domain from Project Gutenberg, saved as small EPUBs to read
-  offline.
+  the public domain from Standard Ebooks and Project Gutenberg, saved as
+  small EPUBs to read offline.
 - **Reads EPUBs in the app,** in a serif made for reading, at the size you
   choose, with the book's pictures, and opens where you left off.
 

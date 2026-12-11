@@ -86,7 +86,7 @@ async fn get(http: &reqwest::Client, path: &str) -> Result<reqwest::Response> {
 
 /// A name, plainly: lowercase, words only ("The Lamp-Lighter" is "the
 /// lamp lighter").
-fn plainly(s: &str) -> String {
+pub(super) fn plainly(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_alphanumeric() {
@@ -276,7 +276,7 @@ fn parts(html: &str) -> Vec<Text> {
 
 /// Text without its tags, its spaces tidied ("CHAPTER I.<br>The Lamp" is
 /// "CHAPTER I. The Lamp"; "<i>always</i>." is "always.").
-fn text_of(html: &str) -> String {
+pub(super) fn text_of(html: &str) -> String {
     static BREAK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<br[^>]*>").unwrap());
     static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<[^>]*>").unwrap());
     let lines = BREAK.replace_all(html, " ");
