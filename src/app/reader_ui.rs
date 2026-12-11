@@ -712,6 +712,8 @@ impl App {
         }
         let japanese_first = self.reads_japanese();
         let public_domain = novel && self.novel_public_domain(id);
+        // (A site's own 18+ series: only with the 18+ setting on.)
+        let adult_on = self.adult_on();
         let http = self.http.clone();
         self.reader
             .online
@@ -750,7 +752,9 @@ impl App {
                 .map(|site| {
                     let (http, names) = (http.clone(), names.clone());
                     tokio::spawn(async move {
-                        match crate::manga::online::find(&http, site, Some(id), &names).await? {
+                        match crate::manga::online::find(&http, site, Some(id), &names, adult_on)
+                            .await?
+                        {
                             Some(series) => crate::manga::online::chapters(&http, &series).await,
                             None => Ok(Vec::new()),
                         }
