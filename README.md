@@ -33,8 +33,11 @@ Discover and Search; Downloads, Settings and the watch party are shared.
   - **Direct downloads**, with torrents off or as a fallback: ReAnime's
     original files, then AniZone and ani.pm.
 - **Streams what you haven't saved.** An episode that's out but not
-  downloaded plays straight from the direct-download sites, with your
-  progress and lists kept as for saved ones.
+  downloaded plays straight from the direct-download sites, or free from
+  official services (Pluto TV, Tubi, TVer and Niconico's free anime episodes
+  in Japan, Bilibili TV where it's shown, and studios' YouTube channels;
+  never anything under DRM), with your progress and lists kept as for saved
+  ones.
 - **Keeps a library.** Each series gets a folder, with every episode
   listed, including ones you don't have yet. Set audio and subtitle
   languages (for all series or per series), remux copies that keep only
@@ -52,9 +55,12 @@ Discover and Search; Downloads, Settings and the watch party are shared.
 ### Manga
 
 - **Reads chapters online** from MangaDex, with the publishers' own free
-  chapters (MANGA Plus, WEBTOON's Originals, VIZ), Weeb Central, MangaPill
-  and Mangadot filling its gaps (official translations first), so no
-  chapter is skipped.
+  chapters (MANGA Plus, WEBTOON's Originals, VIZ, Kodansha, Omoi, Manta,
+  Tappytoon, Manga UP!), Weeb Central, MangaPill and Mangadot filling its
+  gaps (official translations first), so no chapter is skipped. If you read
+  Japanese, the Japanese publishers' free episodes too (Shonen Jump+, Tonari
+  no Young Jump, Comic Days, Sunday Webry and the other GigaViewer sites;
+  KadoComi; Manga UP! Japan; Zebrack).
 - **Saves volumes and chapters** as .cbz files: each volume from the best
   torrent that has it (the publisher's digital release first), the rest
   from the sites. Your own .cbz and .zip files work too.
@@ -66,7 +72,9 @@ Discover and Search; Downloads, Settings and the watch party are shared.
 
 - **Light novels and web novels:** their e-book volumes from torrents, or
   your own files (EPUB, PDF, MOBI, AZW3, FB2…); web novels chapter by
-  chapter from Novel Phoenix, saved as small EPUBs to read offline.
+  chapter from Novel Phoenix and Kakuyomu, and novels old enough to be in
+  the public domain from Standard Ebooks and Project Gutenberg, saved as
+  small EPUBs to read offline.
 - **Reads EPUBs in the app,** in a serif made for reading, at the size you
   choose, with the book's pictures, and opens where you left off.
 
@@ -153,7 +161,7 @@ From the [releases page](../../releases/latest):
 | **Debian 12, Ubuntu 22.04** and later | `Ichioshi-linux-x86_64.deb` | `sudo apt install ./Ichioshi-linux-x86_64.deb` |
 | **Fedora** | `Ichioshi-linux-x86_64.rpm` | `sudo dnf install ./Ichioshi-linux-x86_64.rpm` |
 | **Arch** | `Ichioshi-linux-x86_64.pkg.tar.zst` | `sudo pacman -U Ichioshi-linux-x86_64.pkg.tar.zst` |
-| **Android** 11 or later, 64-bit ARM | `Ichioshi-android-arm64.apk` | Almost every phone from the last several years. Your library goes in `Download/Ichioshi`. |
+| **Android** 11 or later, 64-bit ARM | `Ichioshi-android-arm64.apk` | Almost every phone from the last several years. Your library goes in an `Ichioshi` folder of its own (Anime, Manga, Novels, Visual novels), kept out of your gallery; Ichioshi asks for All files access to make it, and until you allow it, the library stays in `Download/Ichioshi`. |
 
 The Linux packages install what Ichioshi needs (GStreamer and libass). On
 Fedora, HEVC video (most anime releases) needs RPM Fusion's codecs: enable

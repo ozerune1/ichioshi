@@ -21,6 +21,7 @@ use super::style::*;
 use super::{Gui, Message, act, edit, player};
 use crate::app::novel_reader_ui::NovelAction;
 use crate::app::reader_ui::ReaderAction;
+use crate::app::vn_ui::VnAction;
 use crate::app::{Action, Page};
 use crate::controller::{Family, Mode};
 use crate::media::MediaKind;
@@ -1195,22 +1196,44 @@ pub(super) fn settings<'a>(gui: &'a Gui) -> Element<'a, Message> {
         hint(f, Button::North, "Skip the opening".into()),
         hint(f, Button::West, "Audio & subtitles".into()),
     ]);
-    column![
+    let vn = &gui.app.vn;
+    let mut c = column![
         labelled_block("Controller UI", modes.into()),
         labelled_block("Size", sizes.into()),
         labelled_block("Buttons' names", names.into()),
         weak(
             "It's up once a controller's used; moving the mouse brings back the usual one. \
-             The right stick scrolls. On a Steam Deck: add Ichioshi to Steam as a non-Steam \
-             game and start it in Game Mode; STEAM + X brings up the keyboard."
+             The right stick scrolls. On a Steam Deck: start Ichioshi from Steam's library in \
+             Game Mode (add it below, or as a non-Steam game); STEAM + X brings up the \
+             keyboard."
         ),
-        label("On pages"),
-        pages,
-        label("Watching"),
-        playing,
     ]
-    .spacing(12)
-    .into()
+    .spacing(12);
+    // (Where Steam is: Ichioshi itself put in its library, to be started
+    // from Game Mode.)
+    if vn.steam_here && vn.steam_accounts {
+        let add = act(Action::Vn(VnAction::AddSelfToSteam));
+        c = c.push(if vn.self_in_steam {
+            row![
+                weak("Ichioshi is in Steam's library (once Steam restarts, if just added)."),
+                link("Add again", Some(add)),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+        } else {
+            row![
+                secondary("Add Ichioshi to Steam", Some(add)),
+                weak("To start it from Steam's library, with its pictures"),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+        });
+    }
+    c.push(label("On pages"))
+        .push(pages)
+        .push(label("Watching"))
+        .push(playing)
+        .into()
 }
 
 fn labelled_block<'a>(name: &'a str, content: Element<'a, Message>) -> Element<'a, Message> {

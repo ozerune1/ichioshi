@@ -4,7 +4,8 @@
   import Button from "./Button.svelte";
   import Field from "./Field.svelte";
   import Self from "./Form.svelte";
-  import { press } from "./api";
+  import { invoke } from "@tauri-apps/api/core";
+  import { press, typed } from "./api";
   import { say } from "./store.svelte";
 
   let { items }: { items: any[] } = $props();
@@ -21,6 +22,19 @@
       t.remove();
     }
     say("Copied");
+  }
+
+  // The phone's camera reads another device's QR code (Google's code
+  // scanner): its code is typed in, then the button's done.
+  async function scan(it: { set: string; then: string }) {
+    try {
+      const r: any = await invoke("scan_code");
+      if (r?.cancelled || !r?.code) return;
+      await typed(it.set, r.code);
+      await press(it.then);
+    } catch (err) {
+      say(String(err));
+    }
   }
 </script>
 
@@ -72,6 +86,11 @@
           </span>
         {/if}
       </div>
+    {:else if it.t === "qr"}
+      <!-- A QR code the core drew (an SVG of squares, nothing else). -->
+      <div class="qr">{@html it.svg}</div>
+    {:else if it.t === "scan"}
+      <button class="link" onclick={() => scan(it)}>{it.label}</button>
     {:else if it.t === "bigcode"}
       <div class="bigcode">
         <span>{it.value}</span>
@@ -140,6 +159,8 @@
   .price .off { font-weight: 600; }
   .link { align-self: flex-start; background: none; border: none; color: var(--accent); font: inherit; font-size: 14px; padding: 2px 0; text-align: left; }
   .copy { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .qr { align-self: flex-start; background: white; padding: 10px; border-radius: 10px; line-height: 0; }
+  .qr :global(svg) { width: 200px; height: 200px; }
   .bigcode { display: flex; align-items: center; gap: 18px; }
   .bigcode span { font-family: ui-monospace, monospace; font-size: 40px; font-weight: 700; letter-spacing: 0.2em; }
   code { font-family: ui-monospace, monospace; font-size: 13px; background: var(--surface2); padding: 4px 8px; border-radius: 6px; }

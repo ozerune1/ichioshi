@@ -74,13 +74,14 @@
   });
 </script>
 
-<div class="web">
+<div class="web" data-layer>
   <div class="bar">
     <button class="close" onclick={() => close()} aria-label="Close">←</button>
     <span class="what"><b>{w.title}</b><span>{w.name} · on {w.site}</span></span>
   </div>
   {#if error}<p class="error">{error}</p>{/if}
   <iframe
+    data-home
     title={w.title}
     {src}
     allow="autoplay; encrypted-media; fullscreen; picture-in-picture"

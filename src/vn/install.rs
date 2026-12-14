@@ -347,7 +347,7 @@ pub fn name_rar_parts(files: Vec<PathBuf>, passwords: &[String]) -> Vec<PathBuf>
 /// are, and nothing else is asked of the storage. Not by rars' own
 /// unpacking into a folder: that writes each file in a hidden folder of
 /// its own, moves it into place, then gives it the archive's dates and
-/// permissions, and the phone's shared storage (Download/Ichioshi) refuses
+/// permissions, and the phone's shared storage (the Ichioshi folder) refuses
 /// some of that: "Permission denied", and nothing set up. A game needs
 /// none of it (a file the archive calls read-only would only stop a patch
 /// going over it), and the folder it's unpacked into is a new one, thrown

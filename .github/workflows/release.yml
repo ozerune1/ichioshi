@@ -13,8 +13,9 @@
 # Run by hand ("Run workflow"): builds and checks on any branch; publishes
 # only from main, and only a version not released yet.
 #
-# Secrets: ICHIOSHI_{ANILIST,MAL}_CLIENT_{ID,SECRET} (the API clients built
-# in), ANDROID_KEYSTORE_BASE64 + ANDROID_KEYSTORE_PASSWORD (the key every
+# Secrets: ICHIOSHI_{ANILIST,MAL,GOOGLE}_CLIENT_{ID,SECRET} (the API
+# clients built in; Google's for uploading to Drive and syncing accounts
+# through it), ANDROID_KEYSTORE_BASE64 + ANDROID_KEYSTORE_PASSWORD (the key every
 # APK is signed with, so each installs over the last).
 name: Release
 

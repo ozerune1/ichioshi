@@ -10,6 +10,7 @@
 
 mod browse;
 mod calendar;
+mod devices;
 mod dialogs;
 mod discussion;
 mod downloads;

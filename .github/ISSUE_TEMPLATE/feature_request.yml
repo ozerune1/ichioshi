@@ -1,0 +1,54 @@
+name: I have an idea
+description: Ask for something new in Ichioshi, or a change to something that's there.
+title: "[Idea] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea! Only the first box is a must.
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Ichioshi to do?
+      description: Say it the way you'd tell a friend.
+      placeholder: "Let me pick which subtitles show up first for every show at once."
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: What would it help you with?
+      description: What you're trying to do, or what bugs you today.
+      placeholder: "I always have to switch the subtitles by hand when I start a new show."
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of the app is it about?
+      multiple: true
+      options:
+        - Anime
+        - Manga
+        - Novels
+        - Visual novels
+        - Downloads
+        - Watch party
+        - Tracking (AniList, MyAnimeList, VNDB)
+        - Settings
+        - A new site, store or service
+        - Something else
+    validations:
+      required: false
+
+  - type: textarea
+    id: links
+    attributes:
+      label: Links or examples
+      description: A site you'd like it to use, another app that does this well, or a screenshot or sketch. Drag pictures into this box.
+    validations:
+      required: false

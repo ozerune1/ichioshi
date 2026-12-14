@@ -6,7 +6,12 @@
 //! files). Each playlist's addresses become its own, and only those it gave
 //! out are fetched: it's no open proxy. A playlist whose keys are DRM's
 //! isn't passed on (nothing here plays it), and an address is logged
-//! without its query (a stream's token may be in it).
+//! without its query (a stream's token may be in it). A part of a file
+//! (a playlist's byte range) gets an address of its own, and is asked of
+//! the site as that range. A playlist made here (a site's DASH files made
+//! HLS: Bilibili TV's) is served as if its site had it. A cookie a stream's
+//! site set for it (Niconico's) goes with what's asked of that site's
+//! hosts only, and is never logged.
 //!
 //! It serves a player's page too (YouTube's embedded player, see
 //! `youtube`): from here, an address of this device's, the page's embed
@@ -14,6 +19,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,20 +37,65 @@ const KEPT: usize = 6;
 /// out (by number).
 struct Entry {
     referer: Option<String>,
-    urls: Vec<Url>,
-    numbers: HashMap<Url, usize>,
+    /// A cookie for the stream, and the domain whose hosts it goes to.
+    cookie: Option<(String, String)>,
+    /// Each address given out, and the bytes of it meant (none: all).
+    urls: Vec<Part>,
+    numbers: HashMap<Part, usize>,
 }
+
+/// An address, and the bytes of it meant (none: all of it).
+type Part = (Url, Option<Range<u64>>);
 
 impl Entry {
     /// The number an address goes by (given it, if it's new).
     fn number(&mut self, url: &Url) -> usize {
-        if let Some(n) = self.numbers.get(url) {
+        self.part(url, None)
+    }
+
+    /// The number a part of an address goes by (given it, if it's new).
+    fn part(&mut self, url: &Url, range: Option<Range<u64>>) -> usize {
+        let part = (url.clone(), range);
+        if let Some(n) = self.numbers.get(&part) {
             return *n;
         }
-        self.urls.push(url.clone());
-        self.numbers.insert(url.clone(), self.urls.len() - 1);
+        self.urls.push(part.clone());
+        self.numbers.insert(part, self.urls.len() - 1);
         self.urls.len() - 1
     }
+}
+
+/// Playlists made here (by the address they're served as if they were
+/// at), the oldest let go.
+static MADE: Mutex<VecDeque<(String, String)>> = Mutex::new(VecDeque::new());
+
+/// Says that `address` (one no site has, such as `made://…`) is the
+/// playlist `text`: served, and read, as if a site had it there.
+pub fn make(address: &str, text: String) {
+    let mut m = MADE.lock().unwrap();
+    m.retain(|(a, _)| a != address);
+    m.push_back((address.to_owned(), text));
+    while m.len() > KEPT * 4 {
+        m.pop_front();
+    }
+}
+
+/// The playlist made here for `address`, if it's one.
+pub(crate) fn made(address: &str) -> Option<String> {
+    (MADE.lock().unwrap().iter())
+        .find(|(a, _)| a == address)
+        .map(|(_, t)| t.clone())
+}
+
+/// A byte range as a playlist writes it ("<length>[@<start>]"), where
+/// one with no start follows the last part of the same file.
+fn byte_range(spec: &str, after: Option<u64>) -> Option<Range<u64>> {
+    let spec = spec.trim().trim_matches('"');
+    let (len, start) = match spec.split_once('@') {
+        Some((l, s)) => (l.trim().parse::<u64>().ok()?, s.trim().parse::<u64>().ok()?),
+        None => (spec.parse::<u64>().ok()?, after.unwrap_or(0)),
+    };
+    (len > 0).then(|| start..start + len)
 }
 
 struct Proxy {
@@ -56,6 +107,41 @@ struct Proxy {
 }
 
 static PROXY: tokio::sync::OnceCell<Arc<Proxy>> = tokio::sync::OnceCell::const_new();
+
+/// Cookies streams are to be played with (by their master playlist's
+/// address): the domain whose hosts each goes to, and the cookie.
+type Cookies = std::collections::VecDeque<(String, String, String)>;
+static COOKIES: Mutex<Cookies> = Mutex::new(std::collections::VecDeque::new());
+
+/// Says that `master`, and everything it leads to on `domain`'s hosts, is
+/// asked with `cookie` ("name=value": one its site set for this stream,
+/// as Niconico's does).
+pub fn send_cookie(master: &str, domain: &str, cookie: String) {
+    let mut c = COOKIES.lock().unwrap();
+    c.retain(|(m, _, _)| m != master);
+    c.push_back((
+        master.to_owned(),
+        domain.trim_start_matches('.').to_ascii_lowercase(),
+        cookie,
+    ));
+    while c.len() > KEPT * 2 {
+        c.pop_front();
+    }
+}
+
+/// The cookie `master` is to be asked with (and the domain it's for).
+pub(crate) fn cookie_for(master: &str) -> Option<(String, String)> {
+    (COOKIES.lock().unwrap().iter())
+        .find(|(m, _, _)| m == master)
+        .map(|(_, d, c)| (d.clone(), c.clone()))
+}
+
+/// Whether `url` is on `domain` or a host under it.
+fn on_domain(url: &Url, domain: &str) -> bool {
+    url.host_str()
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|h| h == domain || h.ends_with(&format!(".{domain}")))
+}
 
 /// A token no one can guess.
 fn token() -> String {
@@ -133,6 +219,7 @@ pub async fn serve(http: &reqwest::Client, master: &str, referer: Option<&str>) 
     let token = token();
     let mut entry = Entry {
         referer: referer.map(str::to_owned),
+        cookie: cookie_for(master),
         urls: Vec::new(),
         numbers: HashMap::new(),
     };
@@ -199,6 +286,9 @@ fn rewrite(e: &mut Entry, token: &str, url: &Url, text: &str) -> Result<String> 
     let local = |e: &mut Entry, u: &Url, playlist: bool| {
         format!("/{token}/{}{}", e.number(u), ending(u, playlist))
     };
+    let local_part = |e: &mut Entry, u: &Url, range: Option<Range<u64>>| {
+        format!("/{token}/{}{}", e.part(u, range), ending(u, false))
+    };
     match m3u8::parse(text, url)? {
         Playlist::Master(m) => {
             let v = m
@@ -245,8 +335,33 @@ fn rewrite(e: &mut Entry, token: &str, url: &Url, text: &str) -> Result<String> 
         }
         Playlist::Media(_) => {
             let mut out = String::with_capacity(text.len());
+            // A byte range said for the next segment, and where each
+            // file's last part ended (a part each, given out whole).
+            let mut range: Option<String> = None;
+            let mut ends: HashMap<Url, u64> = HashMap::new();
             for line in text.lines() {
                 let line = line.trim_end();
+                if let Some(spec) = line.strip_prefix("#EXT-X-BYTERANGE:") {
+                    range = Some(spec.to_owned());
+                    continue;
+                }
+                if line.starts_with("#EXT-X-MAP:") && line.contains("BYTERANGE=") {
+                    // An init section that's part of a file.
+                    let quoted = |name: &str| {
+                        let at = line.find(&format!("{name}=\""))? + name.len() + 2;
+                        let len = line[at..].find('"')?;
+                        Some(&line[at..at + len])
+                    };
+                    let u = url.join(quoted("URI").context("an init section with no URI")?)?;
+                    let r = quoted("BYTERANGE")
+                        .and_then(|spec| byte_range(spec, Some(0)))
+                        .context("an init section's byte range isn't one")?;
+                    out.push_str(&format!(
+                        "#EXT-X-MAP:URI=\"{}\"\n",
+                        local_part(e, &u, Some(r))
+                    ));
+                    continue;
+                }
                 if line.starts_with('#') {
                     // A key's, an init section's address.
                     match line.find("URI=\"") {
@@ -266,7 +381,15 @@ fn rewrite(e: &mut Entry, token: &str, url: &Url, text: &str) -> Result<String> 
                     out.push('\n');
                 } else {
                     let u = url.join(line.trim())?;
-                    let at = local(e, &u, u.path().ends_with(".m3u8"));
+                    let at = match range.take() {
+                        Some(spec) => {
+                            let r = byte_range(&spec, ends.get(&u).copied())
+                                .context("a segment's byte range isn't one")?;
+                            ends.insert(u.clone(), r.end);
+                            local_part(e, &u, Some(r))
+                        }
+                        None => local(e, &u, u.path().ends_with(".m3u8")),
+                    };
                     out.push_str(&at);
                     out.push('\n');
                 }
@@ -346,11 +469,39 @@ async fn handle(p: Arc<Proxy>, mut sock: TcpStream) -> Result<()> {
     let found = n.and_then(|n| {
         let s = p.streams.lock().unwrap();
         let e = s.0.get(token)?;
-        Some((e.urls.get(n)?.clone(), e.referer.clone()))
+        let (url, range) = e.urls.get(n)?.clone();
+        let cookie = (e.cookie.as_ref())
+            .filter(|(domain, _)| on_domain(&url, domain))
+            .map(|(_, c)| c.clone());
+        Some((url, range, e.referer.clone(), cookie))
     });
-    let Some((url, referer)) = found else {
+    let Some((url, range, referer, cookie)) = found else {
         return respond(&mut sock, "404 Not Found", "text/plain", b"", only_head).await;
     };
+    // A playlist made here.
+    if let Some(text) = made(url.as_str()) {
+        let made = {
+            let mut s = p.streams.lock().unwrap();
+            s.0.get_mut(token).map(|e| rewrite(e, token, &url, &text))
+        };
+        return match made {
+            Some(Ok(t)) => {
+                respond(
+                    &mut sock,
+                    "200 OK",
+                    "application/vnd.apple.mpegurl",
+                    t.as_bytes(),
+                    only_head,
+                )
+                .await
+            }
+            Some(Err(e)) => {
+                tracing::info!("stream: {}: {e:#}", logged(&url));
+                respond(&mut sock, "502 Bad Gateway", "text/plain", b"", only_head).await
+            }
+            None => respond(&mut sock, "404 Not Found", "text/plain", b"", only_head).await,
+        };
+    }
     let mut req = p
         .http
         .get(url.clone())
@@ -358,6 +509,15 @@ async fn handle(p: Arc<Proxy>, mut sock: TcpStream) -> Result<()> {
         .timeout(Duration::from_secs(60));
     if let Some(r) = &referer {
         req = req.header(reqwest::header::REFERER, r);
+    }
+    if let Some(r) = &range {
+        req = req.header(
+            reqwest::header::RANGE,
+            format!("bytes={}-{}", r.start, r.end - 1),
+        );
+    }
+    if let Some(c) = &cookie {
+        req = req.header(reqwest::header::COOKIE, c);
     }
     let resp = match req.send().await {
         Ok(r) if r.status().is_success() => r,
@@ -376,11 +536,23 @@ async fn handle(p: Arc<Proxy>, mut sock: TcpStream) -> Result<()> {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("application/octet-stream")
         .to_owned();
-    let body = resp
+    let whole = resp.status() != reqwest::StatusCode::PARTIAL_CONTENT;
+    let mut body = resp
         .bytes()
         .await
         .map_err(reqwest::Error::without_url)
         .context("the stream's part didn't come")?;
+    if let Some(r) = &range {
+        // A site that sent all of it: the part meant.
+        if whole {
+            let (start, end) = (r.start as usize, (r.end as usize).min(body.len()));
+            if start >= end {
+                return respond(&mut sock, "502 Bad Gateway", "text/plain", b"", only_head).await;
+            }
+            body = body.slice(start..end);
+        }
+        return respond(&mut sock, "200 OK", &kind, &body, only_head).await;
+    }
     let playlist = kind.to_ascii_lowercase().contains("mpegurl") || body.starts_with(b"#EXTM3U");
     if playlist {
         let text = String::from_utf8_lossy(&body).into_owned();
@@ -504,6 +676,65 @@ mod tests {
             .next()
             .unwrap();
         assert_eq!(get(&format!("http://127.0.0.1:{port}/0123/0.m3u8")).0, 404);
+    }
+
+    /// A stream its site set a cookie for: the cookie goes with what's
+    /// asked of that site's hosts (its playlists, its key, its segments),
+    /// not with what's asked of another host.
+    #[test]
+    fn sends_a_streams_cookie_to_its_site_only() {
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let site = rt.block_on(mock(|req| {
+            let cookie = req.headers.get("cookie").map(String::as_str);
+            let host = req.headers.get("host").map(String::as_str).unwrap_or("");
+            if host.starts_with("localhost") {
+                assert_eq!(cookie, None, "{}", req.target);
+            } else {
+                assert_eq!(cookie, Some("bid=tok"), "{}", req.target);
+            }
+            match req.target.as_str() {
+                "/m/master.m3u8" => Resp::html(
+                    200,
+                    "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=1280x720\nv.m3u8\n",
+                ),
+                "/m/v.m3u8" => {
+                    let port = host.rsplit(':').next().unwrap();
+                    Resp::html(
+                        200,
+                        &format!(
+                            "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k.key\"\n#EXTINF:4,\ns0.ts\n#EXTINF:4,\nhttp://localhost:{port}/other/s1.ts\n#EXT-X-ENDLIST\n"
+                        ),
+                    )
+                }
+                "/m/k.key" => Resp::binary(200, vec![1; 16]),
+                "/m/s0.ts" | "/other/s1.ts" => Resp::binary(200, b"part".to_vec()),
+                other => panic!("unexpected {other}"),
+            }
+        }));
+        let http = reqwest::Client::new();
+        let master = format!("{site}/m/master.m3u8");
+        send_cookie(&master, "127.0.0.1", "bid=tok".to_owned());
+        assert_eq!(
+            cookie_for(&master),
+            Some(("127.0.0.1".to_owned(), "bid=tok".to_owned()))
+        );
+        let local = rt.block_on(serve(&http, &master, None)).unwrap();
+        let base = local.rsplit_once('/').unwrap().0.to_owned();
+        let get = |url: String| {
+            rt.block_on(async {
+                let r = reqwest::get(url).await.unwrap();
+                (r.status().as_u16(), r.bytes().await.unwrap().to_vec())
+            })
+        };
+        assert_eq!(get(local.clone()).0, 200);
+        let (status, media) = get(format!("{base}/1.m3u8"));
+        assert_eq!(status, 200);
+        let media = String::from_utf8(media).unwrap();
+        assert!(media.contains("2.key"), "{media}");
+        assert_eq!(get(format!("{base}/2.key")), (200, vec![1; 16]));
+        assert_eq!(get(format!("{base}/3.ts")), (200, b"part".to_vec()));
+        assert_eq!(get(format!("{base}/4.ts")), (200, b"part".to_vec()));
     }
 
     /// A player's page: served as HTML at its own address (where it starts

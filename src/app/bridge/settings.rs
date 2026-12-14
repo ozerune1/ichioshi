@@ -86,6 +86,13 @@ pub(super) fn page(ui: &mut Ui) -> Value {
             party(ui),
         ),
         section(
+            "devices",
+            "↔",
+            "Other devices",
+            super::devices::note(ui),
+            super::devices::items(ui),
+        ),
+        section(
             "drive",
             "☁\u{fe0e}",
             "Google Drive",
@@ -862,7 +869,7 @@ fn player(ui: &mut Ui) -> Vec<Value> {
         ),
         check(
             ui,
-            "Stream from official services first (Pluto TV, YouTube: free, with their ads)",
+            "Stream from official services first (Pluto TV, Tubi, TVer, Niconico, Bilibili TV, YouTube: free)",
             official_first,
             |app, on| app.settings.player.official_first = on,
         ),

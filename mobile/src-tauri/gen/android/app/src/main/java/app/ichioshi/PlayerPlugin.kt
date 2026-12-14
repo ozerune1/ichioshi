@@ -16,7 +16,16 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import java.io.File
+
+/** A folder for the media store to look at again. */
+@InvokeArg
+class ScanArgs {
+  var path: String = ""
+}
 
 /** A store's page to read in a web view (BrowserRead): where, "page",
  *  "download", "save" or "pass", the session there, and how long its check
@@ -417,6 +426,29 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(JSObject().apply { put("played", played) })
   }
 
+  /**
+   * A QR code read with the camera, through Google's code scanner (its
+   * own screen, from Play services, so the app needs no camera permission):
+   * another device's pairing code.
+   */
+  @Command
+  fun scanCode(invoke: Invoke) {
+    val options = GmsBarcodeScannerOptions.Builder()
+      .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+      .build()
+    GmsBarcodeScanning.getClient(activity, options)
+      .startScan()
+      .addOnSuccessListener { code ->
+        invoke.resolve(JSObject().apply { put("code", code.rawValue ?: "") })
+      }
+      .addOnCanceledListener {
+        invoke.resolve(JSObject().apply { put("cancelled", true) })
+      }
+      .addOnFailureListener { e ->
+        invoke.reject("Couldn't scan (type the code in instead): ${e.message}")
+      }
+  }
+
   @Command
   fun installApk(invoke: Invoke) {
     val args = invoke.parseArgs(InstallArgs::class.java)
@@ -432,6 +464,22 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
     } catch (e: Exception) {
       invoke.reject("Couldn't open the installer: ${e.message}")
     }
+  }
+
+  /**
+   * A folder looked at again by Android's media store (all under it):
+   * after a `.nomedia` is put in it, so the gallery forgets the pictures
+   * and videos it showed from there.
+   */
+  @Command
+  fun scanFolder(invoke: Invoke) {
+    val args = invoke.parseArgs(ScanArgs::class.java)
+    if (args.path.isEmpty()) {
+      invoke.reject("no folder")
+      return
+    }
+    android.media.MediaScannerConnection.scanFile(activity.applicationContext, arrayOf(args.path), null) { _, _ -> }
+    invoke.resolve()
   }
 
   /** The player, for the watch party: open, what, where, paused, asked. */

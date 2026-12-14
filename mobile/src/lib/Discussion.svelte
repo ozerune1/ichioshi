@@ -10,7 +10,7 @@
   let { d }: { d: any } = $props();
 </script>
 
-<div class="panel">
+<div class="panel" data-layer>
   <header>
     <button class="icon" onclick={() => press(d.close)} aria-label="Close">←</button>
     <div class="names"><b>{d.title}</b><span>{d.series}</span></div>

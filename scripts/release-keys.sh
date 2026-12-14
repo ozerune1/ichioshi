@@ -10,8 +10,9 @@
 #   ICHIOSHI_MAL_CLIENT_ID='...'
 #   ICHIOSHI_MAL_CLIENT_SECRET='...'   (only if MyAnimeList gave one)
 #   ICHIOSHI_YOUTUBE_API_KEY='...'     (without it, YouTube isn't offered)
-#   ICHIOSHI_GOOGLE_CLIENT_ID='...'    (a "Desktop app" OAuth client's,
-#   ICHIOSHI_GOOGLE_CLIENT_SECRET='...' for uploading to Google Drive)
+#   ICHIOSHI_GOOGLE_CLIENT_ID='...'    (a "Desktop app" OAuth client's, for
+#   ICHIOSHI_GOOGLE_CLIENT_SECRET='...' uploading to Google Drive and
+#                                      syncing accounts through it)
 # or, without the file, from the environment (GitHub Actions: the
 # repository's secrets of those names).
 # Without either, a build has none: signing in asks for your own client.

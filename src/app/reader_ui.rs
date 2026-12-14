@@ -701,6 +701,17 @@ impl App {
         if names.is_empty() {
             return;
         }
+        // You read Japanese: a manga's on the Japanese publishers' sites
+        // too, found by its Japanese name (its details, which have it,
+        // waited for if they're coming).
+        let reads_japanese = !novel && self.reads_japanese();
+        if reads_japanese
+            && !names.iter().any(|n| crate::manga::kakuyomu::japanese(n))
+            && self.pages.details_loading.contains(&id)
+        {
+            return;
+        }
+        let sites = crate::manga::online::sites(reads_japanese);
         // A Japanese novel's on Kakuyomu too, found by its Japanese name:
         // its details (which have it) waited for, if they're coming.
         let japanese = novel && self.novel_japanese(id);
@@ -711,6 +722,9 @@ impl App {
             return;
         }
         let japanese_first = self.reads_japanese();
+        let public_domain = novel && self.novel_public_domain(id);
+        // (A site's own 18+ series: only with the 18+ setting on.)
+        let adult_on = self.adult_on();
         let http = self.http.clone();
         self.reader
             .online
@@ -718,12 +732,19 @@ impl App {
         self.spawn(async move {
             // A novel: its chapters on Novel Phoenix (a web novel's, or one
             // translated chapter by chapter), or a Japanese one's on
-            // Kakuyomu (its own, in Japanese).
+            // Kakuyomu (its own, in Japanese); an old one's book on Standard
+            // Ebooks or Project Gutenberg.
             if novel {
-                let result =
-                    crate::manga::webnovel::look(&http, &names, total, japanese, japanese_first)
-                        .await
-                        .map_err(|e: anyhow::Error| format!("{e:#}"));
+                let result = crate::manga::webnovel::look(
+                    &http,
+                    &names,
+                    total,
+                    japanese,
+                    japanese_first,
+                    public_domain,
+                )
+                .await
+                .map_err(|e: anyhow::Error| format!("{e:#}"));
                 return Msg::OnlineChapters { id, result };
             }
             if adult {
@@ -737,19 +758,20 @@ impl App {
             let mut failed = Vec::new();
             // The sites asked at once (each spaced on its own), what they
             // have kept in their order.
-            let asked: Vec<_> = crate::manga::online::SITES
-                .into_iter()
+            let asked: Vec<_> = (sites.iter().copied())
                 .map(|site| {
                     let (http, names) = (http.clone(), names.clone());
                     tokio::spawn(async move {
-                        match crate::manga::online::find(&http, site, Some(id), &names).await? {
+                        match crate::manga::online::find(&http, site, Some(id), &names, adult_on)
+                            .await?
+                        {
                             Some(series) => crate::manga::online::chapters(&http, &series).await,
                             None => Ok(Vec::new()),
                         }
                     })
                 })
                 .collect();
-            for (site, task) in crate::manga::online::SITES.into_iter().zip(asked) {
+            for (site, task) in sites.iter().copied().zip(asked) {
                 let found = task
                     .await
                     .unwrap_or_else(|e| Err(anyhow::anyhow!("asking it stopped: {e}")));
@@ -761,7 +783,7 @@ impl App {
                     }
                 }
             }
-            let result = if all.is_empty() && failed.len() == crate::manga::online::SITES.len() {
+            let result = if all.is_empty() && failed.len() == sites.len() {
                 Err(failed.join("; "))
             } else {
                 Ok(all)
@@ -917,10 +939,7 @@ impl App {
         }
         let (all, missing) = self.contents(id);
         let mut from: Vec<String> = Vec::new();
-        for site in crate::manga::online::SITES
-            .into_iter()
-            .chain(crate::manga::online::ADULT_SITES)
-        {
+        for site in crate::manga::online::all_sites() {
             let n = (all.iter())
                 .filter(|c| crate::manga::online::Site::of(&c.id) == Some(site))
                 .count();
@@ -1020,20 +1039,18 @@ impl App {
                 }
             }
         }
-        // The other sites' chapters: each number from where it's best (an
-        // official translation first; MangaDex's in your language before
-        // English from elsewhere), those MangaDex hasn't got added.
+        // The other sites' chapters: each number from where it's best (in
+        // your language first, then an official translation; MangaDex's in
+        // your language before another language from elsewhere), those
+        // MangaDex hasn't got added.
         if let Some(online) = self.reader.online_list(id) {
             use crate::manga::online::rank;
-            let english = self.reader.list(id).is_none_or(|l| l.lang == "en");
-            let mut best: Vec<&Chapter> = Vec::new();
-            for c in online {
-                match best.iter_mut().find(|b| number(b) == number(c)) {
-                    Some(b) if rank(c) > rank(b) => *b = c,
-                    Some(_) => {}
-                    None => best.push(c),
-                }
-            }
+            // (MangaDex's list is in your language; English without one.)
+            let yours = self
+                .reader
+                .list(id)
+                .map_or_else(|| "en".to_owned(), |l| l.lang.clone());
+            let best = best_online(online, &yours);
             let local_only = |x: &Chapter| x.id.starts_with(super::manga_ui::LOCAL);
             for c in best {
                 let n = number(c);
@@ -1041,7 +1058,7 @@ impl App {
                 match at {
                     Some(i) => {
                         let was = &all[i];
-                        if was.external.is_some() || (english && rank(c) > rank(was)) {
+                        if was.external.is_some() || (c.lang == yours && rank(c) > rank(was)) {
                             let mut c = c.clone();
                             c.title = c.title.or(was.title.clone());
                             c.volume = c.volume.or(was.volume.clone());
@@ -1516,9 +1533,56 @@ fn sort_contents(all: &mut [Chapter], local: &[crate::manga::files::LocalBook]) 
     });
 }
 
+/// The other sites' chapters, one for each number: the best of those
+/// with it (in your language, `yours`, first; then an official
+/// translation), in their order.
+fn best_online<'a>(online: &'a [Chapter], yours: &str) -> Vec<&'a Chapter> {
+    use crate::manga::online::rank;
+    let number = |c: &Chapter| c.number.as_deref().and_then(|n| n.parse::<f64>().ok());
+    let better = |c: &Chapter| (c.lang == yours, rank(c));
+    let mut best: Vec<&Chapter> = Vec::new();
+    for c in online {
+        match best.iter_mut().find(|b| number(b) == number(c)) {
+            Some(b) if better(c) > better(b) => *b = c,
+            Some(_) => {}
+            None => best.push(c),
+        }
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use crate::manga::ReadMode;
+    use crate::mangadex::Chapter;
+
+    /// A chapter on an English publisher's site and on a Japanese one's:
+    /// the English for one who reads English, the Japanese for one who
+    /// reads Japanese; one only in Japanese is there for both.
+    #[test]
+    fn online_chapters_in_your_language_first() {
+        let c = |id: &str, n: &str, lang: &str| Chapter {
+            id: id.into(),
+            number: Some(n.into()),
+            lang: lang.into(),
+            ..Default::default()
+        };
+        let online = [
+            c("mplus:1", "1", "en"),
+            c("wc:2", "2", "en"),
+            c("gv-sjp:a", "1", "ja"),
+            c("gv-sjp:b", "2", "ja"),
+            c("gv-sjp:c", "3", "ja"),
+        ];
+        let ids = |yours| -> Vec<&str> {
+            super::best_online(&online, yours)
+                .into_iter()
+                .map(|c| c.id.as_str())
+                .collect()
+        };
+        assert_eq!(ids("en"), ["mplus:1", "wc:2", "gv-sjp:c"]);
+        assert_eq!(ids("ja"), ["gv-sjp:a", "gv-sjp:b", "gv-sjp:c"]);
+    }
 
     #[test]
     fn steps_by_how_pages_are_shown() {
