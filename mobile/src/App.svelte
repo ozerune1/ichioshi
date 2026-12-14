@@ -283,4 +283,22 @@
   }
   .note .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--green); flex: none; }
   .note.error .dot { background: var(--red); }
+
+  /* On a TV (lib/tv.ts): the tabs as a rail down the left side, the bar
+     and the page to its right, clear of the screen's edges (which some
+     TVs cut off). */
+  :global(html.tv) .frame {
+    display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto 1fr;
+    padding: 12px 24px 12px 0;
+  }
+  :global(html.tv) header { grid-column: 2; grid-row: 1; background: none; }
+  :global(html.tv) .kinds { grid-column: 2; grid-row: 2; }
+  :global(html.tv) main { grid-column: 2; grid-row: 3; min-height: 0; }
+  :global(html.tv) nav {
+    grid-column: 1; grid-row: 1 / -1; flex-direction: column; gap: 6px;
+    border-top: none; border-right: 1px solid var(--line); padding: 8px 10px 8px 24px;
+  }
+  :global(html.tv) .tab { flex: none; padding: 6px 0; }
+  :global(html.tv) .tab .pill { padding: 6px 20px; }
+  :global(html.tv) .note { left: 120px; right: 24px; }
 </style>
