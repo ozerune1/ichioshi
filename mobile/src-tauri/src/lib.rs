@@ -545,36 +545,73 @@ pub fn run() {
 }
 
 /// Where the app keeps its state; on Android, also where the library and
-/// downloads go (the phone's Download folder, which player apps can read)
-/// and where servers' certificates are checked against.
+/// downloads go (the Ichioshi folder at the top of the shared storage, kept
+/// out of the gallery, given All files access; Download/Ichioshi, where it
+/// was, until then) and where
+/// servers' certificates are checked against.
 fn state_dir(app: &tauri::App) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-    #[cfg(target_os = "android")]
-    {
-        let storage = std::path::PathBuf::from(
-            std::env::var_os("EXTERNAL_STORAGE").unwrap_or_else(|| "/storage/emulated/0".into()),
-        );
-        // (/sdcard is a link: the real path, which MediaStore uses.)
-        let shared = std::fs::canonicalize(&storage)
-            .unwrap_or(storage)
-            .join("Download")
-            .join("Ichioshi");
-        // SAFETY: before the core (and its threads) start.
-        unsafe {
-            std::env::set_var("ICHIOSHI_LIBRARY_DIR", shared.join("Library"));
-            std::env::set_var("ICHIOSHI_MANGA_DIR", shared.join("Manga"));
-            std::env::set_var("ICHIOSHI_DOWNLOAD_DIR", shared.join("Downloads"));
-            // Android 14 and later keep the CAs in Conscrypt's module.
-            std::env::set_var(
-                "SSL_CERT_DIR",
-                "/apex/com.android.conscrypt/cacerts:/system/etc/security/cacerts",
-            );
-        }
-    }
     let dir = app.path().app_data_dir()?;
     // Android: in the app's files folder, where the earlier app (iced)
     // kept its settings and library, so they carry over.
     #[cfg(target_os = "android")]
     let dir = dir.join("files");
     std::fs::create_dir_all(&dir)?;
+    #[cfg(target_os = "android")]
+    {
+        use ichioshi::phone_storage::{Moved, Prepared, prepare};
+        let storage = std::path::PathBuf::from(
+            std::env::var_os("EXTERNAL_STORAGE").unwrap_or_else(|| "/storage/emulated/0".into()),
+        );
+        // (/sdcard is a link: the real path, which MediaStore uses.)
+        let storage = std::fs::canonicalize(&storage).unwrap_or(storage);
+        let Prepared {
+            folders,
+            moved,
+            rescan,
+            needs_access,
+        } = prepare(&storage, &dir);
+        if needs_access {
+            tracing::warn!("no All files access: the library's in Download/Ichioshi");
+        }
+        match moved {
+            Moved::Failed(why) => {
+                tracing::warn!("the library stays where it was for now: {why}")
+            }
+            Moved::Done { state_files } => tracing::warn!(
+                "the library moved to {} ({state_files} state files changed)",
+                folders.root.display()
+            ),
+            Moved::Nothing => {}
+        }
+        // SAFETY: before the core (and its threads) start.
+        unsafe {
+            std::env::set_var("ICHIOSHI_LIBRARY_DIR", &folders.anime);
+            std::env::set_var("ICHIOSHI_MANGA_DIR", &folders.manga);
+            std::env::set_var("ICHIOSHI_DOWNLOAD_DIR", &folders.downloads);
+            // Android 14 and later keep the CAs in Conscrypt's module.
+            std::env::set_var(
+                "SSL_CERT_DIR",
+                "/apex/com.android.conscrypt/cacerts:/system/etc/security/cacerts",
+            );
+        }
+        // Just hidden (or files just moved in): Android's media store looks
+        // again, so the gallery forgets what it showed from there.
+        if let Some(root) = rescan {
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let scanned = handle
+                    .state::<Player>()
+                    .0
+                    .run_mobile_plugin_async::<serde_json::Value>(
+                        "scanFolder",
+                        serde_json::json!({ "path": root.display().to_string() }),
+                    )
+                    .await;
+                if let Err(e) = scanned {
+                    tracing::warn!("the media store's look at {}: {e}", root.display());
+                }
+            });
+        }
+    }
     Ok(dir)
 }

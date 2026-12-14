@@ -7,7 +7,7 @@ import android.util.Log
 import java.io.File
 
 /**
- * The phone's shared storage (Download/Ichioshi): Android keeps a media
+ * The phone's shared storage (the Ichioshi folder): Android keeps a media
  * store row for each file Ichioshi makes there. Deleted where Android
  * didn't see it (some file managers, a computer over USB), the row stays,
  * and making a file of that name again fails: "open failed: EEXIST (File
