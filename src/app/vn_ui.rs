@@ -22,7 +22,7 @@ use crate::vn::shop::Shop;
 use crate::vn::vndb::{self, Ask, Label, ListEntry, Release, Sort, Vn};
 use crate::vn::{
     VnLibrary, gog, install, itch, jast, locale_remulator, patchmoe, phone_runtime, play, prices,
-    runners, shop, steam, steam_shortcuts, windows_locale,
+    runners, shop, steam, steam_layout, steam_shortcuts, windows_locale,
 };
 
 /// How long a page of visual novels is kept.
@@ -4677,6 +4677,13 @@ impl App {
         let Some(added) = self.put_in_steam(&shortcut) else {
             return;
         };
+        // (Its controller layout: Ichioshi's for visual novels, unless one
+        // was picked for it in Steam.)
+        for (f, _) in &added {
+            if let Err(e) = steam_layout::set(f, &shortcut.name) {
+                tracing::warn!("{}'s controller layout in Steam: {e:#}", vn.title);
+            }
+        }
         self.set_info(format!(
             "{} is in Steam's library once Steam restarts: {}",
             vn.title,
@@ -6128,6 +6135,9 @@ mod store_filters {
         assert_eq!(added.len(), 1, "{:?}", app.status.as_ref().map(|s| &s.text));
         assert_eq!(added[0].0, 17);
         assert_eq!(app.vn.in_steam.get(&17), Some(&added[0].1));
+        // (Its controller layout: Ichioshi's for visual novels.)
+        let layout = || steam_layout::picked(&file, "Lamp Street");
+        assert_eq!(layout().as_deref(), Some(steam_layout::TEMPLATE));
         // (Not downloaded: nothing to add.)
         app.vn_action(VnAction::AddToSteam(18));
         assert_eq!(steam_shortcuts::vns(&file).len(), 1);
@@ -6155,6 +6165,7 @@ mod store_filters {
         std::fs::write(grid.join(format!("{app_id}p.jpg")), b"\xff\xd8").unwrap();
         app.vn_action(VnAction::RemoveFromSteam(17));
         assert!(steam_shortcuts::vns(&file).is_empty());
+        assert_eq!(layout(), None);
         assert!(!app.vn.in_steam.contains_key(&17));
         assert!(!grid.join(format!("{app_id}p.jpg")).exists());
         app.vn_action(VnAction::AddToSteam(17));

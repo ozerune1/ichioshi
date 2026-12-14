@@ -656,9 +656,11 @@ impl Gui {
                     line(vec![
                         secondary("Add to Steam", Some(add)),
                         weak(if s.game_mode {
-                            "To start it from Steam's library, in Game Mode too"
+                            "To start it from Steam's library, in Game Mode too, with a \
+                             controller layout made for reading"
                         } else {
-                            "To start it from Steam's library"
+                            "To start it from Steam's library, with a controller layout \
+                             made for reading"
                         })
                         .into(),
                     ])
