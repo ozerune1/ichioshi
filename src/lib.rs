@@ -56,6 +56,7 @@ mod nyaa;
 mod ohentai;
 mod party;
 mod party_seed;
+pub mod phone_storage;
 mod pick;
 mod player;
 mod playlist;
@@ -453,22 +454,24 @@ fn android_main(app: iced_winit::android::AndroidApp) {
     let state_dir = app
         .internal_data_path()
         .unwrap_or_else(|| std::path::PathBuf::from("/data/local/tmp/ichioshi"));
-    // The library and downloads: in the phone's Download folder, where
-    // player apps can read them (an app's own storage is closed to others),
-    // and which an app can write to without asking for a permission.
-    // (/sdcard is a link to it: the real path, which MediaStore uses.)
+    // The library and downloads: in the phone's shared storage
+    // (Documents/Ichioshi), where player apps can read them (an app's own
+    // storage is closed to others), and which an app can write to without
+    // asking for a permission; moved there from Download/Ichioshi the first
+    // time. (/sdcard is a link: the real path, which MediaStore uses.)
     let storage = std::env::var_os("EXTERNAL_STORAGE")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| "/storage/emulated/0".into());
-    let shared = std::fs::canonicalize(&storage)
-        .unwrap_or(storage)
-        .join("Download")
-        .join("Ichioshi");
+    let storage = std::fs::canonicalize(&storage).unwrap_or(storage);
+    let (folders, moved) = phone_storage::prepare(&storage, &state_dir);
+    if let phone_storage::Moved::Failed(why) = &moved {
+        tracing::warn!("the library stays in Download/Ichioshi for now: {why}");
+    }
     // SAFETY: nothing else runs yet.
     unsafe {
-        std::env::set_var("ICHIOSHI_LIBRARY_DIR", shared.join("Library"));
-        std::env::set_var("ICHIOSHI_MANGA_DIR", shared.join("Manga"));
-        std::env::set_var("ICHIOSHI_DOWNLOAD_DIR", shared.join("Downloads"));
+        std::env::set_var("ICHIOSHI_LIBRARY_DIR", &folders.anime);
+        std::env::set_var("ICHIOSHI_MANGA_DIR", &folders.manga);
+        std::env::set_var("ICHIOSHI_DOWNLOAD_DIR", &folders.downloads);
         // Servers' certificates are checked against the phone's own CAs
         // (Android 14 and later keep them in Conscrypt's module).
         std::env::set_var(
