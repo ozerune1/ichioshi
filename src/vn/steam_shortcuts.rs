@@ -316,7 +316,8 @@ pub fn add(file: &Path, s: &Shortcut) -> Result<u32> {
 }
 
 /// The shortcuts in `file` with these launch options taken out (a visual
-/// novel's: play_options), and their pictures; the others numbered again
+/// novel's: play_options), and their pictures and controller layout (see
+/// steam_layout); the others numbered again
 /// in order, as Steam numbers them. Steam's file as it was is kept beside
 /// it. The app ids taken out (none: the file's left as it was).
 pub fn remove(file: &Path, launch_options: &str) -> Result<Vec<u32>> {
@@ -326,9 +327,11 @@ pub fn remove(file: &Path, launch_options: &str) -> Result<Vec<u32>> {
     let (bytes, mut top) = read_list(file)?;
     let list = list_of(&mut top);
     let mut gone = Vec::new();
+    let mut names = Vec::new();
     list.retain(|(_, v)| match v {
         Value::Map(e) if field(e, "LaunchOptions") == Some(launch_options.as_bytes()) => {
             gone.extend(app_id_of(e));
+            names.extend(field(e, "AppName").map(|n| String::from_utf8_lossy(n).into_owned()));
             false
         }
         _ => true,
@@ -342,6 +345,11 @@ pub fn remove(file: &Path, launch_options: &str) -> Result<Vec<u32>> {
     write_list(file, &bytes, &top)?;
     for app in &gone {
         remove_pictures(file, *app);
+    }
+    for name in &names {
+        if let Err(e) = super::steam_layout::unset(file, name) {
+            tracing::warn!("{name}'s controller layout in Steam: {e:#}");
+        }
     }
     Ok(gone)
 }

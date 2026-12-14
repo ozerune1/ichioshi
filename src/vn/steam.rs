@@ -424,6 +424,73 @@ impl Vdf {
             _ => None,
         })
     }
+
+    /// Its values, with their keys.
+    #[cfg(test)]
+    pub fn texts(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().filter_map(|(k, v)| match v {
+            VdfValue::Text(t) => Some((k.as_str(), t.as_str())),
+            _ => None,
+        })
+    }
+
+    /// A block by its key (any case), to change; one added if there's none.
+    pub fn block_mut(&mut self, key: &str) -> &mut Vdf {
+        let at = (self.0.iter())
+            .position(|(k, v)| matches!(v, VdfValue::Block(_)) && k.eq_ignore_ascii_case(key));
+        let at = at.unwrap_or_else(|| {
+            self.0
+                .push((key.to_owned(), VdfValue::Block(Vdf::default())));
+            self.0.len() - 1
+        });
+        match &mut self.0[at].1 {
+            VdfValue::Block(b) => b,
+            VdfValue::Text(_) => unreachable!("found as a block"),
+        }
+    }
+
+    /// `value` under `key`: in place of the one there (any case), else
+    /// after the others.
+    pub fn put(&mut self, key: &str, value: VdfValue) {
+        match self.0.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(key)) {
+            Some(entry) => entry.1 = value,
+            None => self.0.push((key.to_owned(), value)),
+        }
+    }
+
+    /// What's under `key` (any case), taken out.
+    pub fn take(&mut self, key: &str) -> Option<VdfValue> {
+        let at = self
+            .0
+            .iter()
+            .position(|(k, _)| k.eq_ignore_ascii_case(key))?;
+        Some(self.0.remove(at).1)
+    }
+
+    /// Written as Steam writes it: a tab between key and value, a tab more
+    /// for each block in.
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        self.write(&mut out, 0);
+        out
+    }
+
+    fn write(&self, out: &mut String, depth: usize) {
+        let said = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let tabs = "\t".repeat(depth);
+        for (k, v) in &self.0 {
+            match v {
+                VdfValue::Text(t) => {
+                    out.push_str(&format!("{tabs}\"{}\"\t\t\"{}\"\n", said(k), said(t)));
+                }
+                VdfValue::Block(b) => {
+                    out.push_str(&format!("{tabs}\"{}\"\n{tabs}{{\n", said(k)));
+                    b.write(out, depth + 1);
+                    out.push_str(&format!("{tabs}}}\n"));
+                }
+            }
+        }
+    }
 }
 
 /// A .vdf's tokens: its quoted (or bare) strings, and None for each brace

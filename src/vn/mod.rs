@@ -21,6 +21,7 @@ pub mod runners;
 pub mod saves;
 pub mod shop;
 pub mod steam;
+pub mod steam_layout;
 pub mod steam_shortcuts;
 pub mod vndb;
 pub mod windows_locale;
