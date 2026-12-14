@@ -41,9 +41,40 @@
       typed(n.report, String(room > 0 ? scroller.scrollTop / room : 1));
     }, 700);
   }
+
+  // A remote or keyboard on the text (not on a button in the bars): up and
+  // down scroll most of a screen, centre shows or hides the bars. At the
+  // end, down goes to the next part's button; at the top, up to the bars.
+  let novelEl: HTMLElement | undefined = $state();
+  function key(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || !scroller) return;
+    const a = document.activeElement;
+    if (a && novelEl?.contains(a) && a !== scroller) return;
+    // (Still on the page under the reader, just opened: the text now.)
+    if (a !== scroller) scroller.focus({ preventScroll: true });
+    if (e.key === "Enter" || e.key === " ") {
+      chrome = !chrome;
+      e.preventDefault();
+      return;
+    }
+    const up = e.key === "ArrowUp";
+    const down = e.key === "ArrowDown";
+    if (!up && !down) return;
+    if (down && scroller.scrollTop >= scroller.scrollHeight - scroller.clientHeight - 1) {
+      scroller.querySelector<HTMLElement>(".on button")?.focus();
+    } else if (up && scroller.scrollTop <= 0) {
+      if (chrome) return;
+      chrome = true;
+    } else {
+      scroller.scrollBy({ top: (down ? 0.8 : -0.8) * scroller.clientHeight, behavior: "smooth" });
+    }
+    e.preventDefault();
+  }
 </script>
 
-<div class="novel">
+<svelte:document onkeydown={key} />
+
+<div class="novel" data-layer bind:this={novelEl}>
   {#if chrome}
     <div class="bar">
       <button class="back" onclick={() => press(n.close)} aria-label="Close">←</button>
@@ -63,8 +94,8 @@
       {/each}
     </div>
   {:else}
-    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="text" bind:this={scroller} onscroll={scrolled} onclick={() => (chrome = !chrome)}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions, a11y_no_noninteractive_tabindex -->
+    <div class="text" bind:this={scroller} onscroll={scrolled} onclick={() => (chrome = !chrome)} tabindex="0" data-home
       style="font-size: {n.size}px">
       <div class="measure">
         {#if n.error}<p class="error">Couldn't read this part: {n.error}</p>{/if}

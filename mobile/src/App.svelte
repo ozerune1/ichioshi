@@ -145,7 +145,7 @@
     </button>
   {/if}
 
-  <main bind:this={scroller} onscroll={() => scroller && scrolled.set(key, scroller.scrollTop)}>
+  <main data-start bind:this={scroller} onscroll={() => scroller && scrolled.set(key, scroller.scrollTop)}>
     {#if !page}
       <p class="muted center">Starting…</p>
     {:else if page.kind === "library"}

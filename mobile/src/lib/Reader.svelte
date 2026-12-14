@@ -33,6 +33,54 @@
     else if (e.clientX > (2 * w) / 3) side(false);
     else chrome = !chrome;
   }
+  // A remote or keyboard on the page itself (not on a button in the
+  // bars): left and right turn the page as it reads, centre shows or hides
+  // the bars, up and down bring them back, or scroll a chapter read down
+  // the page. On a button, the arrows move between buttons (dpad.ts).
+  let readerEl: HTMLElement | undefined = $state();
+  let pagesEl: HTMLElement | undefined = $state();
+  function onPage() {
+    const a = document.activeElement;
+    // (Still on the page under the reader, just opened: the reader's own page now.)
+    if (!a || !readerEl?.contains(a)) {
+      (pagesEl ?? column)?.focus({ preventScroll: true });
+      return true;
+    }
+    return a === pagesEl || a === column;
+  }
+  function key(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || !onPage()) return;
+    if (e.key === "Enter" || e.key === " ") {
+      chrome = !chrome;
+      e.preventDefault();
+      return;
+    }
+    const up = e.key === "ArrowUp";
+    const down = e.key === "ArrowDown";
+    if (r.state || r.count == null) return;
+    if (r.mode === "vertical") {
+      if (!column || !(up || down)) return;
+      if (down && column.scrollTop >= column.scrollHeight - column.clientHeight - 1) {
+        // At the end: its buttons.
+        column.querySelector<HTMLElement>(".end button")?.focus();
+      } else if (up && column.scrollTop <= 0) {
+        // At the top: the bars (dpad.ts moves on to them).
+        if (chrome) return;
+        chrome = true;
+      } else {
+        column.scrollBy({ top: (down ? 0.8 : -0.8) * column.clientHeight, behavior: "smooth" });
+      }
+      e.preventDefault();
+    } else if (r.end) {
+      return;
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      side(e.key === "ArrowLeft");
+      e.preventDefault();
+    } else if ((up || down) && !chrome) {
+      chrome = true;
+      e.preventDefault();
+    }
+  }
   let startX = 0;
   function touchStart(e: TouchEvent) {
     startX = e.touches[0].clientX;
@@ -75,7 +123,9 @@
   });
 </script>
 
-<div class="reader">
+<svelte:document onkeydown={key} />
+
+<div class="reader" data-layer bind:this={readerEl}>
   {#if chrome}
     <div class="bar">
       <button class="close" onclick={() => press(r.close)} aria-label="Close">←</button>
@@ -100,7 +150,8 @@
       <button class="link" onclick={() => press(r.close)}>Back to the manga</button>
     </div>
   {:else if r.mode === "vertical"}
-    <div class="column" bind:this={column} onscroll={scrolled}>
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div class="column" bind:this={column} onscroll={scrolled} tabindex="0" data-home>
       {#each Array(r.count) as _, i (i)}
         <img class="page" src={src(i)} alt={`Page ${i + 1}`} loading={Math.abs(i - r.at) < 4 ? "eager" : "lazy"} />
       {/each}
@@ -111,8 +162,8 @@
       </div>
     </div>
   {:else}
-    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="pages" onclick={tap} ontouchstart={touchStart} ontouchend={touchEnd}>
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions, a11y_no_noninteractive_tabindex -->
+    <div class="pages" bind:this={pagesEl} onclick={tap} ontouchstart={touchStart} ontouchend={touchEnd} tabindex="0" data-home>
       {#each shown as i (i)}<img src={src(i)} alt={`Page ${i + 1}`} class:half={shown.length > 1} />{/each}
       {#each ahead as i (i)}<img class="ahead" src={src(i)} alt="" />{/each}
     </div>

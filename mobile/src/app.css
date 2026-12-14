@@ -50,3 +50,15 @@ h2 { font-size: 18px; margin: 20px 0 10px; }
 
 /* Long paths and names wrap rather than run off the screen. */
 p, span, b { overflow-wrap: anywhere; }
+
+/* What has the focus from a TV remote's D-pad or a keyboard (lib/dpad.ts):
+   a ring that reads from across the room. Taps show none. In a row that
+   scrolls sideways (which would cut a ring outside off), it's drawn inside.
+   A reader's page or text takes the arrows itself and shows no ring. */
+:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 2px;
+  scroll-margin: 24px;
+}
+.shelf :focus-visible, .chips :focus-visible, .tools :focus-visible { outline-offset: -3px; }
+[data-home]:focus-visible { outline: none; }
