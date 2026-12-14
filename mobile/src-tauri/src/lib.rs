@@ -545,8 +545,9 @@ pub fn run() {
 }
 
 /// Where the app keeps its state; on Android, also where the library and
-/// downloads go (the shared storage's Documents/Ichioshi, kept out of the
-/// gallery; moved there from Download/Ichioshi the first time) and where
+/// downloads go (the Ichioshi folder at the top of the shared storage, kept
+/// out of the gallery, given All files access; Download/Ichioshi, where it
+/// was, until then) and where
 /// servers' certificates are checked against.
 fn state_dir(app: &tauri::App) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
     let dir = app.path().app_data_dir()?;
@@ -567,13 +568,18 @@ fn state_dir(app: &tauri::App) -> Result<std::path::PathBuf, Box<dyn std::error:
             folders,
             moved,
             rescan,
+            needs_access,
         } = prepare(&storage, &dir);
+        if needs_access {
+            tracing::warn!("no All files access: the library's in Download/Ichioshi");
+        }
         match moved {
             Moved::Failed(why) => {
-                tracing::warn!("the library stays in Download/Ichioshi for now: {why}")
+                tracing::warn!("the library stays where it was for now: {why}")
             }
             Moved::Done { state_files } => tracing::warn!(
-                "the library moved to Documents/Ichioshi ({state_files} state files changed)"
+                "the library moved to {} ({state_files} state files changed)",
+                folders.root.display()
             ),
             Moved::Nothing => {}
         }

@@ -161,7 +161,7 @@ From the [releases page](../../releases/latest):
 | **Debian 12, Ubuntu 22.04** and later | `Ichioshi-linux-x86_64.deb` | `sudo apt install ./Ichioshi-linux-x86_64.deb` |
 | **Fedora** | `Ichioshi-linux-x86_64.rpm` | `sudo dnf install ./Ichioshi-linux-x86_64.rpm` |
 | **Arch** | `Ichioshi-linux-x86_64.pkg.tar.zst` | `sudo pacman -U Ichioshi-linux-x86_64.pkg.tar.zst` |
-| **Android** 11 or later, 64-bit ARM | `Ichioshi-android-arm64.apk` | Almost every phone from the last several years. Your library goes in `Documents/Ichioshi` (Anime, Manga, Novels, Visual novels), kept out of your gallery. |
+| **Android** 11 or later, 64-bit ARM | `Ichioshi-android-arm64.apk` | Almost every phone from the last several years. Your library goes in an `Ichioshi` folder of its own (Anime, Manga, Novels, Visual novels), kept out of your gallery; Ichioshi asks for All files access to make it, and until you allow it, the library stays in `Download/Ichioshi`. |
 
 The Linux packages install what Ichioshi needs (GStreamer and libass). On
 Fedora, HEVC video (most anime releases) needs RPM Fusion's codecs: enable

@@ -14,14 +14,14 @@ class MainActivity : TauriActivity() {
     // (deleted in a file manager, or over USB) forgotten, so their names
     // can be made again (else "open failed: EEXIST").
     val ctx = applicationContext
-    // (Documents/Ichioshi; Download/Ichioshi too, where it all was until
-    // 0.5.96.)
+    // (The Ichioshi folder at the top of the storage; Download/Ichioshi
+    // too, where it all was until 0.5.96, and stays without All files
+    // access.)
     Thread {
-      for (dir in listOf(android.os.Environment.DIRECTORY_DOCUMENTS, android.os.Environment.DIRECTORY_DOWNLOADS)) {
-        app.ichioshi.games.SharedStorage.forgetGone(
-          ctx,
-          java.io.File(android.os.Environment.getExternalStoragePublicDirectory(dir), "Ichioshi"),
-        )
+      val storage = android.os.Environment.getExternalStorageDirectory()
+      val download = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+      for (dir in listOf(java.io.File(storage, "Ichioshi"), java.io.File(download, "Ichioshi"))) {
+        app.ichioshi.games.SharedStorage.forgetGone(ctx, dir)
       }
     }.start()
     // Light icons on the app's dark bars (no grey scrim behind the
@@ -45,5 +45,11 @@ class MainActivity : TauriActivity() {
       view.setPadding(covered.left, covered.top, covered.right, covered.bottom)
       WindowInsetsCompat.CONSUMED
     }
+    if (savedInstanceState == null) LibraryAccess.askIfNeeded(this)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    LibraryAccess.backFromSettings(this)
   }
 }
