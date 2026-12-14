@@ -455,15 +455,16 @@ fn android_main(app: iced_winit::android::AndroidApp) {
         .internal_data_path()
         .unwrap_or_else(|| std::path::PathBuf::from("/data/local/tmp/ichioshi"));
     // The library and downloads: in the phone's shared storage
-    // (Documents/Ichioshi), where player apps can read them (an app's own
-    // storage is closed to others), and which an app can write to without
-    // asking for a permission; moved there from Download/Ichioshi the first
-    // time. (/sdcard is a link: the real path, which MediaStore uses.)
+    // (Documents/Ichioshi, kept out of the gallery), which an app can write
+    // to without asking for a permission; moved there from Download/Ichioshi
+    // the first time. (/sdcard is a link: the real path, which MediaStore
+    // uses.)
     let storage = std::env::var_os("EXTERNAL_STORAGE")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| "/storage/emulated/0".into());
     let storage = std::fs::canonicalize(&storage).unwrap_or(storage);
-    let (folders, moved) = phone_storage::prepare(&storage, &state_dir);
+    let phone_storage::Prepared { folders, moved, .. } =
+        phone_storage::prepare(&storage, &state_dir);
     if let phone_storage::Moved::Failed(why) = &moved {
         tracing::warn!("the library stays in Download/Ichioshi for now: {why}");
     }

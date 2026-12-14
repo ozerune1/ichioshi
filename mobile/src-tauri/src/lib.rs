@@ -545,8 +545,8 @@ pub fn run() {
 }
 
 /// Where the app keeps its state; on Android, also where the library and
-/// downloads go (the shared storage's Documents/Ichioshi, which player apps
-/// can read; moved there from Download/Ichioshi the first time) and where
+/// downloads go (the shared storage's Documents/Ichioshi, kept out of the
+/// gallery; moved there from Download/Ichioshi the first time) and where
 /// servers' certificates are checked against.
 fn state_dir(app: &tauri::App) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
     let dir = app.path().app_data_dir()?;
@@ -557,13 +557,17 @@ fn state_dir(app: &tauri::App) -> Result<std::path::PathBuf, Box<dyn std::error:
     std::fs::create_dir_all(&dir)?;
     #[cfg(target_os = "android")]
     {
-        use ichioshi::phone_storage::{Moved, prepare};
+        use ichioshi::phone_storage::{Moved, Prepared, prepare};
         let storage = std::path::PathBuf::from(
             std::env::var_os("EXTERNAL_STORAGE").unwrap_or_else(|| "/storage/emulated/0".into()),
         );
         // (/sdcard is a link: the real path, which MediaStore uses.)
         let storage = std::fs::canonicalize(&storage).unwrap_or(storage);
-        let (folders, moved) = prepare(&storage, &dir);
+        let Prepared {
+            folders,
+            moved,
+            rescan,
+        } = prepare(&storage, &dir);
         match moved {
             Moved::Failed(why) => {
                 tracing::warn!("the library stays in Download/Ichioshi for now: {why}")
@@ -583,6 +587,24 @@ fn state_dir(app: &tauri::App) -> Result<std::path::PathBuf, Box<dyn std::error:
                 "SSL_CERT_DIR",
                 "/apex/com.android.conscrypt/cacerts:/system/etc/security/cacerts",
             );
+        }
+        // Just hidden (or files just moved in): Android's media store looks
+        // again, so the gallery forgets what it showed from there.
+        if let Some(root) = rescan {
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let scanned = handle
+                    .state::<Player>()
+                    .0
+                    .run_mobile_plugin_async::<serde_json::Value>(
+                        "scanFolder",
+                        serde_json::json!({ "path": root.display().to_string() }),
+                    )
+                    .await;
+                if let Err(e) = scanned {
+                    tracing::warn!("the media store's look at {}: {e}", root.display());
+                }
+            });
         }
     }
     Ok(dir)

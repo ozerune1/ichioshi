@@ -2,12 +2,16 @@
 //! Documents/Ichioshi, with a folder for each kind (Anime, Manga, Novels,
 //! Visual novels) and Downloads for what's still downloading.
 //!
-//! It's shared storage, not the app's own (which other apps can't open,
-//! and which Android deletes with the app), so player apps and file
-//! managers can still reach the files; and Documents, because Android lets
-//! an app put files of every kind there without asking for a permission,
-//! as it does in Download (Movies, say, takes videos only: no subtitles,
-//! no manga pages).
+//! A `.nomedia` file in Documents/Ichioshi keeps it all out of the
+//! phone's gallery and media apps: Android's media store files what's
+//! under it as plain files, never as photos or videos.
+//!
+//! Why there: Android lets an app make files of every kind in Documents
+//! (and Download) without a permission; a folder of its own at the top of
+//! the storage would need "All files access", given by hand in Settings.
+//! The app's own storage (Android/data) is hidden too, but it's deleted
+//! with the app, other apps and file managers can't open it, and getting
+//! there from Download would mean copying the whole library, not moving it.
 //!
 //! Until 0.5.96 it was Download/Ichioshi, the anime folder called
 //! "Library". The first start since moves it all across, and changes the
@@ -30,9 +34,13 @@ pub const FOLDERS: [(&str, &str); 5] = [
     ("Downloads", "Downloads"),
 ];
 
+/// The file that keeps a folder (and all under it) out of the gallery.
+pub const NO_MEDIA: &str = ".nomedia";
+
 /// The library's folders, given where they are (the root).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folders {
+    pub root: PathBuf,
     pub anime: PathBuf,
     pub manga: PathBuf,
     pub downloads: PathBuf,
@@ -46,6 +54,7 @@ impl Folders {
             anime: root.join("Anime"),
             manga: root.join("Manga"),
             downloads: root.join("Downloads"),
+            root,
         }
     }
 
@@ -56,6 +65,7 @@ impl Folders {
             anime: root.join("Library"),
             manga: root.join("Manga"),
             downloads: root.join("Downloads"),
+            root,
         }
     }
 }
@@ -72,21 +82,72 @@ pub enum Moved {
     Failed(String),
 }
 
+/// What [`prepare`] found and did.
+#[derive(Debug)]
+pub struct Prepared {
+    /// The folders to use.
+    pub folders: Folders,
+    pub moved: Moved,
+    /// The folder whose media store rows should be looked at again (the
+    /// root, just made hidden, or with files just moved in): `None`, none.
+    pub rescan: Option<PathBuf>,
+}
+
 /// The library's folders, from Download/Ichioshi moved into
 /// Documents/Ichioshi first if they're still there, and the paths in the
-/// state folder changed to match. All or nothing: if anything can't be
-/// moved (or the state can't be written), what was moved goes back, the
-/// state is left as it was, and the old folders are the ones used.
-/// Nothing's ever deleted but folders the move left empty.
-pub fn prepare(storage: &Path, state_dir: &Path) -> (Folders, Moved) {
+/// state folder changed to match; the folder used hidden from the gallery
+/// (`.nomedia`). All or nothing: if anything can't be moved (or the state
+/// can't be written), what was moved goes back, the state is left as it
+/// was, and the old folders are the ones used (hidden too). Nothing's ever
+/// deleted but folders the move left empty.
+pub fn prepare(storage: &Path, state_dir: &Path) -> Prepared {
     let old_root = join(storage, &OLD_ROOT);
     let root = join(storage, &ROOT);
+    let root_was_there = root.exists();
+    // Hidden before anything's moved in.
+    let mut hidden_now = hide(&root);
     let moved = move_root(&old_root, &root, state_dir);
     let folders = match moved {
-        Moved::Failed(_) => Folders::old(storage),
+        Moved::Failed(_) => {
+            // (What the attempt made, gone again.)
+            if !root_was_there && only_no_media(&root) {
+                let _ = std::fs::remove_file(root.join(NO_MEDIA));
+                let _ = std::fs::remove_dir(&root);
+            }
+            Folders::old(storage)
+        }
         _ => Folders::new(storage),
     };
-    (folders, moved)
+    if !matches!(moved, Moved::Done { .. }) && folders.root != root {
+        hidden_now = hide(&folders.root);
+    }
+    let rescan = (hidden_now || matches!(moved, Moved::Done { .. }))
+        .then(|| folders.root.clone())
+        .filter(|r| r.is_dir());
+    Prepared {
+        folders,
+        moved,
+        rescan,
+    }
+}
+
+/// `.nomedia` put in `dir` (made if need be) if it isn't there: whether it
+/// was put there now.
+fn hide(dir: &Path) -> bool {
+    let file = dir.join(NO_MEDIA);
+    if file.exists() {
+        return false;
+    }
+    std::fs::create_dir_all(dir).is_ok() && std::fs::write(&file, b"").is_ok()
+}
+
+/// Whether `dir` holds `.nomedia` and nothing else.
+fn only_no_media(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .all(|e| e.file_name() == std::ffi::OsStr::new(NO_MEDIA))
+    })
 }
 
 fn join(base: &Path, parts: &[&str]) -> PathBuf {
@@ -120,7 +181,7 @@ fn move_root(old_root: &Path, root: &Path, state_dir: &Path) -> Moved {
         .collect();
     if pending.is_empty() {
         // Left empty (by an earlier move): gone.
-        let _ = std::fs::remove_dir(old_root);
+        remove_old_root(old_root);
         return Moved::Nothing;
     }
     // The state as it'll be, read before anything moves.
@@ -150,10 +211,19 @@ fn move_root(old_root: &Path, root: &Path, state_dir: &Path) -> Moved {
     for (from, _) in &pending {
         remove_empty_dirs(from);
     }
-    let _ = std::fs::remove_dir(old_root);
+    remove_old_root(old_root);
     Moved::Done {
         state_files: state.len(),
     }
+}
+
+/// The old folder removed if nothing's left in it (but a `.nomedia` a
+/// failed move left).
+fn remove_old_root(old_root: &Path) {
+    if only_no_media(old_root) {
+        let _ = std::fs::remove_file(old_root.join(NO_MEDIA));
+    }
+    let _ = std::fs::remove_dir(old_root);
 }
 
 /// `from` moved to `to`: in one rename when it can, else (Android may say
@@ -392,10 +462,12 @@ mod tests {
     #[test]
     fn the_library_moves_to_documents() {
         let (base, storage, state) = old_phone("moves");
-        let (folders, moved) = prepare(&storage, &state);
-        assert_eq!(moved, Moved::Done { state_files: 3 });
-        assert_eq!(folders, Folders::new(&storage));
+        let p = prepare(&storage, &state);
+        assert_eq!(p.moved, Moved::Done { state_files: 3 });
+        assert_eq!(p.folders, Folders::new(&storage));
         let new = storage.join("Documents/Ichioshi");
+        assert_eq!(p.rescan.as_deref(), Some(new.as_path()));
+        assert!(new.join(".nomedia").is_file(), "hidden from the gallery");
         let read = |p: &str| std::fs::read_to_string(new.join(p)).unwrap();
         assert_eq!(read("Anime/Lamp Street/Lamp Street - 01.mkv"), "ep1");
         assert_eq!(read("Anime/Remuxed/Night Tide/02.mkv"), "ep2");
@@ -427,7 +499,9 @@ mod tests {
                 .contains("Download/Ichioshi")
         );
         // Once moved, it stays put.
-        assert_eq!(prepare(&storage, &state).1, Moved::Nothing);
+        let again = prepare(&storage, &state);
+        assert_eq!(again.moved, Moved::Nothing);
+        assert_eq!(again.rescan, None);
         std::fs::remove_dir_all(&base).unwrap();
     }
 
@@ -435,8 +509,15 @@ mod tests {
     fn a_new_phone_starts_in_documents() {
         let base = temp("new");
         let storage = base.join("storage");
-        let (folders, moved) = prepare(&storage, &base.join("state"));
+        let Prepared {
+            folders,
+            moved,
+            rescan,
+        } = prepare(&storage, &base.join("state"));
         assert_eq!(moved, Moved::Nothing);
+        let root = storage.join("Documents/Ichioshi");
+        assert!(root.join(".nomedia").is_file(), "hidden from the start");
+        assert_eq!(rescan, Some(root));
         assert_eq!(folders.anime, storage.join("Documents/Ichioshi/Anime"));
         assert_eq!(folders.manga, storage.join("Documents/Ichioshi/Manga"));
         assert_eq!(
@@ -456,10 +537,17 @@ mod tests {
             "someone else's",
         );
         let settings_before = std::fs::read_to_string(state.join("settings.json")).unwrap();
-        let (folders, moved) = prepare(&storage, &state);
+        let Prepared {
+            folders,
+            moved,
+            rescan,
+        } = prepare(&storage, &state);
         assert!(matches!(moved, Moved::Failed(_)), "{moved:?}");
         assert_eq!(folders, Folders::old(&storage));
         let old = storage.join("Download/Ichioshi");
+        // Where it stays, hidden all the same.
+        assert!(old.join(".nomedia").is_file());
+        assert_eq!(rescan, Some(old.clone()));
         let read = |p: &Path| std::fs::read_to_string(p).unwrap();
         assert_eq!(
             read(&old.join("Library/Lamp Street/Lamp Street - 01.mkv")),
@@ -477,6 +565,43 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
+    /// Moved once the clash is gone, the old folder (and its `.nomedia`)
+    /// with it.
+    #[test]
+    fn tried_again_next_start() {
+        let (base, storage, state) = old_phone("again");
+        let clash = storage.join("Documents/Ichioshi/Manga/Ink Road/Ch. 1.cbz");
+        write(&clash, "someone else's");
+        assert!(matches!(prepare(&storage, &state).moved, Moved::Failed(_)));
+        std::fs::remove_file(&clash).unwrap();
+        assert!(matches!(
+            prepare(&storage, &state).moved,
+            Moved::Done { .. }
+        ));
+        assert!(!storage.join("Download/Ichioshi").exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A file where the new folder would go: nothing moves.
+    #[test]
+    fn a_file_in_the_way_stops_the_move() {
+        let (base, storage, state) = old_phone("file");
+        write(&storage.join("Documents/Ichioshi"), "not a folder");
+        let p = prepare(&storage, &state);
+        assert!(matches!(p.moved, Moved::Failed(_)), "{:?}", p.moved);
+        assert_eq!(p.folders, Folders::old(&storage));
+        assert_eq!(
+            std::fs::read_to_string(storage.join("Documents/Ichioshi")).unwrap(),
+            "not a folder"
+        );
+        assert!(
+            storage
+                .join("Download/Ichioshi/Library/Lamp Street")
+                .is_dir()
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     /// Something already in Documents/Ichioshi's folders: what's moved goes
     /// in beside it.
     #[test]
@@ -486,7 +611,7 @@ mod tests {
             &storage.join("Documents/Ichioshi/Manga/Other/Ch. 9.cbz"),
             "ch9",
         );
-        let (_, moved) = prepare(&storage, &state);
+        let moved = prepare(&storage, &state).moved;
         assert!(matches!(moved, Moved::Done { .. }), "{moved:?}");
         let new = storage.join("Documents/Ichioshi/Manga");
         assert!(new.join("Other/Ch. 9.cbz").is_file());

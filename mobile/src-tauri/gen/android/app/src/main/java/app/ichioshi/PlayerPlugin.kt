@@ -18,6 +18,12 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
 
+/** A folder for the media store to look at again. */
+@InvokeArg
+class ScanArgs {
+  var path: String = ""
+}
+
 /** A store's page to read in a web view (BrowserRead): where, "page",
  *  "download", "save" or "pass", the session there, and how long its check
  *  may take. */
@@ -432,6 +438,22 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
     } catch (e: Exception) {
       invoke.reject("Couldn't open the installer: ${e.message}")
     }
+  }
+
+  /**
+   * A folder looked at again by Android's media store (all under it):
+   * after a `.nomedia` is put in it, so the gallery forgets the pictures
+   * and videos it showed from there.
+   */
+  @Command
+  fun scanFolder(invoke: Invoke) {
+    val args = invoke.parseArgs(ScanArgs::class.java)
+    if (args.path.isEmpty()) {
+      invoke.reject("no folder")
+      return
+    }
+    android.media.MediaScannerConnection.scanFile(activity.applicationContext, arrayOf(args.path), null) { _, _ -> }
+    invoke.resolve()
   }
 
   /** The player, for the watch party: open, what, where, paused, asked. */
