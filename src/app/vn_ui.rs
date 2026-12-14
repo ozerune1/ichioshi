@@ -680,6 +680,24 @@ pub(super) const SALE_STORES: [&str; 16] = [
 /// found.
 const SALES_WAIT: Duration = Duration::from_secs(20);
 
+/// Ichioshi's icon (its pictures in Steam's library).
+const ICHIOSHI_ICON: &[u8] = include_bytes!("../../assets/icon/png/ichioshi-512.png");
+
+/// A picture fetched.
+async fn fetch(http: &reqwest::Client, url: &str) -> anyhow::Result<Vec<u8>> {
+    let resp = http.get(url).send().await?.error_for_status()?;
+    Ok(resp.bytes().await?.to_vec())
+}
+
+/// Ichioshi's program, as Steam is to start it: an AppImage's own file, if
+/// it's one.
+fn ichioshi_program() -> std::io::Result<PathBuf> {
+    match std::env::var_os("APPIMAGE").map(PathBuf::from) {
+        Some(p) => Ok(p),
+        None => std::env::current_exe(),
+    }
+}
+
 /// The stores' sales as they answer: which asking this is, what's been
 /// found (each visual novel's biggest discount), the stores not yet
 /// answered, those that couldn't be asked, and whether SALES_WAIT has
@@ -836,13 +854,24 @@ pub(super) struct VnState {
     /// test asks; otherwise a page never asks the real ones.
     #[cfg(test)]
     pub(super) free_sites_in_tests: bool,
-    /// On a Steam Deck: games can be added to Steam's library.
-    pub(super) steam_deck: bool,
+    /// On Linux (a Steam Deck, SteamOS, any Linux with Steam; not in
+    /// tests, unless a test says): games, and Ichioshi itself, can be added
+    /// to Steam's library, once a Steam account's found here
+    /// (steam_accounts).
+    pub(super) steam_here: bool,
+    /// There's a Game Mode here (a Steam Deck, SteamOS): what to do for
+    /// Steam to read its list again is said in its words.
+    pub(super) game_mode: bool,
     /// Where Steam is (steam::roots; none in tests, unless a test says).
     pub(super) steam_roots: Vec<PathBuf>,
+    /// A Steam account was found here (its list of non-Steam games can be
+    /// written), as last read.
+    pub(super) steam_accounts: bool,
     /// The visual novels added to Steam as non-Steam games (each its app
-    /// id there), as last read, and when.
+    /// id there), and whether Ichioshi itself is there, as last read, and
+    /// when.
     pub(super) in_steam: HashMap<u32, u32>,
+    pub(super) self_in_steam: bool,
     pub(super) in_steam_read: Option<Instant>,
     /// Started from Steam's library to play a game (`--play-vn`).
     pub(super) from_steam: Option<FromSteam>,
@@ -901,9 +930,8 @@ impl VnState {
                 language: Some("en".into()),
                 ..Default::default()
             },
-            steam_deck: !cfg!(test)
-                && cfg!(target_os = "linux")
-                && crate::controller::on_steam_deck(),
+            steam_here: !cfg!(test) && cfg!(target_os = "linux"),
+            game_mode: !cfg!(test) && crate::controller::has_game_mode(),
             steam_roots: if cfg!(test) {
                 Vec::new()
             } else {
@@ -1487,8 +1515,13 @@ pub(super) enum VnAction {
     SteamInstall(u32),
     SteamPlay(u32),
     /// Its game (downloaded by Ichioshi) added to Steam's library as a
-    /// non-Steam game (on a Steam Deck).
+    /// non-Steam game (on Linux: a Steam Deck, SteamOS, a PC with Steam),
+    /// or taken out again.
     AddToSteam(u32),
+    RemoveFromSteam(u32),
+    /// Ichioshi itself added to Steam's library (to start it from Game
+    /// Mode).
+    AddSelfToSteam,
     /// A game GOG doesn't sync: its saves synced by Ichioshi (or not).
     SyncAnyway(u32, bool),
     /// Games' saves synced with GOG (or not).
@@ -1864,6 +1897,14 @@ impl App {
         {
             self.look_for_runners(false);
         }
+        // What's in Steam's library, while a game's page or Settings shows
+        // it (Steam's list can change meanwhile).
+        if self.vn.steam_here
+            && matches!(self.page, Page::Settings | Page::Vn(_))
+            && (self.vn.in_steam_read).is_none_or(|t| t.elapsed() > Duration::from_secs(30))
+        {
+            self.read_in_steam();
+        }
         if !self.vns_shown() && !matches!(self.page, Page::Vn(_)) {
             return;
         }
@@ -1873,14 +1914,6 @@ impl App {
         }
         if let Page::Vn(p) = &self.page {
             let id = p.vn.id;
-            if self.vn.steam_deck
-                && self
-                    .vn
-                    .in_steam_read
-                    .is_none_or(|t| t.elapsed() > Duration::from_secs(30))
-            {
-                self.read_in_steam();
-            }
             self.request_vn_details(id);
             self.request_dlcs(id);
             self.request_jast_files(id);
@@ -3499,6 +3532,10 @@ impl App {
                     e.installed = None;
                 }
                 self.vn.save_library();
+                // (Its non-Steam game could only fail now: taken out too.)
+                if self.vn.in_steam.contains_key(&id) {
+                    self.remove_from_steam(id, false);
+                }
             }
             VnAction::OpenFolder(id) => {
                 if let Some(e) = self.vn.library.find(id) {
@@ -3513,6 +3550,8 @@ impl App {
                 }
             }
             VnAction::AddToSteam(id) => self.add_to_steam(id),
+            VnAction::RemoveFromSteam(id) => self.remove_from_steam(id, true),
+            VnAction::AddSelfToSteam => self.add_self_to_steam(),
             VnAction::SteamInstall(id) | VnAction::SteamPlay(id) => {
                 let Some(app) = self.vn.steam_apps(id).first().copied() else {
                     return;
@@ -4559,19 +4598,61 @@ impl App {
     }
 
     /// Which visual novels are in Steam's library as non-Steam games Ichioshi
-    /// added, read from Steam's lists.
+    /// added, and whether Ichioshi itself is, read from Steam's lists.
     pub(super) fn read_in_steam(&mut self) {
         self.vn.in_steam_read = Some(Instant::now());
-        self.vn.in_steam = (steam_shortcuts::files_under(&self.vn.steam_roots).iter())
-            .flat_map(|f| steam_shortcuts::vns(f))
-            .collect();
+        let files = steam_shortcuts::files_under(&self.vn.steam_roots);
+        self.vn.steam_accounts = !files.is_empty();
+        self.vn.in_steam = files.iter().flat_map(|f| steam_shortcuts::vns(f)).collect();
+        self.vn.self_in_steam = ichioshi_program()
+            .is_ok_and(|exe| files.iter().any(|f| steam_shortcuts::has_program(f, &exe)));
+    }
+
+    /// What to do for Steam to show a change to its list of games.
+    fn steam_restart_said(&self) -> &'static str {
+        if self.vn.game_mode {
+            "switch to Desktop Mode and back to Game Mode, or restart"
+        } else {
+            "restart Steam"
+        }
+    }
+
+    /// `shortcut` put in Steam's list of games, each Steam account's here
+    /// (see steam_shortcuts::files_under): each list and the app id there.
+    fn put_in_steam(
+        &mut self,
+        shortcut: &steam_shortcuts::Shortcut,
+    ) -> Option<Vec<(PathBuf, u32)>> {
+        let files = steam_shortcuts::files_under(&self.vn.steam_roots);
+        if files.is_empty() {
+            self.set_error(
+                "Couldn't add it to Steam: no Steam account was found here (start Steam and \
+                 sign in once first)",
+            );
+            return None;
+        }
+        let mut added = Vec::new();
+        for f in &files {
+            match steam_shortcuts::add(f, shortcut) {
+                Ok(app) => added.push((f.clone(), app)),
+                Err(err) => {
+                    self.set_error(format!("Couldn't add it to Steam: {err:#}"));
+                    return None;
+                }
+            }
+        }
+        self.read_in_steam();
+        Some(added)
     }
 
     /// A visual novel's game added to Steam's library as a non-Steam game
-    /// (on a Steam Deck): Steam starts Ichioshi with `--play-vn <id>`,
-    /// which plays it as Play does (its saves, its runner, its playtime)
-    /// and closes after; its cover (one that may show with 18+ off, unless
-    /// 18+ is on) its picture there. Steam shows it once it restarts.
+    /// (on Linux: a Steam Deck, SteamOS, a PC with Steam): Steam starts
+    /// Ichioshi with `--play-vn <id>`, which plays it as Play does (its
+    /// saves, its runner, its playtime) and closes after. Its pictures
+    /// there (the library's cover, the wide one, its page's banner, its
+    /// icon) are made from its cover and a screenshot, each one that may
+    /// show with 18+ off, unless 18+ is on. Steam shows it once it
+    /// restarts.
     fn add_to_steam(&mut self, id: u32) {
         let Some(e) = self.vn.library.find(id) else {
             return;
@@ -4580,12 +4661,7 @@ impl App {
             return;
         }
         let vn = e.vn.clone();
-        // (Ichioshi's program: an AppImage's own file, if it's one.)
-        let exe = match std::env::var_os("APPIMAGE").map(PathBuf::from) {
-            Some(p) => Ok(p),
-            None => std::env::current_exe(),
-        };
-        let exe = match exe {
+        let exe = match ichioshi_program() {
             Ok(p) => p,
             Err(err) => {
                 self.set_error(format!("Couldn't add it to Steam: where's Ichioshi? {err}"));
@@ -4598,46 +4674,48 @@ impl App {
             exe,
             launch_options: steam_shortcuts::play_options(id),
         };
-        let files = steam_shortcuts::files_under(&self.vn.steam_roots);
-        if files.is_empty() {
-            self.set_error("Couldn't add it to Steam: no Steam account was found here");
-            return;
-        }
-        let mut added = Vec::new();
-        for f in &files {
-            match steam_shortcuts::add(f, &shortcut) {
-                Ok(app) => added.push((f.clone(), app)),
-                Err(err) => {
-                    self.set_error(format!("Couldn't add it to Steam: {err:#}"));
-                    return;
-                }
-            }
-        }
-        self.read_in_steam();
-        self.set_info(format!(
-            "{} is in Steam's library once Steam restarts: switch to Desktop Mode and back \
-             to Game Mode, or restart the Deck",
-            vn.title
-        ));
-        let Some(url) = vn
-            .cover
-            .clone()
-            .filter(|_| vn.cover_safe() || self.adult_on())
-        else {
+        let Some(added) = self.put_in_steam(&shortcut) else {
             return;
         };
+        self.set_info(format!(
+            "{} is in Steam's library once Steam restarts: {}",
+            vn.title,
+            self.steam_restart_said()
+        ));
+        let adult = self.adult_on();
+        let cover = vn.cover.clone().filter(|_| vn.cover_safe() || adult);
         let http = self.http.clone();
         self.spawn(async move {
             let result = async {
-                let picture = http
-                    .get(&url)
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .bytes()
-                    .await?;
+                let cover = match &cover {
+                    Some(url) => Some(fetch(&http, url).await?),
+                    None => None,
+                };
+                // (A screenshot, if VNDB has one that may be shown: a wide
+                // one first, as Steam's wide pictures are. Not in tests:
+                // VNDB's stand-in there has none.)
+                let shots = if cfg!(test) {
+                    Vec::new()
+                } else {
+                    vndb::screenshots(&http, id).await.unwrap_or_default()
+                };
+                let shown: Vec<_> = shots.iter().filter(|s| s.safe() || adult).collect();
+                let shot = (shown.iter())
+                    .find(|s| s.width > s.height)
+                    .or(shown.first());
+                let shot = match shot {
+                    Some(s) => fetch(&http, &s.url).await.ok(),
+                    None => None,
+                };
+                if cover.is_none() && shot.is_none() {
+                    return anyhow::Ok(());
+                }
+                let pictures = tokio::task::spawn_blocking(move || {
+                    steam_shortcuts::vn_pictures(cover.as_deref(), shot.as_deref())
+                })
+                .await??;
                 for (f, app) in &added {
-                    steam_shortcuts::put_cover(f, *app, &picture)?;
+                    steam_shortcuts::put_pictures(f, *app, &pictures)?;
                 }
                 anyhow::Ok(())
             }
@@ -4645,6 +4723,65 @@ impl App {
             .map_err(|e| format!("{e:#}"));
             Msg::Vn(VnMsg::SteamCover(result))
         });
+    }
+
+    /// A visual novel's game taken out of Steam's library (the non-Steam
+    /// game Ichioshi added, and its pictures). `said`: Steam's restart said
+    /// (not when its game's files were deleted: that's said already).
+    fn remove_from_steam(&mut self, id: u32, said: bool) {
+        let options = steam_shortcuts::play_options(id);
+        for f in steam_shortcuts::files_under(&self.vn.steam_roots) {
+            if let Err(err) = steam_shortcuts::remove(&f, &options) {
+                self.set_error(format!("Couldn't take it out of Steam: {err:#}"));
+                return;
+            }
+        }
+        self.read_in_steam();
+        if said {
+            let title = (self.vn.library.find(id)).map_or("It".to_owned(), |e| e.vn.title.clone());
+            self.set_info(format!(
+                "{title} is out of Steam's library once Steam restarts: {}",
+                self.steam_restart_said()
+            ));
+        }
+    }
+
+    /// Ichioshi itself added to Steam's library as a non-Steam game, with
+    /// its pictures, to be started from Game Mode (the controller UI up from
+    /// the start).
+    fn add_self_to_steam(&mut self) {
+        let exe = match ichioshi_program() {
+            Ok(p) => p,
+            Err(err) => {
+                self.set_error(format!(
+                    "Couldn't add Ichioshi to Steam: where is it? {err}"
+                ));
+                return;
+            }
+        };
+        let shortcut = steam_shortcuts::Shortcut {
+            name: "Ichioshi".into(),
+            start_dir: exe.parent().map(Path::to_owned).unwrap_or_default(),
+            exe,
+            launch_options: String::new(),
+        };
+        let Some(added) = self.put_in_steam(&shortcut) else {
+            return;
+        };
+        self.set_info(format!(
+            "Ichioshi is in Steam's library once Steam restarts: {}",
+            self.steam_restart_said()
+        ));
+        let pictures = steam_shortcuts::logo_pictures(ICHIOSHI_ICON);
+        let result = pictures.and_then(|p| {
+            for (f, app) in &added {
+                steam_shortcuts::put_pictures(f, *app, &p)?;
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            tracing::warn!("Ichioshi's pictures in Steam's library: {e:#}");
+        }
     }
 
     /// Started from Steam's library (`--play-vn <id>`, a non-Steam game
@@ -5964,7 +6101,7 @@ mod store_filters {
         );
         let steam = dir.path().join("Steam");
         std::fs::create_dir_all(steam.join("userdata/1002/config")).unwrap();
-        app.vn.steam_deck = true;
+        app.vn.steam_here = true;
         app.vn.steam_roots = vec![steam.clone()];
         let root = dir.path().join("vns");
         for (id, title) in [(17, "Lamp Street"), (18, "Night Tide")] {
@@ -6011,6 +6148,42 @@ mod store_filters {
         assert!(matches!(&app.page, Page::Vn(p) if p.vn.id == 18));
         assert!(app.vn.from_steam.is_none());
         assert!(!app.done_from_steam());
+        // Taken out of Steam again (its pictures too), then added back.
+        let app_id = added[0].1;
+        let grid = steam.join("userdata/1002/config/grid");
+        std::fs::create_dir_all(&grid).unwrap();
+        std::fs::write(grid.join(format!("{app_id}p.jpg")), b"\xff\xd8").unwrap();
+        app.vn_action(VnAction::RemoveFromSteam(17));
+        assert!(steam_shortcuts::vns(&file).is_empty());
+        assert!(!app.vn.in_steam.contains_key(&17));
+        assert!(!grid.join(format!("{app_id}p.jpg")).exists());
+        app.vn_action(VnAction::AddToSteam(17));
+        assert_eq!(steam_shortcuts::vns(&file).len(), 1);
+        // Its game's files deleted: out of Steam too.
+        app.vn_action(VnAction::Uninstall(17));
+        assert!(steam_shortcuts::vns(&file).is_empty());
+        assert!(!app.vn.in_steam.contains_key(&17));
+        // Ichioshi itself: in Steam's library, with its pictures.
+        assert!(!app.vn.self_in_steam);
+        app.vn_action(VnAction::AddSelfToSteam);
+        assert!(app.vn.self_in_steam);
+        let exe = ichioshi_program().unwrap();
+        assert!(steam_shortcuts::has_program(&file, &exe));
+        let me = steam_shortcuts::Shortcut {
+            name: "Ichioshi".into(),
+            start_dir: exe.parent().unwrap().to_owned(),
+            exe: exe.clone(),
+            launch_options: String::new(),
+        }
+        .app_id();
+        for name in [
+            format!("{me}p.jpg"),
+            format!("{me}.jpg"),
+            format!("{me}_hero.jpg"),
+            format!("{me}_icon.png"),
+        ] {
+            assert!(grid.join(&name).exists(), "{name}");
+        }
     }
 
     /// NVIDIA's driver updated and not yet running: a game isn't started

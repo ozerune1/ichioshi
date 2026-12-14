@@ -302,6 +302,29 @@ pub fn on_steam_deck() -> bool {
         .is_ok_and(|b| matches!(b.trim(), "Jupiter" | "Galileo"))
 }
 
+/// Whether this is SteamOS (a Steam Deck's, another handheld's, a PC's):
+/// its os-release says so.
+pub fn on_steamos() -> bool {
+    std::fs::read_to_string("/etc/os-release").is_ok_and(|t| is_steamos(&t))
+}
+
+/// An os-release's text says it's SteamOS (or a system built on it).
+fn is_steamos(os_release: &str) -> bool {
+    os_release.lines().any(|l| {
+        let (key, value) = l.trim().split_once('=').unwrap_or_default();
+        let value = value.trim_matches('"');
+        (key == "ID" && value == "steamos")
+            || (key == "ID_LIKE" && value.split_whitespace().any(|w| w == "steamos"))
+    })
+}
+
+/// Whether there's a Game Mode here (a Steam Deck, SteamOS, or Steam's
+/// own controller UI running the session): Steam reads its list of games
+/// again on going back to it.
+pub fn has_game_mode() -> bool {
+    on_steam_deck() || on_steamos() || from_steam_gamepad_ui()
+}
+
 /// Whether Steam started the app from its controller UI (Big Picture, a
 /// Steam Deck's Game Mode): the controller UI's up from the start.
 pub fn from_steam_gamepad_ui() -> bool {
@@ -342,6 +365,16 @@ pub fn ignored(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SteamOS by its os-release: its own, or one built on it; others not.
+    #[test]
+    fn steamos_by_its_os_release() {
+        assert!(is_steamos("NAME=\"SteamOS\"\nID=steamos\nID_LIKE=arch\n"));
+        assert!(is_steamos("ID=\"holo\"\nID_LIKE=\"steamos arch\"\n"));
+        assert!(!is_steamos("ID=ubuntu\nID_LIKE=debian\n"));
+        assert!(!is_steamos("ID=steamosish\n"));
+        assert!(!is_steamos(""));
+    }
 
     #[test]
     fn makers_and_names_say_the_family() {

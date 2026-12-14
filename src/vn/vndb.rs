@@ -661,6 +661,49 @@ pub async fn details(http: &reqwest::Client, id: u32) -> Result<(Vn, Vec<Release
     Ok((vn, releases))
 }
 
+/// A screenshot of a visual novel, as VNDB has it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Screenshot {
+    pub url: String,
+    /// How explicit it is (as a cover's: Vn::cover_sexual).
+    pub sexual: f32,
+    /// Its size.
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Screenshot {
+    /// It may be shown with 18+ off (as a cover may: Vn::cover_safe).
+    pub fn safe(&self) -> bool {
+        self.sexual < 1.0
+    }
+}
+
+/// A visual novel's screenshots, in VNDB's order.
+pub async fn screenshots(http: &reqwest::Client, id: u32) -> Result<Vec<Screenshot>> {
+    let body = json!({
+        "filters": ["id", "=", format!("v{id}")],
+        "fields": "screenshots.url, screenshots.sexual, screenshots.dims",
+    });
+    let v = ask(http, reqwest::Method::POST, "/vn", Some(body), None).await?;
+    Ok(screenshots_of(&v))
+}
+
+fn screenshots_of(v: &Value) -> Vec<Screenshot> {
+    (v["results"].as_array().into_iter().flatten())
+        .flat_map(|vn| vn["screenshots"].as_array().into_iter().flatten())
+        .filter_map(|s| {
+            let dim = |i: usize| s["dims"].get(i).and_then(Value::as_u64).unwrap_or(0) as u32;
+            Some(Screenshot {
+                url: s["url"].as_str()?.to_owned(),
+                sexual: s["sexual"].as_f64().unwrap_or(0.0) as f32,
+                width: dim(0),
+                height: dim(1),
+            })
+        })
+        .collect()
+}
+
 /// Titles looked for on VNDB before (so not again each time): the codes
 /// looked for, and what each was found to be.
 #[derive(Clone, Debug, Default)]
@@ -1169,6 +1212,25 @@ pub async fn releases_between(
 mod tests {
     use super::*;
     use crate::mock_http::{Resp, mock};
+
+    /// A visual novel's screenshots read as VNDB gives them: how explicit
+    /// each is, its size; one with no address left out.
+    #[test]
+    fn screenshots_read() {
+        let v = json!({"results": [{"id": "v17", "screenshots": [
+            {"url": "https://t.vndb.org/sf/01/101.jpg", "sexual": 0, "violence": 0.4,
+             "dims": [1280, 720]},
+            {"url": "https://t.vndb.org/sf/02/102.jpg", "sexual": 1.6, "violence": 0,
+             "dims": [800, 600]},
+            {"sexual": 0}
+        ]}]});
+        let shots = screenshots_of(&v);
+        assert_eq!(shots.len(), 2);
+        assert_eq!(shots[0].url, "https://t.vndb.org/sf/01/101.jpg");
+        assert_eq!((shots[0].width, shots[0].height), (1280, 720));
+        assert!(shots[0].safe() && !shots[1].safe());
+        assert!(screenshots_of(&json!({"results": []})).is_empty());
+    }
 
     /// A visual novel's English title shown (an official one first), its
     /// romanized main title kept beside it; with no English title, its
