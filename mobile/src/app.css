@@ -62,3 +62,9 @@ p, span, b { overflow-wrap: anywhere; }
 }
 .shelf :focus-visible, .chips :focus-visible, .tools :focus-visible { outline-offset: -3px; }
 [data-home]:focus-visible { outline: none; }
+
+/* On a TV (lib/tv.ts): everything a size bigger, to read from the sofa,
+   and more posters to a row (App.svelte puts the tabs down the side). */
+html.tv #app { zoom: 1.2; }
+html.tv .grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+html.tv .sheet { left: max(0px, calc(50% - 320px)); right: max(0px, calc(50% - 320px)); }
