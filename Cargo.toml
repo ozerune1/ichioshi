@@ -60,6 +60,9 @@ iroh = { version = "1.5", default-features = false, features = ["tls-ring", "por
 portmapper = "0.20"
 # Reading iroh's lookups (it brings it already).
 n0-future = "0.3"
+# Pairing codes shown as QR codes (an SVG, drawn by the desktop GUI and the
+# phone's web UI alike).
+qrcode = { version = "0.15", default-features = false, features = ["std", "svg"] }
 # (Its "encryption": a RAR with a password, as download sites post games.)
 rars = { version = "0.13", default-features = false, features = ["cjk-names", "encryption"] }
 

@@ -142,6 +142,27 @@ async fn pick_files(
     }
 }
 
+/// Read a QR code with the phone's camera (Google's code scanner, which
+/// needs no camera permission of the app's own): another device's pairing
+/// code. `{"code": …}`, or `{"cancelled": true}`.
+#[tauri::command]
+async fn scan_code(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let player = app.state::<Player>();
+        player
+            .0
+            .run_mobile_plugin_async("scanCode", ())
+            .await
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("Scanning is the phone's: type the code in".into())
+    }
+}
+
 /// Install a downloaded update (Android): the system's installer asks, and
 /// takes over.
 #[tauri::command]
@@ -537,6 +558,7 @@ pub fn run() {
             steam_sign_out,
             install_update,
             pick_files,
+            scan_code,
             web_sign_in,
             to_background
         ])

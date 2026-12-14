@@ -284,6 +284,39 @@ impl TrackingState {
         self.shown_of(MediaKind::Anime, anilist_id)
     }
 
+    /// Another device's sign-in to `service` (in its `from`), in place of
+    /// this one's: whether it's new here.
+    pub(super) fn take_sign_in(&mut self, service: Service, from: &Config) -> bool {
+        use super::devices_ui::same_json as same;
+        match service {
+            Service::AniList => {
+                let theirs = &from.anilist;
+                if theirs.token.is_none()
+                    || theirs.user.is_none()
+                    || same(theirs, &self.config.anilist)
+                {
+                    return false;
+                }
+                self.config.anilist = theirs.clone();
+                self.anilist = None;
+            }
+            Service::Mal => {
+                let theirs = &from.mal;
+                if theirs.tokens.is_none() || same(theirs, &self.config.mal) {
+                    return false;
+                }
+                self.config.mal = theirs.clone();
+                self.mal = None;
+            }
+        }
+        self.lists.remove(&service);
+        self.manga_lists.remove(&service);
+        self.fetched.retain(|(s, _), _| *s != service);
+        self.errors.remove(&service);
+        self.save();
+        true
+    }
+
     fn sign_out_locally(&mut self, service: Service) {
         match service {
             Service::AniList => {

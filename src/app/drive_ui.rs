@@ -128,6 +128,24 @@ impl DriveState {
         }
     }
 
+    /// Another device's Drive sign-in (and folder), in place of this
+    /// one's: whether it's new here.
+    pub(super) fn take_account(&mut self, theirs: &crate::gdrive::Account) -> bool {
+        if theirs.client.is_none()
+            || theirs.refresh_token.is_none()
+            || theirs.refresh_token == self.account.refresh_token
+            || self.signing_in.is_some()
+            || self.upload.as_ref().is_some_and(UploadRun::running)
+        {
+            return false;
+        }
+        self.account = theirs.clone();
+        self.browser = None;
+        self.connect();
+        self.save();
+        true
+    }
+
     fn sign_out_locally(&mut self) {
         self.account.refresh_token = None;
         self.account.email = None;

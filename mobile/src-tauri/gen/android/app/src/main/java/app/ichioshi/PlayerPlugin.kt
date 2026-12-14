@@ -16,6 +16,9 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import java.io.File
 
 /** A folder for the media store to look at again. */
@@ -421,6 +424,29 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
     // (How long the game ran, in seconds: its time counted.)
     val played = result.data?.getLongExtra(app.ichioshi.games.GameActivity.RESULT_PLAYED, 0L) ?: 0L
     invoke.resolve(JSObject().apply { put("played", played) })
+  }
+
+  /**
+   * A QR code read with the camera, through Google's code scanner (its
+   * own screen, from Play services, so the app needs no camera permission):
+   * another device's pairing code.
+   */
+  @Command
+  fun scanCode(invoke: Invoke) {
+    val options = GmsBarcodeScannerOptions.Builder()
+      .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+      .build()
+    GmsBarcodeScanning.getClient(activity, options)
+      .startScan()
+      .addOnSuccessListener { code ->
+        invoke.resolve(JSObject().apply { put("code", code.rawValue ?: "") })
+      }
+      .addOnCanceledListener {
+        invoke.resolve(JSObject().apply { put("cancelled", true) })
+      }
+      .addOnFailureListener { e ->
+        invoke.reject("Couldn't scan (type the code in instead): ${e.message}")
+      }
   }
 
   @Command

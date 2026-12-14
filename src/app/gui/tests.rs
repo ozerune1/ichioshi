@@ -1401,6 +1401,7 @@ fn phone_settings() {
         Section::Lists,
         Section::Drive,
         Section::Player,
+        Section::Devices,
     ]
     .into_iter()
     .enumerate()

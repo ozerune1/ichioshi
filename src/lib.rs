@@ -54,6 +54,7 @@ mod net;
 mod nyaa;
 /// 18+ anime as single MP4s (a fallback source).
 mod ohentai;
+mod pairing;
 mod party;
 mod party_seed;
 pub mod phone_storage;
@@ -64,6 +65,7 @@ mod prefs;
 mod reanime;
 mod remux;
 mod seadex;
+mod sealed;
 mod servers;
 /// Subtitle files beside a video, read as tracks.
 mod sidecar;

@@ -21,6 +21,7 @@ pub(super) enum Section {
     Lists,
     Drive,
     Player,
+    Devices,
 }
 
 impl Section {
@@ -34,6 +35,7 @@ impl Section {
             Self::Lists => "Lists",
             Self::Drive => "Google Drive",
             Self::Player => "Player",
+            Self::Devices => "Other devices",
         }
     }
 
@@ -47,6 +49,7 @@ impl Section {
             Self::Lists => "✓",
             Self::Drive => "↑",
             Self::Player => "▶",
+            Self::Devices => "↔",
         }
     }
 }
@@ -389,6 +392,14 @@ impl Gui {
                 "AniList and MyAnimeList".to_owned()
             } else {
                 lists.join(", ")
+            },
+        ));
+        sections.push((
+            Section::Devices,
+            if a.devices.sync.on() {
+                "Syncing through Google Drive".to_owned()
+            } else {
+                "Bring your accounts to another device".to_owned()
             },
         ));
         if DESKTOP {
