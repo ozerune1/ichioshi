@@ -9,7 +9,7 @@
 </script>
 
 <div class="dim" role="presentation" onclick={() => press(d.close)}></div>
-<div class="sheet">
+<div class="sheet" data-layer>
   <span class="handle"></span>
   <div class="body">
     <h3>{d.title}</h3>
