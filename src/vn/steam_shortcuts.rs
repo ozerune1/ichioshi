@@ -1,15 +1,16 @@
 //! Steam's non-Steam games: a visual novel's game added to Steam's library
-//! (on a Steam Deck), started there through Ichioshi (`--play-vn <id>`:
-//! its saves, runner and playtime as when it's played from Ichioshi), its
-//! cover as its picture.
+//! (on a Steam Deck, SteamOS, any Linux with Steam), started there through
+//! Ichioshi (`--play-vn <id>`: its saves, runner and playtime as when it's
+//! played from Ichioshi), with its pictures; and Ichioshi itself, to be
+//! started from Game Mode.
 //!
 //! Steam keeps them in `userdata/<account>/config/shortcuts.vdf`, Valve's
-//! binary KeyValues, and reads it when it starts: one added while Steam's
-//! running shows once Steam restarts. Each has an app id Steam makes from
-//! its program and name (CRC-32, the top bit set), by which its pictures
-//! are found in `config/grid` ("<id>p.jpg": the portrait one, the library's
-//! cover). The account's is the one signed in last (`config/
-//! loginusers.vdf`), else each account's here.
+//! binary KeyValues, and reads it when it starts: one added (or taken out)
+//! while Steam's running shows once Steam restarts. Each has an app id
+//! Steam makes from its program and name (CRC-32, the top bit set), by
+//! which its pictures are found in `config/grid` (see Picture). The
+//! account's is the one signed in last (`config/loginusers.vdf`), else
+//! each account's here.
 
 use std::path::{Path, PathBuf};
 
@@ -189,8 +190,9 @@ fn app_id_of(entry: &[(Vec<u8>, Value)]) -> Option<u32> {
     })
 }
 
-/// A shortcut as Steam writes one.
-fn entry_of(s: &Shortcut) -> Vec<(Vec<u8>, Value)> {
+/// A shortcut as Steam writes one; `icon`, its icon's file (Steam shows
+/// its own until it's there).
+fn entry_of(s: &Shortcut, icon: &str) -> Vec<(Vec<u8>, Value)> {
     let text = |k: &str, v: &str| (k.as_bytes().to_vec(), Value::Str(v.as_bytes().to_vec()));
     let int = |k: &str, v: u32| (k.as_bytes().to_vec(), Value::Int(v));
     vec![
@@ -198,7 +200,7 @@ fn entry_of(s: &Shortcut) -> Vec<(Vec<u8>, Value)> {
         text("AppName", &s.name),
         text("Exe", &s.exe_said()),
         text("StartDir", &s.start_dir_said()),
-        text("icon", ""),
+        text("icon", icon),
         text("ShortcutPath", ""),
         text("LaunchOptions", &s.launch_options),
         int("IsHidden", 0),
@@ -233,22 +235,69 @@ pub fn vns(file: &Path) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// `s` put in `file`'s shortcuts: in place of the one with its launch
-/// options (Ichioshi's for the same game, added before), else after the
-/// others. Steam's file as it was is kept beside it
-/// (shortcuts.vdf.ichioshi-backup); one Ichioshi can't read isn't touched.
-/// Its app id.
-pub fn add(file: &Path, s: &Shortcut) -> Result<u32> {
+/// Whether `file`'s shortcuts have this program with no launch options
+/// (Ichioshi itself, added by Ichioshi or by hand).
+pub fn has_program(file: &Path, exe: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(file) else {
+        return false;
+    };
+    let Ok(mut top) = read_file(&bytes) else {
+        return false;
+    };
+    (list_of(&mut top).iter()).any(|(_, v)| matches!(v, Value::Map(e) if is_program(e, exe)))
+}
+
+/// A shortcut of this program with no launch options (its program written
+/// in quotes or not).
+fn is_program(e: &[(Vec<u8>, Value)], exe: &Path) -> bool {
+    let said = field(e, "Exe").map(|x| String::from_utf8_lossy(x).into_owned());
+    said.is_some_and(|x| Path::new(x.trim().trim_matches('"')) == exe)
+        && field(e, "LaunchOptions").is_none_or(|o| o.iter().all(u8::is_ascii_whitespace))
+}
+
+/// Steam's list in `file`, read (none yet: an empty one); its bytes as
+/// they were too.
+fn read_list(file: &Path) -> Result<(Vec<u8>, Vec<(Vec<u8>, Value)>)> {
     let bytes = match std::fs::read(file) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e).with_context(|| format!("couldn't read {}", file.display())),
     };
-    let mut top = read_file(&bytes)
+    let top = read_file(&bytes)
         .with_context(|| format!("couldn't read Steam's list of games ({})", file.display()))?;
+    Ok((bytes, top))
+}
+
+/// `top` written to `file`, Steam's file as it was (`before`) kept beside
+/// it (shortcuts.vdf.ichioshi-backup).
+fn write_list(file: &Path, before: &[u8], top: &[(Vec<u8>, Value)]) -> Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    if !before.is_empty() {
+        let backup = file.with_extension("vdf.ichioshi-backup");
+        std::fs::write(&backup, before)
+            .with_context(|| format!("couldn't keep a copy of {}", file.display()))?;
+    }
+    let tmp = file.with_extension("vdf.ichioshi-new");
+    std::fs::write(&tmp, write_file(top))?;
+    std::fs::rename(&tmp, file).with_context(|| format!("couldn't write {}", file.display()))?;
+    Ok(())
+}
+
+/// `s` put in `file`'s shortcuts: in place of Ichioshi's for the same
+/// thing, added before (the one with its launch options; with none,
+/// Ichioshi itself: the one of its program), else after the others. Its
+/// icon is `grid/<id>_icon.png` beside it (see put_picture). Steam's file
+/// as it was is kept beside it (shortcuts.vdf.ichioshi-backup); one
+/// Ichioshi can't read isn't touched. Its app id.
+pub fn add(file: &Path, s: &Shortcut) -> Result<u32> {
+    let (bytes, mut top) = read_list(file)?;
     let list = list_of(&mut top);
-    let entry = Value::Map(entry_of(s));
+    let icon = picture_path(file, s.app_id(), Picture::Icon, "png");
+    let entry = Value::Map(entry_of(s, &icon.display().to_string()));
     let same = list.iter().position(|(_, v)| match v {
+        Value::Map(e) if s.launch_options.is_empty() => is_program(e, &s.exe),
         Value::Map(e) => field(e, "LaunchOptions") == Some(s.launch_options.as_bytes()),
         _ => false,
     });
@@ -262,38 +311,207 @@ pub fn add(file: &Path, s: &Shortcut) -> Result<u32> {
             list.push((next.to_string().into_bytes(), entry));
         }
     }
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    if !bytes.is_empty() {
-        let backup = file.with_extension("vdf.ichioshi-backup");
-        std::fs::write(&backup, &bytes)
-            .with_context(|| format!("couldn't keep a copy of {}", file.display()))?;
-    }
-    let tmp = file.with_extension("vdf.ichioshi-new");
-    std::fs::write(&tmp, write_file(&top))?;
-    std::fs::rename(&tmp, file).with_context(|| format!("couldn't write {}", file.display()))?;
+    write_list(file, &bytes, &top)?;
     Ok(s.app_id())
 }
 
-/// A game's cover as its picture in Steam's library (`grid/<id>p.jpg`, or
-/// .png as the picture is), beside `file`.
-pub fn put_cover(file: &Path, app_id: u32, picture: &[u8]) -> Result<PathBuf> {
+/// The shortcuts in `file` with these launch options taken out (a visual
+/// novel's: play_options), and their pictures; the others numbered again
+/// in order, as Steam numbers them. Steam's file as it was is kept beside
+/// it. The app ids taken out (none: the file's left as it was).
+pub fn remove(file: &Path, launch_options: &str) -> Result<Vec<u32>> {
+    if launch_options.is_empty() || !file.exists() {
+        return Ok(Vec::new());
+    }
+    let (bytes, mut top) = read_list(file)?;
+    let list = list_of(&mut top);
+    let mut gone = Vec::new();
+    list.retain(|(_, v)| match v {
+        Value::Map(e) if field(e, "LaunchOptions") == Some(launch_options.as_bytes()) => {
+            gone.extend(app_id_of(e));
+            false
+        }
+        _ => true,
+    });
+    if gone.is_empty() {
+        return Ok(gone);
+    }
+    for (i, (key, _)) in list.iter_mut().enumerate() {
+        *key = i.to_string().into_bytes();
+    }
+    write_list(file, &bytes, &top)?;
+    for app in &gone {
+        remove_pictures(file, *app);
+    }
+    Ok(gone)
+}
+
+/// A shortcut's pictures in Steam's library (`config/grid/<id>…`), each
+/// where Steam's Game Mode shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picture {
+    /// The library's cover, 2:3 (600×900): `<id>p`.
+    Portrait,
+    /// The wide one on the home screen's row of recent games (920×430):
+    /// `<id>`.
+    Wide,
+    /// The banner at the top of its page (1920×620): `<id>_hero`.
+    Hero,
+    /// Its icon, square: `<id>_icon` (always a PNG: the shortcut names it).
+    Icon,
+}
+
+impl Picture {
+    fn suffix(self) -> &'static str {
+        match self {
+            Picture::Portrait => "p",
+            Picture::Wide => "",
+            Picture::Hero => "_hero",
+            Picture::Icon => "_icon",
+        }
+    }
+}
+
+fn picture_path(file: &Path, app_id: u32, kind: Picture, ext: &str) -> PathBuf {
+    let dir = file.parent().unwrap_or(Path::new("."));
+    dir.join("grid")
+        .join(format!("{app_id}{}.{ext}", kind.suffix()))
+}
+
+/// A picture of a shortcut put in Steam's library (`grid/<id>…`, .jpg or
+/// .png as the picture is; another kind of picture it had before taken
+/// out), beside `file`.
+pub fn put_picture(file: &Path, app_id: u32, kind: Picture, picture: &[u8]) -> Result<PathBuf> {
     let ext = if picture.starts_with(b"\x89PNG") {
         "png"
-    } else if picture.starts_with(&[0xff, 0xd8]) {
+    } else if picture.starts_with(&[0xff, 0xd8]) && kind != Picture::Icon {
         "jpg"
     } else {
-        bail!("its cover isn't a JPEG or PNG picture");
+        bail!("its picture isn't a JPEG or PNG picture");
     };
-    let grid = file.parent().context("no folder")?.join("grid");
-    std::fs::create_dir_all(&grid)?;
-    for other in ["png", "jpg"] {
-        let _ = std::fs::remove_file(grid.join(format!("{app_id}p.{other}")));
+    let to = picture_path(file, app_id, kind, ext);
+    if let Some(grid) = to.parent() {
+        std::fs::create_dir_all(grid)?;
     }
-    let to = grid.join(format!("{app_id}p.{ext}"));
+    for other in ["png", "jpg"] {
+        let _ = std::fs::remove_file(picture_path(file, app_id, kind, other));
+    }
     std::fs::write(&to, picture)?;
     Ok(to)
+}
+
+/// A shortcut's pictures taken out of Steam's library (its logo too, if
+/// one was put there in Steam).
+fn remove_pictures(file: &Path, app_id: u32) {
+    let Some(dir) = file.parent() else { return };
+    let grid = dir.join("grid");
+    for suffix in ["p", "", "_hero", "_icon", "_logo"] {
+        for ext in ["png", "jpg"] {
+            let _ = std::fs::remove_file(grid.join(format!("{app_id}{suffix}.{ext}")));
+        }
+    }
+}
+
+// ── Pictures made ───────────────────────────────────────────────────────
+
+/// A visual novel's pictures for Steam's library, made from its cover and
+/// a screenshot (either may be missing, not both): the cover as the
+/// library's cover, the screenshot filling the wide one and the banner
+/// (without one, the cover on a blurred, darkened copy of itself), and the
+/// top of the cover as its icon.
+pub fn vn_pictures(cover: Option<&[u8]>, shot: Option<&[u8]>) -> Result<Vec<(Picture, Vec<u8>)>> {
+    use image::imageops::FilterType;
+    let load = |b: &[u8]| image::load_from_memory(b).context("a picture Ichioshi can't read");
+    let cover_img = cover.map(load).transpose()?;
+    let shot_img = shot.map(load).transpose()?;
+    let main = cover_img
+        .as_ref()
+        .or(shot_img.as_ref())
+        .context("no picture")?;
+    let mut out = Vec::new();
+    // (The cover as it came, when Steam can show it as it is.)
+    out.push((
+        Picture::Portrait,
+        match cover {
+            Some(b) if b.starts_with(&[0xff, 0xd8]) || b.starts_with(b"\x89PNG") => b.to_vec(),
+            _ => jpeg(&framed(main, 600, 900))?,
+        },
+    ));
+    for (kind, w, h) in [(Picture::Wide, 920, 430), (Picture::Hero, 1920, 620)] {
+        let made = match &shot_img {
+            Some(s) => s.resize_to_fill(w, h, FilterType::Lanczos3),
+            None => framed(main, w, h),
+        };
+        out.push((kind, jpeg(&made)?));
+    }
+    let (w, h) = (main.width(), main.height());
+    let side = w.min(h);
+    // (A cover's top: where its title and faces usually are.)
+    let top = if h > w { 0 } else { (h - side) / 2 };
+    let square = main.crop_imm((w - side) / 2, top, side, side);
+    out.push((
+        Picture::Icon,
+        png(&square.resize_exact(256, 256, FilterType::Lanczos3))?,
+    ));
+    Ok(out)
+}
+
+/// Ichioshi's own pictures for Steam's library: its icon on a dark ground.
+pub fn logo_pictures(logo: &[u8]) -> Result<Vec<(Picture, Vec<u8>)>> {
+    use image::imageops::FilterType;
+    let logo = image::load_from_memory(logo).context("its icon isn't readable")?;
+    let on_dark = |w: u32, h: u32, size: u32| {
+        let mut ground = image::RgbaImage::from_pixel(w, h, image::Rgba([24, 24, 30, 255]));
+        let l = logo.resize(size, size, FilterType::Lanczos3).to_rgba8();
+        let (x, y) = ((w - l.width()) / 2, (h - l.height()) / 2);
+        image::imageops::overlay(&mut ground, &l, x.into(), y.into());
+        image::DynamicImage::ImageRgba8(ground)
+    };
+    Ok(vec![
+        (Picture::Portrait, jpeg(&on_dark(600, 900, 360))?),
+        (Picture::Wide, jpeg(&on_dark(920, 430, 300))?),
+        (Picture::Hero, jpeg(&on_dark(1920, 620, 400))?),
+        (
+            Picture::Icon,
+            png(&logo.resize_exact(256, 256, FilterType::Lanczos3))?,
+        ),
+    ])
+}
+
+/// `pic` whole in a `w`×`h` frame, on a blurred, darkened copy of itself
+/// filling it.
+fn framed(pic: &image::DynamicImage, w: u32, h: u32) -> image::DynamicImage {
+    use image::imageops::FilterType;
+    // (Made small, then big again: soft, and quick.)
+    let ground = pic
+        .resize_to_fill((w / 16).max(1), (h / 16).max(1), FilterType::Triangle)
+        .resize_exact(w, h, FilterType::Triangle)
+        .brighten(-70);
+    let mut ground = ground.to_rgba8();
+    let front = pic.resize(w, h, FilterType::Lanczos3).to_rgba8();
+    let (x, y) = ((w - front.width()) / 2, (h - front.height()) / 2);
+    image::imageops::overlay(&mut ground, &front, x.into(), y.into());
+    image::DynamicImage::ImageRgba8(ground)
+}
+
+fn jpeg(pic: &image::DynamicImage) -> Result<Vec<u8>> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(pic.to_rgb8()).write_to(&mut out, image::ImageFormat::Jpeg)?;
+    Ok(out.into_inner())
+}
+
+fn png(pic: &image::DynamicImage) -> Result<Vec<u8>> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    pic.write_to(&mut out, image::ImageFormat::Png)?;
+    Ok(out.into_inner())
+}
+
+/// A shortcut's pictures put in Steam's library, beside `file`.
+pub fn put_pictures(file: &Path, app_id: u32, pictures: &[(Picture, Vec<u8>)]) -> Result<()> {
+    for (kind, bytes) in pictures {
+        put_picture(file, app_id, *kind, bytes)?;
+    }
+    Ok(())
 }
 
 // ── Where ───────────────────────────────────────────────────────────────
@@ -477,12 +695,173 @@ mod tests {
     fn its_cover_in_steams_library() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config/shortcuts.vdf");
-        let jpg = put_cover(&file, 2_200_000_001, b"\xff\xd8\xff\xe0jpeg").unwrap();
+        let jpg = put_picture(
+            &file,
+            2_200_000_001,
+            Picture::Portrait,
+            b"\xff\xd8\xff\xe0jpeg",
+        )
+        .unwrap();
         assert_eq!(jpg, dir.path().join("config/grid/2200000001p.jpg"));
-        let png = put_cover(&file, 2_200_000_001, b"\x89PNG\r\n").unwrap();
+        let png = put_picture(&file, 2_200_000_001, Picture::Portrait, b"\x89PNG\r\n").unwrap();
         assert_eq!(png.file_name().unwrap(), "2200000001p.png");
         assert!(!jpg.exists());
-        assert!(put_cover(&file, 1, b"<html>").is_err());
+        assert!(put_picture(&file, 1, Picture::Portrait, b"<html>").is_err());
+    }
+
+    /// Taken out by its launch options, with its pictures: the others
+    /// numbered again, Steam's own as it was; nothing of it there, the
+    /// file not touched.
+    #[test]
+    fn a_game_taken_out_of_steams_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config/shortcuts.vdf");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, steams_file()).unwrap();
+        let night = Shortcut {
+            name: "Night Tide".into(),
+            launch_options: play_options(18),
+            ..lamp()
+        };
+        let lamp_id = add(&file, &lamp()).unwrap();
+        add(&file, &night).unwrap();
+        put_picture(&file, lamp_id, Picture::Portrait, b"\xff\xd8jpeg").unwrap();
+        put_picture(&file, lamp_id, Picture::Hero, b"\xff\xd8jpeg").unwrap();
+        assert_eq!(remove(&file, &play_options(17)).unwrap(), [lamp_id]);
+        assert_eq!(vns(&file), [(18, night.app_id())]);
+        let mut top = read_file(&std::fs::read(&file).unwrap()).unwrap();
+        let list = list_of(&mut top).clone();
+        let keys: Vec<&[u8]> = list.iter().map(|(k, _)| k.as_slice()).collect();
+        assert_eq!(keys, [&b"0"[..], &b"1"[..]]);
+        let mut steams = read_file(&steams_file()).unwrap();
+        assert_eq!(list[0], list_of(&mut steams)[0]);
+        assert!(
+            !dir.path()
+                .join(format!("config/grid/{lamp_id}p.jpg"))
+                .exists()
+        );
+        assert!(
+            !dir.path()
+                .join(format!("config/grid/{lamp_id}_hero.jpg"))
+                .exists()
+        );
+        // Not there: nothing done.
+        let before = std::fs::read(&file).unwrap();
+        assert!(remove(&file, &play_options(17)).unwrap().is_empty());
+        assert!(remove(&file, "").unwrap().is_empty());
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert!(
+            remove(&dir.path().join("none.vdf"), "--play-vn 1")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// Ichioshi itself (no launch options): found by its program, as
+    /// Ichioshi adds it or as one added by hand (unquoted); added again, in
+    /// its own place; its icon named in its shortcut.
+    #[test]
+    fn ichioshi_itself_in_steams_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config/shortcuts.vdf");
+        let me = Shortcut {
+            name: "Ichioshi".into(),
+            launch_options: String::new(),
+            ..lamp()
+        };
+        let exe = Path::new("/home/deck/.local/bin/ichioshi");
+        assert!(!has_program(&file, exe));
+        add(&file, &lamp()).unwrap();
+        // (A visual novel's shortcut, same program: not Ichioshi itself.)
+        assert!(!has_program(&file, exe));
+        let id = add(&file, &me).unwrap();
+        assert!(has_program(&file, exe));
+        assert!(!has_program(&file, Path::new("/usr/bin/ichioshi")));
+        add(&file, &me).unwrap();
+        let mut top = read_file(&std::fs::read(&file).unwrap()).unwrap();
+        let list = list_of(&mut top).clone();
+        assert_eq!(list.len(), 2);
+        let Value::Map(e) = &list[1].1 else { panic!() };
+        let icon = dir.path().join(format!("config/grid/{id}_icon.png"));
+        assert_eq!(
+            field(e, "icon"),
+            Some(icon.display().to_string().as_bytes())
+        );
+        // One added by hand, its program unquoted: found.
+        let hand = dir.path().join("hand.vdf");
+        let mut b = Vec::new();
+        b.extend(b"\x00shortcuts\x00\x000\x00");
+        b.extend(b"\x01AppName\x00ichioshi\x00\x01Exe\x00/home/deck/.local/bin/ichioshi\x00");
+        b.extend(b"\x08\x08\x08");
+        std::fs::write(&hand, b).unwrap();
+        assert!(has_program(&hand, exe));
+    }
+
+    /// A visual novel's pictures: the cover as it came, the screenshot
+    /// filling the wide one and the banner, a square icon; with no
+    /// screenshot, the cover framed in each; Ichioshi's from its icon. Each
+    /// the size Steam shows it at, and put where Steam looks for it.
+    #[test]
+    fn pictures_made_for_steams_library() {
+        let picture = |w: u32, h: u32| {
+            let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+                w,
+                h,
+                image::Rgb([200, 40, 90]),
+            ));
+            jpeg(&img).unwrap()
+        };
+        let cover = picture(300, 420);
+        let shot = picture(640, 360);
+        let size = |b: &[u8]| {
+            let i = image::load_from_memory(b).unwrap();
+            (i.width(), i.height())
+        };
+        let made = vn_pictures(Some(&cover[..]), Some(&shot[..])).unwrap();
+        let get = |made: &[(Picture, Vec<u8>)], k: Picture| {
+            made.iter().find(|(p, _)| *p == k).unwrap().1.clone()
+        };
+        assert_eq!(get(&made, Picture::Portrait), cover);
+        assert_eq!(size(&get(&made, Picture::Wide)), (920, 430));
+        assert_eq!(size(&get(&made, Picture::Hero)), (1920, 620));
+        let icon = get(&made, Picture::Icon);
+        assert!(icon.starts_with(b"\x89PNG"));
+        assert_eq!(size(&icon), (256, 256));
+        // No screenshot; no cover.
+        let made = vn_pictures(Some(&cover[..]), None).unwrap();
+        assert_eq!(size(&get(&made, Picture::Hero)), (1920, 620));
+        let made = vn_pictures(None, Some(&shot[..])).unwrap();
+        assert_eq!(size(&get(&made, Picture::Portrait)), (600, 900));
+        assert!(vn_pictures(None, None).is_err());
+        assert!(vn_pictures(Some(b"<html>"), None).is_err());
+        // Ichioshi's own.
+        let logo = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/icon/png/ichioshi-256.png"
+        ))
+        .unwrap();
+        let made = logo_pictures(&logo).unwrap();
+        assert_eq!(size(&get(&made, Picture::Portrait)), (600, 900));
+        assert_eq!(size(&get(&made, Picture::Icon)), (256, 256));
+        // Put in Steam's library.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config/shortcuts.vdf");
+        put_pictures(&file, 2_200_000_001, &made).unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(dir.path().join("config/grid"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "2200000001.jpg",
+                "2200000001_hero.jpg",
+                "2200000001_icon.png",
+                "2200000001p.jpg"
+            ]
+        );
+        assert!(put_picture(&file, 1, Picture::Icon, b"\xff\xd8jpeg").is_err());
     }
 
     /// The account signed in last, else each account here; a Steam folder

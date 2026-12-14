@@ -8638,8 +8638,9 @@ fn visual_novels_from_vndb_and_gog() {
     assert!(!shows(&h, "Add to Steam"));
     let steam = base.path().join("Steam");
     std::fs::create_dir_all(steam.join("userdata/1002/config")).unwrap();
-    h.app.vn.steam_deck = true;
+    h.app.vn.steam_here = true;
     h.app.vn.steam_roots = vec![steam.clone()];
+    h.app.read_in_steam();
     click(&mut h, "Add to Steam");
     let list = steam.join("userdata/1002/config/shortcuts.vdf");
     assert_eq!(
@@ -8651,7 +8652,7 @@ fn visual_novels_from_vndb_and_gog() {
         "In Steam's library, as a non-Steam game (once Steam restarts, if just added)"
     ));
     save(&h, &out, "3b-in-steam");
-    h.app.vn.steam_deck = false;
+    h.app.vn.steam_here = false;
 
     // The DLC taken out, then put back.
     h.app
