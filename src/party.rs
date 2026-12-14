@@ -302,7 +302,7 @@ pub(crate) fn local() -> bool {
 }
 
 /// Where local parties (tests, the self-test) are found: in this process.
-fn local_lookup() -> &'static iroh::address_lookup::MemoryLookup {
+pub(crate) fn local_lookup() -> &'static iroh::address_lookup::MemoryLookup {
     static LOOKUP: OnceLock<iroh::address_lookup::MemoryLookup> = OnceLock::new();
     LOOKUP.get_or_init(Default::default)
 }
@@ -312,8 +312,18 @@ fn local_lookup() -> &'static iroh::address_lookup::MemoryLookup {
 /// worked out from the code) publishes which relay it's on (`publish`;
 /// never its IP addresses) and members look that up. Nothing to set up.
 pub async fn endpoint(key: Option<iroh::SecretKey>, publish: bool) -> anyhow::Result<Endpoint> {
+    endpoint_for(ALPN, key, publish).await
+}
+
+/// The same connection for another protocol (`alpn`): pairing devices
+/// (`crate::pairing`) goes the same way.
+pub(crate) async fn endpoint_for(
+    alpn: &[u8],
+    key: Option<iroh::SecretKey>,
+    publish: bool,
+) -> anyhow::Result<Endpoint> {
     use iroh::address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver};
-    let mut builder = Endpoint::builder(presets::Minimal).alpns(vec![ALPN.to_vec()]);
+    let mut builder = Endpoint::builder(presets::Minimal).alpns(vec![alpn.to_vec()]);
     if let Some(key) = key {
         builder = builder.secret_key(key);
     }
@@ -337,7 +347,7 @@ pub async fn endpoint(key: Option<iroh::SecretKey>, publish: bool) -> anyhow::Re
     builder
         .bind()
         .await
-        .map_err(|e| anyhow!("couldn't start the party's connection: {e}"))
+        .map_err(|e| anyhow!("couldn't start the connection: {e}"))
 }
 
 /// Whether someone's on `id` already (a party with that code).

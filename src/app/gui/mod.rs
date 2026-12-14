@@ -12,6 +12,7 @@ mod controller;
 mod controller_tests;
 #[cfg(test)]
 mod demo;
+mod devices;
 mod dialogs;
 mod discover;
 mod discussion;

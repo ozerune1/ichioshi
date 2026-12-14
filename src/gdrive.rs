@@ -30,6 +30,10 @@ use tokio::net::TcpListener;
 
 /// Full Drive access: needed to upload into folders the app didn't create.
 pub const SCOPE: &str = "https://www.googleapis.com/auth/drive";
+/// Drive's app data folder only: a hidden folder just this app sees, where
+/// the synced accounts file is kept (`crate::app::devices_ui`). Not the
+/// user's files.
+pub const APPDATA_SCOPE: &str = "https://www.googleapis.com/auth/drive.appdata";
 const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 /// Upload chunk size; Drive wants multiples of 256 KiB.
 const CHUNK: usize = 16 << 20;
@@ -148,6 +152,18 @@ pub async fn sign_in(
     cancel: &AtomicBool,
     open: impl FnOnce(String),
 ) -> Result<SignedIn> {
+    sign_in_for(http, endpoints, client, SCOPE, cancel, open).await
+}
+
+/// Sign in as `sign_in` does, asking for `scope` (`APPDATA_SCOPE`, say).
+pub async fn sign_in_for(
+    http: &reqwest::Client,
+    endpoints: &Endpoints,
+    client: &OAuthClient,
+    scope: &str,
+    cancel: &AtomicBool,
+    open: impl FnOnce(String),
+) -> Result<SignedIn> {
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .await
         .context("couldn't start the sign-in listener")?;
@@ -164,7 +180,7 @@ pub async fn sign_in(
             ("client_id", client.id.as_str()),
             ("redirect_uri", &redirect),
             ("response_type", "code"),
-            ("scope", SCOPE),
+            ("scope", scope),
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
             ("state", &state),
@@ -358,6 +374,15 @@ pub struct Uploaded {
     pub name: String,
     #[serde(rename = "webViewLink")]
     pub link: Option<String>,
+}
+
+/// A file in the app data folder: its ID, and when it last changed (as
+/// Drive says it, RFC 3339).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AppFile {
+    pub id: String,
+    #[serde(rename = "modifiedTime", default)]
+    pub modified: String,
 }
 
 /// A signed-in Drive. Access tokens are refreshed as needed.
@@ -726,6 +751,128 @@ impl Drive {
     pub fn with_chunk(mut self, chunk: usize) -> Self {
         self.chunk = chunk;
         self
+    }
+
+    /// A request with the access token, refreshed once if Drive turns it
+    /// down.
+    async fn authed(
+        &self,
+        make: impl Fn(&str) -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response> {
+        for attempt in 0..2 {
+            let resp = make(&self.token().await?)
+                .send()
+                .await
+                .context("could not reach Google Drive")?;
+            if resp.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
+                *self.access.lock().unwrap() = None;
+                continue;
+            }
+            return Ok(resp);
+        }
+        unreachable!()
+    }
+
+    /// The file named `name` in the app data folder, if there's one (the
+    /// newest, should there be more).
+    pub async fn app_file(&self, name: &str) -> Result<Option<AppFile>> {
+        #[derive(Deserialize)]
+        struct List {
+            #[serde(default)]
+            files: Vec<AppFile>,
+        }
+        let q = format!(
+            "name = '{}' and trashed = false",
+            name.replace('\\', "\\\\").replace('\'', "\\'")
+        );
+        let url = format!("{}/drive/v3/files", self.endpoints.api);
+        let resp = self
+            .authed(|token| {
+                self.http
+                    .get(&url)
+                    .query(&[
+                        ("spaces", "appDataFolder"),
+                        ("q", q.as_str()),
+                        ("fields", "files(id,modifiedTime)"),
+                        ("orderBy", "modifiedTime desc"),
+                    ])
+                    .bearer_auth(token)
+            })
+            .await?;
+        let list: List = drive_json(resp).await?;
+        Ok(list.files.into_iter().next())
+    }
+
+    /// What a file in the app data folder holds.
+    pub async fn read_app_file(&self, id: &str) -> Result<Vec<u8>> {
+        let url = format!("{}/drive/v3/files/{id}", self.endpoints.api);
+        let resp = self
+            .authed(|token| {
+                self.http
+                    .get(&url)
+                    .query(&[("alt", "media")])
+                    .bearer_auth(token)
+            })
+            .await?;
+        if !resp.status().is_success() {
+            return Err(drive_error(resp).await);
+        }
+        Ok(resp.bytes().await?.to_vec())
+    }
+
+    /// Write a small file in the app data folder: over `existing`'s
+    /// contents, or as a new file named `name`.
+    pub async fn write_app_file(
+        &self,
+        existing: Option<&str>,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<AppFile> {
+        let resp = match existing {
+            Some(id) => {
+                let url = format!(
+                    "{}/upload/drive/v3/files/{id}?uploadType=media&fields=id,modifiedTime",
+                    self.endpoints.api
+                );
+                self.authed(|token| {
+                    self.http
+                        .patch(&url)
+                        .header(reqwest::header::CONTENT_TYPE, "application/json")
+                        .body(bytes.to_vec())
+                        .bearer_auth(token)
+                })
+                .await?
+            }
+            None => {
+                // Drive's "multipart/related": the file's details, then
+                // its contents.
+                const BOUNDARY: &str = "ichioshi-app-file";
+                let meta = json!({ "name": name, "parents": ["appDataFolder"] });
+                let mut body = format!(
+                    "--{BOUNDARY}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n\
+                     --{BOUNDARY}\r\nContent-Type: application/json\r\n\r\n"
+                )
+                .into_bytes();
+                body.extend_from_slice(bytes);
+                body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+                let url = format!(
+                    "{}/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime",
+                    self.endpoints.api
+                );
+                self.authed(|token| {
+                    self.http
+                        .post(&url)
+                        .header(
+                            reqwest::header::CONTENT_TYPE,
+                            format!("multipart/related; boundary={BOUNDARY}"),
+                        )
+                        .body(body.clone())
+                        .bearer_auth(token)
+                })
+                .await?
+            }
+        };
+        drive_json(resp).await
     }
 
     /// Revoke the sign-in at Google (best effort, on sign-out).

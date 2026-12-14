@@ -31,6 +31,7 @@ pub(crate) mod browser_ui;
 mod calendar_ui;
 mod debrid_ui;
 mod deleting;
+mod devices_ui;
 mod discover_ui;
 mod discuss_ui;
 mod drive_ui;
@@ -244,6 +245,7 @@ enum Msg {
     Browser(browser_ui::BrowserMsg),
     Import(import_ui::ImportMsg),
     Party(party_ui::PartyMsg),
+    Devices(devices_ui::DevicesMsg),
     Trailer(trailer_ui::TrailerMsg),
     /// Episode files' releases, read: by series, path, size.
     Described(Vec<(u64, String, u64, crate::library::EpisodeRelease)>),
@@ -672,6 +674,8 @@ enum Action {
     Browser(browser_ui::BrowserAction),
     Import(import_ui::ImportAction),
     Party(party_ui::PartyAction),
+    /// Bringing the linked accounts to (or from) another device.
+    Devices(devices_ui::DevicesAction),
     /// An anime's trailer in the app's own player (yt-dlp, asked for).
     Trailer(trailer_ui::TrailerAction),
 }
@@ -1114,6 +1118,8 @@ pub struct App {
     browser: browser_ui::BrowserState,
     /// A watch party you're hosting or in.
     party: party_ui::PartyState,
+    /// Pairing with another device, and syncing the accounts through Drive.
+    devices: devices_ui::DevicesState,
     /// Trailers got for the app's own player.
     trailers: trailer_ui::Trailers,
     /// Where releases are looked up (GitHub's API; a mock in tests).
@@ -1218,6 +1224,7 @@ impl App {
             update: Default::default(),
             browser: Default::default(),
             party: Default::default(),
+            devices: devices_ui::DevicesState::load(&state_dir),
             trailers: Default::default(),
             update_api: crate::update::api_base(),
             import: None,
@@ -1339,6 +1346,7 @@ impl App {
         self.servers_tick();
         self.manage_tick();
         self.party_tick();
+        self.devices_tick();
         self.trailers_tick();
         self.delete_finished(false);
         self.save_settings();
@@ -1599,6 +1607,7 @@ impl App {
                 Msg::Update(msg) => self.handle_update_msg(msg),
                 Msg::Browser(msg) => self.handle_browser_msg(msg),
                 Msg::Party(msg) => self.handle_party_msg(msg),
+                Msg::Devices(msg) => self.handle_devices_msg(msg),
                 Msg::Trailer(msg) => self.handle_trailer_msg(msg),
                 Msg::Vn(msg) => self.handle_vn_msg(msg),
                 Msg::Import(msg) => self.handle_import_msg(msg),
@@ -1907,6 +1916,7 @@ impl App {
             Action::Update(action) => self.update_action(action),
             Action::Browser(action) => self.browser_action(action),
             Action::Party(action) => self.party_action(action),
+            Action::Devices(action) => self.devices_action(action),
             Action::Trailer(action) => self.trailer_action(action),
             Action::Import(action) => self.import_action(action),
             Action::DebridCheck => self.debrid_check(),

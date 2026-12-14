@@ -18,6 +18,10 @@ use crate::vpn::{self, Fix, Forwarding, Port, Status};
 
 use super::style::*;
 
+const DEVICES_NOTE: &str = "Bring your linked accounts (lists, debrid, Usenet, servers, \
+                            stores) to another device, so each needn't be signed in to \
+                            everything again.";
+
 /// A titled card of settings.
 fn group<'a>(
     title: &'a str,
@@ -62,6 +66,7 @@ impl Gui {
                     self.drive_section(false),
                 ),
                 Section::Player => self.player_settings(),
+                Section::Devices => group("Other devices", DEVICES_NOTE, self.devices_section()),
             });
         }
         let mut c = column![
@@ -88,7 +93,11 @@ impl Gui {
         if DESKTOP && self.app.browser.shown() {
             c = c.push(self.browser_settings());
         }
-        c = c.push(self.list_settings());
+        c = c.push(self.list_settings()).push(group(
+            "Other devices",
+            DEVICES_NOTE,
+            self.devices_section(),
+        ));
         if DESKTOP {
             c = c
                 .push(group(
