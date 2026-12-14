@@ -385,7 +385,7 @@ struct Cloud {
     time: i64,
 }
 
-fn mtime_of(meta: &std::fs::Metadata) -> i64 {
+pub(crate) fn mtime_of(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -414,7 +414,7 @@ fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
 }
 
 /// A spot's files here (their paths relative to it).
-fn spot_files(spot: &Spot) -> Vec<(String, PathBuf)> {
+pub(crate) fn spot_files(spot: &Spot) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
     match &spot.pattern {
         None => walk(&spot.dir, &spot.dir, &mut out),
@@ -440,7 +440,7 @@ fn spot_files(spot: &Spot) -> Vec<(String, PathBuf)> {
 
 /// Whether a file in the storage, `rel` under a spot, is one of its
 /// (its pattern matches it, or a folder it's in).
-fn in_spot(spot: &Spot, rel: &str) -> bool {
+pub(crate) fn in_spot(spot: &Spot, rel: &str) -> bool {
     let Some(p) = &spot.pattern else {
         return true;
     };

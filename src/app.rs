@@ -62,6 +62,7 @@ mod trailer_ui;
 pub(crate) use trailer_ui::TRAILER;
 pub(crate) mod update_ui;
 mod usenet_ui;
+mod vn_drive_saves;
 mod vn_saves;
 mod vn_ui;
 mod vpn_ui;

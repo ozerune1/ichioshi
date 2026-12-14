@@ -640,6 +640,14 @@ impl Gui {
                 }
                 c = c.push(line);
             }
+            // Or through Google Drive.
+            if let Some((said, buttons)) = self.app.drive_saves_line(id) {
+                let mut line = row![weak(said)].spacing(12).align_y(Alignment::Center);
+                for (label, action) in buttons {
+                    line = line.push(secondary(label, Some(vn(action))));
+                }
+                c = c.push(line.wrap().vertical_spacing(8));
+            }
             // On Linux with Steam (a Steam Deck, SteamOS, a PC): in
             // Steam's library, as a non-Steam game (started there through
             // Ichioshi).
