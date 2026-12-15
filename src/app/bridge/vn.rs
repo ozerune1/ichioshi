@@ -686,6 +686,14 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
             .collect();
         game.push(json!({"buttons": buttons, "text": text}));
     }
+    // Or through Google Drive.
+    if let Some((text, buttons)) = ui.app.drive_saves_line(id) {
+        let buttons: Vec<Value> = buttons
+            .into_iter()
+            .map(|(label, a)| ui.button(label, Some(vn(a))))
+            .collect();
+        game.push(json!({"buttons": buttons, "text": text}));
+    }
     let s = &ui.app.vn;
     let entry = s.library.find(id);
     let apps = s.steam_apps(id);

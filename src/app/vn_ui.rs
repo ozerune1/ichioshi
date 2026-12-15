@@ -829,6 +829,11 @@ pub(super) struct VnState {
     pub(super) steam_downloads: HashSet<u32>,
     /// Games' saves syncing with GOG (by visual novel).
     pub(super) saves: super::vn_saves::Saves,
+    /// Games' saves syncing through Google Drive (by visual novel).
+    pub(super) drive_saves: super::vn_drive_saves::DriveSaves,
+    /// Games played but not synced through Drive since, looked for (once,
+    /// once signed in to Google).
+    drive_pending_looked: bool,
     /// The game the phone's runtime is playing (its saves synced when it
     /// closes).
     pub(super) playing: Option<u32>,
@@ -1526,6 +1531,9 @@ pub(super) enum VnAction {
     SyncAnyway(u32, bool),
     /// Games' saves synced with GOG (or not).
     SyncSaves(bool),
+    /// A game's saves synced through Google Drive: what's asked from its
+    /// page.
+    DriveSaves(u32, super::vn_drive_saves::DriveDo),
     /// What runs Windows games (Wine's program or Proton's folder; none:
     /// automatic).
     SetRunner(Option<PathBuf>),
@@ -1651,6 +1659,13 @@ pub(super) enum VnMsg {
         tokens: Option<gog::Tokens>,
         state: Box<crate::vn::saves::State>,
         result: Result<Option<crate::vn::saves::Done>, String>,
+    },
+    /// A game's saves synced through Google Drive (or not).
+    DriveSaves {
+        id: u32,
+        then_play: bool,
+        state: Box<crate::vn::drive_saves::State>,
+        result: Result<crate::vn::drive_saves::Outcome, String>,
     },
     /// A game (started on a computer) closed, after this many seconds.
     Closed(u32, u64),
@@ -1889,6 +1904,10 @@ impl App {
         if !self.vn.pending_looked {
             self.vn.pending_looked = true;
             self.sync_pending_saves();
+        }
+        if !self.vn.drive_pending_looked && self.devices.sync.signed_in() {
+            self.vn.drive_pending_looked = true;
+            self.sync_pending_drive_saves();
         }
         // The Wine and Proton builds here, while Settings or a game's page
         // shows them (whichever kind of media is picked).
@@ -2937,6 +2956,12 @@ impl App {
                 }
                 self.saves_done(id, job, *state, result);
             }
+            VnMsg::DriveSaves {
+                id,
+                then_play,
+                state,
+                result,
+            } => self.drive_saves_done(id, then_play, *state, result),
             VnMsg::Closed(id, secs) => {
                 self.record_played(id, secs);
                 self.game_closed(id);
@@ -3434,6 +3459,7 @@ impl App {
             }
             VnAction::SyncAnyway(id, on) => self.sync_anyway(id, on),
             VnAction::SyncSaves(on) => self.sync_saves_setting(on),
+            VnAction::DriveSaves(id, what) => self.drive_saves_action(id, what),
             VnAction::SetRunner(path) => {
                 self.vn.settings.runner = path;
                 self.vn.save_settings();

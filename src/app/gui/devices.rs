@@ -201,6 +201,12 @@ impl Gui {
             if !s.on() {
                 c = c.push(self.passphrase_box());
             }
+            c = c.push(check(
+                "Sync visual novels' saves too (before a game starts and after it closes; \
+                 not Steam's or those GOG syncs)",
+                !s.config.saves_off,
+                |on| dev(DevicesAction::SyncSaves(on)),
+            ));
         }
         if let Some(e) = &s.error {
             c = c.push(error_text(e.clone()));

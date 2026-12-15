@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::form::{big_code, buttons, field, heading, link, said};
+use super::form::{big_code, buttons, check, field, heading, link, said};
 use super::ui::Ui;
 use crate::app::Action;
 use crate::app::devices_ui::{DevicesAction as D, MIN_PASSPHRASE};
@@ -152,6 +152,7 @@ fn sync(ui: &mut Ui) -> Vec<Value> {
     } else {
         let email = s.config.email.clone().unwrap_or_default();
         let (on, busy, last) = (s.on(), s.busy, s.last.clone());
+        let saves = !s.config.saves_off;
         if on {
             items.push(said(format!("Syncing as {email}"), "good"));
             if let Some((t, what)) = last {
@@ -169,6 +170,16 @@ fn sync(ui: &mut Ui) -> Vec<Value> {
             let off = ui.button("Turn off", act(D::SyncOff));
             items.push(buttons(vec![off], false));
         }
+        items.push(check(
+            ui,
+            "Sync visual novels' saves too",
+            saves,
+            |app, on| app.devices_action(D::SyncSaves(on)),
+        ));
+        items.push(said(
+            "Before a game starts and after it closes. Not Steam's games, or those GOG syncs.",
+            "muted",
+        ));
     }
     if let Some(e) = error {
         items.push(said(e, "error"));

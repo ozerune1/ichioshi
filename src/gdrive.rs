@@ -385,6 +385,35 @@ pub struct AppFile {
     pub modified: String,
 }
 
+/// A file in the app data folder, with what syncing needs of it: its
+/// name, its MD5 (Drive's) and when it last changed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SaveFile {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "md5Checksum")]
+    pub md5: String,
+    #[serde(rename = "modifiedTime")]
+    pub modified: String,
+}
+
+/// The boundary of Drive's "multipart/related" uploads.
+const BOUNDARY: &str = "ichioshi-app-file";
+
+/// Drive's "multipart/related" body: the file's details, then its
+/// contents.
+fn multipart(meta: &serde_json::Value, content_type: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut body = format!(
+        "--{BOUNDARY}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n\
+         --{BOUNDARY}\r\nContent-Type: {content_type}\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+    body
+}
+
 /// A signed-in Drive. Access tokens are refreshed as needed.
 pub struct Drive {
     http: reqwest::Client,
@@ -844,19 +873,117 @@ impl Drive {
                 .await?
             }
             None => {
-                // Drive's "multipart/related": the file's details, then
-                // its contents.
-                const BOUNDARY: &str = "ichioshi-app-file";
                 let meta = json!({ "name": name, "parents": ["appDataFolder"] });
-                let mut body = format!(
-                    "--{BOUNDARY}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n\
-                     --{BOUNDARY}\r\nContent-Type: application/json\r\n\r\n"
-                )
-                .into_bytes();
-                body.extend_from_slice(bytes);
-                body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+                let body = multipart(&meta, "application/json", bytes);
                 let url = format!(
                     "{}/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime",
+                    self.endpoints.api
+                );
+                self.authed(|token| {
+                    self.http
+                        .post(&url)
+                        .header(
+                            reqwest::header::CONTENT_TYPE,
+                            format!("multipart/related; boundary={BOUNDARY}"),
+                        )
+                        .body(body.clone())
+                        .bearer_auth(token)
+                })
+                .await?
+            }
+        };
+        drive_json(resp).await
+    }
+
+    /// The files in the app data folder whose app property `key` is
+    /// `value` (a game's saves: `crate::vn::drive_saves`), all of them.
+    pub async fn app_files_with(&self, key: &str, value: &str) -> Result<Vec<SaveFile>> {
+        #[derive(Deserialize)]
+        struct List {
+            #[serde(default)]
+            files: Vec<SaveFile>,
+            #[serde(rename = "nextPageToken")]
+            next: Option<String>,
+        }
+        let quote = |s: &str| s.replace('\\', "\\\\").replace('\'', "\\'");
+        let q = format!(
+            "appProperties has {{ key='{}' and value='{}' }} and trashed = false",
+            quote(key),
+            quote(value)
+        );
+        let url = format!("{}/drive/v3/files", self.endpoints.api);
+        let mut out = Vec::new();
+        let mut page: Option<String> = None;
+        loop {
+            let resp = self
+                .authed(|token| {
+                    let mut req = self
+                        .http
+                        .get(&url)
+                        .query(&[
+                            ("spaces", "appDataFolder"),
+                            ("q", q.as_str()),
+                            ("pageSize", "1000"),
+                            (
+                                "fields",
+                                "nextPageToken,files(id,name,md5Checksum,modifiedTime)",
+                            ),
+                        ])
+                        .bearer_auth(token);
+                    if let Some(p) = &page {
+                        req = req.query(&[("pageToken", p.as_str())]);
+                    }
+                    req
+                })
+                .await?;
+            let list: List = drive_json(resp).await?;
+            out.extend(list.files);
+            match list.next {
+                Some(next) if !next.is_empty() => page = Some(next),
+                _ => return Ok(out),
+            }
+        }
+    }
+
+    /// Write a file in the app data folder: over `existing`'s contents, or
+    /// as a new file named `name` with the app properties given.
+    pub async fn put_app_file(
+        &self,
+        existing: Option<&str>,
+        name: &str,
+        properties: &[(&str, &str)],
+        bytes: &[u8],
+    ) -> Result<SaveFile> {
+        const FIELDS: &str = "id,name,md5Checksum,modifiedTime";
+        const TYPE: &str = "application/octet-stream";
+        let resp = match existing {
+            Some(id) => {
+                let url = format!(
+                    "{}/upload/drive/v3/files/{id}?uploadType=media&fields={FIELDS}",
+                    self.endpoints.api
+                );
+                self.authed(|token| {
+                    self.http
+                        .patch(&url)
+                        .header(reqwest::header::CONTENT_TYPE, TYPE)
+                        .body(bytes.to_vec())
+                        .bearer_auth(token)
+                })
+                .await?
+            }
+            None => {
+                let props: serde_json::Map<String, serde_json::Value> = properties
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), json!(v)))
+                    .collect();
+                let meta = json!({
+                    "name": name,
+                    "parents": ["appDataFolder"],
+                    "appProperties": props,
+                });
+                let body = multipart(&meta, TYPE, bytes);
+                let url = format!(
+                    "{}/upload/drive/v3/files?uploadType=multipart&fields={FIELDS}",
                     self.endpoints.api
                 );
                 self.authed(|token| {
@@ -1294,5 +1421,81 @@ pub(crate) mod tests {
         assert_eq!((s.tokens, s.starts), (2, 2));
         assert!(s.stored == content, "the uploaded bytes must be the file");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_games_saves_in_the_app_data_folder() {
+        let base = mock(move |req| {
+            let q = req.query();
+            match (req.method.as_str(), req.target.split('?').next().unwrap()) {
+                ("POST", "/token") => reply(200, json!({"access_token": "at", "expires_in": 3600})),
+                ("GET", "/drive/v3/files") => {
+                    assert_eq!(q["spaces"], "appDataFolder");
+                    assert_eq!(
+                        q["q"],
+                        "appProperties has { key='ichioshiGame' and value='v1/it\\'s' } and trashed = false"
+                    );
+                    match q.get("pageToken").map(String::as_str) {
+                        None => reply(
+                            200,
+                            json!({"files": [{"id": "a", "name": "ichioshi/base/savedata/1.sav",
+                                "md5Checksum": "aa", "modifiedTime": "2026-12-01T10:00:00.000Z"}],
+                                "nextPageToken": "p2"}),
+                        ),
+                        Some("p2") => reply(
+                            200,
+                            json!({"files": [{"id": "b", "name": "ichioshi/base/savedata/2.sav",
+                                "md5Checksum": "bb", "modifiedTime": "2026-12-01T11:00:00.000Z"}]}),
+                        ),
+                        Some(other) => panic!("page {other}"),
+                    }
+                }
+                ("POST", "/upload/drive/v3/files") => {
+                    assert_eq!(q["uploadType"], "multipart");
+                    let body = String::from_utf8_lossy(&req.body);
+                    assert!(body.contains(r#""parents":["appDataFolder"]"#), "{body}");
+                    assert!(body.contains(r#""ichioshiGame":"v1/it's""#), "{body}");
+                    assert!(body.contains("\r\n\r\nsave bytes\r\n"), "{body}");
+                    reply(200, json!({"id": "c", "name": "ichioshi/base/savedata/3.sav",
+                        "md5Checksum": "cc", "modifiedTime": "2026-12-02T10:00:00Z"}))
+                }
+                ("PATCH", "/upload/drive/v3/files/a") => {
+                    assert_eq!(q["uploadType"], "media");
+                    assert_eq!(req.body, b"newer");
+                    reply(200, json!({"id": "a", "name": "ichioshi/base/savedata/1.sav",
+                        "md5Checksum": "dd", "modifiedTime": "2026-12-02T10:00:00Z"}))
+                }
+                (m, t) => panic!("unexpected {m} {t}"),
+            }
+        })
+        .await;
+        let drive = Drive::new(
+            reqwest::Client::new(),
+            endpoints(&base),
+            client(),
+            "rt".into(),
+        );
+        let files = drive
+            .app_files_with("ichioshiGame", "v1/it's")
+            .await
+            .unwrap();
+        let ids: Vec<&str> = files.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b"]);
+        assert_eq!(files[1].md5, "bb");
+        let made = drive
+            .put_app_file(
+                None,
+                "ichioshi/base/savedata/3.sav",
+                &[("ichioshiGame", "v1/it's")],
+                b"save bytes",
+            )
+            .await
+            .unwrap();
+        assert_eq!(made.id, "c");
+        let over = drive
+            .put_app_file(Some("a"), "ignored", &[], b"newer")
+            .await
+            .unwrap();
+        assert_eq!(over.md5, "dd");
     }
 }
