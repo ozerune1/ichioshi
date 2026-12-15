@@ -48,7 +48,7 @@ impl App {
     }
 
     /// The game's syncing (read from its file the first time).
-    fn save_sync(&mut self, id: u32, product: u64) -> &mut SaveSync {
+    pub(super) fn save_sync(&mut self, id: u32, product: u64) -> &mut SaveSync {
         let path = self.saves_file(product);
         self.vn.saves.entry(id).or_insert_with(|| SaveSync {
             state: saves::State::load(&path),
@@ -58,7 +58,7 @@ impl App {
 
     /// The game, if its saves can be synced: a Windows game from GOG, with
     /// GOG signed in.
-    fn syncable(&self, id: u32) -> Option<(Installed, GogAccount)> {
+    pub(super) fn syncable(&self, id: u32) -> Option<(Installed, GogAccount)> {
         let game = self.vn.library.find(id)?.installed.clone()?;
         let account = self.vn.accounts.gog.clone()?;
         (game.gog != 0 && game.os == "windows").then_some((game, account))
@@ -66,7 +66,7 @@ impl App {
 
     /// Where the game's Windows folders are here: Windows' own; on the
     /// phone, its prefix in the runtime; elsewhere, its Wine prefix.
-    fn places(&self, game: &Installed) -> saves::Places {
+    pub(super) fn places(&self, game: &Installed) -> saves::Places {
         if cfg!(target_os = "windows") {
             return saves::Places::windows(&game.dir);
         }
@@ -76,7 +76,7 @@ impl App {
             let drive_c = self
                 .state_dir
                 .join("imagefs/home")
-                .join(format!("xuser-ichioshi-{}", game.gog))
+                .join(format!("xuser-ichioshi-{}", game.prefix_name()))
                 .join(".wine/drive_c");
             return saves::Places::wine(&drive_c, "xuser", &game.dir);
         }
@@ -85,7 +85,7 @@ impl App {
         let prefix = self
             .state_dir
             .join("wine-prefixes")
-            .join(game.gog.to_string());
+            .join(game.prefix_name());
         let user = crate::vn::runners::prefix_user(&prefix);
         saves::Places::wine(&prefix.join("drive_c"), &user, &game.dir)
     }
@@ -93,12 +93,22 @@ impl App {
     /// Whether you want the game's saves synced: syncing's on, and GOG
     /// syncs it (or it's not known yet whether it does), or you turned
     /// Ichioshi's own syncing on for it.
-    fn wants_sync(&mut self, id: u32, game: &Installed, account: &GogAccount) -> bool {
+    pub(super) fn wants_sync(&mut self, id: u32, game: &Installed, account: &GogAccount) -> bool {
         if account.no_save_sync {
             return false;
         }
         let sync = self.save_sync(id, game.gog);
         sync.state.asked == 0 || sync.state.gog.is_some() || game.sync_anyway
+    }
+
+    /// Whether GOG syncs the game's saves, as far as is known here (its
+    /// syncing as read so far: [`Self::wants_sync`] reads it first).
+    pub(super) fn gog_syncs(&self, id: u32, game: &Installed, account: &GogAccount) -> bool {
+        if account.no_save_sync {
+            return false;
+        }
+        let s = self.vn.saves.get(&id).map(|s| &s.state);
+        s.is_none_or(|s| s.asked == 0 || s.gog.is_some()) || game.sync_anyway
     }
 
     /// The game started, its saves synced first when they're to be.
@@ -107,6 +117,7 @@ impl App {
             Some((game, account)) if self.wants_sync(id, &game, &account) => {
                 self.run_saves(id, Job::Sync { then_play: true });
             }
+            _ if self.drive_wanted(id) => self.run_drive_saves(id, true, None),
             _ => self.start_game(id),
         }
     }
@@ -117,11 +128,14 @@ impl App {
             && self.wants_sync(id, &game, &account)
         {
             self.run_saves(id, Job::Sync { then_play: false });
+        } else if self.drive_wanted(id) {
+            self.run_drive_saves(id, false, None);
         }
     }
 
     /// Its page opened: whether GOG syncs it, found out (once a week).
     pub(super) fn check_saves(&mut self, id: u32) {
+        self.load_save_states(id);
         let Some((game, _)) = self.syncable(id) else {
             return;
         };

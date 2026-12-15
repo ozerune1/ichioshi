@@ -4,6 +4,7 @@
 //! Ichioshi downloaded added to Steam's library too), and a GOG game's
 //! saves kept in step with GOG's cloud storage.
 
+pub mod drive_saves;
 pub mod filehosts;
 pub mod free_sites;
 pub mod gog;

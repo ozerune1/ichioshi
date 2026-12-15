@@ -104,6 +104,11 @@ Discover and Search; Downloads, Settings and the watch party are shared.
 - **Saves follow you:** GOG games' saves sync with GOG's cloud before a
   game starts and after it closes, including games GOG doesn't sync itself
   (through [Ludusavi](https://github.com/mtkennerly/ludusavi)'s manifest).
+  The other stores' games (JAST, itch.io, MangaGamer, Johren, DLsite,
+  Denpasoft, a file) sync through your own Google Drive, in its hidden app
+  folder, once you sign in to Google under Settings › Other devices. When
+  two devices both played, the newer saves win and the other device's are
+  kept aside; the first time, Ichioshi asks which to keep.
 - **Stores you sign in to on their own page** (MangaGamer, Johren, DLsite,
   Denpasoft, and Steam on a computer) open in Ichioshi's sign-in window, so
   you sign in as you would in a browser. Ichioshi keeps that session, never

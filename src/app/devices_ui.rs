@@ -257,6 +257,9 @@ pub(crate) struct SyncConfig {
     sent: Option<String>,
     /// The file's parts as last read or written here (`Bundle::parts`).
     parts: BTreeMap<String, String>,
+    /// Visual novels' saves aren't synced through Drive
+    /// (`crate::app::vn_drive_saves`).
+    pub(crate) saves_off: bool,
 }
 
 pub(crate) struct SignIn {
@@ -310,6 +313,11 @@ impl SyncState {
     /// Signed in to Google for syncing.
     pub(crate) fn signed_in(&self) -> bool {
         self.drive.is_some()
+    }
+
+    /// Drive, signed in (for visual novels' saves too).
+    pub(crate) fn drive(&self) -> Option<Arc<Drive>> {
+        self.drive.clone()
     }
 
     /// Signed in, and the passphrase given: it syncs.
@@ -366,6 +374,8 @@ pub(crate) enum DevicesAction {
     SyncNow,
     /// Stop syncing on this device (the file stays in Drive).
     SyncOff,
+    /// Visual novels' saves synced through Drive, or not.
+    SyncSaves(bool),
 }
 
 pub(super) enum DevicesMsg {
@@ -631,6 +641,10 @@ impl App {
             DevicesAction::SyncStartOver => self.sync_unlock(true),
             DevicesAction::SyncNow => self.sync_now(),
             DevicesAction::SyncOff => self.sync_off(),
+            DevicesAction::SyncSaves(on) => {
+                self.devices.sync.config.saves_off = !on;
+                self.devices.sync.save();
+            }
         }
     }
 
