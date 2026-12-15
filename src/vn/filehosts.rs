@@ -339,7 +339,10 @@ pub async fn files(
         Host::Mega => Some(mega(http, link).await),
         Host::Shortener => {
             let to = through_shortener(link).await?;
-            return Box::pin(files(http, &to, debrid)).await;
+            let led_to = host_of(&to).map_or("a file host", Host::name);
+            return Box::pin(files(http, &to, debrid))
+                .await
+                .map_err(|e| anyhow!("its link led to {led_to}: {e:#}"));
         }
         Host::Torrent => bail!("it's a torrent, which isn't downloaded from a site's page"),
         _ => None,
@@ -371,7 +374,16 @@ pub async fn files(
             })
             .collect()),
         Err(de) => Err(match own {
-            Some(e) => anyhow!("{e:#}; {}: {de:#}", d.provider.name()),
+            // (The service's own answer names it already: not again.)
+            Some(e) => {
+                let name = d.provider.name();
+                let said = format!("{de:#}");
+                if said.starts_with(name) {
+                    anyhow!("{e:#}; {said}")
+                } else {
+                    anyhow!("{e:#}; {name}: {said}")
+                }
+            }
             None => de,
         }),
     }
@@ -507,6 +519,22 @@ fn drive_id(u: &url::Url) -> Option<String> {
         .map(|(_, v)| v.into_owned())
 }
 
+/// Where a Google Drive file's link downloads it from: its ID's address,
+/// with its resource key when the link has one (a file shared by link
+/// before Google's 2021 change, whose links since carry its key: without
+/// it, Google wants a sign-in, as for a file not shared).
+fn drive_download(u: &url::Url, id: &str) -> String {
+    let mut to = url::Url::parse("https://drive.usercontent.google.com/download").unwrap();
+    to.query_pairs_mut()
+        .append_pair("id", id)
+        .append_pair("export", "download")
+        .append_pair("confirm", "t");
+    if let Some((_, key)) = u.query_pairs().find(|(k, _)| k == "resourcekey") {
+        to.query_pairs_mut().append_pair("resourcekey", &key);
+    }
+    to.to_string()
+}
+
 /// A Google Drive file shared openly: downloaded from its own address,
 /// past the page saying it's too big to be scanned for viruses (its form's
 /// address, with its fields).
@@ -516,8 +544,7 @@ async fn google_drive(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
         bail!("it's a Google Drive folder, which Ichioshi doesn't download from");
     }
     let id = drive_id(&u).context("it isn't a Google Drive file's link")?;
-    let first =
-        format!("https://drive.usercontent.google.com/download?id={id}&export=download&confirm=t");
+    let first = drive_download(&u, &id);
     let resp = http
         .get(local(&first))
         .header(reqwest::header::USER_AGENT, crate::ddl::AGENT)
@@ -536,7 +563,10 @@ async fn google_drive(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
         if page.contains("Too many users") || page.contains("quota") {
             anyhow!("Google Drive says it's been downloaded too much lately: try later")
         } else if page.contains("accounts.google.com") {
-            anyhow!("it isn't shared openly on Google Drive")
+            anyhow!(
+                "Google Drive wants a sign-in for it: it isn't shared openly (any more: \
+                 its owner has limited who may have it, or taken it down)"
+            )
         } else {
             anyhow!("Google Drive showed a page, not the file")
         }
@@ -1338,6 +1368,22 @@ pub(crate) mod tests {
                     r.headers.push(("cf-mitigated".into(), "challenge".into()));
                     r
                 }
+                // (A file shared by link before Google's 2021 change: given
+                // with its resource key only; one not shared openly: Google's
+                // sign-in.)
+                "/drive.usercontent.google.com/download"
+                    if req.query().get("id").is_some_and(|i| i == "gk" || i == "gshut") =>
+                {
+                    let q = req.query();
+                    if q["id"] == "gk" && q.get("resourcekey").is_some_and(|k| k == "0-lamp") {
+                        Resp::binary(200, b"Rar! lamp".to_vec())
+                    } else {
+                        Resp::html(
+                            200,
+                            r#"<title>Sign in - Google Accounts</title><form action="https://accounts.google.com/v3/signin/identifier">"#,
+                        )
+                    }
+                }
                 "/drive.usercontent.google.com/download" if !req.query().contains_key("uuid") => {
                     Resp::html(
                         200,
@@ -1418,6 +1464,17 @@ pub(crate) mod tests {
         assert_eq!(gd.host_str(), Some("drive.usercontent.google.com"));
         let q: std::collections::HashMap<_, _> = gd.query_pairs().into_owned().collect();
         assert_eq!((q["id"].as_str(), q["uuid"].as_str()), ("gd", "u-1"));
+        // (Its link's resource key kept: without it, Google wants a sign-in.)
+        let gk =
+            got("https://drive.google.com/file/d/gk/view?usp=sharing&resourcekey=0-lamp").unwrap();
+        assert!(gk[0].url.contains("resourcekey=0-lamp"), "{}", gk[0].url);
+        for closed in [
+            "https://drive.google.com/file/d/gk/view",
+            "https://drive.google.com/file/d/gshut/view",
+        ] {
+            let e = got(closed).unwrap_err();
+            assert!(format!("{e:#}").contains("wants a sign-in for it"), "{e:#}");
+        }
         let mf = got("https://www.mediafire.com/file/mk/Lamp.7z/file").unwrap();
         assert_eq!(mf[0].url, "https://download1.mediafire.com/x/Lamp.7z");
         let ms = got("https://www.mediafire.com/file/ms/Lamp.7z/file").unwrap();
