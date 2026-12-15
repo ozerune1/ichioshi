@@ -144,7 +144,7 @@ fn sync(ui: &mut Ui) -> Vec<Value> {
         items.push(buttons(vec![sign_in], true));
         if !client {
             items.push(said(
-                "This build has no Google client of its own: load yours under Google Drive \
+                "Syncing signs in with your own Google client: load it under Google Drive \
                  first.",
                 "muted",
             ));

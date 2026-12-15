@@ -171,7 +171,7 @@ impl Gui {
             ));
             if !client {
                 c = c.push(weak(
-                    "This build has no Google client of its own: load yours under Google Drive \
+                    "Syncing signs in with your own Google client: load it under Google Drive \
                      (in Settings on a computer) first.",
                 ));
             }

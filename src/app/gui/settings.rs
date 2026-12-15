@@ -750,15 +750,7 @@ impl Gui {
         use crate::app::drive_ui::{SETUP_STEPS, short_client_id};
         let d = &self.app.drive;
         let upload = d.upload.as_ref();
-        let back_to_built_in = || {
-            d.built_in.is_some().then(|| {
-                link(
-                    "Use Ichioshi's client instead",
-                    Some(edit(|g| g.app.drive.use_built_in())),
-                )
-            })
-        };
-        let Some(client) = d.client().filter(|_| !d.needs_setup()) else {
+        let Some(client) = &d.account.client else {
             let mut steps = Column::new().spacing(4);
             for step in SETUP_STEPS {
                 steps = steps.push(weak(step));
@@ -777,7 +769,6 @@ impl Gui {
                         ))
                     ),
                 ]
-                .push(back_to_built_in())
                 .spacing(10)
                 .align_y(Alignment::Center),
                 steps,
@@ -801,26 +792,11 @@ impl Gui {
             return r.into();
         }
         let Some(email) = d.account.email.as_ref().filter(|_| d.drive.is_some()) else {
-            let sign_in = primary("Sign in with Google", Some(act(Action::DriveSignIn)));
-            // The build's own client: nothing to set up.
-            if d.account.client.is_none() {
-                return row![
-                    sign_in,
-                    link(
-                        "Use your own Google client…",
-                        Some(edit(|g| g.app.drive.own_client = true))
-                    ),
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center)
-                .into();
-            }
             return row![
-                sign_in,
+                primary("Sign in with Google", Some(act(Action::DriveSignIn))),
                 weak(format!("Client {}", short_client_id(&client.id))),
                 link("Change client file…", Some(act(Action::DriveLoadClient))),
             ]
-            .push(back_to_built_in())
             .spacing(12)
             .align_y(Alignment::Center)
             .into();

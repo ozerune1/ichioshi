@@ -217,15 +217,6 @@ fn hostname() -> Option<String> {
     std::env::var("COMPUTERNAME").ok()
 }
 
-/// The OAuth client a release build carries for syncing (given when
-/// building: `ICHIOSHI_GOOGLE_CLIENT_ID` and `_SECRET`, a "Desktop app"
-/// client of the project's own Google Cloud project), never in the
-/// repository.
-/// (The same one Google Drive's uploads use.)
-pub(crate) fn built_in_client() -> Option<OAuthClient> {
-    crate::gdrive::built_in()
-}
-
 /// A device's pairing, going on.
 pub(crate) struct Pairing {
     pub(crate) role: Role,
@@ -696,10 +687,10 @@ impl App {
         });
     }
 
-    /// The client to sign in to Google with, for syncing: the one built
-    /// in, else the one loaded for Drive uploads.
+    /// The client to sign in to Google with, for syncing: your own, the
+    /// one loaded for Drive uploads (no build carries one).
     pub(crate) fn sync_client(&self) -> Option<OAuthClient> {
-        built_in_client().or_else(|| self.drive.account.client.clone())
+        self.drive.account.client.clone()
     }
 
     fn sync_sign_in(&mut self) {
