@@ -715,8 +715,8 @@ impl App {
         }
         let Some(client) = client else {
             s.error = Some(
-                "Syncing needs a Google OAuth client: this build has none, so load one under \
-                 Google Drive first"
+                "Syncing signs in with your own Google client: load it under Google Drive \
+                 first"
                     .to_owned(),
             );
             return;
