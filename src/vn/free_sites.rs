@@ -950,6 +950,7 @@ pub async fn download(
     }
     let (games, patches) = page.wanted();
     let mut failed: Vec<String> = Vec::new();
+    let mut all_gone = true;
     let mut got = None;
     for (host, links) in by_host(&games) {
         progress.total.store(0, Ordering::Relaxed);
@@ -963,12 +964,23 @@ pub async fn download(
             Err(e) if progress.cancel.load(Ordering::Relaxed) => return Err(e),
             Err(e) => {
                 tracing::info!("{}: {}: {e:#}", site.name(), host.name());
+                all_gone &= filehosts::is_gone(&e);
                 failed.push(format!("{}: {e:#}", host.name()));
             }
         }
     }
     let Some((host, mut files)) = got else {
         let _ = std::fs::remove_dir_all(dir);
+        // (Each of its links' files gone from its host: its download there
+        // is dead, whoever asks.)
+        if all_gone && !failed.is_empty() {
+            bail!(
+                "its download on {} is dead, its file gone from where it was ({}): another \
+                 source's may work",
+                site.name(),
+                failed.join("; ")
+            )
+        }
         bail!("none of its links worked ({})", failed.join("; "))
     };
     for (patch_host, links) in by_host(&patches) {

@@ -325,6 +325,30 @@ fn host_link_in(html: &str) -> Option<String> {
 /// The files a link gives (a folder's, or a list's, each), by its host's
 /// own way; that failing, or a host Ichioshi doesn't download from by
 /// itself, through `debrid`.
+/// A host's answer that the file isn't there to be had (taken down, or
+/// not shared openly any more): its link is dead, and a debrid service
+/// can't have it either.
+#[derive(Debug)]
+pub struct Gone(String);
+
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Gone {}
+
+/// A host's "it's gone" (see Gone).
+fn gone(said: &str) -> anyhow::Error {
+    anyhow::Error::new(Gone(said.to_owned()))
+}
+
+/// Whether an error is (or wraps) a host's "it's gone" (see Gone).
+pub fn is_gone(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Gone>().is_some()
+}
+
 pub async fn files(
     http: &reqwest::Client,
     link: &str,
@@ -342,13 +366,16 @@ pub async fn files(
             let led_to = host_of(&to).map_or("a file host", Host::name);
             return Box::pin(files(http, &to, debrid))
                 .await
-                .map_err(|e| anyhow!("its link led to {led_to}: {e:#}"));
+                .map_err(|e| e.context(format!("its link led to {led_to}")));
         }
         Host::Torrent => bail!("it's a torrent, which isn't downloaded from a site's page"),
         _ => None,
     };
     let own = match own {
         Some(Ok(files)) => return Ok(files),
+        // (Gone from it, or not shared openly: a debrid service can't
+        // have it either.)
+        Some(Err(e)) if is_gone(&e) => return Err(e),
         Some(Err(e)) => Some(e),
         None => None,
     };
@@ -494,7 +521,7 @@ async fn buzzheavier(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
         None if status.is_success() && !is_page(&resp) && resp.url().path() != asked.path() => {
             resp.url().to_string()
         }
-        None if status.as_u16() == 404 => bail!("it's gone from Buzzheavier"),
+        None if status.as_u16() == 404 => return Err(gone("it's gone from Buzzheavier")),
         None => bail!("Buzzheavier didn't give the file (it said {status})"),
     };
     Ok(vec![File {
@@ -553,7 +580,7 @@ async fn google_drive(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
         .await
         .context("couldn't reach Google Drive")?;
     if resp.status().as_u16() == 404 {
-        bail!("it's gone from Google Drive (or isn't shared openly)");
+        return Err(gone("it's gone from Google Drive (or isn't shared openly)"));
     }
     if !is_page(&resp) {
         return Ok(vec![File::at(first)]);
@@ -563,9 +590,9 @@ async fn google_drive(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
         if page.contains("Too many users") || page.contains("quota") {
             anyhow!("Google Drive says it's been downloaded too much lately: try later")
         } else if page.contains("accounts.google.com") {
-            anyhow!(
+            gone(
                 "Google Drive wants a sign-in for it: it isn't shared openly (any more: \
-                 its owner has limited who may have it, or taken it down)"
+                 its owner has limited who may have it, or taken it down)",
             )
         } else {
             anyhow!("Google Drive showed a page, not the file")
@@ -637,7 +664,7 @@ async fn mediafire_file(
     let html = resp.text().await.unwrap_or_default();
     let url = mediafire_button(&html).ok_or_else(|| {
         if html.contains("File Removed") || html.contains("Invalid or Deleted File") {
-            anyhow!("it's gone from Mediafire")
+            gone("it's gone from Mediafire")
         } else {
             anyhow!("Mediafire's page had no download button")
         }
@@ -1474,6 +1501,8 @@ pub(crate) mod tests {
         ] {
             let e = got(closed).unwrap_err();
             assert!(format!("{e:#}").contains("wants a sign-in for it"), "{e:#}");
+            // (Its link dead: no debrid service asked.)
+            assert!(is_gone(&e), "{e:#}");
         }
         let mf = got("https://www.mediafire.com/file/mk/Lamp.7z/file").unwrap();
         assert_eq!(mf[0].url, "https://download1.mediafire.com/x/Lamp.7z");
@@ -1481,6 +1510,7 @@ pub(crate) mod tests {
         assert_eq!(ms[0].url, "https://download2.mediafire.com/y/Lamp.7z");
         let e = got("https://www.mediafire.com/file/mcheck/Lamp.7z/file").unwrap_err();
         assert!(format!("{e:#}").contains("browser check"), "{e:#}");
+        assert!(!is_gone(&e), "{e:#}");
 
         // (Mega: its file and its folder's, decrypted and named.)
         let dir = tempfile::tempdir().unwrap();
