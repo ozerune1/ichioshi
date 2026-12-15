@@ -42,8 +42,11 @@ import org.json.JSONTokener
  * ({"url", "download"}), or, its answer a page of the site's (one nothing's
  * pressed on), that page a while after ({"url", "html"}). Before then the
  * page's ads can't take it elsewhere or open windows; after, off the site,
- * it goes only to [toHosts] (a subdomain's the same; none: anywhere). Its
- * check not passed by itself in time: {"error": "check"}.
+ * it goes only to [toHosts] (a subdomain's the same; none: anywhere). The
+ * site: where it starts ("www." or not) and [siteHosts] (its other
+ * names), a subdomain the same. Its check not passed by itself in time:
+ * {"error": "check"}; given up on, the page's "title" and the start of its
+ * "text" said too (what page it was).
  */
 class BrowserRead(
     private val activity: Activity,
@@ -54,6 +57,7 @@ class BrowserRead(
     private val saveTo: String,
     private val script: String,
     private val toHosts: List<String>,
+    private val siteHosts: List<String>,
     private val done: (JSONObject) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -90,7 +94,23 @@ class BrowserRead(
                 unsent && passing && waitingOn == "none" -> "its page had no download form"
                 else -> "it took too long"
             }
-            finish(JSONObject().put("url", web?.url ?: url).put("error", why))
+            // (What page it was: its title, and the start of its text, if
+            // the page says it in time.)
+            val v = web
+            val result = JSONObject().put("url", v?.url ?: url).put("error", why).put("title", v?.title ?: "")
+            if (v == null) {
+                finish(result)
+                return@postDelayed
+            }
+            main.postDelayed({ finish(result) }, 2000)
+            v.evaluateJavascript(PAGE_TEXT) { said ->
+                val text = try {
+                    JSONTokener(said).nextValue() as? String ?: ""
+                } catch (e: Exception) {
+                    ""
+                }
+                finish(result.put("text", text))
+            }
         }, timeoutMs)
     }
 
@@ -102,6 +122,9 @@ class BrowserRead(
         view.settings.javaScriptEnabled = true
         view.settings.domStorageEnabled = true
         val storeHost = Uri.parse(url).host
+        // (Passing: the site's own hosts.)
+        val site = listOfNotNull(storeHost?.removePrefix("www.")) + siteHosts
+        fun ofSite(host: String?) = host != null && site.any { host == it || host.endsWith(".$it") }
         if (mode == "download" || mode == "pass") {
             view.setDownloadListener { file, _, _, _, _ -> found(file) }
         }
@@ -124,7 +147,7 @@ class BrowserRead(
                 // (Passing: once its form's sent, off the site, where it may
                 // send the web view, is where the file is; before, or
                 // elsewhere, it's an ad's, kept off.)
-                if (mode == "pass" && isWeb && request.isForMainFrame && to.host != null && to.host != storeHost) {
+                if (mode == "pass" && isWeb && request.isForMainFrame && to.host != null && !ofSite(to.host)) {
                     if (sent && leadsTo(to.host)) found(to.toString())
                     return true
                 }
@@ -136,7 +159,7 @@ class BrowserRead(
                 // which may not be asked about above).)
                 if (mode != "pass" || !sent || finished) return
                 val to = Uri.parse(at)
-                if ((to.scheme == "https" || to.scheme == "http") && to.host != null && to.host != storeHost &&
+                if ((to.scheme == "https" || to.scheme == "http") && to.host != null && !ofSite(to.host) &&
                     leadsTo(to.host)
                 ) {
                     main.post { found(at) }
@@ -336,3 +359,7 @@ class BrowserRead(
         done(result)
     }
 }
+
+/** The start of what a page says (its text, spaces run together). */
+private const val PAGE_TEXT =
+    "(function () { var b = document.body; return b ? (b.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 160) : ''; })()"

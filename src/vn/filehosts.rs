@@ -198,14 +198,17 @@ impl File {
 
 /// What passes ouo.io's pages (see web_sign_in::Browse's "pass"), run every
 /// half second on each: its button (#btn-main, "I'm a Human", then "Get
-/// Link") pressed once the page turns it on (its countdown done, its own
-/// check ready), as you'd press it, the page's script then doing what it
-/// does; pressed again if, a few seconds on, nothing came of it (an ad's
-/// script took the press), three times at most. "next": pressed, the pages
-/// it leads to passed the same way, until one sends the browser on to the
-/// file's host; "waiting": its button still off; "none": no button.
+/// Link"; or, by another name, the one in the form that leads on, to its
+/// /go/ or /xreallcygo/ page) pressed once the page turns it on (its
+/// countdown done, its own check ready), as you'd press it, the page's
+/// script then doing what it does; pressed again if, a few seconds on,
+/// nothing came of it (an ad's script took the press), three times at
+/// most. "next": pressed, the pages it leads to passed the same way, until
+/// one sends the browser on to the file's host; "waiting": its button
+/// still off; "none": no button.
 pub const OUO_SCRIPT: &str = r#"(function () {
-  var b = document.getElementById('btn-main');
+  var b = document.getElementById('btn-main') || document.querySelector(
+    '#form-captcha button, #form-go button, form[action*="/go/"] button, form[action*="/xreallcygo/"] button');
   if (!b) return 'none';
   if (b.disabled || b.classList.contains('disabled') || b.getAttribute('aria-disabled') === 'true') return 'waiting';
   var at = +(b.getAttribute('data-ichioshi-at') || 0);
@@ -236,7 +239,7 @@ pub fn destinations() -> Vec<String> {
 async fn through_shortener(link: &str) -> Result<String> {
     let mut u = url::Url::parse(link).context("its link isn't an address")?;
     let via = u.host_str().unwrap_or_default().to_owned();
-    let ouo = matches!(via.trim_start_matches("www."), "ouo.io" | "ouo.press");
+    let ouo = OUO_NAMES.contains(&via.trim_start_matches("www."));
     if !ouo {
         bail!("its link goes through a link shortener ({via}), which wants you on its page");
     }
@@ -257,6 +260,7 @@ async fn through_shortener(link: &str) -> Result<String> {
         save_to: String::new(),
         script: OUO_SCRIPT.into(),
         to_hosts: destinations(),
+        site_hosts: OUO_NAMES.iter().map(|&h| h.to_owned()).collect(),
     })
     .await
     .with_context(for_it)?;
@@ -264,7 +268,11 @@ async fn through_shortener(link: &str) -> Result<String> {
         "" => {}
         "check" => bail!("{}, whose check didn't let Ichioshi through", for_it()),
         "its page had no download form" => {
-            bail!("{}, whose page had no button to press", for_it())
+            bail!(
+                "{}, whose page had no button to press ({})",
+                for_it(),
+                page_said(&got)
+            )
         }
         "it took too long" => bail!("{}, whose pages didn't lead on in time", for_it()),
         e => bail!("{}, whose page: {e}", for_it()),
@@ -279,6 +287,30 @@ async fn through_shortener(link: &str) -> Result<String> {
             bail!("{}, whose pages led to {to}, not to a file host", for_it())
         }
         Some(_) => Ok(to),
+    }
+}
+
+/// ouo.io's names (its pages may send the browser from one to the other).
+const OUO_NAMES: [&str; 2] = ["ouo.io", "ouo.press"];
+
+/// What page a browser gave up on, said: its address (host and path), its
+/// title and the start of its text, or that it was blank.
+fn page_said(b: &crate::web_sign_in::Browsed) -> String {
+    let at = b.url.split(['?', '#']).next().unwrap_or_default();
+    let at = at.split_once("://").map_or(at, |(_, rest)| rest);
+    let at = at.trim_end_matches('/');
+    let title = b.title.trim();
+    let mut text: String = b.text.trim().chars().take(100).collect();
+    if text.chars().count() < b.text.trim().chars().count() {
+        text.push('…');
+    }
+    let blank = at.is_empty() || at.starts_with("about:") || b.url.starts_with("about:");
+    match (title.is_empty(), text.is_empty() || text == title) {
+        _ if blank && title.is_empty() && text.is_empty() => "a blank page".to_owned(),
+        (true, true) => format!("at {at}, an empty page"),
+        (false, true) => format!("at {at}: “{title}”"),
+        (true, false) => format!("at {at}: “{text}”"),
+        (false, false) => format!("at {at}: “{title}”, “{text}”"),
     }
 }
 
@@ -1436,8 +1468,8 @@ pub(crate) mod tests {
     /// buttons, only a file host taken as where they lead), and the
     /// host's files given; its last page a link to the host, the same.
     /// Its check wanting you, its pages not leading on in time, or leading
-    /// to an ad's: said. Another shortener: said as wanting you, no
-    /// browser opened.
+    /// to an ad's: said; its page with no button: which page that was.
+    /// Another shortener: said as wanting you, no browser opened.
     #[test]
     fn a_link_through_ouo_passed() {
         use crate::web_sign_in::{Browse, Browsed, set_browser};
@@ -1453,6 +1485,7 @@ pub(crate) mod tests {
                 );
                 let to = |h: &str| b.to_hosts.iter().any(|t| t == h);
                 assert!(to("mega.nz") && to("pixeldrain.com") && !to("ouo.io"));
+                assert_eq!(b.site_hosts, ["ouo.io", "ouo.press"]);
                 ASKED.lock().unwrap().push(b.url.clone());
                 let sent_on = |to: &str| Browsed {
                     url: b.url.clone(),
@@ -1475,6 +1508,18 @@ pub(crate) mod tests {
                         ..Default::default()
                     },
                     "https://ouo.io/Ad" => sent_on("https://ads.example/win"),
+                    "https://ouo.io/Denied" => Browsed {
+                        url: "https://ouo.io/Denied?ref=x".into(),
+                        error: "its page had no download form".into(),
+                        title: "Access denied".into(),
+                        text: "You can't see this page.".into(),
+                        ..Default::default()
+                    },
+                    "https://ouo.io/Blank" => Browsed {
+                        url: "about:blank".into(),
+                        error: "its page had no download form".into(),
+                        ..Default::default()
+                    },
                     other => panic!("passed {other}"),
                 })
             })
@@ -1527,6 +1572,15 @@ pub(crate) mod tests {
                 "led to https://ads.example/win, not to a file host",
             ),
             (
+                "https://ouo.io/Denied",
+                "(ouo.io), whose page had no button to press \
+                 (at ouo.io/Denied: “Access denied”, “You can't see this page.”)",
+            ),
+            (
+                "https://ouo.io/Blank",
+                "whose page had no button to press (a blank page)",
+            ),
+            (
                 "https://linkvertise.com/1/x",
                 "(linkvertise.com), which wants you on its page",
             ),
@@ -1542,8 +1596,51 @@ pub(crate) mod tests {
                 "https://ouo.io/Page",
                 "https://ouo.io/Check",
                 "https://ouo.io/Slow",
-                "https://ouo.io/Ad"
+                "https://ouo.io/Ad",
+                "https://ouo.io/Denied",
+                "https://ouo.io/Blank"
             ]
+        );
+    }
+
+    /// What page a browser gave up on, said: its address without its
+    /// query, its title and the start of its text (cut short), whichever it
+    /// had; blank, or nothing on it, said so.
+    #[test]
+    fn what_page_it_gave_up_on() {
+        use crate::web_sign_in::Browsed;
+        let page = |url: &str, title: &str, text: &str| {
+            page_said(&Browsed {
+                url: url.into(),
+                title: title.into(),
+                text: text.into(),
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            page("https://ouo.io/AbCd/?x=1#y", "Night Tide", ""),
+            "at ouo.io/AbCd: “Night Tide”"
+        );
+        assert_eq!(
+            page("https://ouo.io/AbCd", "", " Please wait "),
+            "at ouo.io/AbCd: “Please wait”"
+        );
+        assert_eq!(
+            page("https://ouo.io/AbCd", "Wait", "Wait"),
+            "at ouo.io/AbCd: “Wait”"
+        );
+        assert_eq!(
+            page("https://ouo.io/AbCd", "", ""),
+            "at ouo.io/AbCd, an empty page"
+        );
+        assert_eq!(page("about:blank", "", ""), "a blank page");
+        assert_eq!(page("", "", ""), "a blank page");
+        let long = "Lamp Street ".repeat(20);
+        let said = page("https://ouo.io/AbCd", "", &long);
+        assert!(said.ends_with("Lamp…”"), "{said}");
+        assert_eq!(
+            said.chars().count(),
+            "at ouo.io/AbCd: “".chars().count() + 101 + 1
         );
     }
 

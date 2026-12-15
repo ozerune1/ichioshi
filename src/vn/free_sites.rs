@@ -186,6 +186,7 @@ async fn read(
         save_to: String::new(),
         script: String::new(),
         to_hosts: Vec::new(),
+        site_hosts: Vec::new(),
     })
     .await?;
     match got.error.as_str() {
@@ -1033,6 +1034,7 @@ async fn unlock(site: FreeSite, link: &Link) -> Result<String> {
         save_to: String::new(),
         script: PASS_SCRIPT.into(),
         to_hosts: Vec::new(),
+        site_hosts: Vec::new(),
     })
     .await
     .with_context(for_it)?;

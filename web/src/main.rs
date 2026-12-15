@@ -34,10 +34,18 @@
 //! "userAgent"}. Before then, only the site's pages and the checks
 //! (Cloudflare's, reCAPTCHA's) load (not its ads', in its place or a
 //! frame), and no new windows open; after, off the site, only the hosts in
-//! ICHIOSHI_WEB_TO (spaces between; none: any).
+//! ICHIOSHI_WEB_TO (spaces between; none: any). The site: where it starts
+//! ("www." or not), and the hosts in ICHIOSHI_WEB_SITE (spaces between:
+//! its other names); a subdomain's the same.
 //! Not done in ICHIOSHI_WEB_TIMEOUT seconds: {"error": "check"} (still on
-//! the store's check) or {"error": what}. ICHIOSHI_WEB_QUIET=1: never
-//! shown, not even for the check (a read nobody's waiting on).
+//! the store's check) or {"error": what}, with the page's "title" and the
+//! start of its "text" (what page it gave up on). ICHIOSHI_WEB_QUIET=1:
+//! never shown, not even for the check (a read nobody's waiting on).
+//!
+//! Reading (on Linux), the page is in GTK's offscreen window, never on
+//! screen but shown as far as the page knows (a hidden window's page is
+//! told it's hidden: no animation frames, its timers slowed), and moved
+//! into the window if that's shown.
 //!
 //! No page gets a camera, a microphone, your location or anything else it
 //! asks permission for: every such request is turned down without asking
@@ -129,6 +137,18 @@ fn main() {
     // (Reading a download: where the file really is.)
     let (file_tx, file_rx) = mpsc::channel::<String>();
     let start_host = host_of(&start);
+    // ("pass": the site's own hosts: where it starts (with "www." or
+    // without), and any others it says are the site's (ouo.io's ouo.press);
+    // a subdomain's the same.)
+    let site: Vec<String> = (start_host.iter())
+        .map(|h| h.trim_start_matches("www.").to_owned())
+        .chain(
+            std::env::var("ICHIOSHI_WEB_SITE")
+                .unwrap_or_default()
+                .split_whitespace()
+                .map(str::to_owned),
+        )
+        .collect();
     let mut builder = WebViewBuilder::new()
         .with_incognito(true)
         .with_permission_handler(|_| wry::PermissionResponse::Deny)
@@ -145,14 +165,14 @@ fn main() {
     let form_sent = Arc::new(AtomicBool::new(false));
     if read.as_deref() == Some("pass") {
         let to_file = file_tx.clone();
-        let site = start_host.clone();
+        let site = site.clone();
         let sent = form_sent.clone();
         let to = to_hosts.clone();
         builder = builder
             .with_navigation_handler(move |url| {
                 let host = host_of(&url);
                 !url.starts_with("http")
-                    || host == site
+                    || host.as_deref().is_some_and(|h| of_site(h, &site))
                     || a_check(&url)
                     || (sent.load(Ordering::Relaxed) && host.is_some_and(|h| leads_to(&h, &to)))
             })
@@ -202,13 +222,29 @@ fn main() {
     }
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     let webview = builder.build(&window);
+    // (Reading, on Linux: in a window that's never put on screen (GTK's
+    // offscreen one), so the page counts as shown, as on the phone: a page
+    // in a hidden window is told it's hidden, gets no animation frames and
+    // has its timers slowed, and a site's countdown or check (ouo.io's)
+    // then never gets to its button. Moved into the window if it's shown.)
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    let offscreen = read.is_some().then(|| {
+        use gtk::prelude::*;
+        let off = gtk::OffscreenWindow::new();
+        off.set_default_size(520, 760);
+        let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        off.add(&holder);
+        off.show_all();
+        (off, holder)
+    });
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     let webview = {
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
-        match window.default_vbox() {
-            Some(vbox) => builder.build_gtk(vbox),
-            None => {
+        match (&offscreen, window.default_vbox()) {
+            (Some((_, holder)), _) => builder.build_gtk(holder),
+            (None, Some(vbox)) => builder.build_gtk(vbox),
+            (None, None) => {
                 eprintln!("couldn't open its window");
                 std::process::exit(1);
             }
@@ -271,6 +307,10 @@ fn main() {
     // (marked at once: what it sends the page on to may load then).)
     let (pass_tx, pass_rx) = mpsc::channel::<String>();
     let mut waiting_on = String::from("none");
+    // (And, its form not sent, what the page says (the start of its text):
+    // said if it's given up on, so the error tells what page it was.)
+    let (text_tx, text_rx) = mpsc::channel::<String>();
+    let mut page_text = String::new();
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
@@ -311,6 +351,16 @@ fn main() {
                     // (The store's check wanting you: shown.)
                     if checking && !shown && !quiet && began.elapsed() > Duration::from_secs(8) {
                         window.set_title(&format!("{title}: the store's check"));
+                        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                        if offscreen.is_some() {
+                            use tao::platform::unix::WindowExtUnix;
+                            use wry::WebViewExtUnix;
+                            if let Some(vbox) = window.default_vbox()
+                                && let Err(e) = webview.reparent(vbox)
+                            {
+                                eprintln!("couldn't move the page into its window: {e}");
+                            }
+                        }
                         window.set_visible(true);
                         shown = true;
                     }
@@ -323,7 +373,14 @@ fn main() {
                         } else {
                             "it took too long"
                         };
-                        println!("{}", json!({"url": url, "error": error}));
+                        while let Ok(text) = text_rx.try_recv() {
+                            page_text = text;
+                        }
+                        let title = page_title.borrow().clone();
+                        println!(
+                            "{}",
+                            json!({"url": url, "error": error, "title": title, "text": page_text})
+                        );
                         *flow = ControlFlow::Exit;
                         return;
                     }
@@ -365,7 +422,8 @@ fn main() {
                             waiting_on = answer;
                         }
                         let host = host_of(&url);
-                        let off = url.starts_with("http") && host != start_host;
+                        let off = url.starts_with("http")
+                            && !host.as_deref().is_some_and(|h| of_site(h, &site));
                         if form_sent.load(Ordering::Relaxed) {
                             // (Sent on off the site, where it may be: the
                             // file's address.)
@@ -413,6 +471,21 @@ fn main() {
                             });
                             if let Err(e) = asked {
                                 eprintln!("couldn't ask the web view: {e}");
+                            }
+                            if !form_sent.load(Ordering::Relaxed) {
+                                while let Ok(text) = text_rx.try_recv() {
+                                    page_text = text;
+                                }
+                                let tx = text_tx.clone();
+                                let asked =
+                                    webview.evaluate_script_with_callback(PAGE_TEXT, move |a| {
+                                        let text =
+                                            serde_json::from_str::<String>(&a).unwrap_or_default();
+                                        let _ = tx.send(text);
+                                    });
+                                if let Err(e) = asked {
+                                    eprintln!("couldn't ask the web view: {e}");
+                                }
                             }
                         }
                         return;
@@ -576,6 +649,16 @@ fn play(title: &str, page: &str) -> ! {
             std::process::exit(0);
         }
     })
+}
+
+/// The start of what a page says (its text, spaces run together).
+const PAGE_TEXT: &str = "(function () { var b = document.body; \
+    return b ? (b.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 160) : ''; })()";
+
+/// Whether a host is the site's own (`site`: its hosts; a subdomain of
+/// one too).
+fn of_site(host: &str, site: &[String]) -> bool {
+    !site.is_empty() && leads_to(host, site)
 }
 
 /// Whether a host is one a page may send the web view to (`to`, a

@@ -460,6 +460,11 @@ pub struct Browse {
     /// (an ad's), it's kept on the page. None: anywhere off the site.
     #[serde(default)]
     pub to_hosts: Vec<String>,
+    /// "pass": the site's other hosts (names it also goes by, which its
+    /// pages may send the browser to as its own: ouo.io's ouo.press);
+    /// where it starts is the site's, "www." or not, a subdomain the same.
+    #[serde(default)]
+    pub site_hosts: Vec<String>,
 }
 
 /// What a browser read.
@@ -477,6 +482,10 @@ pub struct Browsed {
     /// What went wrong, said ("check": the store's check didn't let it
     /// through).
     pub error: String,
+    /// Given up on: the page's title, and the start of its text (what page
+    /// it was, for the error to say).
+    pub title: String,
+    pub text: String,
 }
 
 type BrowseFn = dyn Fn(
@@ -555,6 +564,7 @@ pub async fn save_in_browser(
         save_to: to.to_string_lossy().into_owned(),
         script: String::new(),
         to_hosts: Vec::new(),
+        site_hosts: Vec::new(),
     })
     .await?;
     if !got.error.is_empty() {
@@ -599,6 +609,7 @@ async fn browse_with(program: &std::path::Path, engine: &Engine, b: &Browse) -> 
         .env("ICHIOSHI_WEB_SAVE_TO", &b.save_to)
         .env("ICHIOSHI_WEB_SCRIPT", &b.script)
         .env("ICHIOSHI_WEB_TO", b.to_hosts.join(" "))
+        .env("ICHIOSHI_WEB_SITE", b.site_hosts.join(" "))
         .env("ICHIOSHI_WEB_TIMEOUT", b.timeout_secs.to_string())
         .arg("Ichioshi")
         .arg(&b.url)
@@ -839,6 +850,151 @@ mod tests {
         assert!(e.to_string().contains("webkit2gtk-4.1"), "{e}");
     }
 
+    /// The real sign-in window (`cargo build -p ichioshi-web` first), out
+    /// of sight, passing a stand-in of a link shortener's pages with
+    /// ouo.io's script, as they'd be passed for a download: its link sends
+    /// it on to another of the site's names; there, its button is put on
+    /// the page only after the page has drawn a while (animation frames,
+    /// which a hidden page never gets), and the next page's countdown runs
+    /// only while it's shown; that page's button sends it to the file's
+    /// host, where it's taken as the file's address. A page with no button:
+    /// given up on, with what page it was. As the system runs it, and in
+    /// GNOME's Flatpak runtime too if one's installed. Needs a display
+    /// (xvfb-run):
+    /// `cargo test -p ichioshi a_shorteners_pages_passed_out_of_sight -- --ignored`
+    #[test]
+    #[ignore]
+    fn a_shorteners_pages_passed_out_of_sight() {
+        use std::io::{BufRead, Write};
+        let program =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/ichioshi-web");
+        assert!(
+            program.is_file(),
+            "build it first: cargo build -p ichioshi-web"
+        );
+        // (Its names, and the file host's, all this computer.)
+        let server = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in server.incoming().flatten() {
+                let mut first = String::new();
+                let mut host = String::new();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let _ = reader.read_line(&mut first);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) <= 2 {
+                        break;
+                    }
+                    if let Some(h) = line.to_lowercase().strip_prefix("host:") {
+                        host = h.trim().split(':').next().unwrap_or_default().to_owned();
+                    }
+                }
+                let path = first.split(' ').nth(1).unwrap_or_default().to_owned();
+                let page = |body: &str| {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                         Connection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                let sent_to = |to: String| {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\
+                         Connection: close\r\n\r\n"
+                    )
+                };
+                let answer = match (host.as_str(), path.as_str()) {
+                    ("127.0.0.1", "/AbCd") => sent_to(format!("http://localhost:{port}/AbCd")),
+                    ("localhost", "/AbCd") => page(
+                        "<!doctype html><title>Lamp Street</title><div id=at>wait</div>\
+                         <script>var n = 0; function f() {\
+                         if (document.visibilityState === 'visible') n++;\
+                         if (n < 30) return requestAnimationFrame(f);\
+                         document.getElementById('at').innerHTML = '<form method=post \
+                         action=/go/AbCd id=form-captcha><button id=btn-main>I\\'m a Human\
+                         </button></form>'; } requestAnimationFrame(f);</script>",
+                    ),
+                    ("localhost", "/go/AbCd") => page(
+                        "<!doctype html><title>Lamp Street</title><form method=post \
+                         action=/xreallcygo/AbCd id=form-go><button id=btn-main disabled>\
+                         Get Link</button></form><script>var left = 3;\
+                         var t = setInterval(function () { if (document.hidden) return;\
+                         if (--left <= 0) { clearInterval(t);\
+                         document.getElementById('btn-main').disabled = false; } }, 100);\
+                         </script>",
+                    ),
+                    ("localhost", "/xreallcygo/AbCd") => {
+                        sent_to(format!("http://127.0.0.2:{port}/file/Lamp.zip"))
+                    }
+                    (_, "/Nothing") => page(
+                        "<!doctype html><title>Access denied</title><p>You can't \
+                         <b>see</b>\n this page.</p>",
+                    ),
+                    _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_owned(),
+                };
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        let pass = |url: String, timeout_secs: u64| Browse {
+            url,
+            mode: "pass".into(),
+            cookies: BTreeMap::new(),
+            cookie_urls: Vec::new(),
+            timeout_secs,
+            quiet: true,
+            save_to: String::new(),
+            script: crate::vn::filehosts::OUO_SCRIPT.into(),
+            to_hosts: vec!["127.0.0.2".into()],
+            site_hosts: vec!["localhost".into()],
+        };
+        // (Its own requests to this computer: not through a proxy.)
+        for proxy in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"] {
+            unsafe { std::env::remove_var(proxy) };
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        // (As the system runs it; and in GNOME's Flatpak runtime, as on a
+        // Steam Deck, when one's installed here.)
+        let flatpak = flatpak_engine();
+        let engines = [
+            Some(Engine::System),
+            Some(flatpak).filter(|e| matches!(e, Engine::Flatpak(_))),
+        ];
+        for engine in engines.iter().flatten() {
+            let got = rt
+                .block_on(browse_with(
+                    &program,
+                    engine,
+                    &pass(format!("http://127.0.0.1:{port}/AbCd"), 60),
+                ))
+                .unwrap();
+            assert_eq!(
+                (got.error.as_str(), got.download.as_str()),
+                (
+                    "",
+                    format!("http://127.0.0.2:{port}/file/Lamp.zip").as_str()
+                ),
+                "{engine:?}: {got:?}"
+            );
+            let got = rt
+                .block_on(browse_with(
+                    &program,
+                    engine,
+                    &pass(format!("http://127.0.0.1:{port}/Nothing"), 6),
+                ))
+                .unwrap();
+            assert_eq!(
+                (got.error.as_str(), got.title.as_str(), got.text.as_str()),
+                (
+                    "its page had no download form",
+                    "Access denied",
+                    "You can't see this page."
+                ),
+                "{engine:?}: {got:?}"
+            );
+        }
+    }
+
     /// The real sign-in window (`cargo build -p ichioshi-web` first), in
     /// GNOME's Flatpak runtime: a page read there (its script run), and a
     /// file saved by it where it's asked to (the one folder it may write
@@ -907,6 +1063,7 @@ mod tests {
             save_to,
             script: String::new(),
             to_hosts: Vec::new(),
+            site_hosts: Vec::new(),
         };
         // (Its own requests to this computer: not through a proxy.)
         for proxy in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"] {

@@ -4011,6 +4011,7 @@ dependencies = [
 name = "ichioshi-web"
 version = "0.1.0"
 dependencies = [
+ "gtk",
  "serde_json",
  "tao",
  "webkit2gtk",

@@ -797,6 +797,7 @@ async fn in_browser(
         save_to: String::new(),
         script: String::new(),
         to_hosts: Vec::new(),
+        site_hosts: Vec::new(),
     })
     .await
     .with_context(|| format!("couldn't read {}'s page", shop.name()))?;
