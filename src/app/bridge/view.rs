@@ -574,6 +574,68 @@ mod tests {
         );
     }
 
+    /// A game whose copy protection doesn't run under Wine (as the phone's
+    /// runtime is), on its page on the phone: no Play, why said, its files
+    /// to be deleted.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_protected_game_on_the_phone() {
+        use crate::vn::library::Installed;
+        use crate::vn::vndb::Vn;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        app.settings.kind = crate::media::MediaKind::VisualNovel;
+        let vn = Vn {
+            id: 17,
+            title: "Lamp Street".into(),
+            ..Default::default()
+        };
+        app.vn.known.insert(17, vn.clone());
+        let e = app
+            .vn
+            .library
+            .add(&vn, vec![], &dir.path().join("Visual novels"));
+        e.installed = Some(Installed {
+            store: Some("ryuugames:lamp-street".into()),
+            os: "windows".into(),
+            dir: e.folder.join("Game"),
+            exe: "LAMPsetup.exe".into(),
+            installer: true,
+            protection: "SoftDenchi".into(),
+            bytes: 7 << 30,
+            ..Default::default()
+        });
+        app.page = Page::Vn(crate::app::vn_ui::VnPage {
+            vn: vn.clone(),
+            origin: Origin::Library,
+        });
+        let mut handles = Handles::default();
+        let v = view(&app, &mut handles);
+        let first = &v["page"]["game"][0];
+        let text = first["text"].as_str().unwrap();
+        assert!(
+            text.starts_with(
+                "From Ryuugames · 7.0 GiB · it can't be played here: its game is \
+                 protected by SoftDenchi"
+            ) && text.ends_with("Delete its files to download another."),
+            "{text}"
+        );
+        let buttons = first["buttons"].to_string();
+        assert!(
+            !buttons.contains("Play") && !buttons.contains("installer"),
+            "{buttons}"
+        );
+        assert!(buttons.contains("Delete its files"), "{buttons}");
+    }
+
     /// Visual novels on the phone: Discover, the library and a page are
     /// drawn (as nhentai's Discover is: sorts, languages, words), and Play
     /// hands the game to the phone's own runtime.

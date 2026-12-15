@@ -793,8 +793,12 @@ class GameActivity : Activity() {
                     lastSeenAt = now
                     goneSince = 0L
                 } else if (seen) {
+                    // (An installer's steps, one after another, with only
+                    // Windows' own programs between them (cmd, msiexec):
+                    // waited for longer, not taken for its end.)
+                    val grace = if (installing) 15_000L else 2_000L
                     if (goneSince == 0L) goneSince = now
-                    else if (now - goneSince >= 2_000) {
+                    else if (now - goneSince >= grace) {
                         if (steamApp > 0) {
                             afterSteamGame()
                             return@thread

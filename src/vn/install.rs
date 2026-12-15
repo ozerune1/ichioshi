@@ -928,6 +928,10 @@ fn passed_over(rel: &Path) -> Option<&'static str> {
         "vc_",
         "oalinst",
         "physx",
+        // (SoftDenchi's runtime, a copy protection's, which its release's
+        // installer installs: see protection_in.)
+        "softdenchi",
+        "sdrt",
     ];
     let stem = rel
         .file_stem()
@@ -1025,6 +1029,81 @@ pub fn release_installer(dir: &Path, title: &str) -> Option<PathBuf> {
             (named, p.metadata().map(|m| m.len()).unwrap_or(0))
         })
         .and_then(|p| p.strip_prefix(dir).ok().map(Path::to_owned))
+}
+
+/// A copy protection a release's game carries that doesn't run under
+/// Wine (as Windows games run on the phone, on Linux and on a Mac), when
+/// its files show one: SoftDenchi, a Japanese store's, whose runtime its
+/// installer installs ("sdrt5030_x64.exe"). Seen by its files' names, or
+/// named in its programs (a self-extracting archive's files' names are in
+/// it as they are; its window's title, "SoftDenchi Runtime Program").
+/// A crack's folder is left out: a crack is what such a release has to get
+/// past it, which Ichioshi doesn't do.
+pub fn protection_in(dir: &Path) -> Option<&'static str> {
+    const SOFTDENCHI: &str = "SoftDenchi";
+    // ("ソフト電池", its Japanese name, as programs keep it: UTF-16,
+    // Shift-JIS, UTF-8.)
+    static MARKS: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
+        regex::bytes::Regex::new(concat!(
+            r"(?i-u:softdenchi|s\x00o\x00f\x00t\x00d\x00e\x00n\x00c\x00h\x00i\x00",
+            r"|sdrt[0-9]|s\x00d\x00r\x00t\x00[0-9]\x00)",
+            r"|(?-u:\xBD\x30\xD5\x30\xC8\x30\xFB\x96\x60\x6C",
+            r"|\x83\x5C\x83\x74\x83\x67\x93\x64\x92\x72",
+            r"|\xE3\x82\xBD\xE3\x83\x95\xE3\x83\x88\xE9\x9B\xBB\xE6\xB1\xA0)",
+        ))
+        .expect("the marks' pattern")
+    });
+    const READ: &[&str] = &["exe", "dll", "bat", "cmd", "ini", "inf"];
+    const LARGEST: u64 = 256 << 20;
+    let files = (files_in(dir).into_iter())
+        .filter(|f| f.strip_prefix(dir).is_ok_and(|rel| !crack_path(rel)));
+    for f in files {
+        let rel = f.strip_prefix(dir).unwrap_or(&f);
+        let named = rel.components().any(|c| {
+            let n = c.as_os_str().to_string_lossy();
+            MARKS.is_match(n.as_bytes())
+        });
+        let read = f.extension().is_some_and(|e| {
+            let e = e.to_string_lossy().to_lowercase();
+            READ.contains(&e.as_str())
+        }) && f.metadata().is_ok_and(|m| m.len() <= LARGEST);
+        if named || (read && file_has(&f, &MARKS)) {
+            tracing::info!("{}: {SOFTDENCHI}'s", rel.display());
+            return Some(SOFTDENCHI);
+        }
+    }
+    None
+}
+
+/// Whether a path (in a game's folder) is in a crack's folder, or is one.
+fn crack_path(rel: &Path) -> bool {
+    rel.components()
+        .any(|c| crack_folder(&c.as_os_str().to_string_lossy()))
+}
+
+/// Whether a file's bytes have a match of `marks` (read a piece at a time,
+/// the pieces overlapping by more than a match's length).
+fn file_has(path: &Path, marks: &regex::bytes::Regex) -> bool {
+    const PIECE: usize = 8 << 20;
+    const OVERLAP: usize = 64;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = vec![0u8; PIECE + OVERLAP];
+    let mut kept = 0;
+    loop {
+        let n = match f.read(&mut buf[kept..]) {
+            Ok(0) | Err(_) => return false,
+            Ok(n) => n,
+        };
+        let end = kept + n;
+        if marks.is_match(&buf[..end]) {
+            return true;
+        }
+        let from = end.saturating_sub(OVERLAP);
+        buf.copy_within(from..end, 0);
+        kept = end - from;
+    }
 }
 
 /// A name's letters and digits only, lowercased ("Lamp Street!" →
@@ -1827,6 +1906,54 @@ mod tests {
         for name in ["Crackle Street", "Lamp", "data"] {
             assert!(!crack_folder(name), "{name}");
         }
+    }
+
+    /// A release whose game is protected by SoftDenchi (its installer
+    /// installs SoftDenchi's runtime with it): seen by its runtime's files'
+    /// names, or by its name in its programs (as programs keep it: UTF-16,
+    /// Shift-JIS; a self-extracting archive's files' names; a match across
+    /// two of the pieces a program's read in), never by a crack's, nor by
+    /// data that isn't read; and SoftDenchi's runtime's programs never
+    /// taken for the game.
+    #[test]
+    fn a_release_protected_by_softdenchi() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Game");
+        let put = |rel: &str, bytes: &[u8]| {
+            let p = game.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        put("LAMPsetup.exe", b"MZ an installer of its own kind");
+        put("product/lamp.pak", b"the game's data, SoftDenchi in it");
+        put("Crack/lamp.exe", b"MZ the game, cracked, past SoftDenchi");
+        assert_eq!(protection_in(&game), None);
+        // Its runtime's files, by name.
+        put("product/sdrt5030/instd_sdrt5030.bat", b"@echo off");
+        assert_eq!(protection_in(&game), Some("SoftDenchi"));
+        std::fs::remove_dir_all(game.join("product/sdrt5030")).unwrap();
+        // Named in a program.
+        let utf16: Vec<u8> = ("SoftDenchi Runtime Program".encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let sjis = b"\x83\x5c\x83\x74\x83\x67\x93\x64\x92\x72 runtime";
+        let sfx = b"Rar!\x1a\x07\x01\x00 sdrt5030_x64.exe";
+        for (i, bytes) in [utf16.as_slice(), sjis, sfx].into_iter().enumerate() {
+            put("product/runtime.exe", &[b"MZ ".as_slice(), bytes].concat());
+            assert_eq!(protection_in(&game), Some("SoftDenchi"), "{i}");
+        }
+        put("product/runtime.exe", b"MZ another runtime");
+        assert_eq!(protection_in(&game), None);
+        // (Across two pieces: "Soft" the first's end, "Denchi" the next's.)
+        let mut big = vec![b'x'; (8 << 20) + 64 - 4];
+        big.extend(b"SoftDenchi Runtime");
+        put("product/runtime.exe", &big);
+        assert_eq!(protection_in(&game), Some("SoftDenchi"));
+        // Its runtime's programs: never the game's.
+        for name in ["sdrt5030_win32.exe", "SoftDenchiRuntime.exe"] {
+            assert!(passed_over(Path::new(name)).is_some(), "{name}");
+        }
+        assert_eq!(passed_over(Path::new("lamp.exe")), None);
     }
 
     /// A release's installer run (one of its own kind, its windows shown:

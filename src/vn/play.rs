@@ -50,6 +50,12 @@ pub fn os_here() -> &'static str {
     }
 }
 
+/// Whether a game for `os` ("windows") runs under Wine here: a Windows
+/// game on the phone (its runtime is Wine's), on Linux or on a Mac.
+pub fn under_wine(os: &str) -> bool {
+    os == "windows" && (cfg!(target_os = "android") || !cfg!(windows))
+}
+
 /// The builds that can be played here, the best first.
 pub fn builds_wanted() -> &'static [&'static str] {
     match os_here() {

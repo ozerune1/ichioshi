@@ -330,7 +330,7 @@ pub(super) enum Got {
 /// it's from, its version), a patch for the game (its key, the game's
 /// folder), or an extra (its name).
 pub(super) enum Use {
-    Game(Installed),
+    Game(Box<Installed>),
     Patch(String, PathBuf),
     Extra(String),
 }
@@ -380,6 +380,7 @@ pub(super) fn set_up_got(s: SetUp, files: &[PathBuf], how: Use) -> anyhow::Resul
     };
     match how {
         Use::Game(base) => {
+            let base = *base;
             let dir = s.folder.join("Game");
             install::set_up(first, &dir, &starts, &s.passwords)?;
             // (No program, but the game packed again in what it unpacked:
@@ -397,7 +398,13 @@ pub(super) fn set_up_got(s: SetUp, files: &[PathBuf], how: Use) -> anyhow::Resul
                     s.title,
                     installer.display()
                 );
-                if cfg!(target_os = "android") {
+                // (Its game protected by a copy protection that doesn't
+                // run under Wine: under Wine, its installer isn't run, and
+                // it's said, as it's played, that it can't be.)
+                let protection = (install::protection_in(&dir).unwrap_or_default()).to_owned();
+                if cfg!(target_os = "android")
+                    || (!protection.is_empty() && play::under_wine(&s.os))
+                {
                     install::keep_patches(&s.also, &dir)?;
                     let form = install::form_of(&dir.join(&installer))?;
                     let into = format!("D:\\{}", install::INSTALLED);
@@ -409,6 +416,7 @@ pub(super) fn set_up_got(s: SetUp, files: &[PathBuf], how: Use) -> anyhow::Resul
                         working_dir: PathBuf::new(),
                         dir,
                         installer: true,
+                        protection,
                         ..base
                     })));
                 }
@@ -436,6 +444,7 @@ pub(super) fn set_up_got(s: SetUp, files: &[PathBuf], how: Use) -> anyhow::Resul
                     exe,
                     working_dir,
                     dir,
+                    protection,
                     ..base
                 })));
             }
@@ -3865,11 +3874,11 @@ impl App {
             return;
         };
         let how = match (file.kind, patch_to) {
-            (jast::Kind::Game, _) => Use::Game(Installed {
+            (jast::Kind::Game, _) => Use::Game(Box::new(Installed {
                 jast: Some(code.to_owned()),
                 version: file.version.clone(),
                 ..Default::default()
-            }),
+            })),
             (jast::Kind::Patch, Some((game, _))) => Use::Patch(jast_key(&file), game),
             (jast::Kind::Patch, None) => return,
             (jast::Kind::Extra, _) => Use::Extra(file.label.clone()),
@@ -4083,10 +4092,10 @@ impl App {
             return;
         };
         let how = match (u.kind, patch_to) {
-            (itch::Kind::Game, _) => Use::Game(Installed {
+            (itch::Kind::Game, _) => Use::Game(Box::new(Installed {
                 store: Some(format!("itch:{game}")),
                 ..Default::default()
-            }),
+            })),
             (itch::Kind::Patch, Some((dir, _))) => Use::Patch(format!("itch:{game}:{upload}"), dir),
             (itch::Kind::Patch, None) => return,
             (itch::Kind::Extra, _) => Use::Extra(u.name.clone()),
@@ -4180,11 +4189,11 @@ impl App {
         };
         let how = match patch_to {
             Some((dir, _)) => Use::Patch(key, dir),
-            None => Use::Game(Installed {
+            None => Use::Game(Box::new(Installed {
                 store: Some(key),
                 demo: item.is_demo(),
                 ..Default::default()
-            }),
+            })),
         };
         let progress = self.vn_download_started(id, s.name(), &format!("Asking {}…", s.name()));
         let http = self.http.clone();
@@ -4333,7 +4342,7 @@ impl App {
                     prefix: self.state_dir.join("wine-prefixes").join(prefix),
                     ..set_up
                 };
-                self.spawn_file_set_up(id, set_up, path, Use::Game(base), remove);
+                self.spawn_file_set_up(id, set_up, path, Use::Game(Box::new(base)), remove);
             }
             FileUse::Patch => {
                 let Some((game, prefix)) = self.patch_target(id) else {
@@ -4519,6 +4528,7 @@ impl App {
                         store: None,
                         demo: false,
                         installer: false,
+                        protection: String::new(),
                     };
                     let title = self.vn.vn(id).map(|v| v.title.clone()).unwrap_or_default();
                     if let Some(e) = self.vn.library.find_mut(id) {
@@ -4598,6 +4608,21 @@ impl App {
             g.exe = installer;
             g.working_dir = PathBuf::new();
             g.installer = true;
+            g.protection = (install::protection_in(&g.dir).unwrap_or_default()).to_owned();
+            fixed = true;
+        }
+        // (A release of its installer set up before its copy protection was
+        // looked for: looked for.)
+        if let Some(g) = self
+            .vn
+            .library
+            .find_mut(id)
+            .and_then(|e| e.installed.as_mut())
+            && g.installer
+            && g.protection.is_empty()
+            && let Some(p) = install::protection_in(&g.dir)
+        {
+            g.protection = p.to_owned();
             fixed = true;
         }
         if fixed && let Err(e) = self.vn.library.save() {
@@ -4614,6 +4639,12 @@ impl App {
         let Some(game) = e.installed.clone() else {
             return;
         };
+        // (Its copy protection doesn't run under Wine, as it would run here.)
+        if let Some(why) = game.unplayable_here() {
+            self.vn.errors.insert(id, why.clone());
+            self.set_error(format!("Couldn't start it: {why}"));
+            return;
+        }
         let prefixes = self.state_dir.join("wine-prefixes");
         if cfg!(target_os = "android") {
             let o = e.phone.over(&self.vn.settings.phone);
@@ -5159,10 +5190,10 @@ impl App {
         let Some(set_up) = self.set_up_for(id, "windows".into(), &key.replace(':', "-")) else {
             return;
         };
-        let how = Use::Game(Installed {
+        let how = Use::Game(Box::new(Installed {
             store: Some(key),
             ..Default::default()
-        });
+        }));
         let progress = self.vn_download_started(
             id,
             site.name(),
@@ -6000,6 +6031,7 @@ async fn get_game(
             store: None,
             demo: false,
             installer: false,
+            protection: String::new(),
         });
     }
     if cfg!(target_os = "android") {
@@ -6191,6 +6223,7 @@ async fn install_from_installer(
         store: None,
         demo: false,
         installer: false,
+        protection: String::new(),
     })
 }
 
@@ -6424,6 +6457,66 @@ mod store_filters {
         assert!(!game.join(install::PATCHES_KEPT).exists());
         assert_eq!(e.played, 0, "an installer's time isn't played");
         assert!(!app.vn.errors.contains_key(&17));
+    }
+
+    /// A release of its installer whose game is protected by SoftDenchi,
+    /// which doesn't run under Wine: set up by an earlier Ichioshi with its
+    /// crack's program, it's its installer now, its protection seen; under
+    /// Wine, Play says it can't be played, and nothing's started (its
+    /// installer isn't run, nor is its crack).
+    #[cfg(not(windows))]
+    #[test]
+    fn a_release_protected_so_it_cant_be_played_under_wine() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        let vn = Vn {
+            id: 17,
+            title: "Lamp Street".into(),
+            ..Default::default()
+        };
+        app.vn.known.insert(17, vn.clone());
+        let game = (app.vn.library.add(&vn, Vec::new(), &dir.path().join("vns")))
+            .folder
+            .join("Game");
+        let put = |p: &Path, bytes: &[u8]| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        put(&game.join("LAMPsetup.exe"), b"MZ an installer");
+        put(&game.join("Crack/lamp.exe"), b"MZ cracked");
+        put(&game.join("product/sdrt5030_x64.exe"), b"MZ its runtime");
+        app.vn.library.find_mut(17).unwrap().installed = Some(Installed {
+            store: Some("ryuugames:lamp-street".into()),
+            os: "windows".into(),
+            dir: game.clone(),
+            exe: "Crack/lamp.exe".into(),
+            working_dir: "Crack".into(),
+            ..Default::default()
+        });
+        app.start_game(17);
+        let g = app.vn.library.find(17).unwrap().installed.clone().unwrap();
+        assert_eq!(
+            (g.exe.as_path(), g.installer, g.protection.as_str()),
+            (Path::new("LAMPsetup.exe"), true, "SoftDenchi")
+        );
+        let said = app.vn.errors.get(&17).cloned().unwrap_or_default();
+        assert!(
+            said.starts_with("its game is protected by SoftDenchi")
+                && said.contains("doesn't run under Wine"),
+            "{said}"
+        );
+        assert!(app.vn.launch.is_none() && app.vn.playing.is_none());
+        // (Kept so: the library, as saved, says it.)
+        let saved = std::fs::read_to_string(app.state_dir.join("vn-library.json")).unwrap();
+        assert!(saved.contains("SoftDenchi"), "{saved}");
     }
 
     /// On a Steam Deck: a downloaded game added to Steam's library (Steam

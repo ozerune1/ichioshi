@@ -78,9 +78,32 @@ pub struct Installed {
     /// yet run (on the phone: run when it's first played, the game then
     /// found where it installed it).
     pub installer: bool,
+    /// The copy protection its game carries that doesn't run under Wine
+    /// ("SoftDenchi"), when its release shows one (see
+    /// install::protection_in): empty, none.
+    pub protection: String,
 }
 
 impl Installed {
+    /// Why it can't be played here, when it can't: its game's copy
+    /// protection doesn't run under Wine, as Windows games run here (and
+    /// Ichioshi doesn't get past one).
+    pub fn unplayable_here(&self) -> Option<String> {
+        (!self.protection.is_empty() && crate::vn::play::under_wine(&self.os)).then(|| {
+            format!(
+                "its game is protected by {} (a store's copy protection), which doesn't run \
+                 under Wine, as Windows games run {}: another release of it, one not protected \
+                 so, can be played",
+                self.protection,
+                if cfg!(target_os = "android") {
+                    "on the phone"
+                } else {
+                    "here"
+                },
+            )
+        })
+    }
+
     /// The name of its Wine prefix (each game its own): Steam's app's,
     /// JAST's product's, GOG's product's.
     pub fn prefix_name(&self) -> String {

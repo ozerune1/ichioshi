@@ -620,7 +620,12 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
         } else {
             "▶  Play"
         };
-        let mut buttons = vec![ui.button(play, Some(vn(VnAction::Play(id))))];
+        // (Its copy protection doesn't run under Wine: no Play, why said.)
+        let unplayable = g.unplayable_here();
+        let mut buttons = Vec::new();
+        if unplayable.is_none() {
+            buttons.push(ui.button(play, Some(vn(VnAction::Play(id)))));
+        }
         // (A Steam game's saves synced with Steam Cloud without playing.)
         if g.steam.is_some() {
             buttons.push(ui.button(
@@ -631,7 +636,10 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
         buttons.push(ui.button("Delete its files", Some(vn(VnAction::Uninstall(id)))));
         game.push(json!({
             "buttons": buttons,
-            "text": if g.installer {
+            "text": if let Some(why) = &unplayable {
+                format!("From {} · {} · it can't be played here: {why}. Delete its files \
+                    to download another.", g.source_said(), fmt_bytes(g.bytes))
+            } else if g.installer {
                 format!("From {} · {} · a release of its installer: it installs the game, \
                     then Play starts it", g.source_said(), fmt_bytes(g.bytes))
             } else {

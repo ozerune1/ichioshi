@@ -581,10 +581,13 @@ impl Gui {
             } else {
                 " · Windows game, run with Wine"
             };
+            // (Its copy protection doesn't run under Wine: no Play, why said.)
+            let unplayable = game.unplayable_here();
+            let play = (unplayable.is_none()).then(|| vn(VnAction::Play(id)));
             c = c
                 .push(
                     row![
-                        nav::start(primary("▶  Play", Some(vn(VnAction::Play(id))))),
+                        nav::start(primary("▶  Play", play)),
                         secondary("Open folder", Some(vn(VnAction::OpenFolder(id)))),
                         link("Delete its files", Some(vn(VnAction::Uninstall(id)))),
                     ]
@@ -602,6 +605,11 @@ impl Gui {
                     game.version,
                     fmt_bytes(game.bytes)
                 )));
+            if let Some(why) = unplayable {
+                c = c.push(weak(format!(
+                    "It can't be played here: {why}. Delete its files to download another."
+                )));
+            }
             // What runs it (on Linux): its own pick, or Settings'.
             if windows_here && cfg!(target_os = "linux") {
                 let picked = entry.and_then(|e| e.runner.as_ref());
