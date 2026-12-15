@@ -88,7 +88,9 @@ export function start() {
     try {
       // (It answers once the game's screen closes: its saves are synced.)
       const r: any = await invoke("run_game", { request: e.payload });
-      await command({ do: "game_closed", played: r?.played ?? 0 });
+      // (Where its Windows' drive C: is: a game's installer's, what it
+      // installed is looked for there.)
+      await command({ do: "game_closed", played: r?.played ?? 0, drive_c: r?.drive_c ?? "" });
     } catch (err) {
       say(String(err));
     }

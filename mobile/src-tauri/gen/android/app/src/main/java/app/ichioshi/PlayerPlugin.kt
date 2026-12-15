@@ -142,6 +142,8 @@ class GameArgs {
   var steam_app: Int = 0
   // Its saves synced with Steam Cloud, not played (a Steam game's).
   var sync_only: Boolean = false
+  // A game's installer, not the game (see GameActivity.EXTRA_INSTALLING).
+  var installing: Boolean = false
 }
 
 @InvokeArg
@@ -417,6 +419,7 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       putExtra(app.ichioshi.games.GameActivity.EXTRA_FULLSCREEN, args.fullscreen)
       putExtra(app.ichioshi.games.GameActivity.EXTRA_STEAM_APP, args.steam_app)
       putExtra(app.ichioshi.games.GameActivity.EXTRA_SYNC_ONLY, args.sync_only)
+      putExtra(app.ichioshi.games.GameActivity.EXTRA_INSTALLING, args.installing)
     }
     // Answered when the game's screen closes (the game's saves are synced then).
     startActivityForResult(invoke, intent, "gameClosed")
@@ -426,7 +429,12 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
   fun gameClosed(invoke: Invoke, result: androidx.activity.result.ActivityResult) {
     // (How long the game ran, in seconds: its time counted.)
     val played = result.data?.getLongExtra(app.ichioshi.games.GameActivity.RESULT_PLAYED, 0L) ?: 0L
-    invoke.resolve(JSObject().apply { put("played", played) })
+    // (Where its Windows' drive C: is: what an installer installed, looked for there.)
+    val driveC = result.data?.getStringExtra(app.ichioshi.games.GameActivity.RESULT_DRIVE_C).orEmpty()
+    invoke.resolve(JSObject().apply {
+      put("played", played)
+      put("drive_c", driveC)
+    })
   }
 
   /**

@@ -387,6 +387,58 @@ pub(super) fn set_up_got(s: SetUp, files: &[PathBuf], how: Use) -> anyhow::Resul
             if install::guess_exe(&dir, &s.title).is_none() {
                 install::open_packed(&dir, &starts, &s.passwords)?;
             }
+            // (A release of its installer, not of the game installed: run,
+            // then the game found where it put it, its patches put in
+            // there. On the phone, run by its runtime, when it's first
+            // played, the patches kept till then.)
+            if let Some(installer) = install::release_installer(&dir, &s.title) {
+                tracing::info!(
+                    "{}: a release of its installer, {}",
+                    s.title,
+                    installer.display()
+                );
+                if cfg!(target_os = "android") {
+                    install::keep_patches(&s.also, &dir)?;
+                    let form = install::form_of(&dir.join(&installer))?;
+                    let into = format!("D:\\{}", install::INSTALLED);
+                    return Ok(Got::Game(Box::new(Installed {
+                        os: s.os,
+                        bytes: play::size_of(&dir),
+                        args: install::silent_args(form, &into).join(" "),
+                        exe: installer,
+                        working_dir: PathBuf::new(),
+                        dir,
+                        installer: true,
+                        ..base
+                    })));
+                }
+                let since = std::time::SystemTime::now();
+                install::run_installer(
+                    &dir.join(&installer),
+                    &dir.join(install::INSTALLED),
+                    &starts,
+                )?;
+                let drive_c = install::drive_c_of(&s.prefix);
+                let (dir, exe) =
+                    install::take_installed_or_own(&dir, drive_c.as_deref(), since, &s.title)?;
+                let home = dir
+                    .join(&exe)
+                    .parent()
+                    .map(Path::to_owned)
+                    .unwrap_or_else(|| dir.clone());
+                for more in &s.also {
+                    install::patch(more, &home, &starts, &s.passwords)?;
+                }
+                let working_dir = exe.parent().map(Path::to_owned).unwrap_or_default();
+                return Ok(Got::Game(Box::new(Installed {
+                    os: s.os,
+                    bytes: play::size_of(&dir),
+                    exe,
+                    working_dir,
+                    dir,
+                    ..base
+                })));
+            }
             for more in &s.also {
                 install::patch(more, &dir, &starts, &s.passwords)?;
             }
@@ -654,6 +706,9 @@ pub(super) struct Launch {
     /// A Steam game's saves synced with Steam Cloud, not played (Steam
     /// launches it, the runtime closes it at once; see GameActivity).
     pub(super) sync_only: bool,
+    /// It's a game's installer (see Installed::installer): its time isn't
+    /// played, and when it closes, the game it installed is looked for.
+    pub(super) installing: bool,
 }
 
 /// The stores asked what's on sale, each apart (by the names shown).
@@ -837,6 +892,9 @@ pub(super) struct VnState {
     /// The game the phone's runtime is playing (its saves synced when it
     /// closes).
     pub(super) playing: Option<u32>,
+    /// When the phone's runtime was asked to run a game's installer (see
+    /// Installed::installer): what it installed is looked for since then.
+    pub(super) installing_since: Option<std::time::SystemTime>,
     /// Games played but not synced since, looked for (once, at start).
     pending_looked: bool,
     pub(super) settings: VnSettings,
@@ -1698,6 +1756,12 @@ pub(super) enum VnMsg {
     RemulatorReady {
         id: u32,
         result: Result<(), String>,
+    },
+    /// A game's installer run on the phone: where it put the game (its
+    /// folder, and its program in it), or why it couldn't be found.
+    InstalledFound {
+        id: u32,
+        result: Result<(PathBuf, PathBuf), String>,
     },
     RunnerGot(Result<runners::Runner, String>),
 }
@@ -3058,6 +3122,7 @@ impl App {
                     }
                 }
             }
+            VnMsg::InstalledFound { id, result } => self.installed_found(id, result),
             VnMsg::RemulatorReady { id, result } => match result {
                 Ok(()) => self.start_game(id),
                 Err(e) => {
@@ -4453,6 +4518,7 @@ impl App {
                         jast: None,
                         store: None,
                         demo: false,
+                        installer: false,
                     };
                     let title = self.vn.vn(id).map(|v| v.title.clone()).unwrap_or_default();
                     if let Some(e) = self.vn.library.find_mut(id) {
@@ -4506,6 +4572,34 @@ impl App {
             g.exe = l.program;
             fixed = true;
         }
+        // (A release of its installer set up with its crack's program, as
+        // an earlier Ichioshi set it up, which closes at once away from the
+        // game's data: its installer, run first, as it's set up now.)
+        let title = (self.vn.library.find(id))
+            .map(|e| e.vn.title.clone())
+            .unwrap_or_default();
+        if let Some(g) = self
+            .vn
+            .library
+            .find_mut(id)
+            .and_then(|e| e.installed.as_mut())
+            && g.steam.is_none()
+            && !g.installer
+            && install::in_crack_folder(&g.exe)
+            && let Some(installer) = install::release_installer(&g.dir, &title)
+            && let Ok(form) = install::form_of(&g.dir.join(&installer))
+        {
+            tracing::info!(
+                "{}: a crack's program, its release's installer instead, {}",
+                g.exe.display(),
+                installer.display()
+            );
+            g.args = install::silent_args(form, &format!("D:\\{}", install::INSTALLED)).join(" ");
+            g.exe = installer;
+            g.working_dir = PathBuf::new();
+            g.installer = true;
+            fixed = true;
+        }
         if fixed && let Err(e) = self.vn.library.save() {
             tracing::warn!("couldn't save the library: {e:#}");
         }
@@ -4541,8 +4635,18 @@ impl App {
                 fullscreen: o.fullscreen.unwrap_or(true),
                 steam_app: game.steam.unwrap_or(0),
                 sync_only: false,
+                installing: game.installer,
             });
             self.vn.playing = Some(id);
+            self.vn.installing_since = game.installer.then(std::time::SystemTime::now);
+            return;
+        }
+        // (Its release's installer not yet run, as the phone leaves it: a
+        // computer runs it as it sets the game up.)
+        if game.installer {
+            let err = "its installer hasn't been run: download it again here, and it's run as it's set up";
+            self.vn.errors.insert(id, err.into());
+            self.set_error(format!("Couldn't start it: {err}"));
             return;
         }
         // NVIDIA's driver updated and not yet running: no game can draw
@@ -5564,11 +5668,93 @@ impl App {
     }
 
     /// The phone's runtime closed (its game, played `played` seconds):
-    /// its time counted, its saves synced.
-    pub(crate) fn vn_game_closed(&mut self, played: u64) {
-        if let Some(id) = self.vn.playing.take() {
-            self.record_played(id, played);
-            self.game_closed(id);
+    /// its time counted, its saves synced. A game's installer's
+    /// (`drive_c`: where its Windows' drive C: is): the game it installed
+    /// looked for.
+    pub(crate) fn vn_game_closed(&mut self, played: u64, drive_c: &str) {
+        let Some(id) = self.vn.playing.take() else {
+            return;
+        };
+        if let Some(since) = self.vn.installing_since.take() {
+            self.installer_closed(id, since, drive_c);
+            return;
+        }
+        self.record_played(id, played);
+        self.game_closed(id);
+    }
+
+    /// A game's installer, run on the phone, closed: the game looked for
+    /// where it put it (see install::take_installed: moved into the
+    /// game's folder from its Windows' drive C:), its kept patches put in.
+    fn installer_closed(&mut self, id: u32, since: std::time::SystemTime, drive_c: &str) {
+        let Some(e) = self.vn.library.find(id) else {
+            return;
+        };
+        let Some(game) = e.installed.clone().filter(|g| g.installer) else {
+            return;
+        };
+        let title = e.vn.title.clone();
+        let drive_c = (!drive_c.is_empty()).then(|| PathBuf::from(drive_c));
+        self.set_info(format!("Looking for what {title}'s installer installed…"));
+        self.spawn(async move {
+            let result =
+                tokio::task::spawn_blocking(move || -> anyhow::Result<(PathBuf, PathBuf)> {
+                    let (dir, exe) = install::take_installed_or_own(
+                        &game.dir,
+                        drive_c.as_deref(),
+                        since,
+                        &title,
+                    )?;
+                    // (Its patches, kept till now: put in where it is. One
+                    // that's an installer can't be run here.)
+                    let home = dir
+                        .join(&exe)
+                        .parent()
+                        .map(Path::to_owned)
+                        .unwrap_or_else(|| dir.clone());
+                    let no_runner = |_: &Path| -> anyhow::Result<std::process::Command> {
+                        anyhow::bail!("no runner here")
+                    };
+                    for p in install::kept_patches(&game.dir) {
+                        if let Err(e) =
+                            install::patch(&p, &home, &install::Starts::Under(&no_runner), &[])
+                        {
+                            tracing::warn!("{}: its patch couldn't be put in: {e:#}", p.display());
+                        }
+                    }
+                    let _ = std::fs::remove_dir_all(game.dir.join(install::PATCHES_KEPT));
+                    Ok((dir, exe))
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| format!("{e:#}")));
+            Msg::Vn(VnMsg::InstalledFound { id, result })
+        });
+    }
+
+    /// Where a game's installer, run on the phone, put the game: it's
+    /// started from there now.
+    fn installed_found(&mut self, id: u32, result: Result<(PathBuf, PathBuf), String>) {
+        let title = self.vn.vn(id).map(|v| v.title.clone()).unwrap_or_default();
+        match result {
+            Ok((dir, exe)) => {
+                if let Some(g) = (self.vn.library.find_mut(id)).and_then(|e| e.installed.as_mut()) {
+                    g.working_dir = exe.parent().map(Path::to_owned).unwrap_or_default();
+                    g.exe = exe;
+                    g.args = String::new();
+                    g.bytes = play::size_of(&dir);
+                    g.dir = dir;
+                    g.installer = false;
+                }
+                self.vn.save_library();
+                self.vn.errors.remove(&id);
+                self.set_info(format!("{title} is installed: Play starts it"));
+            }
+            Err(e) => {
+                let err = format!("Couldn't find the game its installer installed: {e}");
+                self.vn.errors.insert(id, err.clone());
+                self.set_error(err);
+            }
         }
     }
 }
@@ -5813,6 +5999,7 @@ async fn get_game(
             jast: None,
             store: None,
             demo: false,
+            installer: false,
         });
     }
     if cfg!(target_os = "android") {
@@ -6003,6 +6190,7 @@ async fn install_from_installer(
         jast: None,
         store: None,
         demo: false,
+        installer: false,
     })
 }
 
@@ -6115,6 +6303,128 @@ mod tests {
 #[cfg(test)]
 mod store_filters {
     use super::*;
+
+    /// A release of its installer, set up on the phone (its installer kept
+    /// for Play to run, its patch kept for after): the runtime closed, the
+    /// game it installed on its drive C: is taken into the game's folder,
+    /// the patch put in, and Play starts the game now; its installer's
+    /// time isn't played. On a computer, one left so: said, not run.
+    #[cfg(unix)]
+    #[test]
+    fn a_games_installer_run_on_the_phone() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        let root = dir.path().join("vns");
+        let vn = Vn {
+            id: 17,
+            title: "Lamp Street".into(),
+            ..Default::default()
+        };
+        app.vn.known.insert(17, vn.clone());
+        let game = app
+            .vn
+            .library
+            .add(&vn, Vec::new(), &root)
+            .folder
+            .join("Game");
+        let put = |p: &Path, bytes: &[u8]| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        put(&game.join("LAMPsetup.exe"), b"MZ an installer");
+        put(&game.join("Crack/lamp.exe"), b"MZ cracked");
+        let patch = dir.path().join("Voices.zip");
+        {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&patch).unwrap());
+            z.start_file("voice.pak", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut z, b"voices").unwrap();
+            z.finish().unwrap();
+        }
+        install::keep_patches(std::slice::from_ref(&patch), &game).unwrap();
+        // (As an earlier Ichioshi set it up: its crack's program.)
+        app.vn.library.find_mut(17).unwrap().installed = Some(Installed {
+            store: Some("ryuugames:lamp-street".into()),
+            os: "windows".into(),
+            dir: game.clone(),
+            exe: "Crack/lamp.exe".into(),
+            working_dir: "Crack".into(),
+            ..Default::default()
+        });
+        // Its installer instead, run first.
+        app.start_rightly(17);
+        let g = app.vn.library.find(17).unwrap().installed.clone().unwrap();
+        assert_eq!(
+            (g.exe.as_path(), g.working_dir.as_path(), g.installer),
+            (Path::new("LAMPsetup.exe"), Path::new(""), true)
+        );
+        // On a computer: not run as the game.
+        app.start_game(17);
+        assert!(
+            (app.vn.errors.get(&17)).is_some_and(|e| e.contains("installer hasn't been run")),
+            "{:?}",
+            app.vn.errors.get(&17)
+        );
+        // The phone's runtime ran it (Play, as start_game on the phone
+        // leaves it): it installed the game on its drive C:.
+        app.vn.playing = Some(17);
+        app.vn.installing_since = Some(std::time::SystemTime::now());
+        std::thread::sleep(Duration::from_millis(50));
+        let drive_c = dir
+            .path()
+            .join("imagefs/home/xuser-ichioshi-lamp/.wine/drive_c");
+        let installed = drive_c.join("Program Files (x86)/Lamp Soft/Lamp Street");
+        put(&installed.join("lamp.exe"), b"MZ the game");
+        put(&installed.join("lamp.pak"), b"data");
+        app.vn_game_closed(600, &drive_c.display().to_string());
+        assert_eq!(app.vn.playing, None);
+        let start = Instant::now();
+        while app
+            .vn
+            .library
+            .find(17)
+            .unwrap()
+            .installed
+            .as_ref()
+            .unwrap()
+            .installer
+        {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{:?}",
+                app.vn.errors.get(&17)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+            app.duties();
+        }
+        let e = app.vn.library.find(17).unwrap();
+        let g = e.installed.as_ref().unwrap();
+        assert_eq!(
+            (g.dir.as_path(), g.exe.as_path(), g.working_dir.as_path()),
+            (
+                game.as_path(),
+                Path::new("Installed/Lamp Street/lamp.exe"),
+                Path::new("Installed/Lamp Street")
+            )
+        );
+        assert_eq!(std::fs::read(game.join(&g.exe)).unwrap(), b"MZ the game");
+        assert_eq!(
+            std::fs::read(game.join("Installed/Lamp Street/voice.pak")).unwrap(),
+            b"voices"
+        );
+        assert!(!game.join(install::PATCHES_KEPT).exists());
+        assert_eq!(e.played, 0, "an installer's time isn't played");
+        assert!(!app.vn.errors.contains_key(&17));
+    }
 
     /// On a Steam Deck: a downloaded game added to Steam's library (Steam
     /// to start it through Ichioshi), said on its page; started from Steam,

@@ -614,7 +614,13 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
         }));
     } else if let Some(g) = entry.and_then(|e| e.installed.as_ref()) {
         let windows = g.os == "windows" && play::os_here() != "windows";
-        let mut buttons = vec![ui.button("▶  Play", Some(vn(VnAction::Play(id))))];
+        // (Its release's installer, not yet run: run first, by Play.)
+        let play = if g.installer {
+            "▶  Run its installer"
+        } else {
+            "▶  Play"
+        };
+        let mut buttons = vec![ui.button(play, Some(vn(VnAction::Play(id))))];
         // (A Steam game's saves synced with Steam Cloud without playing.)
         if g.steam.is_some() {
             buttons.push(ui.button(
@@ -625,8 +631,13 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
         buttons.push(ui.button("Delete its files", Some(vn(VnAction::Uninstall(id)))));
         game.push(json!({
             "buttons": buttons,
-            "text": format!("From {} · {}{}", g.source_said(), fmt_bytes(g.bytes),
-                if windows { " · run by Ichioshi's Windows runtime" } else { "" }),
+            "text": if g.installer {
+                format!("From {} · {} · a release of its installer: it installs the game, \
+                    then Play starts it", g.source_said(), fmt_bytes(g.bytes))
+            } else {
+                format!("From {} · {}{}", g.source_said(), fmt_bytes(g.bytes),
+                    if windows { " · run by Ichioshi's Windows runtime" } else { "" })
+            },
         }));
         // How the runtime runs it (each not picked: Settings').
         if windows {

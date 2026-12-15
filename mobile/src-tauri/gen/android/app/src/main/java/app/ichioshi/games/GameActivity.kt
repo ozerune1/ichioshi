@@ -75,8 +75,14 @@ class GameActivity : Activity() {
         const val EXTRA_STEAM_APP = "steamApp"
         /** A Steam game's saves synced with Steam Cloud, not played: see syncOnly. */
         const val EXTRA_SYNC_ONLY = "syncOnly"
+        /** It's a game's installer (its release's), not the game: its
+         * time isn't played, and it's left when it closes, however soon. */
+        const val EXTRA_INSTALLING = "installing"
         /** In its result: how long the game ran (seconds). */
         const val RESULT_PLAYED = "played"
+        /** In its result: where its Windows' drive C: is (what an installer
+         * installed is looked for there). */
+        const val RESULT_DRIVE_C = "driveC"
     }
 
     private lateinit var status: TextView
@@ -114,6 +120,10 @@ class GameActivity : Activity() {
      * after, as after playing (afterSteamGame). Its time isn't counted.
      */
     private val syncOnly by lazy { steamApp > 0 && intent.getBooleanExtra(EXTRA_SYNC_ONLY, false) }
+    /** A game's installer run (see EXTRA_INSTALLING). */
+    private val installing by lazy { steamApp <= 0 && intent.getBooleanExtra(EXTRA_INSTALLING, false) }
+    /** Its prefix's drive C: (said back as it closes). */
+    @Volatile private var driveC = ""
     /** The game's process seen running (a Steam game's: Steam started it). */
     @Volatile private var gameSeen = false
     /** When the game was first seen running, and last (its time played). */
@@ -268,6 +278,7 @@ class GameActivity : Activity() {
             if (closing) return
             say("Setting up its Windows…", null)
             val container = container(ready) ?: return fail("Couldn't set up its Windows (Wine prefix).", null)
+            driveC = File(container.rootDir, ".wine/drive_c").path
             if (closing) return
             // A Steam game: Steam's client in the prefix (got the first
             // time), the game in its library.
@@ -520,6 +531,11 @@ class GameActivity : Activity() {
                     val ran = System.currentTimeMillis() - started
                     when {
                         closing -> {}
+                        // An installer: done (or given up), however soon;
+                        // what it installed is looked for. Stopped by
+                        // Wine: said, with what Wine said.
+                        installing && code == 0 -> runOnUiThread { finish() }
+                        installing -> fail("Its installer stopped (code $code) after ${ran / 1000} seconds.", null)
                         // Steam's client closed: after the game or when asked
                         // (back to Ichioshi), or before it started (said).
                         // (Steam restarts itself after updating: still running,
@@ -620,6 +636,8 @@ class GameActivity : Activity() {
         val cover = TextView(this).apply {
             text = if (syncOnly) {
                 "Syncing ${intent.getStringExtra(EXTRA_TITLE) ?: "the game"}'s saves with Steam Cloud…"
+            } else if (installing) {
+                "Starting ${intent.getStringExtra(EXTRA_TITLE) ?: "the game"}'s installer…"
             } else {
                 "Starting ${intent.getStringExtra(EXTRA_TITLE) ?: "the game"}…"
             }
@@ -1392,8 +1410,8 @@ class GameActivity : Activity() {
 
     /** Closing: how long the game ran said back (its time counted). */
     override fun finish() {
-        val played = if (firstSeenAt > 0 && !syncOnly) (lastSeenAt - firstSeenAt) / 1000 else 0L
-        setResult(RESULT_OK, android.content.Intent().putExtra(RESULT_PLAYED, played))
+        val played = if (firstSeenAt > 0 && !syncOnly && !installing) (lastSeenAt - firstSeenAt) / 1000 else 0L
+        setResult(RESULT_OK, android.content.Intent().putExtra(RESULT_PLAYED, played).putExtra(RESULT_DRIVE_C, driveC))
         super.finish()
     }
 

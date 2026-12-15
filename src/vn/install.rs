@@ -11,6 +11,7 @@
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 
@@ -935,10 +936,315 @@ fn passed_over(rel: &Path) -> Option<&'static str> {
     if NOT.iter().any(|n| stem.contains(n)) {
         return Some("a setup's or a helper's name");
     }
+    // (A release's crack: a program to put over the installed game's, not
+    // one that starts the game where it is, its data not beside it.)
+    if in_crack_folder(rel) {
+        return Some("in a crack's folder");
+    }
     if rel.components().count() > DEEPEST {
         return Some("too far down");
     }
     None
+}
+
+/// Whether a program (`rel`, in a game's folder) is in a crack's folder.
+pub fn in_crack_folder(rel: &Path) -> bool {
+    (rel.parent().into_iter())
+        .flat_map(Path::components)
+        .any(|c| crack_folder(&c.as_os_str().to_string_lossy()))
+}
+
+/// Whether a folder's name says it holds a crack ("Crack", "NoDVD").
+fn crack_folder(name: &str) -> bool {
+    const CRACK: &[&str] = &["crack", "cracked", "crackfix", "nodvd", "nocd"];
+    (name.split(|c: char| !c.is_alphanumeric())).any(|w| CRACK.contains(&w.to_lowercase().as_str()))
+}
+
+/// Whether a Windows program's name (`stem`, lowercased) says it installs
+/// ("lamp setup", "install"): not an uninstaller's, nor DirectX's or a
+/// runtime's.
+fn installer_named(stem: &str) -> bool {
+    const PARTS: &[&str] = &[
+        "unins",
+        "redist",
+        "dxsetup",
+        "dxwebsetup",
+        "directx",
+        "dotnet",
+        "vc_",
+        "oalinst",
+        "physx",
+    ];
+    (stem.contains("setup") || stem.contains("install")) && !PARTS.iter().any(|p| stem.contains(p))
+}
+
+/// Where a release's installer is told to install its game, in the
+/// game's folder (when it can be told: Inno Setup's and NSIS's).
+pub const INSTALLED: &str = "Installed";
+
+/// A release of the game's installer, not of the game installed: a
+/// Windows program at its folder's top named as a setup ("Lamp
+/// Setup.exe", "install.exe") or made by Inno Setup or NSIS, and no other
+/// program there to start the game (what's further down being the
+/// installer's data's, or a crack's). Its installer (relative to `dir`):
+/// the one named like the game, else the biggest.
+pub fn release_installer(dir: &Path, title: &str) -> Option<PathBuf> {
+    let top: Vec<PathBuf> = (std::fs::read_dir(dir).into_iter().flatten().flatten())
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
+        .collect();
+    let stem = |p: &Path| {
+        p.file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default()
+    };
+    let (installers, others): (Vec<PathBuf>, Vec<PathBuf>) = top.into_iter().partition(|p| {
+        let s = stem(p);
+        installer_named(&s)
+            || (!s.starts_with("unins")
+                && form_of(p).is_ok_and(|k| matches!(k, Form::Inno | Form::Nsis)))
+    });
+    if installers.is_empty() {
+        return None;
+    }
+    // (The game's own program beside it, or its launcher: it's installed.)
+    let game_at_top = (others.iter())
+        .filter_map(|p| p.strip_prefix(dir).ok())
+        .any(|rel| passed_over(rel).is_none());
+    if game_at_top || renpy_launcher(dir).is_some() || release_launcher(dir).is_some() {
+        return None;
+    }
+    let wanted = squeeze(title);
+    (installers.into_iter())
+        .max_by_key(|p| {
+            let s = squeeze(&stem(p));
+            let core = s.trim_end_matches("setup").trim_end_matches("install");
+            let named = !wanted.is_empty()
+                && !core.is_empty()
+                && (s.contains(&wanted) || wanted.contains(core));
+            (named, p.metadata().map(|m| m.len()).unwrap_or(0))
+        })
+        .and_then(|p| p.strip_prefix(dir).ok().map(Path::to_owned))
+}
+
+/// A name's letters and digits only, lowercased ("Lamp Street!" →
+/// "lampstreet").
+fn squeeze(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Where a Wine prefix's drive C: is (Proton's in its pfx), if it's made.
+pub fn drive_c_of(prefix: &Path) -> Option<PathBuf> {
+    [prefix.join("pfx/drive_c"), prefix.join("drive_c")]
+        .into_iter()
+        .find(|d| d.is_dir())
+}
+
+/// Folders an installer may have put a game in, on a drive C:
+/// (`drive_c`): its Program Files folders, and its top.
+fn install_roots(drive_c: &Path) -> Vec<PathBuf> {
+    vec![
+        drive_c.join("Program Files (x86)"),
+        drive_c.join("Program Files"),
+        drive_c.to_owned(),
+    ]
+}
+
+/// Folders that are Windows' own (or Wine's, or Ichioshi's), on a drive C:
+/// and in its Program Files: never a game's an installer made.
+const WINDOWS_OWN: &[&str] = &[
+    "windows",
+    "users",
+    "programdata",
+    "program files",
+    "program files (x86)",
+    "common files",
+    "internet explorer",
+    "windows media player",
+    "windows nt",
+    "windows mail",
+    "windows photo viewer",
+    "windows defender",
+    "windowsapps",
+    "microsoft",
+    "microsoft.net",
+    "ichioshi",
+    "steam",
+    INSTALLED,
+];
+
+/// Where an installer run since `since` put a game: a folder in one of
+/// `roots` made (or changed) since, not one of Windows' own, with a
+/// program in it to start the game (see guess_exe); of those, the one
+/// whose program or name is the game's (`title`), else the biggest. The
+/// folder, and its program (relative to it).
+fn installed_since(
+    roots: &[PathBuf],
+    since: SystemTime,
+    title: &str,
+) -> Option<(PathBuf, PathBuf)> {
+    let wanted = squeeze(title);
+    let mut best: Option<((bool, u64), PathBuf, PathBuf)> = None;
+    for root in roots {
+        for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            if !p.is_dir()
+                || name.starts_with('.')
+                || WINDOWS_OWN.iter().any(|w| w.eq_ignore_ascii_case(&name))
+            {
+                continue;
+            }
+            let made = (e.metadata().and_then(|m| m.modified())).is_ok_and(|t| t >= since);
+            if !made {
+                continue;
+            }
+            let Some(program) = guess_exe(&p, title) else {
+                continue;
+            };
+            let program_stem = program.file_stem().unwrap_or_default().to_string_lossy();
+            let named = !wanted.is_empty()
+                && [squeeze(&name), squeeze(&program_stem)]
+                    .iter()
+                    .any(|s| !s.is_empty() && (s.contains(&wanted) || wanted.contains(s.as_str())));
+            let size: u64 = (files_in(&p).iter())
+                .filter_map(|f| f.metadata().ok())
+                .map(|m| m.len())
+                .sum();
+            if best.as_ref().is_none_or(|(k, _, _)| (named, size) > *k) {
+                best = Some(((named, size), p, program));
+            }
+        }
+    }
+    best.map(|(_, p, program)| (p, program))
+}
+
+/// A release's game, its installer run (since `since`), found where the
+/// installer put it: in the game's folder (`game`), as it was told
+/// (INSTALLED) or in a folder of its own; or on its Windows' drive C:
+/// (`drive_c`, its Wine prefix's; on Windows, this computer's Program
+/// Files). One on a prefix's drive C: is moved into the game's folder
+/// (INSTALLED), as the rest of the game is, and a link to it left where it
+/// was (where the installer wrote down it is). The game's folder, and its
+/// program (relative to it).
+pub fn take_installed(
+    game: &Path,
+    drive_c: Option<&Path>,
+    since: SystemTime,
+    title: &str,
+) -> Result<(PathBuf, PathBuf)> {
+    let into = game.join(INSTALLED);
+    if let Some(p) = guess_exe(&into, title) {
+        return Ok((game.to_owned(), Path::new(INSTALLED).join(p)));
+    }
+    let mut roots = vec![game.to_owned()];
+    if let Some(c) = drive_c {
+        roots.extend(install_roots(c));
+    }
+    if cfg!(windows) {
+        for v in ["ProgramFiles(x86)", "ProgramFiles"] {
+            roots.extend(std::env::var_os(v).map(PathBuf::from));
+        }
+    }
+    let (found, program) = installed_since(&roots, since, title).context(
+        "its installer closed, and nothing it installed has a program to start the game \
+         (installed where Ichioshi looks: the game's folder, drive D: on the phone, or Program Files)",
+    )?;
+    tracing::info!("its installer put the game in {}", found.display());
+    if let Ok(rel) = found.strip_prefix(game) {
+        return Ok((game.to_owned(), rel.join(program)));
+    }
+    // (On Windows, where it was installed: Windows knows it there.)
+    if cfg!(windows) {
+        return Ok((found, program));
+    }
+    move_over(&found, &into)
+        .with_context(|| format!("couldn't move it from {} into its folder", found.display()))?;
+    std::fs::remove_dir_all(&found)
+        .with_context(|| format!("couldn't clear {} after moving it", found.display()))?;
+    #[cfg(unix)]
+    if let Err(e) = std::os::unix::fs::symlink(&into, &found) {
+        tracing::warn!("couldn't link {} to its new place: {e}", found.display());
+    }
+    Ok((game.to_owned(), Path::new(INSTALLED).join(program)))
+}
+
+/// As take_installed; its installer having installed nothing to be found,
+/// the release's own program (see guess_exe), if it has one: what was
+/// taken for its installer wasn't the game's (a tool's: "Install
+/// Fonts.exe").
+pub fn take_installed_or_own(
+    game: &Path,
+    drive_c: Option<&Path>,
+    since: SystemTime,
+    title: &str,
+) -> Result<(PathBuf, PathBuf)> {
+    take_installed(game, drive_c, since, title).or_else(|e| match guess_exe(game, title) {
+        Some(own) => {
+            tracing::info!("{e:#}: its own program taken, {}", own.display());
+            Ok((game.to_owned(), own))
+        }
+        None => Err(e),
+    })
+}
+
+/// Where a game's patches wait, in its folder, for its installer to have
+/// been run (on the phone, run when it's first played).
+pub const PATCHES_KEPT: &str = ".patches";
+
+/// A game's patches (`files`: each one's first file, its parts beside
+/// it), kept in its folder (PATCHES_KEPT) to be put in once its installer
+/// has run. The first of each, as kept, in turn.
+pub fn keep_patches(files: &[PathBuf], game: &Path) -> Result<Vec<PathBuf>> {
+    let kept = game.join(PATCHES_KEPT);
+    std::fs::create_dir_all(&kept)?;
+    let mut firsts = Vec::new();
+    for (i, f) in files.iter().enumerate() {
+        // (Each in a folder of its own: its parts together, apart from others'.)
+        let to = kept.join(format!("{i:02}"));
+        std::fs::create_dir_all(&to)?;
+        let (set, _) = crate::vn::free_sites::part_of(f);
+        let parts: Vec<PathBuf> = (f.parent().map(files_in).unwrap_or_default().into_iter())
+            .filter(|p| p.parent() == f.parent())
+            .filter(|p| p == f || crate::vn::free_sites::part_of(p).0 == set)
+            .collect();
+        for p in parts {
+            let Some(name) = p.file_name() else { continue };
+            if std::fs::rename(&p, to.join(name)).is_err() {
+                std::fs::copy(&p, to.join(name))
+                    .with_context(|| format!("couldn't keep {}", p.display()))?;
+            }
+        }
+        if let Some(name) = f.file_name() {
+            firsts.push(to.join(name));
+        }
+    }
+    Ok(firsts)
+}
+
+/// The patches kept in a game's folder (see keep_patches), in turn: each
+/// one's first file.
+pub fn kept_patches(game: &Path) -> Vec<PathBuf> {
+    let mut sets: Vec<PathBuf> = (std::fs::read_dir(game.join(PATCHES_KEPT))
+        .into_iter()
+        .flatten()
+        .flatten())
+    .map(|e| e.path())
+    .filter(|p| p.is_dir())
+    .collect();
+    sets.sort();
+    sets.iter()
+        .filter_map(|set| {
+            let files = files_in(set);
+            (files.iter())
+                .find(|f| crate::vn::free_sites::part_of(f).1 == 1)
+                .or(files.first())
+                .cloned()
+        })
+        .collect()
 }
 
 /// The program that starts a game installed in `dir` (relative to it): a
@@ -953,12 +1259,6 @@ pub fn guess_exe(dir: &Path, title: &str) -> Option<PathBuf> {
     if let Some(l) = release_launcher(dir) {
         return Some(l.program);
     }
-    let squeeze = |s: &str| -> String {
-        s.chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect()
-    };
     let wanted = squeeze(title);
     let mut best: Option<(usize, bool, u64, PathBuf)> = None;
     for f in files_in(dir) {
@@ -1471,6 +1771,207 @@ mod tests {
         std::fs::remove_dir_all(&game).unwrap();
         std::fs::create_dir_all(&game).unwrap();
         assert_eq!(what_is_in(&game), "its folder is empty");
+    }
+
+    /// A release of a game's installer (its setup at the top, its data
+    /// beside it, a crack's folder): its crack's program isn't taken for
+    /// the game's, and its installer is found. A release of the game
+    /// installed, with a crack's folder or a settings program named
+    /// "setup" beside it: its own program, no installer.
+    #[test]
+    fn a_release_of_its_installer() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Game");
+        let put = |rel: &str, bytes: &[u8]| {
+            let p = game.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        put("LAMPsetup.exe", b"MZ an installer of its own kind");
+        put("data.pak", b"its installer's pictures");
+        put("product/lamp.pak", b"the game's data");
+        put(
+            "Crack/lamp.exe",
+            b"MZ the game's program, cracked: a bigger one",
+        );
+        put("Site.url", b"[InternetShortcut]");
+        assert_eq!(guess_exe(&game, "Lamp Street"), None);
+        assert!(
+            what_is_in(&game).contains("Crack/lamp.exe (in a crack's folder)"),
+            "{}",
+            what_is_in(&game)
+        );
+        assert_eq!(
+            release_installer(&game, "Lamp Street"),
+            Some(PathBuf::from("LAMPsetup.exe"))
+        );
+        // (One made by Inno Setup, named as the game: its installer too.)
+        std::fs::remove_file(game.join("LAMPsetup.exe")).unwrap();
+        put("Lamp Street.exe", b"MZ Inno Setup Setup Data (6.2.0)");
+        assert_eq!(
+            release_installer(&game, "Lamp Street"),
+            Some(PathBuf::from("Lamp Street.exe"))
+        );
+
+        // The game installed, its crack beside it: its own program.
+        std::fs::remove_dir_all(&game).unwrap();
+        put("Lamp.exe", b"MZ the game");
+        put("Crack/Lamp.exe", b"MZ the game, cracked, a bigger one");
+        put("Setup.exe", b"MZ its settings");
+        assert_eq!(guess_exe(&game, "Lamp"), Some(PathBuf::from("Lamp.exe")));
+        assert_eq!(release_installer(&game, "Lamp"), None);
+        // (A crack's folder by its other names.)
+        for name in ["Crack", "crack fix", "NoDVD", "Lamp [Cracked]"] {
+            assert!(crack_folder(name), "{name}");
+        }
+        for name in ["Crackle Street", "Lamp", "data"] {
+            assert!(!crack_folder(name), "{name}");
+        }
+    }
+
+    /// A release's installer run (one of its own kind, its windows shown:
+    /// it installs where it likes, on its prefix's drive C:), and the game
+    /// found where it put it: moved into the game's folder, a link to it
+    /// left where it was (where the installer wrote down it is). Folders
+    /// it didn't make, or Windows' own it changed, aren't it; nor is the
+    /// release's own data.
+    #[cfg(unix)]
+    #[test]
+    fn an_installers_game_found_where_it_put_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Game");
+        let drive_c = dir.path().join("prefix/pfx/drive_c");
+        let put = |p: &Path, bytes: &[u8]| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        put(&game.join("LAMPsetup.exe"), b"MZ an installer");
+        put(
+            &game.join("product/lamp.exe"),
+            b"MZ the game, to be installed",
+        );
+        put(&game.join("Crack/lamp.exe"), b"MZ the game, cracked");
+        // (Another game's, from before: not it.)
+        put(
+            &drive_c.join("Program Files (x86)/Old Soft/Old.exe"),
+            b"MZ another game",
+        );
+        put(&drive_c.join("windows/system32/notepad.exe"), b"MZ");
+        assert_eq!(
+            drive_c_of(&dir.path().join("prefix")),
+            Some(drive_c.clone())
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let since = SystemTime::now();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // (What it installs: the game in its maker's folder, a program in
+        // Windows' own Common Files.)
+        let installs = format!(
+            "mkdir -p '{c}/Program Files (x86)/Lamp Soft/Lamp Street' '{c}/Program Files (x86)/Common Files/Lamp' \
+             && printf 'MZ the game' > '{c}/Program Files (x86)/Lamp Soft/Lamp Street/lamp.exe' \
+             && printf 'data' > '{c}/Program Files (x86)/Lamp Soft/Lamp Street/lamp.pak' \
+             && printf 'MZ' > '{c}/Program Files (x86)/Common Files/Lamp/helper.exe'",
+            c = drive_c.display()
+        );
+        let make = |_: &Path| -> Result<Command> {
+            let mut c = Command::new("sh");
+            c.arg("-c").arg(&installs);
+            Ok(c)
+        };
+        let installer = release_installer(&game, "Lamp Street").unwrap();
+        run_installer(
+            &game.join(installer),
+            &game.join(INSTALLED),
+            &Starts::Under(&make),
+        )
+        .unwrap();
+        let (at, exe) = take_installed(&game, Some(&drive_c), since, "Lamp Street").unwrap();
+        assert_eq!(
+            (at.as_path(), exe.as_path()),
+            (game.as_path(), Path::new("Installed/Lamp Street/lamp.exe"))
+        );
+        assert_eq!(std::fs::read(game.join(&exe)).unwrap(), b"MZ the game");
+        assert!(game.join("Installed/Lamp Street/lamp.pak").is_file());
+        // (Where the installer put it: a link to it now.)
+        let was = drive_c.join("Program Files (x86)/Lamp Soft");
+        assert!(was.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(
+            std::fs::read(was.join("Lamp Street/lamp.exe")).unwrap(),
+            b"MZ the game"
+        );
+        assert!(
+            drive_c
+                .join("Program Files (x86)/Old Soft/Old.exe")
+                .is_file()
+        );
+        // (Found again, as it is now: where it was told.)
+        let again = take_installed(&game, Some(&drive_c), since, "Lamp Street").unwrap();
+        assert_eq!(again, (game.clone(), exe));
+
+        // An installer that put nothing anywhere: said; unless the release
+        // has a program of its own (what was taken for its installer being
+        // a tool's): that one.
+        let empty = dir.path().join("Empty");
+        put(&empty.join("setup.exe"), b"MZ");
+        let e = take_installed_or_own(&empty, Some(&drive_c), SystemTime::now(), "Lamp Street")
+            .unwrap_err();
+        assert!(format!("{e:#}").contains("its installer closed"), "{e:#}");
+        let tool = dir.path().join("Tool");
+        put(&tool.join("Install Fonts.exe"), b"MZ fonts");
+        put(&tool.join("Lamp Street/lamp.exe"), b"MZ the game");
+        assert_eq!(
+            release_installer(&tool, "Lamp Street"),
+            Some(PathBuf::from("Install Fonts.exe"))
+        );
+        assert_eq!(
+            take_installed_or_own(&tool, Some(&drive_c), SystemTime::now(), "Lamp Street").unwrap(),
+            (tool.clone(), PathBuf::from("Lamp Street/lamp.exe"))
+        );
+
+        // One told where (Inno Setup's, NSIS's): found there.
+        let told = dir.path().join("Told");
+        put(&told.join("Installed/Lamp.exe"), b"MZ");
+        assert_eq!(
+            take_installed(&told, None, SystemTime::now(), "Lamp").unwrap(),
+            (told.clone(), PathBuf::from("Installed/Lamp.exe"))
+        );
+    }
+
+    /// A game's patches kept till its installer has run (on the phone):
+    /// each in turn, a RAR's parts together; put in after.
+    #[test]
+    fn patches_kept_for_after_its_installer() {
+        let dir = tempfile::tempdir().unwrap();
+        let downloads = dir.path().join(".downloads");
+        let game = dir.path().join("Game");
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::create_dir_all(&game).unwrap();
+        for name in [
+            "Lamp Patch.part1.rar",
+            "Lamp Patch.part2.rar",
+            "Lamp Street.part1.rar",
+        ] {
+            std::fs::write(downloads.join(name), name).unwrap();
+        }
+        zip_of(&downloads.join("Voices.zip"), &[("voice.pak", b"voices")]);
+        let kept = keep_patches(
+            &[
+                downloads.join("Lamp Patch.part1.rar"),
+                downloads.join("Voices.zip"),
+            ],
+            &game,
+        )
+        .unwrap();
+        assert_eq!(kept, kept_patches(&game));
+        let names: Vec<String> = kept.iter().map(|p| file_name(p)).collect();
+        assert_eq!(names, ["Lamp Patch.part1.rar", "Voices.zip"]);
+        assert!(kept[0].with_file_name("Lamp Patch.part2.rar").is_file());
+        // (Another set's parts: left.)
+        assert!(downloads.join("Lamp Street.part1.rar").is_file());
+        let home = game.join("Installed");
+        std::fs::create_dir_all(&home).unwrap();
+        patch(&kept[1], &home, &Starts::Itself, &[]).unwrap();
+        assert_eq!(std::fs::read(home.join("voice.pak")).unwrap(), b"voices");
     }
 
     /// A Windows program's bytes: its PE header (for this machine), then

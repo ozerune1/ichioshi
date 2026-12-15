@@ -74,6 +74,10 @@ pub struct Installed {
     pub store: Option<String>,
     /// It's the game's demo (a store's free one), not the game.
     pub demo: bool,
+    /// What starts it (`exe`, with `args`) is its release's installer, not
+    /// yet run (on the phone: run when it's first played, the game then
+    /// found where it installed it).
+    pub installer: bool,
 }
 
 impl Installed {

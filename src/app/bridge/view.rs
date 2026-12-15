@@ -80,10 +80,13 @@ pub enum Command {
         apps: Vec<u32>,
     },
     /// The runtime's game screen closed (its game's saves are synced),
-    /// the game having run this many seconds.
+    /// the game having run this many seconds; where its Windows' drive
+    /// C: is (what a game's installer installed is looked for there).
     GameClosed {
         #[serde(default)]
         played: u64,
+        #[serde(default)]
+        drive_c: String,
     },
     /// Google Drive's OAuth client file, which the phone's picker copied in
     /// (or what it couldn't, or what wasn't a JSON file).
@@ -168,7 +171,7 @@ pub(super) fn command(app: &mut App, core: &mut Core, command: Command) -> Value
             }
         }
         Command::SteamSignedIn { account, apps } => app.steam_phone_signed_in(account, apps),
-        Command::GameClosed { played } => app.vn_game_closed(played),
+        Command::GameClosed { played, drive_c } => app.vn_game_closed(played, &drive_c),
         Command::DriveClientPicked { failed, other } => drive::client_picked(app, failed, other),
     }
     Value::Null
@@ -684,6 +687,7 @@ mod tests {
             fullscreen: false,
             steam_app: 0,
             sync_only: false,
+            installing: false,
         };
         app.vn.launch = Some(lamp.clone());
         act(&mut app, &mut core, Action::Vn(VnAction::Play(17)));
@@ -1071,9 +1075,9 @@ mod tests {
 
         // The game's screen closed: the game it was isn't playing any more.
         let closed: Command = serde_json::from_value(json!({"do": "game_closed"})).unwrap();
-        assert!(matches!(closed, Command::GameClosed { played: 0 }));
+        assert!(matches!(closed, Command::GameClosed { played: 0, .. }));
         app.vn.playing = Some(17);
-        app.vn_game_closed(0);
+        app.vn_game_closed(0, "");
         assert_eq!(app.vn.playing, None);
     }
 
