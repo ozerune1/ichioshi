@@ -91,6 +91,15 @@ re!(
     r"\s(\d{1,3})\s*[-~]\s*(\d{1,3})(?:\s|$|[(\[])"
 );
 re!(EP_WORD, r"(?i)\b(?:(?:EP|Episode)\s?|E)(\d{1,4})\b");
+// A file's "Show 04", "Show 04v2", "04": a number on its own at the end of
+// its name (once its tags are cut off). Three digits at most, so a year's
+// isn't one.
+re!(BARE_NUMBER, r"^(?:(.*?)\s+)?(\d{1,3})(?:v\d)?$");
+// Words a number after which isn't an episode's ("Season 2", "Vol 3").
+re!(
+    NOT_EPISODE_WORD,
+    r"(?i)\b(?:season|part|cour|vol|volume|disc|disk|cd|side|movie|film)\.?$"
+);
 re!(RESOLUTION, r"(?i)(2160|1080|720|576|480)[pi]\b");
 re!(UHD, r"(?i)\b(4K|UHD)\b");
 re!(
@@ -543,14 +552,19 @@ pub fn episode_of_file(name: &str) -> Option<u32> {
 }
 
 /// Which episode each file is (`files`: names and sizes), in their order.
-/// For an anime of one episode (a film), its largest video that has no
-/// episode number (and isn't an extra) is episode 1, unless a file says it
-/// is.
+/// Videos named "[Group] Show 04 [BD].mkv" are numbered too (see
+/// [`number_bare_files`]). For an anime of one episode (a film), its
+/// largest video that has no episode number (and isn't an extra) is
+/// episode 1, unless a file says it is.
 pub fn episodes_of_files(files: &[(&str, u64)], one_episode: bool) -> Vec<Option<u32>> {
     let mut out: Vec<Option<u32>> = files
         .iter()
         .map(|(n, _)| episode_of_file(n.rsplit('/').next().unwrap_or(n)))
         .collect();
+    // (A film's "Show 2 [BD]" is its sequel's number, not an episode's.)
+    if !one_episode {
+        number_bare_files(files, &mut out);
+    }
     if one_episode && !out.contains(&Some(1)) {
         let main = files
             .iter()
@@ -569,6 +583,69 @@ pub fn episodes_of_files(files: &[(&str, u64)], one_episode: bool) -> Vec<Option
     out
 }
 
+/// Number the videos nothing else numbered whose names end in a number on
+/// its own, "[Group] Show 04 [BD][1080p].mkv" (some BD batches' way). Read
+/// only from files, among their batch's or folder's, never from a release's
+/// title, where "Show 2 [1080p]" is as likely its second season. A file
+/// whose name is another's with words added ("Show FLAG 1", "Show Picture
+/// Drama 2" beside "Show 03" or "Show - 01") is an extra, not an episode.
+fn number_bare_files(files: &[(&str, u64)], out: &mut [Option<u32>]) {
+    let found: Vec<(usize, String, u32)> = files
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| out[*i].is_none())
+        .filter_map(|(i, (path, _))| {
+            let (name, n) = bare_number(file_name(path))?;
+            Some((i, name, n))
+        })
+        .collect();
+    // The shows' names: the bare-numbered files', and those numbered the
+    // usual way.
+    let names: Vec<String> = found
+        .iter()
+        .map(|(_, name, _)| name.clone())
+        .chain(files.iter().zip(out.iter()).filter_map(|((path, _), ep)| {
+            ep.map(|_| {
+                let name = file_name(path);
+                parse(name.rsplit_once('.').map_or(name, |(s, _)| s)).series
+            })
+        }))
+        .filter(|name| !name.is_empty())
+        .collect();
+    for (i, name, n) in found {
+        let extra = names.iter().any(|show| {
+            name.strip_prefix(show.as_str())
+                .is_some_and(|rest| rest.starts_with(' '))
+        });
+        if !extra {
+            out[i] = Some(n);
+        }
+    }
+}
+
+/// A video named "[Group] Show 04 [BD][1080p].mkv": its name ("show",
+/// normalized) and the number on its own at the end of it, before its tags.
+fn bare_number(file: &str) -> Option<(String, u32)> {
+    if is_extra(file) || !crate::remux::is_video(std::path::Path::new(file)) {
+        return None;
+    }
+    let stem = file
+        .rsplit_once('.')
+        .map_or(file, |(s, _)| s)
+        .replace('_', " ");
+    let rest = LEADING_BRACKETS.replace(&stem, "");
+    let head = rest.split(['[', '(']).next().unwrap_or_default().trim();
+    let c = BARE_NUMBER.captures(head)?;
+    let name = c.get(1).map_or("", |m| m.as_str());
+    let n: u32 = c[2].parse().ok()?;
+    (n > 0 && !NOT_EPISODE_WORD.is_match(name)).then(|| (normalize(name), n))
+}
+
+/// A path's last part (a torrent's paths use `/`, Windows' folders `\`).
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
 /// An opening, ending, preview or the like (not the work itself).
 fn is_extra(name: &str) -> bool {
     static EXTRA: LazyLock<Regex> = LazyLock::new(|| {
@@ -581,7 +658,80 @@ fn is_extra(name: &str) -> bool {
 
 #[cfg(test)]
 mod episode_tests {
-    use super::{episode_of_file, episodes_of_files};
+    use super::{episode_of_file, episodes_of_files, parse};
+
+    /// A BD batch whose files say "Show 04", no dash or "E" before the
+    /// number: its episodes are numbered, its extras aren't (a trailer, a
+    /// creditless ending, the character songs, "FLAG 0", a picture drama).
+    #[test]
+    fn numbers_a_batchs_files_without_a_dash() {
+        let names = [
+            "[CMS] Lamp Street (BD)/[CMS] Lamp Street 04 [BD][1080p-FLAC][826719D4].mkv",
+            "[CMS] Lamp Street (BD)/[CMS] Lamp Street 01 [BD][1080p-FLAC][C9D8CAE4].mkv",
+            "[CMS] Lamp Street (BD)/[CMS] Lamp Street 12 [BD][1080p-FLAC][54872ADB].mkv",
+            "[CMS] Lamp Street (BD)/[CMS] Lamp Street 07v2 [BD][1080p-FLAC].mkv",
+            "[CMS] Lamp Street (BD)/[CMS] Lamp Street Trailer 01 [BD][1080p-FLAC][C005A636].mkv",
+            "[CMS] Lamp Street (BD)/[CMS] Lamp Street NCOP [BD][1080p-FLAC][E579034F].mkv",
+            "[CMS] Lamp Street (BD)/[CMS] Lamp Street NCED 08 [BD][1080p-FLAC][2D4A7913].mkv",
+            "[CMS] Lamp Street (BD)/[CMS] Lamp Street FLAG 0 [BD][1080p-FLAC][B5026783].mkv",
+            "[CMS] Lamp Street (BD)/[CMS] Lamp Street FLAG 1 [BD][1080p-FLAC].mkv",
+            "[CMS] Lamp Street (BD)/[CMS] Lamp Street Picture Drama 2 [BD][1080p-FLAC].mkv",
+            "[CMS] Lamp Street (BD)/[CMS] Night Tide - Happy Song (Side 2) [BD][1080p-FLAC].mkv",
+            "[CMS] Lamp Street (BD)/[CMS] Night Tide - ALL 4 YOU (Side 1) [BD][1080p-FLAC].mkv",
+            "[CMS] Lamp Street (BD)/[CMS] Lamp Street 05 [BD][1080p-FLAC].ass",
+        ];
+        let files: Vec<(&str, u64)> = names.iter().map(|n| (*n, 1 << 30)).collect();
+        assert_eq!(
+            episodes_of_files(&files, false),
+            [
+                Some(4),
+                Some(1),
+                Some(12),
+                Some(7),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None
+            ]
+        );
+        // One episode of it downloaded, alone in its folder; and beside an
+        // episode from another release (an extra's still not one).
+        let one = "[CMS] Lamp Street 04 [BD][1080p-FLAC][826719D4].mkv";
+        assert_eq!(episodes_of_files(&[(one, 1)], false), [Some(4)]);
+        assert_eq!(
+            episodes_of_files(
+                &[
+                    ("Lamp Street - 01.mkv", 1),
+                    (one, 1),
+                    ("Lamp Street Picture Drama 2.mkv", 1)
+                ],
+                false
+            ),
+            [Some(1), Some(4), None]
+        );
+        for (name, ep) in [
+            ("[Grp]_Lamp_Street_09_[BD].mkv", Some(9)),
+            ("03.mkv", Some(3)),
+            ("Lamp Street 11.mkv", Some(11)),
+            ("Lamp Street Season 2 [BD].mkv", None),
+            ("Lamp Street Vol 3 [BD].mkv", None),
+            ("Lamp Street 2019 [BD].mkv", None),
+            ("Lamp Street 00 [BD].mkv", None),
+        ] {
+            assert_eq!(episodes_of_files(&[(name, 1)], false), [ep], "{name}");
+        }
+        // A film's sequel number isn't an episode: the film is episode 1.
+        let film = "[Grp] Night Tide 2 [BD 1080p].mkv";
+        assert_eq!(episodes_of_files(&[(film, 1 << 30)], true), [Some(1)]);
+        // A release's title is read as before: "Show 2" may be a season.
+        assert_eq!(parse("[Grp] Night Tide 2 [1080p]").episodes, None);
+        assert_eq!(episode_of_file(one), None, "only among files");
+    }
 
     /// A film's file has no episode number: it's episode 1 (of a film, not
     /// of a series); its extras aren't.
