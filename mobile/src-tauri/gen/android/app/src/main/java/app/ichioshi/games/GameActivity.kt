@@ -83,6 +83,8 @@ class GameActivity : Activity() {
         /** In its result: where its Windows' drive C: is (what an installer
          * installed is looked for there). */
         const val RESULT_DRIVE_C = "driveC"
+        /** In its saved state: it's the game started again with Box64 (retryWithBox64). */
+        private const val STATE_RETRIED = "retriedWithBox64"
     }
 
     private lateinit var status: TextView
@@ -98,6 +100,12 @@ class GameActivity : Activity() {
     @Volatile private var lastOutput = 0L
     private val listen = com.winlator.core.Callback<String> { line ->
         lastOutput = System.currentTimeMillis()
+        // (Its 32-bit code at an instruction FEX won't run: Box64's next, see retryWithBox64.)
+        // (Not Steam's: its prefix is every Steam game's, and Steam's client 32-bit.)
+        if (!fexRejected && steamApp <= 0 && Emulator32.rejected(line) && Emulator32.isFex(gameContainer?.emulator)) {
+            fexRejected = true
+            Log.w(TAG, "FEX wouldn't run the game's 32-bit code: $line")
+        }
         // (Steam's client saying it's stuck: see waitForCloud.)
         if (steamApp > 0 && "appears to have stalled" in line) steamStalledAt = lastOutput
         synchronized(lastLines) {
@@ -111,6 +119,13 @@ class GameActivity : Activity() {
     }
     @Volatile private var closing = false
     private var logFile: File? = null
+    /** The game's prefix (its "emulator" what runs its 32-bit code). */
+    @Volatile private var gameContainer: Container? = null
+    /** Its 32-bit code stopped at an instruction FEX wouldn't run (see Emulator32). */
+    @Volatile private var fexRejected = false
+    private val retrying = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** This is the game started again with Box64 (its logs then go on, not over the first's). */
+    private var retried = false
     /** Its Steam app (0: not a Steam game). */
     private val steamApp by lazy { intent.getIntExtra(EXTRA_STEAM_APP, 0) }
     /**
@@ -155,6 +170,7 @@ class GameActivity : Activity() {
     @SuppressLint("SetTextI18n")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        retried = savedInstanceState?.getBoolean(STATE_RETRIED) == true
         // (Back on newer Android: through its dispatcher.)
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
@@ -190,6 +206,10 @@ class GameActivity : Activity() {
         frame.addView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         setContentView(frame)
         record()
+        if (retried) {
+            status.text = "Starting it again with Box64…"
+            toast("The phone's x86 emulator, FEX, couldn't run this game's code (an instruction it doesn't run in 32-bit games yet, such as AVX's): starting it again with Box64, the other one. It's kept for this game.")
+        }
         // (GameNative's app sets up its controller manager as it starts;
         // the window handler asks it.)
         try {
@@ -213,7 +233,8 @@ class GameActivity : Activity() {
             val f = File(folder, "ichioshi-logcat.log")
             logcat = ProcessBuilder("logcat", "-v", "threadtime", "-T", "1")
                 .redirectErrorStream(true)
-                .redirectOutput(f)
+                // (Started again with Box64: after the first try's, which says why.)
+                .redirectOutput(if (retried) ProcessBuilder.Redirect.appendTo(f) else ProcessBuilder.Redirect.to(f))
                 .start()
             logcatFile = f
         } catch (e: Exception) {
@@ -278,6 +299,8 @@ class GameActivity : Activity() {
             if (closing) return
             say("Setting up its Windows…", null)
             val container = container(ready) ?: return fail("Couldn't set up its Windows (Wine prefix).", null)
+            gameContainer = container
+            Log.i(TAG, "its 32-bit code: ${if (Emulator32.isFex(container.emulator)) "FEX" else "Box64 (WOWBox64)"}")
             driveC = File(container.rootDir, ".wine/drive_c").path
             if (closing) return
             // A Steam game: Steam's client in the prefix (got the first
@@ -524,6 +547,7 @@ class GameActivity : Activity() {
                 // isn't here) in place of Steam's steamclient64.dll, and
                 // Steam stopped: "unable to load native steamclient library".
                 if (steamApp > 0) vars.put("PROTON_DISABLE_LSTEAMCLIENT", "1")
+                for ((k, v) in Emulator32.vars(container.emulator)) vars.put(k, v)
                 launcher.setEnvVars(vars)
                 val started = System.currentTimeMillis()
                 launcher.setTerminationCallback { code ->
@@ -531,6 +555,7 @@ class GameActivity : Activity() {
                     val ran = System.currentTimeMillis() - started
                     when {
                         closing -> {}
+                        fexRejected && steamApp <= 0 -> retryWithBox64()
                         // An installer: done (or given up), however soon;
                         // what it installed is looked for. Stopped by
                         // Wine: said, with what Wine said.
@@ -556,7 +581,9 @@ class GameActivity : Activity() {
                 // Wine's output: beside the game (ichioshi-wine.log).
                 try {
                     val f = File(File(intent.getStringExtra(EXTRA_DIR) ?: filesDir.path).parentFile ?: filesDir, "ichioshi-wine.log")
-                    log = java.io.PrintWriter(java.io.FileWriter(f, false))
+                    // (Started again with Box64: after the first try's, which says why.)
+                    log = java.io.PrintWriter(java.io.FileWriter(f, retried))
+                    if (retried) log?.println("ichioshi: started again, its 32-bit code with Box64 (WOWBox64), FEX having stopped at an instruction of it")
                     logFile = f
                 } catch (e: Exception) {
                     Log.w(TAG, "no log", e)
@@ -799,6 +826,10 @@ class GameActivity : Activity() {
                     val grace = if (installing) 15_000L else 2_000L
                     if (goneSince == 0L) goneSince = now
                     else if (now - goneSince >= grace) {
+                        if (fexRejected && steamApp <= 0) {
+                            retryWithBox64()
+                            return@thread
+                        }
                         if (steamApp > 0) {
                             afterSteamGame()
                             return@thread
@@ -810,6 +841,35 @@ class GameActivity : Activity() {
                 }
             }
         }
+    }
+
+    /**
+     * Its 32-bit code stopped at an instruction FEX wouldn't run (see
+     * Emulator32): Box64 runs its 32-bit code from now on (its prefix keeps
+     * it), and the game's started again, this screen made anew (the first
+     * try's Wine stopped as it goes; its logs gone on from, not over).
+     */
+    private fun retryWithBox64() {
+        if (!retrying.compareAndSet(false, true)) return
+        val container = gameContainer ?: return runOnUiThread { finish() }
+        Log.w(TAG, "starting the game again, its 32-bit code with Box64 (WOWBox64)")
+        listen.call("ichioshi: FEX wouldn't run an instruction of the game's 32-bit code: starting it again with Box64 (WOWBox64)")
+        try {
+            container.emulator = Emulator32.BOX64
+            container.saveData()
+        } catch (e: Exception) {
+            return fail("FEX, the phone's x86 emulator, couldn't run this game's code, and Box64 (the other one) couldn't be set for it.", e)
+        }
+        runOnUiThread {
+            if (closing || isFinishing) return@runOnUiThread
+            retried = true
+            recreate()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_RETRIED, retried)
     }
 
     /** Whether a game's (a Windows program's from outside C:\windows) process runs. */
