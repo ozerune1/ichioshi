@@ -5963,6 +5963,80 @@ fn browses_nhentai_instead_of_anilist() {
     );
 }
 
+/// A BD batch whose files say "Show 01", no dash before the number: its
+/// episodes are there to download (each from its row, and all at once), not
+/// every button greyed out as if the release had none of them.
+#[test]
+fn downloads_from_a_batch_named_without_dashes() {
+    let _net = crate::mock_http::mocked();
+    use crate::debrid::jobs::tests::make_torrent;
+    use crate::mock_http::{Resp, mock};
+
+    let torrent = make_torrent(
+        "[Grp] Show (BD)",
+        &[
+            ("[Grp] Show 02 [BD][1080p-FLAC][0662C7FB].mkv", 1000),
+            ("[Grp] Show 01 [BD][1080p-FLAC][C9D8CAE4].mkv", 1000),
+            ("[Grp] Show 03 [BD][1080p-FLAC][E1225A6E].mkv", 1000),
+            ("[Grp] Show NCOP [BD][1080p-FLAC][E579034F].mkv", 100),
+            ("[Grp] Show FLAG 1 [BD][1080p-FLAC][B5026783].mkv", 100),
+        ],
+    );
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(mock(move |req| {
+        if let Some(r) = details_reply(req) {
+            return r;
+        }
+        match req.target.split('?').next().unwrap() {
+            "/download/777.torrent" => Resp::binary(200, torrent.clone()),
+            other => panic!("unexpected {other}"),
+        }
+    }));
+    *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = Some(server.clone());
+    let _reset = ResetNyaa;
+    let _details = DetailsMocked::at(&server);
+    let base = tempfile::tempdir().unwrap();
+    let mut h = app_harness(base.path());
+    h.app.page = anime_page(
+        1,
+        3,
+        Some(crate::seadex::Release {
+            group: "Grp".into(),
+            is_best: false,
+            dual_audio: false,
+            tracker: "Nyaa".into(),
+            url: "https://nyaa.si/view/777".into(),
+            info_hash: "0".repeat(40),
+            tags: vec![],
+            files: vec![],
+        }),
+    );
+    wait_until(&mut h, "its release read", has_release);
+    let Page::Anime(ap) = &h.app.page else {
+        unreachable!()
+    };
+    let crate::app::library_ui::Coverage::Batch { listing, files } = h.app.coverage(ap) else {
+        unreachable!()
+    };
+    let names: Vec<(u32, &str)> = files
+        .iter()
+        .map(|(ep, i)| {
+            let f = listing.files.iter().find(|f| f.index == *i).unwrap();
+            (*ep, f.path.rsplit('/').next().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (1, "[Grp] Show 01 [BD][1080p-FLAC][C9D8CAE4].mkv"),
+            (2, "[Grp] Show 02 [BD][1080p-FLAC][0662C7FB].mkv"),
+            (3, "[Grp] Show 03 [BD][1080p-FLAC][E1225A6E].mkv"),
+        ],
+        "each episode's file; the opening and FLAG 1 aren't episodes"
+    );
+    assert!(shows(&h, "↓  Download 3 missing"));
+}
+
 /// A torrent holding a manga's volume and the chapters after it, picked
 /// for both: one download of it, with every file wanted (not two, the
 /// second's files replacing the first's).
