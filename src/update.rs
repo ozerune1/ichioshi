@@ -282,13 +282,50 @@ pub async fn download(
     let have = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
     if have != asset.size || check(&dest, asset).await.is_err() {
         let _ = std::fs::remove_file(&dest);
-        crate::debrid::jobs::fetch(http, &asset.url, &dest, asset.size, cancel, progress).await?;
+        fetch_retrying(http, &asset.url, &dest, asset.size, cancel, progress).await?;
     }
     if let Err(e) = check(&dest, asset).await {
         let _ = std::fs::remove_file(&dest);
         return Err(e);
     }
     Ok(dest)
+}
+
+/// `url` fetched to `dest`, tried again from where it stopped while the
+/// connection keeps dropping but the file keeps coming (see
+/// [`crate::net::Retries`]).
+async fn fetch_retrying(
+    http: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    len: u64,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(u64, f64),
+) -> Result<()> {
+    let mut retries = crate::net::Retries::downloads();
+    let on_disk = || {
+        std::fs::metadata(crate::debrid::jobs::part_path(dest))
+            .map(|m| m.len())
+            .unwrap_or(0)
+    };
+    let mut furthest = on_disk();
+    loop {
+        let e = match crate::debrid::jobs::fetch(http, url, dest, len, cancel, &mut progress).await
+        {
+            Ok(()) => return Ok(()),
+            Err(e) => e,
+        };
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) || !crate::net::passing(&e) {
+            return Err(e);
+        }
+        let got = on_disk();
+        let Some(wait) = retries.after(got > furthest) else {
+            return Err(e);
+        };
+        furthest = furthest.max(got);
+        tracing::warn!("update download: {e:#}; trying again in {wait:?}");
+        crate::net::wait_unless(wait, cancel).await;
+    }
 }
 
 /// Whether `file` has the SHA-256 GitHub gives for it (fine if it gives none).
@@ -754,6 +791,7 @@ pub fn update_now(state_dir: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::sync::Arc;
 
     fn temp(name: &str) -> PathBuf {
         let dir =
@@ -1039,6 +1077,56 @@ mod tests {
             .unwrap_err();
         assert!(e.to_string().contains("SHA-256"), "{e}");
         assert!(!got.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An update whose connection keeps dropping is fetched from where it
+    /// stopped until it's all here (it was given up after 30 seconds).
+    #[test]
+    fn a_dropped_update_download_is_resumed() {
+        use crate::mock_http::{CUT_AFTER, Resp, mock};
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let body: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        let (served, asked) = (body.clone(), Arc::new(Mutex::new(Vec::new())));
+        let seen = asked.clone();
+        let base = rt.block_on(mock(move |req| {
+            let from: usize = req
+                .headers
+                .get("range")
+                .and_then(|r| r.strip_prefix("bytes=")?.strip_suffix('-')?.parse().ok())
+                .unwrap_or(0);
+            seen.lock().unwrap().push(from);
+            Resp {
+                status: if from > 0 { 206 } else { 200 },
+                headers: vec![
+                    ("Content-Range".into(), format!("bytes {from}-4999/5000")),
+                    (CUT_AFTER.into(), "1000".into()),
+                ],
+                body: served[from..].to_vec(),
+            }
+        }));
+        let dir = temp("dropped");
+        let probe = dir.join("probe");
+        std::fs::write(&probe, &body).unwrap();
+        let asset = Asset {
+            name: "Ichioshi-linux-x86_64.tar.gz".into(),
+            url: format!("{base}/download"),
+            size: body.len() as u64,
+            sha256: Some(sha256(&probe).unwrap()),
+        };
+        let no = AtomicBool::new(false);
+        let got = rt
+            .block_on(download(
+                &crate::net::download_client(),
+                &asset,
+                &dir,
+                &no,
+                |_, _| {},
+            ))
+            .unwrap();
+        assert_eq!(std::fs::read(&got).unwrap(), body);
+        assert_eq!(*asked.lock().unwrap(), [0, 1000, 2000, 3000, 4000]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

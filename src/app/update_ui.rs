@@ -181,7 +181,8 @@ impl App {
             have: have.clone(),
             cancel: cancel.clone(),
         };
-        let http = self.http.clone();
+        // Not the app's client: its 30 seconds would cut the download.
+        let http = crate::net::download_client();
         let ctx = self.ctx.clone();
         self.spawn(async move {
             let result = async {

@@ -1523,8 +1523,8 @@ impl Gui {
                     text("Waiting to save").size(12).color(FAINT).into(),
                     small("Stop", Some(offline(OfflineAction::Cancel(j.id)))),
                 ),
-                Saving::Getting => (
-                    row![
+                Saving::Getting => {
+                    let progress: Element<'_, Message> = row![
                         bar(j.fraction(), ACCENT, 4.0).length(80),
                         text(format!("{:.0}%", j.fraction() * 100.0))
                             .size(12)
@@ -1533,9 +1533,23 @@ impl Gui {
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center)
-                    .into(),
-                    small("Stop", Some(offline(OfflineAction::Cancel(j.id)))),
-                ),
+                    .into();
+                    // (Waiting to try again by itself: why, as its tip.)
+                    let progress = match j.note() {
+                        Some(note) => with_tip(
+                            row![progress, text("retrying").size(12).color(GOLD)]
+                                .spacing(6)
+                                .align_y(Alignment::Center)
+                                .into(),
+                            note,
+                        ),
+                        None => progress,
+                    };
+                    (
+                        progress,
+                        small("Stop", Some(offline(OfflineAction::Cancel(j.id)))),
+                    )
+                }
                 Saving::Failed(e) => (
                     with_tip(text("Couldn't save").size(12).color(RED).into(), e.clone()),
                     small("Retry", Some(offline(OfflineAction::Retry(j.id)))),

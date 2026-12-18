@@ -954,10 +954,11 @@ impl Gui {
             c = c.push(
                 row![
                     weak(format!(
-                        "Downloading {}… {} of {}",
+                        "Downloading {}… {} of {}{}",
                         d.release.name,
                         fmt_bytes(done),
-                        fmt_bytes(total)
+                        fmt_bytes(total),
+                        (d.progress.note()).map_or_else(String::new, |n| format!(" · {n}"))
                     )),
                     small("Cancel", Some(vn(VnAction::CancelRunner))),
                 ]

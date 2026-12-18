@@ -323,6 +323,8 @@ pub struct Live {
     pub total: Option<u64>,
     /// Bytes a second.
     pub speed: f64,
+    /// Why it's waiting to be tried again, and when (none: it isn't).
+    pub note: Option<String>,
 }
 
 impl Live {
@@ -422,6 +424,7 @@ impl Manager {
                         done: 0,
                         total: None,
                         speed: 0.0,
+                        note: None,
                     })),
                     cancel: Arc::default(),
                 }
@@ -498,6 +501,7 @@ impl Manager {
                     done: 0,
                     total: None,
                     speed: 0.0,
+                    note: None,
                 })),
                 cancel: Arc::default(),
             });
@@ -581,6 +585,7 @@ impl Manager {
                 done: 0,
                 total: None,
                 speed: 0.0,
+                note: None,
             };
             self.save(&entries);
         }
@@ -649,23 +654,47 @@ impl Manager {
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let mut tries = 0u32;
+            // Tried again by itself: while the connection's what fails
+            // (see crate::net::Retries: for as long as it gets further),
+            // else (the site's answer) twice more.
+            let mut retries = crate::net::Retries::downloads();
+            let mut furthest = live.lock().unwrap().done;
+            let mut refused = 0u32;
             let result = loop {
                 match me.run(id, &live, &cancel).await {
                     Ok(file) => break Ok(file),
                     Err(e) if cancel.load(Ordering::Relaxed) => break Err(e),
                     Err(e) => {
-                        tries += 1;
-                        if tries >= 3 {
+                        let wait = if crate::net::passing(&e) {
+                            let done = live.lock().unwrap().done;
+                            let wait = retries.after(done > furthest);
+                            furthest = furthest.max(done);
+                            wait
+                        } else {
+                            refused += 1;
+                            (refused < 3).then(|| {
+                                if cfg!(test) {
+                                    Duration::from_millis(50)
+                                } else {
+                                    Duration::from_secs(5 * u64::from(refused))
+                                }
+                            })
+                        };
+                        let Some(wait) = wait else { break Err(e) };
+                        let again = crate::net::said_wait(wait);
+                        tracing::warn!("stream download {id}: {e:#}; trying again {again}");
+                        {
+                            let mut l = live.lock().unwrap();
+                            l.speed = 0.0;
+                            l.note =
+                                Some(format!("{}; trying again {again}", crate::net::brief(&e)));
+                        }
+                        (me.notify)();
+                        crate::net::wait_unless(wait, &cancel).await;
+                        live.lock().unwrap().note = None;
+                        if cancel.load(Ordering::Relaxed) {
                             break Err(e);
                         }
-                        tracing::warn!("stream download {id}: {e:#}; trying again");
-                        let wait = if cfg!(test) {
-                            Duration::from_millis(50)
-                        } else {
-                            Duration::from_secs(5 * u64::from(tries))
-                        };
-                        tokio::time::sleep(wait).await;
                     }
                 }
             };

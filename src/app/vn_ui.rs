@@ -678,7 +678,7 @@ impl Download {
     pub(super) fn said(&self) -> String {
         let total = self.progress.total.load(Ordering::Relaxed);
         let done = self.progress.done.load(Ordering::Relaxed);
-        match (self.from, total) {
+        let said = match (self.from, total) {
             (_, 0) => self.what.clone(),
             ("Steam", _) => format!("{} · {:.0}%", self.what, self.progress.fraction() * 100.0),
             (from, _) => format!(
@@ -686,6 +686,11 @@ impl Download {
                 super::fmt_bytes(done),
                 super::fmt_bytes(total)
             ),
+        };
+        // (Waiting to try again: why, and when.)
+        match self.progress.note() {
+            Some(note) => format!("{said} · {note}"),
+            None => said,
         }
     }
 }
@@ -3577,7 +3582,8 @@ impl App {
                     progress: progress.clone(),
                 });
                 self.vn.runner_error = None;
-                let http = self.http.clone();
+                // (Not the app's client: its 30 seconds would cut the download.)
+                let http = crate::net::download_client();
                 let own = self.runners_dir();
                 self.spawn(async move {
                     let result = runners::install(&http, &release, &own, progress)
@@ -6118,10 +6124,12 @@ async fn install_from_installer(
     let mut paths = Vec::new();
     for (_, link) in &pick.files {
         let url = gog::downlink(http, access, link).await?;
-        let mut resp = http
-            .get(&url)
-            .timeout(Duration::from_secs(6 * 3600))
-            .send()
+        // (Not the app's client: its 30 seconds would cut the download.)
+        let ask = || {
+            let http = crate::net::download_client();
+            Some(http.get(&url).timeout(Duration::from_secs(6 * 3600)))
+        };
+        let resp = crate::vn::filehosts::answer(&ask, &progress)
             .await?
             .error_for_status()?;
         let name = resp
@@ -6131,18 +6139,7 @@ async fn install_from_installer(
             .map(|n| urlencoding_decode(&n))
             .unwrap_or_else(|| "setup".into());
         let path = store.join(crate::engine::sanitize_folder_name(&name));
-        let mut f = tokio::fs::File::create(&path).await?;
-        use tokio::io::AsyncWriteExt;
-        while let Some(chunk) = resp.chunk().await? {
-            if progress.cancel.load(Ordering::Relaxed) {
-                bail!("cancelled");
-            }
-            f.write_all(&chunk).await?;
-            progress
-                .done
-                .fetch_add(chunk.len() as u64, Ordering::Relaxed);
-        }
-        f.flush().await?;
+        crate::vn::filehosts::save(resp, &ask, &path, None, &progress).await?;
         paths.push(path);
     }
     let first = paths
@@ -6230,18 +6227,19 @@ async fn install_from_installer(
 /// "setup%20x.exe" read as "setup x.exe".
 /// A file downloaded into `dir` (its name: the answer's, else the link's;
 /// `request`: asking for it), its size added
-/// to `progress`'s total; stopped when it's cancelled.
+/// to `progress`'s total; stopped when it's cancelled. A store that can't
+/// be reached, or drops the connection, is asked again (see
+/// [`crate::vn::filehosts::save`]).
 async fn fetch_to(
     request: reqwest::RequestBuilder,
     dir: &Path,
     progress: Arc<gog::Progress>,
 ) -> anyhow::Result<PathBuf> {
     use anyhow::bail;
-    use tokio::io::AsyncWriteExt;
     std::fs::create_dir_all(dir)?;
-    let mut resp = request
-        .timeout(Duration::from_secs(6 * 3600))
-        .send()
+    // (Asked again, the same, when the connection fails it.)
+    let ask = || (request.try_clone()).map(|r| r.timeout(Duration::from_secs(6 * 3600)));
+    let resp = crate::vn::filehosts::answer(&ask, &progress)
         .await?
         .error_for_status()?;
     // (A page in place of the file: a store's sign-in, or its check.)
@@ -6269,17 +6267,7 @@ async fn fetch_to(
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "download".into());
     let path = dir.join(crate::engine::sanitize_folder_name(&name));
-    let mut f = tokio::fs::File::create(&path).await?;
-    while let Some(chunk) = resp.chunk().await? {
-        if progress.cancel.load(Ordering::Relaxed) {
-            bail!("cancelled");
-        }
-        f.write_all(&chunk).await?;
-        progress
-            .done
-            .fetch_add(chunk.len() as u64, Ordering::Relaxed);
-    }
-    f.flush().await?;
+    crate::vn::filehosts::save(resp, &ask, &path, None, &progress).await?;
     Ok(path)
 }
 

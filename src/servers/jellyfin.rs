@@ -126,6 +126,10 @@ impl Jellyfin {
             bail!("Jellyfin refused the sign-in (sign in again in Settings)");
         }
         if !status.is_success() {
+            // (Busy, or restarting: what downloads from it tries again.)
+            if crate::net::passing_status(status.as_u16()) {
+                return Err(crate::net::Passing(format!("Jellyfin answered HTTP {status}")).into());
+            }
             bail!("Jellyfin answered HTTP {status}");
         }
         Ok(resp)

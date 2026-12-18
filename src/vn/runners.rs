@@ -641,14 +641,14 @@ pub async fn releases(http: &reqwest::Client) -> Result<Vec<Release>> {
 
 /// `release` downloaded and unpacked into `own` (its folder replacing one
 /// of the same name), with its progress kept in `progress` (cancelled
-/// there).
+/// there); a connection that drops resumed (see
+/// [`crate::vn::filehosts::save`]).
 pub async fn install(
     http: &reqwest::Client,
     release: &Release,
     own: &Path,
     progress: Arc<Progress>,
 ) -> Result<Runner> {
-    use tokio::io::AsyncWriteExt;
     let part = own.join(".downloading");
     tokio::fs::create_dir_all(&part).await?;
     let ext = if release.url.ends_with(".tar.gz") {
@@ -657,32 +657,25 @@ pub async fn install(
         "tar.xz"
     };
     let file = part.join(format!("{}.{ext}", release.name));
-    let mut resp = http
-        .get(local(&release.url))
-        .header("User-Agent", "Ichioshi")
-        .send()
-        .await?
-        .error_for_status()
+    let ask = || {
+        Some(
+            http.get(local(&release.url))
+                .header("User-Agent", "Ichioshi"),
+        )
+    };
+    let resp = crate::vn::filehosts::answer(&ask, &progress)
+        .await
+        .and_then(|r| Ok(r.error_for_status()?))
         .with_context(|| format!("downloading {}", release.name))?;
     progress.total.store(
         resp.content_length().unwrap_or(release.size),
         Ordering::Relaxed,
     );
     progress.done.store(0, Ordering::Relaxed);
-    let mut out = tokio::fs::File::create(&file).await?;
-    while let Some(chunk) = resp.chunk().await? {
-        if progress.cancel.load(Ordering::Relaxed) {
-            drop(out);
-            let _ = tokio::fs::remove_file(&file).await;
-            bail!("cancelled");
-        }
-        out.write_all(&chunk).await?;
-        progress
-            .done
-            .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+    if let Err(e) = crate::vn::filehosts::save(resp, &ask, &file, None, &progress).await {
+        let _ = tokio::fs::remove_file(&file).await;
+        return Err(e.context(format!("downloading {}", release.name)));
     }
-    out.flush().await?;
-    drop(out);
 
     let own = own.to_owned();
     let name = release.name.clone();

@@ -286,8 +286,18 @@ fn offline(ui: &mut Ui, j: &crate::app::offline_ui::OfflineJob) -> Value {
     let len = j.len.load(std::sync::atomic::Ordering::Relaxed);
     let have = j.have.load(std::sync::atomic::Ordering::Relaxed);
     let speed = *j.speed.lock().unwrap();
+    let note = j.note();
     let (status, tone) = match &j.state {
         Saving::Waiting => ("Waiting its turn".to_owned(), "muted"),
+        // (Tried again by itself, a while after the connection dropped.)
+        Saving::Getting if note.is_some() => {
+            let note = note.unwrap_or_default();
+            if len == 0 {
+                (note, "warn")
+            } else {
+                (format!("{:.0}% · {note}", j.fraction() * 100.0), "warn")
+            }
+        }
         Saving::Getting if len == 0 => ("Asking Jellyfin for it…".to_owned(), "accent"),
         Saving::Getting => {
             let mut s = format!(
@@ -564,6 +574,10 @@ fn stream_card(ui: &mut Ui, v: &crate::streams::View, key: String) -> Value {
         None => fmt_bytes(have),
     };
     let detail = match &v.live.phase {
+        // (Waiting to be tried again by itself: why, and when.)
+        Phase::Starting | Phase::Downloading if v.live.note.is_some() => {
+            format!("{sizes} · {}", v.live.note.as_deref().unwrap_or_default())
+        }
         Phase::Queued => "Waiting for the episodes before it".to_owned(),
         Phase::Starting => format!("Reading its page on {site}…"),
         Phase::Downloading => format!("{sizes} · Downloading from {site}"),

@@ -223,6 +223,8 @@ object SteamPhone {
     class Download(val job: Job) {
         @Volatile var fraction = 0f
         @Volatile var status = "Asking Steam…"
+        /** Pieces of the game downloaded (whether a try got anywhere). */
+        val chunks = java.util.concurrent.atomic.AtomicLong()
     }
 
     /** A game's Windows files from Steam into `dir`. */
@@ -260,6 +262,7 @@ object SteamPhone {
             override fun onChunkCompleted(depotId: Int, depotPercentComplete: Float, compressedBytes: Long, uncompressedBytes: Long) {
                 d.fraction = if (depotPercentComplete > 1f) depotPercentComplete / 100f else depotPercentComplete
                 d.status = "Downloading from Steam"
+                d.chunks.incrementAndGet()
             }
 
             override fun onDownloadCompleted(item: DownloadItem) {

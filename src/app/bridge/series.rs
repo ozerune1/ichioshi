@@ -623,7 +623,17 @@ fn offline(ui: &mut Ui, id: u64, n: u32, on_jellyfin: bool) -> Vec<Value> {
                 ui.button("Stop", off(OfflineAction::Cancel(job))),
             ],
             Saving::Getting => vec![
-                json!({"label": format!("Saving {:.0}%", j.fraction() * 100.0), "id": null}),
+                match j.note() {
+                    // (Waiting to try again by itself: why, as its tip.)
+                    Some(note) => json!({
+                        "label": format!("Saving {:.0}% · retrying", j.fraction() * 100.0),
+                        "id": null,
+                        "why": note,
+                    }),
+                    None => {
+                        json!({"label": format!("Saving {:.0}%", j.fraction() * 100.0), "id": null})
+                    }
+                },
                 ui.button("Stop", off(OfflineAction::Cancel(job))),
             ],
             Saving::Failed(e) => vec![

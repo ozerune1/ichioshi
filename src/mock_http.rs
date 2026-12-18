@@ -71,6 +71,10 @@ impl Resp {
     }
 }
 
+/// A response header (not sent) that cuts its body after so many bytes,
+/// its connection then closed: one that dropped.
+pub const CUT_AFTER: &str = "x-mock-cut-after";
+
 pub fn reply(status: u16, body: serde_json::Value) -> Resp {
     Resp {
         status,
@@ -133,6 +137,13 @@ pub async fn mock(handler: impl Fn(&Req) -> Resp + Send + Sync + 'static) -> Str
                     body: data[head_end..].to_vec(),
                 };
                 let resp = handler(&req);
+                // (A connection that drops: its body cut after so many
+                // bytes, though its length says the whole.)
+                let cut = resp
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(CUT_AFTER))
+                    .and_then(|(_, v)| v.parse::<usize>().ok());
                 let mut out = format!(
                     "HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n",
                     resp.status,
@@ -148,11 +159,14 @@ pub async fn mock(handler: impl Fn(&Req) -> Resp + Send + Sync + 'static) -> Str
                     out.push_str("Content-Type: application/json\r\n");
                 }
                 for (k, v) in &resp.headers {
-                    out.push_str(&format!("{k}: {v}\r\n"));
+                    if !k.eq_ignore_ascii_case(CUT_AFTER) {
+                        out.push_str(&format!("{k}: {v}\r\n"));
+                    }
                 }
                 out.push_str("\r\n");
                 let mut bytes = out.into_bytes();
-                bytes.extend_from_slice(&resp.body);
+                let sent = cut.unwrap_or(resp.body.len()).min(resp.body.len());
+                bytes.extend_from_slice(&resp.body[..sent]);
                 let _ = stream.write_all(&bytes).await;
                 let _ = stream.shutdown().await;
             });

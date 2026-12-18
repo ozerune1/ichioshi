@@ -567,12 +567,14 @@ pub async fn secure_link(http: &reqwest::Client, access: &str, product: u64) -> 
     })
 }
 
-/// How a download's going: bytes done of all, and why it stopped.
+/// How a download's going: bytes done of all, why it's waiting (to try
+/// again), and whether it's been stopped.
 #[derive(Default)]
 pub struct Progress {
     pub total: AtomicU64,
     pub done: AtomicU64,
     pub cancel: AtomicBool,
+    pub note: Mutex<Option<String>>,
 }
 
 impl Progress {
@@ -583,31 +585,69 @@ impl Progress {
         }
         self.done.load(Ordering::Relaxed) as f32 / total as f32
     }
+
+    /// Why it's waiting, when it is ("couldn't reach it (…); trying again
+    /// in 20 s").
+    pub fn note(&self) -> Option<String> {
+        self.note.lock().unwrap().clone()
+    }
+
+    /// `wait` waited out, `why` said meanwhile, before a download that
+    /// failed for a passing reason is tried again (an error if it's
+    /// cancelled meanwhile).
+    pub async fn wait_to_retry(&self, why: &anyhow::Error, wait: Duration) -> Result<()> {
+        let again = crate::net::said_wait(wait);
+        tracing::warn!("downloading: {why:#}; trying again {again}");
+        *self.note.lock().unwrap() =
+            Some(format!("{}; trying again {again}", crate::net::brief(why)));
+        crate::net::wait_unless(wait, &self.cancel).await;
+        *self.note.lock().unwrap() = None;
+        if self.cancel.load(Ordering::Relaxed) {
+            bail!("cancelled");
+        }
+        Ok(())
+    }
 }
 
-async fn chunk_bytes(http: &reqwest::Client, link: &Link, c: &Chunk) -> Result<Vec<u8>> {
-    let mut tries = 0;
+/// A chunk of a build, tried again while the connection fails it (each
+/// is fetched whole: up to about half an hour of failures in a row). Not
+/// the client GOG's asked with (its 30 seconds a request, and four chunks
+/// come at once: a slower connection never got one), but one that waits
+/// as long as bytes keep coming.
+async fn chunk_bytes(link: &Link, c: &Chunk, progress: &Progress) -> Result<Vec<u8>> {
+    let http = crate::net::download_client();
+    let mut retries = crate::net::Retries::downloads();
     loop {
         let r = async {
             let url = local(&link.chunk(&c.compressed_md5));
-            let bytes = get(http, &url, None).await?.bytes().await?;
+            let resp = http.get(&url).send().await.context("couldn't reach GOG")?;
+            let status = resp.status();
+            if crate::net::passing_status(status.as_u16()) {
+                return Err(crate::net::Passing(format!("GOG answered {status}")).into());
+            }
+            if !status.is_success() {
+                bail!("GOG answered {status}");
+            }
+            let bytes = resp.bytes().await.context("a chunk was cut off")?;
             let mut out = Vec::with_capacity(c.size as usize);
             flate2::read::ZlibDecoder::new(&bytes[..])
                 .read_to_end(&mut out)
-                .context("a chunk wasn't readable")?;
+                // (Most likely cut short: fetched again.)
+                .map_err(|_| crate::net::Passing("a chunk wasn't readable".into()))?;
             if c.size != 0 && out.len() as u64 != c.size {
-                bail!("a chunk was the wrong size");
+                return Err(crate::net::Passing("a chunk was the wrong size".into()).into());
             }
             anyhow::Ok(out)
         }
         .await;
         match r {
             Ok(b) => return Ok(b),
-            Err(e) if tries >= 3 => return Err(e),
-            Err(_) => {
-                tries += 1;
-                tokio::time::sleep(Duration::from_secs(2 * tries)).await;
-            }
+            Err(e) if progress.cancel.load(Ordering::Relaxed) => return Err(e),
+            Err(e) if crate::net::passing(&e) => match retries.after(false) {
+                Some(wait) => progress.wait_to_retry(&e, wait).await?,
+                None => return Err(e),
+            },
+            Err(e) => return Err(e),
         }
     }
 }
@@ -652,7 +692,7 @@ pub async fn download(
         let link = links.get(product).context("no link")?;
         let mut all = Vec::new();
         for c in chunks {
-            all.extend(chunk_bytes(http, link, c).await?);
+            all.extend(chunk_bytes(link, c, &progress).await?);
         }
         containers.insert(*product, all);
     }
@@ -687,7 +727,7 @@ pub async fn download(
             let mut out = tokio::fs::File::create(&part).await?;
             // A few chunks at once.
             use n0_future::StreamExt;
-            let mut pending = chunks_in_order(http, link, &f.chunks);
+            let mut pending = chunks_in_order(link, &f.chunks, &progress);
             while let Some(bytes) = pending.next().await {
                 if progress.cancel.load(Ordering::Relaxed) {
                     bail!("cancelled");
@@ -712,13 +752,13 @@ pub async fn download(
 
 /// A file's chunks, fetched a few at a time, in order.
 fn chunks_in_order<'a>(
-    http: &'a reqwest::Client,
     link: &'a Link,
     chunks: &'a [Chunk],
+    progress: &'a Progress,
 ) -> impl n0_future::Stream<Item = Result<Vec<u8>>> + Unpin + 'a {
     use n0_future::BufferedStreamExt;
     Box::pin(
-        n0_future::stream::iter(chunks.iter().map(move |c| chunk_bytes(http, link, c)))
+        n0_future::stream::iter(chunks.iter().map(move |c| chunk_bytes(link, c, progress)))
             .buffered_ordered(4),
     )
 }

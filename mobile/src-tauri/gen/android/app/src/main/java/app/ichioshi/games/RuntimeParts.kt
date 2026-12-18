@@ -66,11 +66,16 @@ object RuntimeParts {
     fun root(context: Context): File = File(context.filesDir, "runtime")
     private fun downloads(context: Context): File = File(root(context), "downloads").apply { mkdirs() }
 
-    /** A file downloaded (once; a partial one goes on where it stopped). */
+    /**
+     * A file downloaded (once; a partial one goes on where it stopped). A
+     * connection that drops is tried again, from where it stopped, for as
+     * long as each try gets further ([Retries]).
+     */
     fun download(url: String, dest: File, progress: (Float) -> Unit) {
         if (dest.isFile && dest.length() > 0) return
         val part = File(dest.path + ".part")
-        var tries = 0
+        val retries = Retries()
+        var furthest = if (part.exists()) part.length() else 0L
         while (true) {
             try {
                 val have = if (part.exists()) part.length() else 0L
@@ -100,9 +105,12 @@ object RuntimeParts {
                 if (!part.renameTo(dest)) throw java.io.IOException("couldn't keep $dest")
                 return
             } catch (e: Exception) {
-                tries++
-                if (tries >= 3) throw e
-                Thread.sleep(2000L * tries)
+                if (!Retries.passing(e)) throw e
+                val got = if (part.exists()) part.length() else 0L
+                val wait = retries.after(got > furthest) ?: throw e
+                furthest = maxOf(furthest, got)
+                Log.w("IchioshiRuntime", "downloading $url: trying again ${Retries.saidWait(wait)}", e)
+                Thread.sleep(wait)
             }
         }
     }

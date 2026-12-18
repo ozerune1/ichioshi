@@ -636,10 +636,16 @@ impl Manager {
     }
 
     /// Run a job until it's done, gives up, or is cancelled. Passing
-    /// problems are retried with growing pauses.
+    /// problems are retried with growing pauses, 8 tries in a row at most
+    /// (a try that got its files further starts the count over: a long
+    /// download over a connection that keeps dropping goes on).
     async fn run(&self, id: u64, live: &Mutex<Live>, cancel: &AtomicBool) {
         let mut wait = self.timing.retry;
-        for attempt in 1..=8 {
+        let got = || live.lock().unwrap().have.iter().sum::<u64>();
+        let mut furthest = got();
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
             let result = self.attempt(id, live, cancel).await;
             if cancel.load(Ordering::Relaxed) {
                 return;
@@ -674,12 +680,19 @@ impl Manager {
                             l.note = Some(format!("{why}; trying {indexer}'s upload"));
                             l.have.iter_mut().for_each(|h| *h = 0);
                             l.missing = 0;
+                            // (Another upload: its own tries.)
+                            (furthest, attempt, wait) = (0, 0, self.timing.retry);
                             continue;
                         }
                         None => why,
                     }
                 }
-                Err(Stop::Transient(why)) if attempt < 8 => {
+                Err(Stop::Transient(why)) if got() > furthest || attempt < 8 => {
+                    if got() > furthest {
+                        furthest = got();
+                        attempt = 1;
+                        wait = self.timing.retry;
+                    }
                     tracing::warn!("Usenet download {id}: {why} (retrying)");
                     {
                         let mut l = live.lock().unwrap();

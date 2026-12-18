@@ -324,32 +324,15 @@ object SteamWindows {
         }
     }
 
-    /** A file from the web, with how far along it is (0..1, when its size is said). */
+    /**
+     * A file from the web, with how far along it is (0..1, when its size is
+     * said); a connection that drops tried again from where it stopped
+     * ([RuntimeParts.download]).
+     */
     private fun download(url: String, to: File, progress: (Float?) -> Unit) {
-        val part = File(to.parentFile, to.name + ".part")
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 30_000
-        c.readTimeout = 60_000
-        try {
-            if (c.responseCode !in 200..299) throw java.io.IOException("Valve's server answered ${c.responseCode}")
-            val total = c.contentLengthLong
-            var got = 0L
-            c.inputStream.use { input ->
-                part.outputStream().use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        got += n
-                        progress(if (total > 0) got.toFloat() / total else null)
-                    }
-                }
-            }
-        } finally {
-            c.disconnect()
-        }
-        if (!part.renameTo(to)) throw java.io.IOException("couldn't keep ${to.name}")
+        // (Not one left from before: this one's fetched.)
+        to.delete()
+        RuntimeParts.download(url, to) { progress(it) }
     }
 
     /**

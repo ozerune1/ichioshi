@@ -1041,6 +1041,14 @@ impl Ctr {
         }
     }
 
+    /// One that starts `offset` bytes into the file (a download resumed).
+    fn at(key: [u8; 16], iv: [u8; 16], offset: u64) -> Ctr {
+        let mut c = Ctr::new(key, iv);
+        c.counter = c.counter.wrapping_add(u128::from(offset / 16));
+        c.apply(&mut [0u8; 16][..(offset % 16) as usize]);
+        c
+    }
+
     fn apply(&mut self, data: &mut [u8]) {
         for b in data {
             if self.used == 16 {
@@ -1092,23 +1100,28 @@ fn disposition_name(resp: &reqwest::Response) -> Option<String> {
 /// else its address's; one already there kept, this one named beside it,
 /// "x (2).rar": a game's parts never written over one another), its size
 /// added to `progress`'s total; Mega's decrypted as it comes; stopped when
-/// it's cancelled.
+/// it's cancelled. A host that can't be reached, or drops the connection,
+/// is tried again (see [`save`]).
 pub async fn download(
     http: &reqwest::Client,
     f: &File,
     dir: &Path,
     progress: &Progress,
 ) -> Result<PathBuf> {
-    use tokio::io::AsyncWriteExt;
     std::fs::create_dir_all(dir)?;
-    let mut req = http
-        .get(local(&f.url))
-        .header(reqwest::header::USER_AGENT, crate::ddl::AGENT)
-        .timeout(Duration::from_secs(6 * 3600));
-    for (k, v) in &f.headers {
-        req = req.header(k.as_str(), v.as_str());
-    }
-    let mut resp = req.send().await.context("couldn't reach the file's host")?;
+    let ask = || {
+        let mut req = http
+            .get(local(&f.url))
+            .header(reqwest::header::USER_AGENT, crate::ddl::AGENT)
+            .timeout(Duration::from_secs(6 * 3600));
+        for (k, v) in &f.headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        Some(req)
+    };
+    let resp = answer(&ask, progress)
+        .await
+        .context("couldn't reach the file's host")?;
     let status = resp.status();
     if status.as_u16() == 509 {
         bail!("the host's transfer limit was reached (Mega's, most likely): try another, or later");
@@ -1140,23 +1153,150 @@ pub async fn download(
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| "download".into());
     let path = free_path(&dir.join(crate::engine::sanitize_folder_name(&name)));
-    let mut out = tokio::fs::File::create(&path).await?;
-    let mut ctr = f.mega.map(|(k, iv)| Ctr::new(k, iv));
-    while let Some(chunk) = resp.chunk().await? {
-        if progress.cancel.load(Ordering::Relaxed) {
-            bail!("cancelled");
-        }
-        let mut chunk = chunk.to_vec();
-        if let Some(c) = &mut ctr {
-            c.apply(&mut chunk);
-        }
-        out.write_all(&chunk).await?;
-        progress
-            .done
-            .fetch_add(chunk.len() as u64, Ordering::Relaxed);
-    }
-    out.flush().await?;
+    save(resp, &ask, &path, f.mega, progress).await?;
     Ok(path)
+}
+
+/// How long a download may go without a byte before it's taken as
+/// dropped (and tried again).
+const STALLED: Duration = Duration::from_secs(90);
+
+/// The answer to the request `ask` makes: made again while the server
+/// can't be reached or says it's busy or down for a while (see
+/// [`crate::net::Retries`]: about half an hour of it), what it says
+/// meanwhile in `progress`'s note. Any other answer as it is.
+pub(crate) async fn answer(
+    ask: &impl Fn() -> Option<reqwest::RequestBuilder>,
+    progress: &Progress,
+) -> Result<reqwest::Response> {
+    let mut retries = crate::net::Retries::downloads();
+    loop {
+        let req = ask().context("the request couldn't be made again")?;
+        let why: anyhow::Error = match req.send().await {
+            Ok(r) if !crate::net::passing_status(r.status().as_u16()) => return Ok(r),
+            Ok(r) => crate::net::Passing(format!("the server said {}", r.status())).into(),
+            Err(e) => e.into(),
+        };
+        if progress.cancel.load(Ordering::Relaxed) || !crate::net::passing(&why) {
+            return Err(why);
+        }
+        let Some(wait) = retries.after(false) else {
+            return Err(why);
+        };
+        progress.wait_to_retry(&why, wait).await?;
+    }
+}
+
+/// `resp`'s file written to `path` (Mega's decrypted as it comes, with its
+/// key and nonce), the bytes counted in `progress`; stopped when it's
+/// cancelled. A connection that drops, or goes quiet for 90 seconds, is
+/// asked again (`ask`) for the rest, from where it stopped (from the start,
+/// when the server won't say from where), for as long as each try gets
+/// further (see [`crate::net::Retries`]); its wait said in `progress`.
+pub(crate) async fn save(
+    resp: reqwest::Response,
+    ask: &impl Fn() -> Option<reqwest::RequestBuilder>,
+    path: &Path,
+    mega: Option<([u8; 16], [u8; 16])>,
+    progress: &Progress,
+) -> Result<()> {
+    use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+    let len = resp.content_length();
+    let mut out = tokio::io::BufWriter::with_capacity(
+        1 << 20,
+        tokio::fs::File::create(path)
+            .await
+            .with_context(|| format!("couldn't write {}", path.display()))?,
+    );
+    let mut have = 0u64;
+    let mut ctr = mega.map(|(k, iv)| Ctr::at(k, iv, 0));
+    let mut retries = crate::net::Retries::downloads();
+    let mut furthest = 0u64;
+    let mut first = Some(resp);
+    loop {
+        let tried: Result<()> = async {
+            let mut resp = match first.take() {
+                Some(r) => r,
+                None => {
+                    let req = ask().context("the download couldn't be asked for again")?;
+                    let r = (req.header(reqwest::header::RANGE, format!("bytes={have}-")))
+                        .send()
+                        .await?;
+                    let status = r.status();
+                    if status.as_u16() == 206 && starts_at(&r) == Some(have) {
+                        r
+                    } else if status.is_success() && !is_page(&r) {
+                        // From the start: the server won't say from where.
+                        out.flush().await?;
+                        out.get_mut().set_len(0).await?;
+                        out.get_mut().seek(std::io::SeekFrom::Start(0)).await?;
+                        progress.done.fetch_sub(have, Ordering::Relaxed);
+                        have = 0;
+                        ctr = mega.map(|(k, iv)| Ctr::at(k, iv, 0));
+                        r
+                    } else if crate::net::passing_status(status.as_u16()) {
+                        return Err(crate::net::Passing(format!("the server said {status}")).into());
+                    } else if status.is_success() {
+                        bail!("the server sent a web page, not the rest of the file");
+                    } else {
+                        bail!("the server said {status} when asked for the rest of the file");
+                    }
+                }
+            };
+            loop {
+                let chunk = tokio::select! {
+                    chunk = resp.chunk() => chunk.context("the download was interrupted")?,
+                    () = tokio::time::sleep(STALLED) => {
+                        return Err(crate::net::Passing("the download stalled".into()).into());
+                    }
+                    () = crate::net::cancelled(&progress.cancel) => bail!("cancelled"),
+                };
+                let Some(chunk) = chunk else { break };
+                let mut chunk = chunk.to_vec();
+                if let Some(c) = &mut ctr {
+                    c.apply(&mut chunk);
+                }
+                out.write_all(&chunk)
+                    .await
+                    .with_context(|| format!("couldn't write {}", path.display()))?;
+                have += chunk.len() as u64;
+                progress
+                    .done
+                    .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            }
+            if let Some(len) = len.filter(|&l| have < l) {
+                return Err(crate::net::Passing(format!(
+                    "the download stopped at {have} of {len} bytes"
+                ))
+                .into());
+            }
+            Ok(())
+        }
+        .await;
+        out.flush()
+            .await
+            .with_context(|| format!("couldn't write {}", path.display()))?;
+        let e = match tried {
+            Ok(()) => return Ok(()),
+            Err(e) => e,
+        };
+        if progress.cancel.load(Ordering::Relaxed) || !crate::net::passing(&e) {
+            return Err(e);
+        }
+        let Some(wait) = retries.after(have > furthest) else {
+            return Err(e);
+        };
+        furthest = furthest.max(have);
+        progress.wait_to_retry(&e, wait).await?;
+    }
+}
+
+/// Where an answer to a request for part of a file starts (its
+/// Content-Range's first byte).
+fn starts_at(resp: &reqwest::Response) -> Option<u64> {
+    let v = resp.headers().get(reqwest::header::CONTENT_RANGE)?;
+    let v = v.to_str().ok()?.strip_prefix("bytes ")?;
+    v.split('-').next()?.trim().parse().ok()
 }
 
 /// A path nothing's at: `path`, else beside it with a number ("x (2).rar").
@@ -1320,6 +1460,96 @@ pub(crate) mod tests {
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(attrs),
             data,
         )
+    }
+
+    /// A download whose connection drops is asked for the rest from where
+    /// it stopped, Mega's decrypted on from there (mid-block); one from a
+    /// server that won't say where to start is begun again; a busy host is
+    /// asked again. Each is all there in the end, counted once.
+    #[test]
+    fn dropped_downloads_go_on_where_they_stopped() {
+        use crate::mock_http::CUT_AFTER;
+        use std::sync::{Arc, Mutex};
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let plain: Vec<u8> = (0..10_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let key = [7u8; 32];
+        let (_, sealed) = mega_file(&key, "Lamp.part1.rar", &plain);
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (seen, open) = (asked.clone(), plain.clone());
+        let base = rt.block_on(mock(move |req| {
+            let path = req.target.split('?').next().unwrap().to_owned();
+            let from: usize = (req.headers.get("range"))
+                .and_then(|r| r.strip_prefix("bytes=")?.strip_suffix('-')?.parse().ok())
+                .unwrap_or(0);
+            let n = {
+                let mut seen = seen.lock().unwrap();
+                seen.push(format!("{path} {from}"));
+                seen.iter()
+                    .filter(|s| s.starts_with(&format!("{path} ")))
+                    .count()
+            };
+            let (status, body, cut) = match path.as_str() {
+                // (Every answer cut short, 3001 bytes in.)
+                "/mega" => (
+                    if from > 0 { 206 } else { 200 },
+                    sealed[from..].to_vec(),
+                    Some(3001),
+                ),
+                // (Ranges not heard: the whole of it, cut twice.)
+                "/whole" => (200, open.clone(), (n <= 2).then_some(4000)),
+                "/busy" if n <= 2 => (503, b"busy".to_vec(), None),
+                "/busy" => (200, open.clone(), None),
+                other => panic!("unexpected {other}"),
+            };
+            let mut headers = vec![("Content-Type".into(), "application/octet-stream".into())];
+            if status == 206 {
+                headers.push(("Content-Range".into(), format!("bytes {from}-9999/10000")));
+            }
+            if let Some(cut) = cut {
+                headers.push((CUT_AFTER.into(), cut.to_string()));
+            }
+            Resp {
+                status,
+                headers,
+                body,
+            }
+        }));
+        let http = reqwest::Client::new();
+        let dir = tempfile::tempdir().unwrap();
+        let fetch = |path: &str, mega: Option<([u8; 16], [u8; 16])>| {
+            let progress = Progress::default();
+            let f = File {
+                url: format!("{base}{path}"),
+                name: Some(format!("{}.rar", &path[1..])),
+                mega,
+                ..Default::default()
+            };
+            let got = rt
+                .block_on(download(&http, &f, dir.path(), &progress))
+                .unwrap();
+            assert_eq!(std::fs::read(&got).unwrap(), plain, "{path}");
+            assert_eq!(progress.done.load(Ordering::Relaxed), 10_000, "{path}");
+            assert_eq!(progress.note(), None, "{path}");
+        };
+        fetch("/mega", Some(mega_file_key(&key).unwrap()));
+        fetch("/whole", None);
+        fetch("/busy", None);
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                "/mega 0",
+                "/mega 3001",
+                "/mega 6002",
+                "/mega 9003",
+                "/whole 0",
+                "/whole 4000",
+                "/whole 4000",
+                "/busy 0",
+                "/busy 0",
+                "/busy 0"
+            ]
+        );
     }
 
     /// Each host Ichioshi downloads from by itself, against stand-ins:

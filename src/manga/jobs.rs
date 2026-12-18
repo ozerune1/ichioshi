@@ -64,6 +64,8 @@ pub struct Live {
     /// Pages fetched, of how many.
     pub done: usize,
     pub total: usize,
+    /// Why it's waiting to be tried again, and when (none: it isn't).
+    pub note: Option<String>,
 }
 
 impl Live {
@@ -148,6 +150,7 @@ impl Manager {
                         phase,
                         done: 0,
                         total: 0,
+                        note: None,
                     })),
                     cancel: Arc::default(),
                 }
@@ -225,6 +228,7 @@ impl Manager {
                     phase: Phase::Queued,
                     done: 0,
                     total: 0,
+                    note: None,
                 })),
                 cancel: Arc::default(),
             });
@@ -323,18 +327,37 @@ impl Manager {
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let mut tries = 0u32;
+            // Tried again by itself: while the connection's what fails
+            // (see crate::net::Retries: for as long as it gets further),
+            // else (the site's answer) twice more.
+            let mut retries = crate::net::Retries::downloads();
+            let mut furthest = lock(&live).done;
+            let mut refused = 0u32;
             let result = loop {
                 match me.run(id, &live, &cancel).await {
                     Ok(file) => break Ok(file),
                     Err(e) if cancel.load(Ordering::Relaxed) => break Err(e),
                     Err(e) => {
-                        tries += 1;
-                        if tries >= 3 {
+                        let wait = if crate::net::passing(&e) {
+                            let done = lock(&live).done;
+                            let wait = retries.after(done > furthest);
+                            furthest = furthest.max(done);
+                            wait
+                        } else {
+                            refused += 1;
+                            (refused < 3).then(|| Duration::from_secs(5 * u64::from(refused)))
+                        };
+                        let Some(wait) = wait else { break Err(e) };
+                        let again = crate::net::said_wait(wait);
+                        tracing::warn!("saving chapter {id}: {e:#}; trying again {again}");
+                        lock(&live).note =
+                            Some(format!("{}; trying again {again}", crate::net::brief(&e)));
+                        (me.notify)();
+                        crate::net::wait_unless(wait, &cancel).await;
+                        lock(&live).note = None;
+                        if cancel.load(Ordering::Relaxed) {
                             break Err(e);
                         }
-                        tracing::warn!("saving chapter {id}: {e:#}; trying again");
-                        tokio::time::sleep(Duration::from_secs(5 * u64::from(tries))).await;
                     }
                 }
             };
@@ -501,6 +524,10 @@ pub fn detail(v: &View, dot: &str) -> String {
         Some(p) => format!("{p}{dot}{s}"),
         None => s,
     };
+    // (Waiting to be tried again by itself: why, and when.)
+    if let (Some(note), true) = (&v.live.note, v.live.active()) {
+        return with(note.clone());
+    }
     match &v.live.phase {
         Phase::Queued => "Waiting for the chapters before it".to_owned(),
         Phase::Starting if text => format!("Asking {site} for its text…"),

@@ -673,6 +673,10 @@ impl Manager {
             .context("the download's .torrent file is missing")?;
         let mut retries = 0u32;
         let mut re_adds = 0u32;
+        // (A try that got its files further starts the count over: a long
+        // download over a connection that keeps dropping goes on.)
+        let on_disk = || live.lock().unwrap().have.iter().sum::<u64>();
+        let mut furthest = on_disk();
         loop {
             if cancel.load(Ordering::Relaxed) {
                 bail!("cancelled");
@@ -697,6 +701,11 @@ impl Manager {
                     self.update_job(id, |j| j.remote_id = None);
                 }
                 Err(e) => {
+                    let got = on_disk();
+                    if got > furthest {
+                        furthest = got;
+                        retries = 0;
+                    }
                     retries += 1;
                     if retries > 8 {
                         return Err(e);
@@ -1182,16 +1191,25 @@ pub(crate) async fn fetch(
                     && !matches!(status.as_u16(), 401 | 403 | 404 | 410 | 429)))
         {
             let _ = tokio::fs::remove_file(&part).await;
-            bail!("the server wouldn't resume it (HTTP {status}): starting it over");
+            return Err(crate::net::Passing(format!(
+                "the server wouldn't resume it (HTTP {status}): starting it over"
+            ))
+            .into());
         }
         if !status.is_success() {
             // What the server says of it, when it says something short.
             let said = resp.text().await.unwrap_or_default();
             let said: String = said.split_whitespace().collect::<Vec<_>>().join(" ");
-            if !said.is_empty() && said.len() <= 300 && !said.starts_with('<') {
-                bail!("the download server returned HTTP {status}: {said}");
+            let message = if !said.is_empty() && said.len() <= 300 && !said.starts_with('<') {
+                format!("the download server returned HTTP {status}: {said}")
+            } else {
+                format!("the download server returned HTTP {status}")
+            };
+            // (Busy, or down a while: tried again by whoever downloads it.)
+            if crate::net::passing_status(status.as_u16()) {
+                return Err(crate::net::Passing(message).into());
             }
-            bail!("the download server returned HTTP {status}");
+            bail!(message);
         }
         let mut file = tokio::fs::OpenOptions::new()
             .create(true)
@@ -1216,7 +1234,16 @@ pub(crate) async fn fetch(
         let mut speed = 0.0f64;
         loop {
             let chunk = tokio::select! {
-                chunk = resp.chunk() => chunk.context("the download was interrupted")?,
+                chunk = resp.chunk() => match chunk {
+                    Ok(chunk) => chunk,
+                    Err(e) => {
+                        // What came is kept (written out of the buffer),
+                        // and said: a next try resumes from there.
+                        file.flush().await?;
+                        progress(have, 0.0);
+                        return Err(anyhow::Error::new(e).context("the download was interrupted"));
+                    }
+                },
                 () = cancelled(cancel) => {
                     file.flush().await?;
                     bail!("cancelled");
@@ -1245,7 +1272,11 @@ pub(crate) async fn fetch(
         file.flush().await?;
         file.into_inner().sync_all().await?;
         if have != len {
-            bail!("the download stopped at {have} of {len} bytes");
+            progress(have, 0.0);
+            return Err(crate::net::Passing(format!(
+                "the download stopped at {have} of {len} bytes"
+            ))
+            .into());
         }
     }
     tokio::fs::rename(&part, dest)
@@ -1571,6 +1602,67 @@ pub(crate) mod tests {
 
     /// TorBox's file server ignoring the range: the partial file is replaced
     /// by a full copy. Pausing stops the job and resuming finishes it.
+    /// A connection that keeps dropping, more often than the job's tries,
+    /// doesn't end a download that gets further each time.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_that_keeps_dropping_but_gets_further_goes_on() {
+        let body = content(4, 60_000);
+        let torrent = make_torrent("Night Tide", &[("Night Tide.mkv", 60_000)]);
+        let listing = crate::engine::listing_from_bytes(torrent.clone()).unwrap();
+        let base_cell = Arc::new(Mutex::new(String::new()));
+        let gets = Arc::new(AtomicUsize::new(0));
+        let (base_for, body_in, gets_in) = (base_cell.clone(), body.clone(), gets.clone());
+        let base = mock(move |req| {
+            let ok = |data: serde_json::Value| reply(200, json!({"success": true, "data": data}));
+            match req.target.split('?').next().unwrap() {
+                "/torrents/createtorrent" => ok(json!({"torrent_id": 3, "hash": "h"})),
+                "/torrents/mylist" => {
+                    ok(json!({"id": 3, "download_state": "cached", "progress": 1.0,
+                    "download_finished": true, "download_present": true,
+                    "files": [{"id": 0, "name": "Night Tide/Night Tide.mkv", "size": 60_000}]}))
+                }
+                "/torrents/requestdl" => {
+                    ok(json!(format!("{}/cdn/tide", base_for.lock().unwrap())))
+                }
+                "/cdn/tide" => {
+                    gets_in.fetch_add(1, Ordering::SeqCst);
+                    let from: usize = req
+                        .headers
+                        .get("range")
+                        .and_then(|r| r.strip_prefix("bytes=")?.strip_suffix('-')?.parse().ok())
+                        .unwrap_or(0);
+                    Resp {
+                        status: if from > 0 { 206 } else { 200 },
+                        headers: vec![
+                            ("Content-Range".into(), format!("bytes {from}-59999/60000")),
+                            (crate::mock_http::CUT_AFTER.into(), "5000".into()),
+                        ],
+                        body: body_in.as_bytes()[from..].to_vec(),
+                    }
+                }
+                other => panic!("unexpected {other}"),
+            }
+        })
+        .await;
+        *base_cell.lock().unwrap() = base.clone();
+        let dir = scratch("drops");
+        let out = dir.join("Night Tide");
+        let m = manager(&dir.join("state"), Provider::TorBox, &base);
+        m.add(Provider::TorBox, &listing, &[0], out.clone())
+            .unwrap();
+        let id = m.job_for(&listing_hash(&torrent)).unwrap();
+        let v = wait_for(&m, id, "the whole file", |v| {
+            matches!(v.live.phase, Phase::Done | Phase::Failed(_))
+        })
+        .await;
+        assert_eq!(v.live.phase, Phase::Done, "{:?}", v.live);
+        assert_eq!(
+            std::fs::read_to_string(out.join("Night Tide.mkv")).unwrap(),
+            body
+        );
+        assert_eq!(gets.load(Ordering::SeqCst), 12, "5000 bytes a try");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn ignores_unhonoured_ranges_and_pauses() {
         let body = content(7, 50_000);

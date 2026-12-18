@@ -1,6 +1,7 @@
 //! Copies of episodes on Jellyfin, kept on this computer to watch offline:
 //! saved one at a time into `<library>/Offline/<series>/`, resuming where
-//! a download stopped; played instead of the stream when they're there.
+//! a download stopped (tried again by itself when the connection drops);
+//! played instead of the stream when they're there.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -28,10 +29,17 @@ pub(super) struct OfflineJob {
     pub(super) len: Arc<AtomicU64>,
     /// Bytes a second.
     pub(super) speed: Arc<Mutex<f64>>,
+    /// Why it's being tried again, and when (while it waits to).
+    pub(super) note: Arc<Mutex<Option<String>>>,
     cancel: Arc<AtomicBool>,
 }
 
 impl OfflineJob {
+    /// Why it's waiting to be tried again, and when (none: it isn't).
+    pub(super) fn note(&self) -> Option<String> {
+        self.note.lock().unwrap().clone()
+    }
+
     pub(super) fn fraction(&self) -> f32 {
         let len = self.len.load(Ordering::Relaxed);
         if len == 0 {
@@ -139,6 +147,7 @@ impl App {
                         have: Arc::default(),
                         len: Arc::default(),
                         speed: Arc::default(),
+                        note: Arc::default(),
                         cancel: Arc::default(),
                     });
                 }
@@ -160,6 +169,7 @@ impl App {
                 if let Some(j) = self.offline.jobs.iter_mut().find(|j| j.id == job) {
                     j.state = Saving::Waiting;
                     j.cancel = Arc::default();
+                    *j.note.lock().unwrap() = None;
                 }
                 self.offline_tick();
             }
@@ -228,46 +238,18 @@ impl App {
         let folder = self.offline_dir(series.title());
         let job = &mut self.offline.jobs[i];
         job.state = Saving::Getting;
-        let (have, len, speed, cancel) = (
-            job.have.clone(),
-            job.len.clone(),
-            job.speed.clone(),
-            job.cancel.clone(),
-        );
-        let http = self.http.clone();
+        let live = Live {
+            have: job.have.clone(),
+            len: job.len.clone(),
+            speed: job.speed.clone(),
+            note: job.note.clone(),
+            cancel: job.cancel.clone(),
+        };
         let ctx = self.ctx.clone();
         self.spawn(async move {
-            let result = async {
-                let p = j.playable(&item).await?;
-                if p.size == 0 {
-                    anyhow::bail!("Jellyfin doesn't say how big the file is");
-                }
-                len.store(p.size, Ordering::Relaxed);
-                let name = p
-                    .file_name
-                    .clone()
-                    .unwrap_or_else(|| format!("Episode {episode:02}.mkv"));
-                let dest = folder.join(crate::remux::sanitize_filename(&name));
-                // Its download, else (not allowed to download) its stream.
-                let mut last = None;
-                for url in j.download_urls(&p) {
-                    let progress = |got: u64, bps: f64| {
-                        have.store(got, Ordering::Relaxed);
-                        *speed.lock().unwrap() = bps;
-                        ctx.request_repaint();
-                    };
-                    match crate::debrid::jobs::fetch(&http, &url, &dest, p.size, &cancel, progress)
-                        .await
-                    {
-                        Ok(()) => return Ok(dest),
-                        Err(e) if e.to_string().contains("HTTP 40") => last = Some(e),
-                        Err(e) => return Err(e),
-                    }
-                }
-                Err(last.unwrap_or_else(|| anyhow::anyhow!("Jellyfin wouldn't send it")))
-            }
-            .await
-            .map_err(|e| format!("{e:#}"));
+            let result = save(&j, &item, &folder, episode, &live, || ctx.request_repaint())
+                .await
+                .map_err(|e| format!("{e:#}"));
             Msg::Offline(OfflineMsg::Saved {
                 job: job_id,
                 result,
@@ -295,5 +277,285 @@ impl App {
                 self.offline_tick();
             }
         }
+    }
+}
+
+/// A save's progress, as it goes (see [`OfflineJob`]).
+struct Live {
+    have: Arc<AtomicU64>,
+    len: Arc<AtomicU64>,
+    speed: Arc<Mutex<f64>>,
+    note: Arc<Mutex<Option<String>>>,
+    cancel: Arc<AtomicBool>,
+}
+
+/// An episode's file saved from Jellyfin into `folder` (its download, else,
+/// not allowed to download, its stream), resumed where an earlier try
+/// stopped. Tried again by itself while what fails passes (the connection
+/// dropped or stalled, Jellyfin was busy or restarting), until it's got
+/// nowhere for a while (see [`crate::net::Retries`]); its note says so
+/// meanwhile.
+async fn save(
+    j: &crate::servers::jellyfin::Jellyfin,
+    item: &str,
+    folder: &std::path::Path,
+    episode: u32,
+    live: &Live,
+    repaint: impl Fn(),
+) -> anyhow::Result<PathBuf> {
+    // (Not the app's client: its 30 seconds a request cut every download
+    // that took longer, each Retry getting 30 seconds more.)
+    let http = crate::net::download_client();
+    let mut retries = crate::net::Retries::downloads();
+    let mut furthest = live.have.load(Ordering::Relaxed);
+    loop {
+        let tried = async {
+            let p = j.playable(item).await?;
+            if p.size == 0 {
+                anyhow::bail!("Jellyfin doesn't say how big the file is");
+            }
+            live.len.store(p.size, Ordering::Relaxed);
+            let name = p
+                .file_name
+                .clone()
+                .unwrap_or_else(|| format!("Episode {episode:02}.mkv"));
+            let dest = folder.join(crate::remux::sanitize_filename(&name));
+            let mut last = None;
+            for url in j.download_urls(&p) {
+                let progress = |got: u64, bps: f64| {
+                    live.have.store(got, Ordering::Relaxed);
+                    *live.speed.lock().unwrap() = bps;
+                    repaint();
+                };
+                match crate::debrid::jobs::fetch(&http, &url, &dest, p.size, &live.cancel, progress)
+                    .await
+                {
+                    Ok(()) => return Ok(dest),
+                    Err(e) if e.to_string().contains("HTTP 40") => last = Some(e),
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(last.unwrap_or_else(|| anyhow::anyhow!("Jellyfin wouldn't send it")))
+        }
+        .await;
+        let e = match tried {
+            Ok(dest) => return Ok(dest),
+            Err(e) if live.cancel.load(Ordering::Relaxed) || !crate::net::passing(&e) => {
+                return Err(e);
+            }
+            Err(e) => e,
+        };
+        let got = live.have.load(Ordering::Relaxed);
+        let Some(wait) = retries.after(got > furthest) else {
+            return Err(e);
+        };
+        furthest = furthest.max(got);
+        let again = crate::net::said_wait(wait);
+        tracing::warn!("saving episode {episode} offline: {e:#}; trying again {again}");
+        *live.speed.lock().unwrap() = 0.0;
+        *live.note.lock().unwrap() =
+            Some(format!("{}; trying again {again}", crate::net::brief(&e)));
+        repaint();
+        crate::net::wait_unless(wait, &live.cancel).await;
+        *live.note.lock().unwrap() = None;
+        if live.cancel.load(Ordering::Relaxed) {
+            anyhow::bail!("cancelled");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::mock_http::{CUT_AFTER, Req, Resp, mock, reply};
+    use crate::servers::JellyfinAccount;
+    use crate::servers::jellyfin::Jellyfin;
+
+    const SHOW: &str = "/media/Lamp Street/Lamp Street - 01.mkv";
+
+    fn jellyfin(base: &str) -> Jellyfin {
+        let account = JellyfinAccount {
+            url: base.into(),
+            username: "me".into(),
+            token: Some("tok".into()),
+            user_id: Some("u1".into()),
+            server_name: None,
+            device_id: "dev".into(),
+        };
+        Jellyfin::new(&account, &reqwest::Client::new())
+    }
+
+    fn live() -> Live {
+        Live {
+            have: Arc::default(),
+            len: Arc::default(),
+            speed: Arc::default(),
+            note: Arc::default(),
+            cancel: Arc::default(),
+        }
+    }
+
+    /// Jellyfin with an episode, its file `body`: its download answered by
+    /// `download` (the request, and how many came before it), the Range
+    /// asked of each kept in `asked`.
+    fn server(
+        body: &[u8],
+        asked: Arc<Mutex<Vec<Option<String>>>>,
+        download: impl Fn(&Req, usize) -> Option<Resp> + Send + Sync + 'static,
+    ) -> impl Fn(&Req) -> Resp + Send + Sync + 'static {
+        let len = body.len();
+        let body = body.to_vec();
+        let n = AtomicUsize::new(0);
+        move |req| {
+            let path = req.target.split('?').next().unwrap();
+            match path {
+                "/Items/ep1" => reply(
+                    200,
+                    json!({"MediaSources": [{"Id": "src1", "Size": len, "Path": SHOW}]}),
+                ),
+                "/Items/ep1/Download" => {
+                    let range = req.headers.get("range").cloned();
+                    asked.lock().unwrap().push(range.clone());
+                    if let Some(r) = download(req, n.fetch_add(1, Ordering::Relaxed)) {
+                        return r;
+                    }
+                    let from: usize = range
+                        .as_deref()
+                        .and_then(|r| r.strip_prefix("bytes=")?.strip_suffix('-')?.parse().ok())
+                        .unwrap_or(0);
+                    Resp {
+                        status: if from > 0 { 206 } else { 200 },
+                        headers: vec![
+                            ("Content-Type".into(), "video/x-matroska".into()),
+                            (
+                                "Content-Range".into(),
+                                format!("bytes {from}-{}/{len}", len - 1),
+                            ),
+                        ],
+                        body: body[from..].to_vec(),
+                    }
+                }
+                _ => reply(404, json!({})),
+            }
+        }
+    }
+
+    fn file(n: u32) -> Vec<u8> {
+        (0..n).map(|i| (i % 251) as u8).collect()
+    }
+
+    /// The connection drops three times partway (each time further on):
+    /// the download's tried again by itself, from where it stopped, and
+    /// the whole file's saved, with no Retry pressed.
+    #[test]
+    fn a_dropped_download_is_tried_again_from_where_it_stopped() {
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let body = file(10_000);
+        let asked: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let base = rt.block_on(mock(server(&body, asked.clone(), |req, n| {
+            // The first three tries: cut after 2000 bytes of what's sent.
+            (n < 3).then(|| {
+                let from: usize = req
+                    .headers
+                    .get("range")
+                    .and_then(|r| r.strip_prefix("bytes=")?.strip_suffix('-')?.parse().ok())
+                    .unwrap_or(0);
+                Resp {
+                    status: if from > 0 { 206 } else { 200 },
+                    headers: vec![
+                        ("Content-Type".into(), "video/x-matroska".into()),
+                        ("Content-Range".into(), format!("bytes {from}-9999/10000")),
+                        (CUT_AFTER.into(), "2000".into()),
+                    ],
+                    body: file(10_000)[from..].to_vec(),
+                }
+            })
+        })));
+        let dir = tempfile::tempdir().unwrap();
+        let live = live();
+        let saved = rt
+            .block_on(save(&jellyfin(&base), "ep1", dir.path(), 1, &live, || {}))
+            .unwrap();
+        assert_eq!(saved, dir.path().join("Lamp Street - 01.mkv"));
+        assert_eq!(std::fs::read(&saved).unwrap(), body);
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                None,
+                Some("bytes=2000-".into()),
+                Some("bytes=4000-".into()),
+                Some("bytes=6000-".into()),
+            ]
+        );
+        assert_eq!(live.note.lock().unwrap().clone(), None);
+    }
+
+    /// A connection that drops before a byte, every time: given up after
+    /// 10 tries in a row that got nowhere, its last failure said.
+    #[test]
+    fn a_download_that_gets_nowhere_is_given_up() {
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let asked: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let base = rt.block_on(mock(server(&file(1000), asked.clone(), |_, _| {
+            Some(Resp {
+                status: 200,
+                headers: vec![
+                    ("Content-Type".into(), "video/x-matroska".into()),
+                    (CUT_AFTER.into(), "0".into()),
+                ],
+                body: file(1000),
+            })
+        })));
+        let dir = tempfile::tempdir().unwrap();
+        let e = rt
+            .block_on(save(&jellyfin(&base), "ep1", dir.path(), 1, &live(), || {}))
+            .unwrap_err();
+        assert!(crate::net::passing(&e), "{e:#}");
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            1 + crate::net::Retries::LIMIT as usize
+        );
+    }
+
+    /// A refusal isn't tried again: Jellyfin's download, then its stream,
+    /// each once.
+    #[test]
+    fn a_refused_download_is_not_tried_again() {
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let asked: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let base = rt.block_on(mock(server(&file(1000), asked.clone(), |_, _| {
+            Some(reply(403, json!({})))
+        })));
+        let dir = tempfile::tempdir().unwrap();
+        let e = rt
+            .block_on(save(&jellyfin(&base), "ep1", dir.path(), 1, &live(), || {}))
+            .unwrap_err();
+        assert!(e.to_string().contains("HTTP 404"), "{e:#}");
+        assert_eq!(asked.lock().unwrap().len(), 1);
+    }
+
+    /// Jellyfin busy (503) for a while: tried again, then saved.
+    #[test]
+    fn a_busy_server_is_tried_again() {
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let body = file(3000);
+        let asked: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let base = rt.block_on(mock(server(&body, asked.clone(), |_, n| {
+            (n < 2).then(|| reply(503, json!({})))
+        })));
+        let dir = tempfile::tempdir().unwrap();
+        let saved = rt
+            .block_on(save(&jellyfin(&base), "ep1", dir.path(), 1, &live(), || {}))
+            .unwrap();
+        assert_eq!(std::fs::read(saved).unwrap(), body);
+        assert_eq!(asked.lock().unwrap().len(), 3);
     }
 }
