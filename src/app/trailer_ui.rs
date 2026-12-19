@@ -8,6 +8,10 @@
 //! starts once they all have it, as an episode does. It's kept while it's
 //! the party's (to watch again, or for someone joining), and goes once the
 //! party's on to something else, or you've left.
+//!
+//! An anime can have several trailers: AniList's, then MyAnimeList's (its
+//! PVs, teasers and commercials, read once its page shows). The one you
+//! chose from its page is the one that plays, and the one a party gets.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,12 +20,18 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 
-use super::{App, Msg};
+use super::discover_ui::Loaded;
+use super::{App, Msg, Page};
+use crate::library::Trailer;
 
 /// The episode number a trailer plays as.
 pub(crate) const TRAILER: u32 = u32::MAX;
 /// A party's trailer that couldn't be got isn't tried again for this long.
 const RETRY: Duration = Duration::from_secs(60);
+/// MyAnimeList's trailers for an anime are read again after this long (or
+/// this long, when they couldn't be).
+const MAL_KEEP: Duration = Duration::from_secs(6 * 3600);
+const MAL_RETRY: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
 pub(crate) struct Trailers {
@@ -38,6 +48,10 @@ pub(crate) struct Trailers {
     /// When each last couldn't be got.
     failed: HashMap<u64, Instant>,
     seq: u64,
+    /// MyAnimeList's trailers, by series (and when they were asked for).
+    mal: HashMap<u64, (Loaded<Vec<Trailer>>, Instant)>,
+    /// The trailer chosen on its page (its video), by series.
+    chosen: HashMap<u64, String>,
 }
 
 pub(crate) struct Fetching {
@@ -46,12 +60,16 @@ pub(crate) struct Fetching {
     /// It plays once it's here.
     play: bool,
     seq: u64,
+    /// Its video.
+    video: String,
 }
 
 struct Got {
     file: TrailerFile,
     /// The player has had it.
     opened: bool,
+    /// Its video.
+    video: String,
 }
 
 /// A trailer got: its file, in a folder of its own that goes with this.
@@ -77,12 +95,19 @@ pub(super) enum TrailerMsg {
         seq: u64,
         result: Result<TrailerFile, String>,
     },
+    /// MyAnimeList's trailers for a series.
+    Mal {
+        id: u64,
+        result: Result<Vec<Trailer>, String>,
+    },
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum TrailerAction {
     /// A party's trailer that couldn't be got: tried again now.
     Get(u64),
+    /// The next of a series' trailers shown (or the one before), to play.
+    Step { id: u64, forward: bool },
 }
 
 /// Whether trailers play in the app's own player here (a computer's, with
@@ -106,23 +131,94 @@ impl App {
         let _ = std::fs::remove_dir_all(self.trailers_dir());
     }
 
-    /// The trailer of `id` that plays: AniList's (its page's), or else the
-    /// party's.
-    fn trailer_to_get(&self, id: u64) -> Option<crate::library::Trailer> {
-        if let Some((t, _)) = self.trailer(id) {
-            return Some(t);
+    /// Every trailer of `id`: AniList's first, then MyAnimeList's (newest
+    /// first), each once (AniList's named as MyAnimeList names it).
+    pub(crate) fn trailers_of(&self, id: u64) -> Vec<Trailer> {
+        let mut all: Vec<Trailer> = self
+            .details(id)
+            .and_then(|d| d.trailer.clone())
+            .into_iter()
+            .collect();
+        if let Some((Loaded::Ready(mal), _)) = self.trailers.mal.get(&id) {
+            for t in mal {
+                match all.iter_mut().find(|a| a.site == t.site && a.id == t.id) {
+                    Some(a) => {
+                        if a.name.is_none() {
+                            a.name = t.name.clone();
+                        }
+                    }
+                    None => all.push(t.clone()),
+                }
+            }
         }
+        all
+    }
+
+    /// The trailer of `id` chosen on its page (else its first), and the
+    /// anime's title.
+    pub(crate) fn trailer(&self, id: u64) -> Option<(Trailer, String)> {
+        let all = self.trailers_of(id);
+        let chosen = self.trailers.chosen.get(&id);
+        let trailer = all
+            .iter()
+            .find(|t| Some(&t.id) == chosen)
+            .or(all.first())?
+            .clone();
+        Some((trailer, self.trailer_title(id)))
+    }
+
+    /// The title of the anime whose trailer `id` is: the library's, its
+    /// page's, the party's.
+    pub(crate) fn trailer_title(&self, id: u64) -> String {
+        match (self.library.find(id), &self.page) {
+            (Some(s), _) => s.title().to_owned(),
+            (None, Page::Anime(ap)) if ap.anime.anilist_id == id => ap.anime.title.clone(),
+            _ => self
+                .party_episode()
+                .filter(|e| e.series == id && !e.title.is_empty())
+                .map_or_else(|| "Anime".to_owned(), |e| e.title.clone()),
+        }
+    }
+
+    /// Of the trailers of `id`, the one with video `video` is the one
+    /// that plays.
+    pub(crate) fn choose_trailer(&mut self, id: u64, video: &str) {
+        if self.trailers_of(id).iter().any(|t| t.id == video) {
+            self.trailers.chosen.insert(id, video.to_owned());
+        }
+    }
+
+    /// The trailer of `id` that plays: the party's, when it's the party's
+    /// episode; else the one chosen on its page.
+    pub(crate) fn trailer_to_get(&self, id: u64) -> Option<Trailer> {
         self.party_episode()
             .filter(|e| e.series == id && e.episode == TRAILER)
             .and_then(|e| e.trailer.as_ref()?.checked())
+            .or_else(|| self.trailer(id).map(|(t, _)| t))
+    }
+
+    /// The video of the trailer of `id` that plays.
+    fn trailer_video(&self, id: u64) -> Option<String> {
+        self.trailer_to_get(id).map(|t| t.id)
     }
 
     /// Whether the trailer of `id` is here, being got, or neither.
     pub(crate) fn trailer_have(&self, id: u64) -> crate::party::Have {
         use crate::party::Have;
-        if self.trailers.ready.contains_key(&id) {
+        let video = self.trailer_video(id);
+        if self
+            .trailers
+            .ready
+            .get(&id)
+            .is_some_and(|g| Some(&g.video) == video.as_ref())
+        {
             Have::Ready
-        } else if let Some(f) = self.trailers.fetching.get(&id) {
+        } else if let Some(f) = self
+            .trailers
+            .fetching
+            .get(&id)
+            .filter(|f| Some(&f.video) == video.as_ref())
+        {
             Have::Downloading(f.fraction)
         } else {
             Have::Missing
@@ -131,27 +227,40 @@ impl App {
 
     /// How much of the trailer of `id` is here, while it's being got.
     pub(crate) fn trailer_fetching(&self, id: u64) -> Option<Option<f32>> {
-        self.trailers.fetching.get(&id).map(|f| f.fraction)
+        let video = self.trailer_video(id)?;
+        self.trailers
+            .fetching
+            .get(&id)
+            .filter(|f| f.video == video)
+            .map(|f| f.fraction)
     }
 
     /// The trailer of `id` for the player, if it's here (it's the
     /// player's now: it goes when the player's done with it).
     pub(crate) fn open_trailer_file(&mut self, id: u64) -> Option<PathBuf> {
-        let got = self.trailers.ready.get_mut(&id)?;
+        let video = self.trailer_video(id)?;
+        let got = self
+            .trailers
+            .ready
+            .get_mut(&id)
+            .filter(|g| g.video == video)?;
         got.opened = true;
         Some(got.file.path.clone())
     }
 
     /// Get the trailer of `id` (`play`: it plays once it's here).
     pub(crate) fn fetch_trailer(&mut self, id: u64, play: bool) {
-        if let Some(f) = self.trailers.fetching.get_mut(&id) {
+        let Some(trailer) = self.trailer_to_get(id) else {
+            self.set_error("Neither AniList nor MyAnimeList has a trailer for it");
+            return;
+        };
+        // (Another of its trailers being got: this one instead.)
+        if let Some(f) = self.trailers.fetching.get_mut(&id)
+            && f.video == trailer.id
+        {
             f.play |= play;
             return;
         }
-        let Some(trailer) = self.trailer_to_get(id) else {
-            self.set_error("AniList doesn't link a trailer for it");
-            return;
-        };
         self.trailers.seq += 1;
         let seq = self.trailers.seq;
         self.trailers.fetching.insert(
@@ -160,6 +269,7 @@ impl App {
                 fraction: None,
                 play,
                 seq,
+                video: trailer.id.clone(),
             },
         );
         if play {
@@ -193,7 +303,47 @@ impl App {
                 self.trailers.failed.remove(&id);
                 self.fetch_trailer(id, false);
             }
+            TrailerAction::Step { id, forward } => {
+                let all = self.trailers_of(id);
+                let Some((shown, _)) = self.trailer(id) else {
+                    return;
+                };
+                let at = all.iter().position(|t| t.id == shown.id).unwrap_or(0);
+                let n = all.len();
+                let to = if forward {
+                    (at + 1) % n
+                } else {
+                    (at + n - 1) % n
+                };
+                self.trailers.chosen.insert(id, all[to].id.clone());
+            }
         }
+    }
+
+    /// MyAnimeList's trailers for the anime page showing, once its ID
+    /// there is known (it's looked up with the episodes' scores).
+    pub(super) fn request_mal_trailers(&mut self) {
+        let Page::Anime(ap) = &self.page else { return };
+        let id = ap.anime.anilist_id;
+        let fresh = |(loaded, at): &(Loaded<Vec<Trailer>>, Instant)| match loaded {
+            Loaded::Loading => true,
+            Loaded::Ready(_) => at.elapsed() < MAL_KEEP,
+            Loaded::Failed(_) => at.elapsed() < MAL_RETRY,
+        };
+        if self.trailers.mal.get(&id).is_some_and(fresh) {
+            return;
+        }
+        let Some(mal) = self.mal_id(id) else { return };
+        self.trailers
+            .mal
+            .insert(id, (Loaded::Loading, Instant::now()));
+        let client = self.http.clone();
+        self.spawn(async move {
+            let result = crate::discuss::mal_trailers(&client, mal)
+                .await
+                .map_err(|e| format!("{e:#}"));
+            Msg::Trailer(TrailerMsg::Mal { id, result })
+        });
     }
 
     pub(super) fn handle_trailer_msg(&mut self, msg: TrailerMsg) {
@@ -220,6 +370,7 @@ impl App {
                             Got {
                                 file,
                                 opened: false,
+                                video: f.video,
                             },
                         );
                         if f.play {
@@ -236,25 +387,39 @@ impl App {
                     }
                 }
             }
+            TrailerMsg::Mal { id, result } => {
+                let loaded = match result {
+                    Ok(trailers) => Loaded::Ready(trailers),
+                    Err(e) => {
+                        tracing::warn!("MyAnimeList's trailers of {id}: {e}");
+                        Loaded::Failed(e)
+                    }
+                };
+                self.trailers.mal.insert(id, (loaded, Instant::now()));
+            }
         }
     }
 
     /// With the app's duties: trailers the player's done with, gone; a
     /// party's trailer, got as soon as it's chosen.
     pub(super) fn trailers_tick(&mut self) {
+        // (The party's, as long as it's the party's: by its video.)
         let party = self
             .party_episode()
             .filter(|e| e.episode == TRAILER)
-            .map(|e| e.series);
+            .map(|e| (e.series, self.trailer_video(e.series)));
         let (playing, to_play) = (self.trailers.playing, self.trailers.to_play);
         self.trailers.ready.retain(|id, got| {
-            playing == Some(*id) || party == Some(*id) || (!got.opened && to_play == Some(*id))
+            playing == Some(*id)
+                || party
+                    .as_ref()
+                    .is_some_and(|(p, v)| p == id && v.as_ref() == Some(&got.video))
+                || (!got.opened && to_play == Some(*id))
         });
         if in_app()
             && let Some(id) = self.party_wants_trailer()
             && self.trailer_to_get(id).is_some()
-            && !self.trailers.ready.contains_key(&id)
-            && !self.trailers.fetching.contains_key(&id)
+            && self.trailer_have(id) == crate::party::Have::Missing
             && self
                 .trailers
                 .failed
@@ -351,12 +516,106 @@ pub(super) mod tests {
             trailer: Some(Trailer {
                 site: "youtube".into(),
                 id: video.into(),
-                thumbnail: None,
+                ..Default::default()
             }),
             asked: Details::ASKED,
             fetched: chrono::Utc::now().timestamp(),
             ..Default::default()
         });
+    }
+
+    /// Its trailers: AniList's first, then MyAnimeList's, each once
+    /// (AniList's named as MyAnimeList names it). The one chosen plays (one
+    /// it doesn't have can't be); ‹ and › go round them. A party's trailer
+    /// is the one that's got, whatever's chosen here; a file got for
+    /// another of its trailers isn't it.
+    #[test]
+    fn several_trailers_one_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = app_with_ytdlp(dir.path(), &rt);
+        with_trailer(&mut app, 1, "Lamp Street", "aaaaaaaaa01");
+        let mal = |id: &str, name: &str| Trailer {
+            site: "youtube".into(),
+            id: id.into(),
+            name: Some(name.into()),
+            ..Default::default()
+        };
+        let videos = |app: &App| -> Vec<(String, String)> {
+            app.trailers_of(1)
+                .into_iter()
+                .map(|t| (t.id.clone(), t.label().to_owned()))
+                .collect()
+        };
+        let named = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+        assert_eq!(videos(&app), [named("aaaaaaaaa01", "Trailer")]);
+        app.trailers.mal.insert(
+            1,
+            (
+                Loaded::Ready(vec![
+                    mal("aaaaaaaaa03", "PV 2"),
+                    mal("aaaaaaaaa01", "PV 1"),
+                    mal("aaaaaaaaa02", "Teaser"),
+                ]),
+                Instant::now(),
+            ),
+        );
+        assert_eq!(
+            videos(&app),
+            [
+                named("aaaaaaaaa01", "PV 1"),
+                named("aaaaaaaaa03", "PV 2"),
+                named("aaaaaaaaa02", "Teaser"),
+            ]
+        );
+        let shown = |app: &App| app.trailer(1).map(|(t, title)| (t.id, title));
+        assert_eq!(
+            shown(&app),
+            Some(("aaaaaaaaa01".into(), "Lamp Street".into()))
+        );
+        app.choose_trailer(1, "aaaaaaaaa02");
+        assert_eq!(shown(&app).unwrap().0, "aaaaaaaaa02");
+        app.choose_trailer(1, "zzzzzzzzz99");
+        assert_eq!(shown(&app).unwrap().0, "aaaaaaaaa02", "not one of its own");
+        let step = |app: &mut App, forward| {
+            app.trailer_action(TrailerAction::Step { id: 1, forward });
+            shown(app).unwrap().0
+        };
+        assert_eq!(step(&mut app, true), "aaaaaaaaa01", "round to the first");
+        assert_eq!(step(&mut app, true), "aaaaaaaaa03");
+        assert_eq!(step(&mut app, false), "aaaaaaaaa01");
+        assert_eq!(step(&mut app, false), "aaaaaaaaa02", "round to the last");
+
+        // Got (to play): for the one chosen only.
+        app.choose_trailer(1, "aaaaaaaaa03");
+        app.fetch_trailer(1, true);
+        until(&mut app, "PV 2 got", |a| {
+            a.trailer_have(1) == crate::party::Have::Ready
+        });
+        assert_eq!(app.trailers.to_play, Some(1));
+        assert_eq!(app.trailers.ready[&1].video, "aaaaaaaaa03");
+        app.choose_trailer(1, "aaaaaaaaa02");
+        assert_eq!(app.trailer_have(1), crate::party::Have::Missing);
+        assert_eq!(app.trailer_fetching(1), None);
+        assert_eq!(app.open_trailer_file(1), None, "not the Teaser's");
+
+        // A party's trailer: the party's, not the one chosen here.
+        use crate::party::Episode;
+        app.party.role = Some(super::super::party_ui::Role::Member(
+            super::super::party_ui::tests::member(Some(Episode {
+                series: 1,
+                episode: TRAILER,
+                title: "Lamp Street".into(),
+                trailer: Some(mal("aaaaaaaaa03", "PV 2")),
+            })),
+        ));
+        assert_eq!(app.trailer_to_get(1).unwrap().id, "aaaaaaaaa03");
+        assert_eq!(app.trailer_have(1), crate::party::Have::Ready);
+        app.party.role = None;
     }
 
     /// The app's duties, until `done` (or 10 seconds).

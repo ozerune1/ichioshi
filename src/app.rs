@@ -1344,6 +1344,7 @@ impl App {
         self.request_browse();
         self.calendar_tick();
         self.request_episode_scores();
+        self.request_mal_trailers();
         self.servers_tick();
         self.manage_tick();
         self.party_tick();

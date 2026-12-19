@@ -119,9 +119,12 @@ impl Gui {
         )
     }
 
-    /// Its trailer (AniList's): a picture from it, to play it from.
+    /// Its trailers (AniList's, then MyAnimeList's), one at a time: a
+    /// picture from the one shown, to play it from; with more than one,
+    /// ‹ and › to the others (the one shown is the one that plays).
     fn trailer(&self, id: u64) -> Option<Element<'_, Message>> {
-        let trailer = self.app.details(id)?.trailer.as_ref()?;
+        let (trailer, _) = self.app.trailer(id)?;
+        let all = self.app.trailers_of(id);
         let (w, h) = if compact() {
             (288.0, 162.0)
         } else {
@@ -148,7 +151,11 @@ impl Gui {
         let card = column![
             stack![picture(shown, w, h, 12.0), play],
             row![
-                text("Trailer").size(14).font(SEMI).color(TEXT),
+                text(trailer.label().to_owned())
+                    .size(14)
+                    .font(SEMI)
+                    .color(TEXT)
+                    .wrapping(text::Wrapping::None),
                 text(note).size(13).color(MUTED),
             ]
             .spacing(8)
@@ -156,8 +163,33 @@ impl Gui {
         ]
         .spacing(8)
         .width(w);
-        let press = act(Action::Player(PlayerAction::Trailer { id }));
-        Some(nav::tap(card, press).radius(12.0).into())
+        let press = act(Action::Player(PlayerAction::Trailer {
+            id,
+            video: trailer.id.clone(),
+        }));
+        let card = nav::tap(card, press).radius(12.0);
+        if all.len() < 2 {
+            return Some(card.into());
+        }
+        let at = all.iter().position(|t| t.id == trailer.id).unwrap_or(0);
+        let step = |forward| {
+            Some(act(Action::Trailer(
+                crate::app::trailer_ui::TrailerAction::Step { id, forward },
+            )))
+        };
+        let pages = row![
+            small("‹", step(false)),
+            text(format!("{} of {}", at + 1, all.len()))
+                .size(13)
+                .color(MUTED)
+                .width(Fill)
+                .center(),
+            small("›", step(true)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(w);
+        Some(column![card, pages].spacing(10).width(w).into())
     }
 
     // ── Header ────────────────────────────────────────────────────────

@@ -6473,6 +6473,13 @@ fn discovers_schedules_and_discusses() {
             return Resp::binary(503, Vec::new());
         }
         // MyAnimeList's pages.
+        if path == "/anime/101/_/video" {
+            let page = crate::discuss::tests::videos_page(&[
+                ("aaaaaaaaa07", "PV 2"),
+                ("aaaaaaaaa08", "Teaser"),
+            ]);
+            return Resp::html(200, &page);
+        }
         if path == "/anime/101/_/episode" {
             let rows = episode_row(1, "4.28", 9001, 791, "")
                 + &episode_row(2, "3.90", 9002, 12, r#"<span>Filler</span>"#);
@@ -6688,10 +6695,23 @@ fn discovers_schedules_and_discusses() {
         "its page",
         |g| matches!(&g.app.page, Page::Anime(ap) if ap.anime.anilist_id == 3 && !ap.entry_loading),
     );
-    // Its trailer: in the app's player, got by yt-dlp (it comes with the
-    // app; this build hasn't it, and gets it unasked). Here yt-dlp can't be
-    // got: YouTube's own player's page for it instead, served here (with
-    // no window for it, none beside the tests, YouTube's page instead).
+    // Its trailers: AniList's, then MyAnimeList's, one at a time, ‹ and ›
+    // to the others (round from the last to the first).
+    wait_for(&mut h, "1 of 3");
+    assert!(shows(&h, "Trailer"), "AniList's first");
+    click(&mut h, "›");
+    assert!(shows(&h, "PV 2") && shows(&h, "2 of 3"));
+    click(&mut h, "›");
+    click(&mut h, "›");
+    assert!(shows(&h, "Trailer") && shows(&h, "1 of 3"));
+    click(&mut h, "‹");
+    assert!(shows(&h, "Teaser") && shows(&h, "3 of 3"));
+    click(&mut h, "›");
+    // The one shown plays: in the app's player, got by yt-dlp (it comes
+    // with the app; this build hasn't it, and gets it unasked). Here
+    // yt-dlp can't be got: YouTube's own player's page for it instead,
+    // served here (with no window for it, none beside the tests, YouTube's
+    // page instead).
     wait_for(&mut h, "Trailer");
     save(&h, &out, "1d-anime-trailer");
     click(&mut h, "Trailer");

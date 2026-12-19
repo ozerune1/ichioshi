@@ -517,7 +517,7 @@ fn plays_a_trailer_in_its_own_player() {
         trailer: Some(crate::library::Trailer {
             site: "youtube".into(),
             id: "aaaaaaaaa09".into(),
-            thumbnail: None,
+            ..Default::default()
         }),
         asked: crate::library::Details::ASKED,
         fetched: chrono::Utc::now().timestamp(),
@@ -525,7 +525,10 @@ fn plays_a_trailer_in_its_own_player() {
     });
     send(
         &mut h,
-        [act(Action::Player(PlayerAction::Trailer { id: 9 }))],
+        [act(Action::Player(PlayerAction::Trailer {
+            id: 9,
+            video: "aaaaaaaaa09".into(),
+        }))],
     );
     wait(&mut h, "the trailer playing", |g| {
         g.player

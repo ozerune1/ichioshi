@@ -1,7 +1,7 @@
 //! An episode's discussion: its thread on AniList's forum and its topic on
 //! MyAnimeList's, read into plain text (spoilers kept apart, to show when
-//! asked); and MyAnimeList's score for each episode (from its episode
-//! polls).
+//! asked); MyAnimeList's score for each episode (from its episode polls);
+//! and an anime's trailers, as MyAnimeList lists them.
 
 use std::sync::LazyLock;
 
@@ -415,6 +415,54 @@ pub fn parse_episode_list(html: &str) -> Vec<MalEpisode> {
         .collect()
 }
 
+/// The most of an anime's trailers kept (MyAnimeList lists dozens for some).
+const MOST_TRAILERS: usize = 30;
+
+/// An anime's trailers (PVs, teasers, commercials), as its videos page on
+/// MyAnimeList lists them: newest first, YouTube's only.
+pub async fn mal_trailers(
+    client: &reqwest::Client,
+    mal_id: u64,
+) -> Result<Vec<crate::library::Trailer>> {
+    let url = format!("{}/anime/{mal_id}/_/video", mal_url());
+    Ok(parse_trailers(&page_text(client, &url).await?))
+}
+
+/// The trailers on a MyAnimeList videos page (its "Trailers" section's
+/// videos, not its episodes' or music videos), each once.
+pub fn parse_trailers(html: &str) -> Vec<crate::library::Trailer> {
+    static VIDEO: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"href="https://www\.youtube(?:-nocookie)?\.com/embed/([A-Za-z0-9_-]{11})[?"]"#)
+            .unwrap()
+    });
+    static TITLE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"<span class="title">([^<]*)</span>"#).unwrap());
+    let mut out: Vec<crate::library::Trailer> = Vec::new();
+    for item in html
+        .split(r#"<div class="video-list-outer po-r pv">"#)
+        .skip(1)
+    {
+        let Some(id) = VIDEO.captures(item).map(|c| c[1].to_owned()) else {
+            continue;
+        };
+        if out.iter().any(|t| t.id == id) {
+            continue;
+        }
+        out.push(crate::library::Trailer {
+            site: "youtube".into(),
+            id,
+            thumbnail: None,
+            name: TITLE
+                .captures(item)
+                .and_then(|c| crate::library::trailer_name(&unescape(&c[1]))),
+        });
+        if out.len() == MOST_TRAILERS {
+            break;
+        }
+    }
+    out
+}
+
 /// A page of a MyAnimeList topic: 50 posts from `offset`.
 pub async fn mal_topic(client: &reqwest::Client, topic: u64, offset: u32) -> Result<Thread> {
     let url = format!("{}/forum/?topicid={topic}&show={offset}", mal_url());
@@ -706,6 +754,13 @@ pub(crate) mod tests {
             let eps = mal_episodes(&client, 52991).await.unwrap();
             println!("MyAnimeList: {} episodes; 1: {:?}", eps.len(), eps.first());
             assert_eq!(eps.len(), 28);
+            let trailers = mal_trailers(&client, 52991).await.unwrap();
+            println!(
+                "MyAnimeList: {} trailers; {:?}",
+                trailers.len(),
+                trailers.first()
+            );
+            assert!(trailers.len() > 1 && trailers.iter().all(|t| t.name.is_some()));
             let topic = mal_topic(&client, eps[0].topic.unwrap(), 0).await.unwrap();
             println!(
                 "{:?}: {} posts, next {:?}",
@@ -924,6 +979,62 @@ pub(crate) mod tests {
     }
 
     /// A topic page as MyAnimeList serves it.
+    /// A MyAnimeList videos page with these trailers (YouTube's video,
+    /// its name), as MyAnimeList's are; an episode's video and its music
+    /// video section before them.
+    pub(crate) fn videos_page(trailers: &[(&str, &str)]) -> String {
+        let mut html = String::from(
+            r#"<div class="video-block episode-video"><div class="video-list-outer"><a class="iframe js-fancybox-video video-list di-ib po-r" href="https://www.youtube-nocookie.com/embed/eeeeeeeee01?enablejsapi=1"><span class="title">Episode 1</span></a></div></div><div class="video-block music-video mt16"><p class="pb24">No music video has been added to this title.</p></div><div class="video-block promotional-video mt16"><h2 class="h2_overwrite">Trailers</h2><section>"#,
+        );
+        for (video, name) in trailers {
+            html += &format!(
+                r#"<div class="video-list-outer po-r pv"><a class="iframe js-fancybox-video video-list di-ib po-r" href="https://www.youtube-nocookie.com/embed/{video}?enablejsapi=1&wmode=opaque&autoplay=1"><img class="thumbs lazyload" src="https://cdn.myanimelist.net/images/spacer.gif" data-src="https://i.ytimg.com/vi/{video}/mqdefault.jpg" data-title="{name}"><div class="info-container"><span class="title">{name}</span></div><span class="btn-play">play</span></a><div class="btn-video-edit-block"><a class="btn-video-edit" href="/anime/1/x/video/1/edit">Edit</a></div></div>"#
+            );
+        }
+        html + "</section></div>"
+    }
+
+    /// MyAnimeList's trailers: its "Trailers" section's YouTube videos,
+    /// newest first, by name, each once; not its episodes' videos; none
+    /// where there's no such section; no more than 30.
+    #[test]
+    fn reads_trailers() {
+        let page = videos_page(&[
+            ("aaaaaaaaa05", "PV 2"),
+            ("aaaaaaaaa04", "Character PV (Lamp Ver.)"),
+            ("aaaaaaaaa04", "Again"),
+            ("aaaaaaaaa03", "Teaser &amp; More"),
+            ("aaaaaaaaa02", ""),
+        ]);
+        let got: Vec<(String, Option<String>)> = parse_trailers(&page)
+            .into_iter()
+            .map(|t| {
+                assert_eq!((t.site.as_str(), t.thumbnail.as_deref()), ("youtube", None));
+                (t.id, t.name)
+            })
+            .collect();
+        let named = |id: &str, name: Option<&str>| (id.to_owned(), name.map(str::to_owned));
+        assert_eq!(
+            got,
+            [
+                named("aaaaaaaaa05", Some("PV 2")),
+                named("aaaaaaaaa04", Some("Character PV (Lamp Ver.)")),
+                named("aaaaaaaaa03", Some("Teaser & More")),
+                named("aaaaaaaaa02", None),
+            ]
+        );
+        // (A link that's no video: left out.)
+        let odd = page.replace("embed/aaaaaaaaa05", "embed/aaa\"><x");
+        assert_eq!(parse_trailers(&odd).len(), 3);
+        assert!(parse_trailers(&videos_page(&[])).is_empty());
+        assert!(parse_trailers("<html>Not found</html>").is_empty());
+        let many: Vec<(String, String)> = (0..40)
+            .map(|n| (format!("aaaaaaaa{n:03}"), format!("PV {n}")))
+            .collect();
+        let many: Vec<(&str, &str)> = many.iter().map(|(v, n)| (v.as_str(), n.as_str())).collect();
+        assert_eq!(parse_trailers(&videos_page(&many)).len(), 30);
+    }
+
     pub(crate) fn topic_page(title: &str, posts: &[(u64, &str, &str)], last_show: u32) -> String {
         let mut html = format!("<html><title>\n{title} - Forums - MyAnimeList.net\n</title><body>");
         if last_show > 0 {

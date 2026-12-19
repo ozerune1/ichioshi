@@ -376,6 +376,7 @@ impl Player {
             });
         let trailer = self.episode == crate::app::TRAILER;
         let episode = match &self.name {
+            Some(n) if trailer => n.clone(),
             _ if trailer => "Trailer".to_owned(),
             Some(n) => format!("Episode {} · {n}", self.episode),
             None => format!("Episode {}", self.episode),

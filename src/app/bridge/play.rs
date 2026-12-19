@@ -272,12 +272,12 @@ fn youtube_errors() -> serde_json::Map<String, Value> {
         .collect()
 }
 
-/// An anime's trailer (AniList's): a YouTube video goes to the UI as
+/// An anime's trailer (the one chosen): a YouTube video goes to the UI as
 /// "play_web" (YouTube's own player, how far it got not kept); one on
 /// another site opens on its page there.
 pub(super) fn trailer(app: &mut App, core: &mut Core, id: u64) {
     let Some((trailer, title)) = app.trailer(id) else {
-        app.set_error("AniList doesn't link a trailer for it");
+        app.set_error("Neither AniList nor MyAnimeList has a trailer for it");
         return;
     };
     let Some(video) = trailer.youtube() else {
@@ -285,7 +285,8 @@ pub(super) fn trailer(app: &mut App, core: &mut Core, id: u64) {
         app.set_info(format!("Its trailer is open on {}", trailer.site_name()));
         return;
     };
-    let task = app.youtube_player_task(video, &format!("{title} – Trailer"));
+    let name = trailer.label().to_owned();
+    let task = app.youtube_player_task(video, &format!("{title} – {name}"));
     let page = trailer.page();
     let (emit, waker) = (core.emit.clone(), app.ctx.clone());
     core.rt.spawn(async move {
@@ -296,7 +297,7 @@ pub(super) fn trailer(app: &mut App, core: &mut Core, id: u64) {
                     "trailer": true,
                     "id": id,
                     "title": title,
-                    "name": "Trailer",
+                    "name": name,
                     "url": url,
                     "page": page,
                     "site": "YouTube",

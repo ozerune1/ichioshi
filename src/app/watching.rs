@@ -12,9 +12,10 @@ pub(super) enum PlayerAction {
         id: u64,
         episode: u32,
     },
-    /// An anime's trailer (AniList's), from its page.
+    /// One of an anime's trailers (by its video), from its page.
     Trailer {
         id: u64,
+        video: String,
     },
 }
 

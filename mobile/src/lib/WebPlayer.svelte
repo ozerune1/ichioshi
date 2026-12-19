@@ -5,7 +5,10 @@
   // error) comes as messages; how far it got goes to the core every half
   // minute and as it's closed. At its end, the next episode (if autoplay's
   // on, the core says). An anime's trailer plays here too: nothing kept.
+  // Its fullscreen fills only the web view: the app's told, and takes the
+  // whole screen for it (the phone's bars hidden, sideways).
   import { onDestroy, onMount } from "svelte";
+  import { invoke } from "@tauri-apps/api/core";
   import { command } from "./api";
   import { app, say } from "./store.svelte";
 
@@ -59,15 +62,29 @@
     }
   }
 
+  // The page's in fullscreen: so is the app.
+  let full = false;
+  function fullscreen(on: boolean) {
+    if (on === full) return;
+    full = on;
+    invoke("fullscreen", { on }).catch(() => {});
+  }
+  const fullscreenChanged = () => fullscreen(!!document.fullscreenElement);
+
   let timer: ReturnType<typeof setInterval> | undefined;
   onMount(() => {
     window.addEventListener("message", heard);
+    document.addEventListener("fullscreenchange", fullscreenChanged);
     timer = setInterval(() => {
       if (duration > 0 && Math.abs(position - savedAt) >= 1) save(null).catch(() => {});
     }, 30000);
   });
   onDestroy(() => {
     window.removeEventListener("message", heard);
+    document.removeEventListener("fullscreenchange", fullscreenChanged);
+    // (Closed in fullscreen: out of it.)
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    fullscreen(false);
     clearInterval(timer);
     // (Another episode in its place: this one's progress kept.)
     if (!closed && duration > 0) save(null).catch(() => {});
@@ -98,4 +115,5 @@
   .what span { font-size: 12px; color: var(--muted); }
   .error { margin: 0; padding: 8px 14px; font-size: 13px; background: rgba(13, 15, 20, 0.92); color: var(--red); flex: none; }
   iframe { flex: 1; width: 100%; border: 0; padding-bottom: env(safe-area-inset-bottom); background: black; }
+  iframe:fullscreen { padding: 0; }
 </style>

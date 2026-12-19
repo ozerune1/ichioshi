@@ -623,7 +623,8 @@ impl Gui {
     fn title(&self, id: iced::window::Id) -> String {
         match (&self.pip, &self.player) {
             (Some(pip), Some(p)) if pip.id == id && p.episode == TRAILER => {
-                format!("{} · Trailer · Ichioshi", p.series_title)
+                let name = p.name.as_deref().unwrap_or("Trailer");
+                format!("{} · {name} · Ichioshi", p.series_title)
             }
             (Some(pip), Some(p)) if pip.id == id => {
                 format!("{} · Episode {} · Ichioshi", p.series_title, p.episode)
@@ -695,7 +696,10 @@ impl Gui {
     fn act(&mut self, action: Action) -> Task<Message> {
         match action {
             Action::Player(PlayerAction::Play { id, episode }) => self.play(id, episode),
-            Action::Player(PlayerAction::Trailer { id }) => self.play_trailer(id),
+            Action::Player(PlayerAction::Trailer { id, video }) => {
+                self.app.choose_trailer(id, &video);
+                self.play_trailer(id)
+            }
             // The update in place: the app closes, and the new version starts.
             Action::Update(crate::app::update_ui::UpdateAction::Install) => {
                 self.app.perform(action);
@@ -1106,7 +1110,8 @@ impl Gui {
     /// and starts once everyone has it.
     fn play_trailer(&mut self, id: u64) -> Task<Message> {
         if self.app.trailer(id).is_none() {
-            self.app.set_error("AniList doesn't link a trailer for it");
+            self.app
+                .set_error("Neither AniList nor MyAnimeList has a trailer for it");
             return Task::none();
         }
         if !crate::app::trailer_ui::in_app() {
@@ -1157,14 +1162,15 @@ impl Gui {
     /// (as an episode from YouTube's channels plays), one on another site
     /// on its page there, in your browser. `why`: yt-dlp couldn't get it.
     fn youtube_trailer(&mut self, id: u64, why: Option<String>) -> Task<Message> {
-        let Some((trailer, title)) = self.app.trailer(id) else {
+        let title = self.app.trailer_title(id);
+        let Some(trailer) = self.app.trailer_to_get(id) else {
             if let Some(why) = why {
                 self.app
                     .set_error(format!("Couldn't get its trailer: {why}"));
             }
             return Task::none();
         };
-        let title = format!("{title} – Trailer");
+        let title = format!("{title} – {}", trailer.label());
         match trailer.youtube() {
             Some(video) => self.open_trailer(video, &title, trailer.page(), why),
             None => {
@@ -1442,13 +1448,16 @@ impl Gui {
                 })
                 .unwrap_or_default(),
         };
-        let name = self
-            .app
-            .details(id)
-            .filter(|_| !trailer)
-            .and_then(|d| d.episode(episode))
-            .and_then(|e| e.title.clone())
-            .filter(|t| !t.starts_with("Episode "));
+        // (A trailer's: its name, "PV 2".)
+        let name = if trailer {
+            self.app.trailer_to_get(id).and_then(|t| t.name)
+        } else {
+            self.app
+                .details(id)
+                .and_then(|d| d.episode(episode))
+                .and_then(|e| e.title.clone())
+                .filter(|t| !t.starts_with("Episode "))
+        };
         let volume = self
             .player
             .as_ref()

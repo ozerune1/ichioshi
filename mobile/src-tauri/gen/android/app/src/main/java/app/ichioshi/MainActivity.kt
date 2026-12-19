@@ -1,5 +1,6 @@
 package app.ichioshi
 
+import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.os.Bundle
 import android.view.View
@@ -7,8 +8,15 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 class MainActivity : TauriActivity() {
+  /** The page is in fullscreen (YouTube's player, for a trailer or an
+   *  episode from a YouTube channel). */
+  private var fullscreen = false
+  /** The orientation asked for before fullscreen, given back after it. */
+  private var orientationBefore = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
   override fun onCreate(savedInstanceState: Bundle?) {
     // Android's media store rows for Ichioshi's files no longer there
     // (deleted in a file manager, or over USB) forgotten, so their names
@@ -34,15 +42,24 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
     // The page stays clear of the status bar, the navigation bar or
     // buttons, the screen's cutout and the keyboard (whose areas show the
-    // window's background, the app's bar colour).
+    // window's background, the app's bar colour). In fullscreen the bars
+    // are hidden: only the cutout's kept clear, as much on both sides so
+    // the picture stays in the middle, with black around it.
     val content = findViewById<View>(android.R.id.content)
     ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
-      val covered = insets.getInsets(
-        WindowInsetsCompat.Type.systemBars() or
-          WindowInsetsCompat.Type.displayCutout() or
-          WindowInsetsCompat.Type.ime()
-      )
-      view.setPadding(covered.left, covered.top, covered.right, covered.bottom)
+      if (fullscreen) {
+        val cut = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+        val side = maxOf(cut.left, cut.right)
+        val end = maxOf(cut.top, cut.bottom)
+        view.setPadding(side, end, side, end)
+      } else {
+        val covered = insets.getInsets(
+          WindowInsetsCompat.Type.systemBars() or
+            WindowInsetsCompat.Type.displayCutout() or
+            WindowInsetsCompat.Type.ime()
+        )
+        view.setPadding(covered.left, covered.top, covered.right, covered.bottom)
+      }
       WindowInsetsCompat.CONSUMED
     }
     if (savedInstanceState == null) LibraryAccess.askIfNeeded(this)
@@ -51,5 +68,31 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     LibraryAccess.backFromSettings(this)
+  }
+
+  /**
+   * The page went in or out of fullscreen. The web view's own fullscreen
+   * (wry's) only fills the web view, between the system bars, so here the
+   * bars are hidden (a swipe from the edge shows them for a moment), the
+   * screen turns sideways as in the app's own player, and black fills
+   * what the picture doesn't. Out of it, all as it was.
+   */
+  fun pageFullscreen(on: Boolean) {
+    if (on == fullscreen) return
+    fullscreen = on
+    val content = findViewById<View>(android.R.id.content)
+    val bars = WindowInsetsControllerCompat(window, window.decorView)
+    if (on) {
+      orientationBefore = requestedOrientation
+      requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+      content.setBackgroundColor(Color.BLACK)
+      bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+      bars.hide(WindowInsetsCompat.Type.systemBars())
+    } else {
+      bars.show(WindowInsetsCompat.Type.systemBars())
+      content.background = null
+      requestedOrientation = orientationBefore
+    }
+    ViewCompat.requestApplyInsets(content)
   }
 }

@@ -207,6 +207,30 @@ async fn to_background(app: tauri::AppHandle) -> Result<(), String> {
     }
 }
 
+/// The page went in or out of fullscreen (YouTube's player): on Android,
+/// the whole screen (the system bars hidden, sideways), or as it was.
+#[tauri::command]
+async fn fullscreen(app: tauri::AppHandle, on: bool) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let player = app.state::<Player>();
+        player
+            .0
+            .run_mobile_plugin_async::<serde_json::Value>(
+                "fullscreen",
+                serde_json::json!({ "on": on }),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, on);
+        Ok(())
+    }
+}
+
 /// The watch party and the player, a few times a second while there's a
 /// party (else now and then): what the player's doing, to the core; what
 /// the party wants it to do, to the player. Not through the web UI, which
@@ -560,7 +584,8 @@ pub fn run() {
             pick_files,
             scan_code,
             web_sign_in,
-            to_background
+            to_background,
+            fullscreen
         ])
         .run(tauri::generate_context!())
         .expect("error while running Ichioshi");

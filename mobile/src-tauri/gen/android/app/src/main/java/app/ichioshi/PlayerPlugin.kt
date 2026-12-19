@@ -158,6 +158,12 @@ class InstallArgs {
   var path: String = ""
 }
 
+/** The page in fullscreen, or out of it. */
+@InvokeArg
+class FullscreenArgs {
+  var on: Boolean = false
+}
+
 /**
  * The phone app's own player (PlayerActivity, libmpv), sending the app to
  * the background (back on its first page), and installing updates.
@@ -511,6 +517,15 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun toBackground(invoke: Invoke) {
     activity.moveTaskToBack(true)
+    invoke.resolve()
+  }
+
+  /** The page went in or out of fullscreen (YouTube's player): the whole
+   *  screen, sideways, or as it was (see MainActivity.pageFullscreen). */
+  @Command
+  fun fullscreen(invoke: Invoke) {
+    val args = invoke.parseArgs(FullscreenArgs::class.java)
+    activity.runOnUiThread { (activity as? MainActivity)?.pageFullscreen(args.on) }
     invoke.resolve()
   }
 

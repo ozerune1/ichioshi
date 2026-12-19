@@ -43,11 +43,7 @@ pub(super) fn page(ui: &mut Ui, ap: &AnimePage) -> Value {
         "genres": details.map(|d| d.genres.iter().take(6).cloned().collect::<Vec<_>>()).unwrap_or_default(),
         "links": links,
         "description": details.and_then(|d| d.description.clone()),
-        "trailer": details.and_then(|d| d.trailer.as_ref()).map(|t| json!({
-            "picture": t.picture(),
-            "site": t.site_name(),
-            "play": ui.act(Action::Player(PlayerAction::Trailer { id })),
-        })),
+        "trailers": trailers(ui, id),
         "actions": actions(ui, ap, &rows),
         "lists": lists(ui, id),
         "library": library_box(ui, ap),
@@ -55,6 +51,26 @@ pub(super) fn page(ui: &mut Ui, ap: &AnimePage) -> Value {
         "release": release(ui, ap),
         "recommended": recommended(ui, id),
     })
+}
+
+/// Its trailers (AniList's, then MyAnimeList's), each to play.
+fn trailers(ui: &mut Ui, id: u64) -> Vec<Value> {
+    let all = ui.app.trailers_of(id);
+    all.into_iter()
+        .map(|t| {
+            let play = ui.act(Action::Player(PlayerAction::Trailer {
+                id,
+                video: t.id.clone(),
+            }));
+            json!({
+                "video": t.id,
+                "picture": t.picture(),
+                "site": t.site_name(),
+                "name": t.label(),
+                "play": play,
+            })
+        })
+        .collect()
 }
 
 /// AniList's users' recommendations (18+ ones only when they're shown).

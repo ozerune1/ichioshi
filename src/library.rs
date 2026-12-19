@@ -109,7 +109,8 @@ impl Details {
     }
 }
 
-/// A trailer, as AniList links it: a video on YouTube or Dailymotion.
+/// A trailer, as AniList links it: a video on YouTube or Dailymotion (or
+/// one of MyAnimeList's, on YouTube).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Trailer {
@@ -119,6 +120,10 @@ pub struct Trailer {
     pub id: String,
     /// A picture from it.
     pub thumbnail: Option<String>,
+    /// What it's called, where that's known ("PV 2", "Teaser"):
+    /// MyAnimeList's name for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl Trailer {
@@ -146,17 +151,26 @@ impl Trailer {
             site,
             id: id.to_owned(),
             thumbnail,
+            name: None,
         })
     }
 
     /// Itself, if it's what AniList could have linked (one from someone
-    /// else, a party's host, is checked as AniList's is).
+    /// else, a party's host, is checked as AniList's is), with its name
+    /// if it's a short line.
     pub fn checked(&self) -> Option<Trailer> {
-        Self::of_anilist(&serde_json::json!({
+        let mut t = Self::of_anilist(&serde_json::json!({
             "site": self.site,
             "id": self.id,
             "thumbnail": self.thumbnail,
-        }))
+        }))?;
+        t.name = self.name.as_deref().and_then(trailer_name);
+        Some(t)
+    }
+
+    /// What it's called: its name, else "Trailer".
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or("Trailer")
     }
 
     /// Its site, by name.
@@ -191,6 +205,13 @@ impl Trailer {
             (None, None) => format!("https://www.dailymotion.com/thumbnail/video/{}", self.id),
         }
     }
+}
+
+/// A trailer's name, if it's a short line of text (trimmed).
+pub fn trailer_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty() && name.chars().count() <= 80 && !name.chars().any(char::is_control))
+        .then(|| name.to_owned())
 }
 
 /// A file whose default tracks have been set: with which preferences, and
@@ -1088,6 +1109,24 @@ mod tests {
             odd.picture(),
             "https://i.ytimg.com/vi/aaaaaaaaa01/hqdefault.jpg"
         );
+        // AniList's has no name; one with a name (MyAnimeList's, or a
+        // party host's) keeps it when checked, if it's a short line.
+        assert_eq!(t.label(), "Trailer");
+        let named = |name: &str| Trailer {
+            name: Some(name.into()),
+            ..t.clone()
+        };
+        assert_eq!(
+            named(" PV 2 ").checked().unwrap().name.as_deref(),
+            Some("PV 2")
+        );
+        assert_eq!(named("PV 2").label(), "PV 2");
+        for bad in ["", "  ", "a\nb", &"x".repeat(81)] {
+            assert_eq!(named(bad).checked().unwrap().name, None, "{bad:?}");
+        }
+        // (Said as before when it has none: older apps read it as ever.)
+        let said = serde_json::to_value(&t).unwrap();
+        assert!(said.get("name").is_none(), "{said}");
     }
 
     #[test]

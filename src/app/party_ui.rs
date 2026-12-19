@@ -744,7 +744,8 @@ impl App {
     /// The party's episode, as you'd say it.
     pub(crate) fn episode_label(&self, e: &Episode) -> String {
         if e.episode == super::TRAILER {
-            return format!("{} · Trailer", e.title);
+            let name = e.trailer.as_ref().map_or("Trailer", |t| t.label());
+            return format!("{} · {name}", e.title);
         }
         let name = self
             .library
@@ -1005,11 +1006,11 @@ fn join_names(names: &[String]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// You, a member of a party (`episode`: what it's watching).
-    fn member(episode: Option<Episode>) -> MemberSide {
+    pub(in crate::app) fn member(episode: Option<Episode>) -> MemberSide {
         MemberSide {
             joined: None,
             you: 1,
@@ -1053,7 +1054,7 @@ mod tests {
         let trailer = |id: &str| crate::library::Trailer {
             site: "youtube".into(),
             id: id.into(),
-            thumbnail: None,
+            ..Default::default()
         };
         let chosen = Episode {
             series: 5,
@@ -1062,6 +1063,14 @@ mod tests {
             trailer: Some(trailer("aaaaaaaaa05")),
         };
         assert_eq!(app.episode_label(&chosen), "Night Tide · Trailer");
+        let named = Episode {
+            trailer: Some(crate::library::Trailer {
+                name: Some("PV 2".into()),
+                ..trailer("aaaaaaaaa05")
+            }),
+            ..chosen.clone()
+        };
+        assert_eq!(app.episode_label(&named), "Night Tide · PV 2");
         app.party.role = Some(Role::Member(member(Some(chosen))));
         until(&mut app, "the party's trailer got", |a| {
             a.trailer_have(5) == Have::Ready

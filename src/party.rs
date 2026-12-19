@@ -752,7 +752,7 @@ mod tests {
             trailer: Some(crate::library::Trailer {
                 site: "youtube".into(),
                 id: "aaaaaaaaa05".into(),
-                thumbnail: None,
+                ..Default::default()
             }),
             ..episode
         };

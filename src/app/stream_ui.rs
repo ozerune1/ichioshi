@@ -124,17 +124,6 @@ impl App {
         (to >= 1 && to <= known && self.streamable(id, to)).then_some(to)
     }
 
-    /// An anime's trailer, as AniList links it, and the anime's title.
-    pub(super) fn trailer(&self, id: u64) -> Option<(crate::library::Trailer, String)> {
-        let trailer = self.details(id)?.trailer.clone()?;
-        let title = match (self.library.find(id), &self.page) {
-            (Some(s), _) => s.title().to_owned(),
-            (None, Page::Anime(ap)) if ap.anime.anilist_id == id => ap.anime.title.clone(),
-            _ => "Anime".to_owned(),
-        };
-        Some((trailer, title))
-    }
-
     /// YouTube's own player's page for a video, served here (as an
     /// episode from YouTube's channels is): its address, to be got.
     pub(super) fn youtube_player_task(

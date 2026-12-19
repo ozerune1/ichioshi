@@ -27,9 +27,11 @@
   start();
   // (YouTube's player, when one's open.)
   let webPlayer: { close: (then?: string | null) => Promise<void> } | undefined = $state();
-  // Back: out of an open settings group first, then the app's own.
+  // Back: out of fullscreen (YouTube's player's) first, then out of an open
+  // settings group, then the app's own.
   function goBack() {
-    if (app.web && webPlayer) webPlayer.close();
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else if (app.web && webPlayer) webPlayer.close();
     else if (app.view?.novel) press(app.view.novel.close);
     else if (app.view?.reader) press(app.view.reader.close);
     else if (app.section && !app.view?.dialog) app.section = null;

@@ -13,13 +13,29 @@
 
   let more = $state(false);
   let releaseOpen = $state(false);
-  // A new series: its description short, its release choice shut.
+  // Its trailers, more than one: a carousel to swipe through (which one's
+  // in view, said beside them).
+  let carousel: HTMLElement | undefined = $state();
+  let trailerAt = $state(0);
+  function trailerScrolled() {
+    const first = carousel?.firstElementChild as HTMLElement | null;
+    if (!carousel || !first) return;
+    const step = first.offsetWidth + parseFloat(getComputedStyle(carousel).columnGap || "0");
+    const last = carousel.children.length - 1;
+    // (At its end, the last, however wide the screen.)
+    const end = carousel.scrollLeft + carousel.clientWidth >= carousel.scrollWidth - 2;
+    trailerAt = end ? last : Math.min(last, Math.max(0, Math.round(carousel.scrollLeft / step)));
+  }
+  // A new series: its description short, its release choice shut, its
+  // trailers from the first.
   let lastId = 0;
   $effect(() => {
     if (page.id !== lastId) {
       lastId = page.id;
       more = false;
       releaseOpen = false;
+      trailerAt = 0;
+      carousel?.scrollTo({ left: 0 });
     }
   });
   let release = $derived(page.release);
@@ -72,14 +88,22 @@
     <div class="desc" class:more role="button" tabindex="0" onclick={() => (more = !more)} onkeydown={() => (more = !more)}>{@html page.description}</div>
   {/if}
 
-  {#if page.trailer}
-    <button class="trailer" onclick={() => press(page.trailer.play)}>
+  {#snippet trailer(t: any)}
+    <button class="trailer" onclick={() => press(t.play)}>
       <span class="shot">
-        <img src={page.trailer.picture} alt="" />
+        <img src={t.picture} alt="" loading="lazy" />
         <span class="play" aria-hidden="true">▶</span>
       </span>
-      <span class="tcap"><b>Trailer</b><span class="muted small">on {page.trailer.site}</span></span>
+      <span class="tcap"><b>{t.name}</b><span class="muted small">on {t.site}</span></span>
     </button>
+  {/snippet}
+  {#if page.trailers?.length > 1}
+    <h2>Trailers <span class="muted small">{trailerAt + 1} of {page.trailers.length}</span></h2>
+    <div class="carousel" bind:this={carousel} onscroll={trailerScrolled}>
+      {#each page.trailers as t (t.video)}{@render trailer(t)}{/each}
+    </div>
+  {:else if page.trailers?.length}
+    {@render trailer(page.trailers[0])}
   {/if}
 
   {#if page.library}
@@ -266,7 +290,12 @@
   .shot { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: var(--surface2); }
   .shot img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .play { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 26px; display: grid; place-items: center; font-size: 18px; color: white; background: rgba(13, 15, 20, 0.72); }
-  .tcap { display: flex; align-items: baseline; gap: 8px; font-size: 14px; }
+  .tcap { display: flex; align-items: baseline; gap: 8px; font-size: 14px; min-width: 0; }
+  .tcap b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tcap span { flex: none; }
+  .carousel { display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding: 0 16px; margin: 0 -16px; padding: 0 16px 4px; scrollbar-width: none; }
+  .carousel::-webkit-scrollbar { display: none; }
+  .carousel .trailer { flex: none; width: min(85%, 360px); scroll-snap-align: start; }
   .check { display: flex; align-items: center; gap: 10px; background: none; border: none; color: var(--text); font: inherit; font-size: 14px; padding: 0; text-align: left; }
   .tick { width: 20px; height: 20px; border-radius: 5px; border: 1px solid var(--line); background: var(--surface2); display: grid; place-items: center; font-size: 13px; flex: none; }
   .tick.on { background: var(--accent); border-color: var(--accent); color: white; }
