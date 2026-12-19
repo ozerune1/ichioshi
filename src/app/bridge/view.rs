@@ -140,7 +140,7 @@ pub(super) fn command(app: &mut App, core: &mut Core, command: Command) -> Value
                 Page::Anime(_) | Page::Manga(_) | Page::Vn(_) | Page::Files(_) | Page::Remux(_) => {
                     app.perform(Action::Back)
                 }
-                Page::Playlist(_) => app.page = Page::Settings,
+                Page::Playlist(_) | Page::Storage(_) => app.page = Page::Settings,
                 _ => app.perform(Action::GoLibrary),
             }
         }
@@ -314,7 +314,7 @@ fn tab(app: &App) -> Tab {
             }
         }
         Page::Downloads => Tab::Downloads,
-        Page::Playlist(_) | Page::Settings | Page::Party => Tab::More,
+        Page::Playlist(_) | Page::Storage(_) | Page::Settings | Page::Party => Tab::More,
     }
 }
 
@@ -336,6 +336,7 @@ pub(super) fn view(app: &App, handles: &mut Handles) -> Value {
         Page::Files(fp) => browse::files(&mut ui, fp),
         Page::Remux(rp) => pages::remux(&mut ui, rp),
         Page::Playlist(pp) => pages::playlist(&mut ui, pp),
+        Page::Storage(sp) => pages::storage(&mut ui, sp),
     };
     let dialog = dialogs::dialog(&mut ui);
     let discussion = discussion::view(&mut ui);
@@ -1388,5 +1389,125 @@ mod tests {
         assert!(v["page"].get("to_calendar").is_none());
         app.perform(Action::GoCalendar);
         assert!(matches!(app.page, Page::Home));
+    }
+
+    /// Storage, from More: what's kept on the phone, a card each with its
+    /// size and when it was last watched; Delete… asks, then takes its
+    /// files, and it stays in the library with what's been watched. Back
+    /// goes to More.
+    #[test]
+    fn storage_lists_whats_kept_and_deletes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        app.settings.library_dir = dir.path().join("Anime");
+        let new = crate::library::NewSeries {
+            anilist_id: 990_301,
+            english: Some("Lamp Street".into()),
+            episodes: Some(3),
+            ..Default::default()
+        };
+        let root = app.library_dir();
+        let folder = app.library.add(&new, &root).folder.clone();
+        std::fs::create_dir_all(&folder).unwrap();
+        let episode = folder.join("Lamp Street - 01.mkv");
+        std::fs::write(&episode, vec![0u8; 2048]).unwrap();
+        app.save_watch(990_301, 1, 1400.0, 1420.0, true);
+        let mut core = Core {
+            handles: Handles::default(),
+            emit: Arc::new(|_, _| {}),
+            rt: rt.handle().clone(),
+        };
+        let press = |app: &mut App, core: &mut Core, id: &Value| {
+            let id = id
+                .as_str()
+                .expect("a button that can be pressed")
+                .to_owned();
+            command(
+                app,
+                core,
+                serde_json::from_value(json!({"do": "press", "id": id})).unwrap(),
+            );
+        };
+        let measured = |app: &mut App| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                app.duties();
+                if matches!(&app.page, Page::Storage(sp) if sp.kept.is_some() && !sp.measuring) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < deadline, "never measured");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+
+        app.page = Page::Settings;
+        let more = view(&app, &mut core.handles);
+        press(&mut app, &mut core, &more["page"]["storage"]["id"]);
+        assert!(matches!(app.page, Page::Storage(_)));
+        assert_eq!(view(&app, &mut core.handles)["tab"], "more");
+        measured(&mut app);
+        let page = view(&app, &mut core.handles)["page"].clone();
+        assert_eq!(page["kind"], "storage");
+        assert!(
+            page["summary"]
+                .as_str()
+                .unwrap()
+                .starts_with("2.0 KiB kept here, in 1 thing"),
+            "{page}"
+        );
+        let row = &page["rows"][0];
+        assert_eq!(
+            (
+                &row["title"],
+                &row["label"],
+                &row["size"],
+                &row["what"],
+                &row["when"]
+            ),
+            (
+                &json!("Lamp Street"),
+                &json!("Anime"),
+                &json!("2.0 KiB"),
+                &json!("1 episode"),
+                &json!("Last watched today")
+            ),
+        );
+
+        // Asked first.
+        press(&mut app, &mut core, &row["delete"]["id"]);
+        let dialog = view(&app, &mut core.handles)["dialog"].clone();
+        assert_eq!(dialog["title"], "Delete what Lamp Street has here?");
+        assert!(
+            dialog["note"]
+                .as_str()
+                .unwrap()
+                .contains("It stays in your library"),
+            "{dialog}"
+        );
+        let delete = (dialog["buttons"].as_array().unwrap().iter())
+            .find(|b| b["label"] == "Delete")
+            .unwrap()["id"]
+            .clone();
+        press(&mut app, &mut core, &delete);
+        assert!(!episode.exists());
+        assert!(folder.is_dir(), "its folder stays");
+        let s = app.library.find(990_301).expect("still in the library");
+        assert!(s.watched.get(&1).is_some_and(|w| w.done));
+        assert_eq!(
+            app.status.as_ref().map(|s| s.text.as_str()),
+            Some("Deleted what Lamp Street had here (2.0 KiB); it's still in your library")
+        );
+        measured(&mut app);
+        let page = view(&app, &mut core.handles)["page"].clone();
+        assert_eq!(page["rows"], json!([]));
+        assert!(page["empty"].is_string());
+
+        command(&mut app, &mut core, Command::Back);
+        assert!(matches!(app.page, Page::Settings));
     }
 }

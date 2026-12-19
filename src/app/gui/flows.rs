@@ -9296,6 +9296,205 @@ fn deletes_a_saved_chapter_or_volume() {
     assert!(folder.exists(), "its folder stays");
 }
 
+/// Storage (the sidebar's): everything kept here, a row each with its
+/// size and when it was last watched (read, played); biggest first, or
+/// untouched longest. Deleting one (asked first) takes what it has here
+/// and nothing else: it stays in its library, with what's been watched.
+/// Not while it's playing, nor while it's still downloading.
+#[test]
+fn storage_lists_whats_kept_and_deletes_it() {
+    use crate::app::storage_ui::{Held, StorageAction};
+    let _net = Nowhere::new();
+    let (base, out) = dir("storage");
+    let mut h = app_harness(base.path());
+    engine_settled(&mut h);
+    set_size(1440.0, 1600.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+    let day = 86_400;
+    let now = chrono::Utc::now().timestamp();
+
+    // A series watched today; another, bigger, added a year ago and
+    // never watched.
+    const LAMP: u64 = 990_201;
+    const TIDE: u64 = 990_202;
+    let lamp = series_with(
+        &mut h,
+        LAMP,
+        "Lamp Street",
+        &["Lamp Street - 01.mkv", "Lamp Street - 02.mkv"],
+    );
+    h.app.save_watch(LAMP, 1, 1400.0, 1420.0, true);
+    let tide = series_with(&mut h, TIDE, "Night Tide", &[]);
+    std::fs::create_dir_all(&tide).unwrap();
+    std::fs::write(tide.join("Night Tide - 01.mkv"), vec![0u8; 50_000]).unwrap();
+    h.app.library.find_mut(TIDE).unwrap().added = now - 400 * day;
+    // A manga added half a year ago, never read.
+    let ink = crate::browse::Media {
+        id: 30201,
+        english: Some("Ink Road".into()),
+        ..Default::default()
+    };
+    let ink = book_with(&mut h, ink, &[1, 2], &[]);
+    h.app.manga.library.find_mut(30201).unwrap().added = now - 200 * day;
+    // A visual novel's game and an extra, played a month ago.
+    let vn = crate::vn::vndb::Vn {
+        id: 4201,
+        title: "Wisteria Gate".into(),
+        ..Default::default()
+    };
+    let root = h.app.vn_root();
+    let gate = h.app.vn.library.add(&vn, vec![], &root).folder.clone();
+    std::fs::create_dir_all(gate.join("Game")).unwrap();
+    std::fs::write(gate.join("Game/gate.exe"), vec![0u8; 20_000]).unwrap();
+    std::fs::create_dir_all(gate.join("Extras/Soundtrack")).unwrap();
+    std::fs::write(gate.join("Extras/Soundtrack/01.mp3"), vec![0u8; 100]).unwrap();
+    {
+        let e = h.app.vn.library.find_mut(4201).unwrap();
+        e.installed = Some(crate::vn::library::Installed {
+            dir: gate.join("Game"),
+            exe: "gate.exe".into(),
+            ..Default::default()
+        });
+        e.last_played = now - 30 * day;
+    }
+
+    click(&mut h, "Storage");
+    wait_until(
+        &mut h,
+        "what's kept here, measured",
+        |g| matches!(&g.app.page, Page::Storage(sp) if sp.kept.is_some()),
+    );
+    let order = |g: &Gui| -> Vec<String> {
+        match &g.app.page {
+            Page::Storage(sp) => sp.shown().iter().map(|k| k.title.clone()).collect(),
+            _ => Vec::new(),
+        }
+    };
+    assert_eq!(
+        order(&h),
+        ["Night Tide", "Wisteria Gate", "Ink Road", "Lamp Street"],
+        "biggest first"
+    );
+    for said in [
+        "1 episode",
+        "2 episodes",
+        "2 chapters",
+        "its game and 1 extra",
+        "Added a year ago, never watched",
+        "Last played 4 weeks ago",
+        "Added 6 months ago, never read",
+        "Last watched today",
+    ] {
+        assert!(shows(&h, said), "the page says {said}");
+    }
+    assert!(shows_containing(&h, "kept here, in 4 things"));
+    save(&h, &out, "1-biggest");
+
+    click(&mut h, "Untouched longest");
+    assert_eq!(
+        order(&h),
+        ["Night Tide", "Ink Road", "Wisteria Gate", "Lamp Street"],
+        "untouched longest first"
+    );
+    // One kind at a time (its chip's; the sidebar's "Manga" switches
+    // the library's kind).
+    let kind = |k| act(Action::Storage(StorageAction::Kind(k)));
+    send(&mut h, [kind(Some(crate::media::MediaKind::Manga))]);
+    assert_eq!(order(&h), ["Ink Road"]);
+    send(&mut h, [kind(None)]);
+    click(&mut h, "Biggest first");
+
+    // Lamp Street's two episodes: asked first, then gone; it stays in the
+    // library, watched.
+    click_nth(&mut h, "Delete…", 3);
+    assert!(shows(&h, "Delete what Lamp Street has here?"));
+    assert!(shows_containing(&h, "2 episodes, 14 B"));
+    assert!(shows_containing(&h, "It stays in your library"));
+    save(&h, &out, "2-asked");
+    click(&mut h, "Delete");
+    assert_eq!(
+        status_of(&h).as_deref(),
+        Some("Deleted what Lamp Street had here (14 B); it's still in your library")
+    );
+    assert!(!lamp.join("Lamp Street - 01.mkv").exists());
+    assert!(lamp.is_dir(), "its folder stays");
+    let s = h.app.library.find(LAMP).expect("still in the library");
+    assert!(s.watched.get(&1).is_some_and(|w| w.done), "watched, still");
+    wait_until(&mut h, "measured again", |g| {
+        !order(g).contains(&"Lamp Street".to_owned())
+    });
+    save(&h, &out, "3-deleted");
+
+    // Something new kept meanwhile: Storage pressed again measures again
+    // (its order and kind as they were).
+    click(&mut h, "Untouched longest");
+    std::fs::write(lamp.join("Lamp Street - 03.mkv"), b"episode").unwrap();
+    click(&mut h, "Storage");
+    wait_until(&mut h, "measured again", |g| {
+        order(g).contains(&"Lamp Street".to_owned())
+    });
+    assert!(
+        matches!(&h.app.page, Page::Storage(sp) if sp.sort == crate::app::storage_ui::Sort::Untouched)
+    );
+    assert!(shows(&h, "1 episode") && shows(&h, "Last watched today"));
+    click(&mut h, "Biggest first");
+
+    // Not while it's still downloading: asked before, it's refused when
+    // the time comes.
+    h.app.vn.steam_downloads.insert(4201);
+    send(
+        &mut h,
+        [act(Action::Storage(StorageAction::Delete(Held::Vn(4201))))],
+    );
+    assert!(gate.join("Game/gate.exe").exists());
+    assert!(
+        status_of(&h).is_some_and(|s| s.starts_with("It's still downloading")),
+        "{:?}",
+        status_of(&h)
+    );
+    h.app.vn.steam_downloads.remove(&4201);
+
+    // The visual novel's game and extras: it stays, no longer downloaded.
+    send(
+        &mut h,
+        [act(Action::Storage(StorageAction::AskDelete(Held::Vn(
+            4201,
+        ))))],
+    );
+    assert!(shows(&h, "Delete what Wisteria Gate has here?"));
+    click(&mut h, "Delete");
+    assert!(!gate.join("Game").exists() && !gate.join("Extras").exists());
+    let e = h.app.vn.library.find(4201).expect("still in the library");
+    assert!(e.installed.is_none());
+    assert_eq!(e.last_played, now - 30 * day, "played, still");
+
+    // Not while it's playing.
+    h.app.playing = Some((TIDE, 1));
+    send(
+        &mut h,
+        [act(Action::Storage(StorageAction::AskDelete(Held::Anime(
+            TIDE,
+        ))))],
+    );
+    assert!(h.app.confirm_delete.is_none());
+    assert_eq!(
+        status_of(&h).as_deref(),
+        Some("It's playing: close the player first")
+    );
+    assert!(tide.join("Night Tide - 01.mkv").exists());
+    h.app.playing = None;
+    assert!(ink.join("Ink Road - Ch. 001.cbz").exists());
+
+    // Open: its page, whatever kind the library shows.
+    let show = |held| act(Action::Storage(StorageAction::Show(held)));
+    send(&mut h, [show(Held::Book(30201))]);
+    assert!(matches!(&h.app.page, Page::Manga(mp) if mp.media.id == 30201));
+    send(&mut h, [show(Held::Vn(4201))]);
+    assert!(matches!(&h.app.page, Page::Vn(p) if p.vn.id == 4201));
+    send(&mut h, [show(Held::Anime(TIDE))]);
+    assert!(matches!(&h.app.page, Page::Anime(ap) if ap.anime.anilist_id == TIDE));
+}
+
 /// Deleting what you've finished, once it's turned on (Settings): an
 /// episode watched to its end goes once the player's let go of it; a
 /// chapter read to its end once the reader's on to the next; a novel's

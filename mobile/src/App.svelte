@@ -17,6 +17,7 @@
   import Files from "./pages/Files.svelte";
   import Downloads from "./pages/Downloads.svelte";
   import Sections from "./pages/Sections.svelte";
+  import Storage from "./pages/Storage.svelte";
   import { press } from "./lib/api";
   import Sheet from "./lib/Sheet.svelte";
   import Discussion from "./lib/Discussion.svelte";
@@ -58,8 +59,9 @@
     files: "Choose files",
     remux: "Remux",
     playlist: "Playlist",
+    storage: "Storage",
   };
-  const deep = ["series", "manga", "vn", "files", "remux", "playlist", "search"];
+  const deep = ["series", "manga", "vn", "files", "remux", "playlist", "storage", "search"];
 
   let page = $derived(app.view?.page);
   let title = $derived(
@@ -176,6 +178,8 @@
       <Downloads {page} />
     {:else if page.kind === "playlist" || page.kind === "remux"}
       <Sections {page} />
+    {:else if page.kind === "storage"}
+      <Storage {page} />
     {:else}
       <p class="muted center">{page.kind}: coming soon</p>
     {/if}

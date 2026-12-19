@@ -7,6 +7,7 @@ use iced::widget::{Column, Row, button, column, container, row, scrollable, spac
 use iced::{Alignment, Background, Border, Color, Element, Fill, Shadow, Vector, gradient};
 
 use super::{Filter, Gui, Message, act, edit, nav};
+use crate::app::storage_ui::StorageAction;
 use crate::app::watching::{PlayerAction, clock, up_next};
 use crate::app::{Action, EngineState, Origin, Page, fmt_bytes};
 use crate::library::Series;
@@ -150,6 +151,13 @@ impl Gui {
                 (playlist > 0).then(|| playlist.to_string()),
                 matches!(page, Page::Playlist(_)),
                 act(Action::OpenPlaylist),
+            ),
+            (
+                "⬒",
+                "Storage",
+                None,
+                matches!(page, Page::Storage(_)),
+                act(Action::Storage(StorageAction::Open)),
             ),
             (
                 "⚙",

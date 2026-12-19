@@ -155,7 +155,7 @@ impl App {
 
     /// What an anime series has here: its folder (when it's this
     /// computer's), its offline copies' folder, its downloads.
-    fn series_here(&self, id: u64) -> Option<(Vec<PathBuf>, Downloads)> {
+    pub(super) fn series_here(&self, id: u64) -> Option<(Vec<PathBuf>, Downloads)> {
         let s = self.library.find(id)?;
         let mut dirs = vec![self.offline_dir(s.title())];
         if s.remote.is_none() {

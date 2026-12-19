@@ -8,6 +8,7 @@ use iced::{Alignment, Color, Element, Fill};
 
 use super::style::*;
 use super::{Gui, Message, act, edit};
+use crate::app::storage_ui::StorageAction;
 use crate::app::{Action, Origin, Page};
 
 /// The settings' groups: each a page of its own on a phone.
@@ -122,7 +123,7 @@ impl Gui {
                 }
             }
             Page::Downloads => Tab::Downloads,
-            Page::Playlist(_) | Page::Settings | Page::Party => Tab::More,
+            Page::Playlist(_) | Page::Storage(_) | Page::Settings | Page::Party => Tab::More,
         }
     }
 
@@ -195,6 +196,10 @@ impl Gui {
             ),
             Page::Party => (
                 "Watch party".into(),
+                Some(edit(|g| g.app.page = Page::Settings)),
+            ),
+            Page::Storage(_) => (
+                "Storage".into(),
                 Some(edit(|g| g.app.page = Page::Settings)),
             ),
             Page::Anime(ap) => (ap.anime.title.clone(), Some(act(Action::Back))),
@@ -336,21 +341,30 @@ impl Gui {
         .into()
     }
 
-    /// More: how things are, the playlist, and the settings' groups.
+    /// More: how things are, the playlist, what's kept here, and the
+    /// settings' groups.
     pub(super) fn more_page(&self) -> Element<'_, Message> {
         let a = &self.app;
         let (_, status) = self.status_box();
         let playlist = a.playlist.items.len();
-        let places = list_box(vec![list_row(
-            "≡",
-            "Playlist",
-            match playlist {
-                0 => "Episodes to watch in order, or export".to_owned(),
-                1 => "1 episode".to_owned(),
-                n => format!("{n} episodes"),
-            },
-            act(Action::OpenPlaylist),
-        )]);
+        let places = list_box(vec![
+            list_row(
+                "≡",
+                "Playlist",
+                match playlist {
+                    0 => "Episodes to watch in order, or export".to_owned(),
+                    1 => "1 episode".to_owned(),
+                    n => format!("{n} episodes"),
+                },
+                act(Action::OpenPlaylist),
+            ),
+            list_row(
+                "⬒",
+                "Storage",
+                format!("What's kept on {HERE} to watch, read or play offline"),
+                act(Action::Storage(StorageAction::Open)),
+            ),
+        ]);
         let lists = super::library::signed_in_as(&a.tracking.config);
         let mut sections = vec![
             (
@@ -454,7 +468,7 @@ impl Gui {
             Page::Anime(_) | Page::Manga(_) | Page::Files(_) | Page::Remux(_) => {
                 self.act(Action::Back)
             }
-            Page::Playlist(_) => {
+            Page::Playlist(_) | Page::Storage(_) => {
                 self.app.page = Page::Settings;
                 iced::Task::none()
             }

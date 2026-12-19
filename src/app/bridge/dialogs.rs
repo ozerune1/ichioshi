@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use super::form::{Change, check, chips, field, lang_menus, said, select, text};
 use super::ui::Ui;
 use crate::app::import_ui::ImportAction;
+use crate::app::storage_ui::StorageAction;
 use crate::app::usenet_ui::{Check, Dialog};
 use crate::app::{Action, App, DeleteTarget, Picked};
 use crate::prefs::LangPrefs;
@@ -104,6 +105,8 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
                 key: key.clone(),
             }))
         }
+        // Everything something has here (from Storage).
+        DeleteTarget::Stored(held) => Some(Action::Storage(StorageAction::Delete(held.clone()))),
         _ => None,
     };
     if let Some(confirm) = one {
@@ -300,7 +303,8 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
         | DeleteTarget::Queued(..)
         | DeleteTarget::Many(_)
         | DeleteTarget::ArrFiles(_)
-        | DeleteTarget::ArrOwner => {
+        | DeleteTarget::ArrOwner
+        | DeleteTarget::Stored(_) => {
             unreachable!("asked above")
         }
     };

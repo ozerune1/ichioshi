@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::form::{Change, boxed, buttons, field, said, select, text};
 use super::ui::Ui;
 use crate::app::remux_page::{FileState, RemuxPage, default_out_dir};
+use crate::app::storage_ui::{Sort, StorageAction, StoragePage};
 use crate::app::{Action, App, Page, PlaylistPage, fmt_bytes};
 use crate::playlist;
 use crate::remux::{Kind, language_name};
@@ -206,6 +207,80 @@ pub(super) fn playlist(ui: &mut Ui, pp: &PlaylistPage) -> Value {
             {"title": "Export", "items": export},
             {"title": "Remuxed copies", "items": remuxed},
         ],
+    })
+}
+
+/// Storage: what's kept on the phone, a card each (biggest first, or
+/// untouched longest), to open or delete.
+pub(super) fn storage(ui: &mut Ui, sp: &StoragePage) -> Value {
+    let app = ui.app;
+    let now = chrono::Utc::now().timestamp();
+    let sorts: Vec<Value> = Sort::ALL
+        .into_iter()
+        .map(|s| {
+            json!({
+                "label": s.name(),
+                "on": sp.sort == s,
+                "id": ui.act(Action::Storage(StorageAction::Sort(s))),
+            })
+        })
+        .collect();
+    // The kinds, when there's more than one.
+    let present = sp.kinds();
+    let mut kinds = Vec::new();
+    if present.len() > 1 {
+        kinds.push(json!({
+            "label": "All",
+            "on": sp.kind.is_none(),
+            "id": ui.act(Action::Storage(StorageAction::Kind(None))),
+        }));
+        for k in present {
+            kinds.push(json!({
+                "label": k.name(),
+                "on": sp.kind == Some(k),
+                "id": ui.act(Action::Storage(StorageAction::Kind(Some(k)))),
+            }));
+        }
+    }
+    let rows: Vec<Value> = sp
+        .shown()
+        .into_iter()
+        .map(|k| {
+            let why = app.storage_why_not(&k.held);
+            let ask = why
+                .is_none()
+                .then(|| Action::Storage(StorageAction::AskDelete(k.held.clone())));
+            let mut delete = ui.button_why("Delete…", ask, why.clone());
+            delete["kind"] = json!("danger");
+            json!({
+                "key": format!("{:?}", k.held),
+                "title": k.title,
+                "label": k.label(),
+                "cover": k.cover,
+                "size": fmt_bytes(k.bytes),
+                "what": k.what,
+                "when": k.when(now),
+                "why": why,
+                "open": ui.button("Open", Some(Action::Storage(StorageAction::Show(k.held.clone())))),
+                "delete": delete,
+            })
+        })
+        .collect();
+    let empty = match &sp.kept {
+        Some(kept) if kept.is_empty() => {
+            Some("Nothing's kept on this phone yet: what you download shows here.")
+        }
+        _ => None,
+    };
+    json!({
+        "kind": "storage",
+        "summary": sp.summary(),
+        "about": crate::app::storage_ui::about("this phone"),
+        "measuring": sp.kept.is_none() || sp.measuring,
+        "sorts": sorts,
+        "kinds": kinds,
+        "rows": rows,
+        "empty": empty,
     })
 }
 

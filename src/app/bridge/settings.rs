@@ -9,6 +9,7 @@ use super::form::{
 };
 use super::ui::Ui;
 use crate::app::servers_ui::{ServersAction, ago};
+use crate::app::storage_ui::StorageAction;
 use crate::app::tracking_ui::TrackingAction;
 use crate::app::{Action, App, EngineState};
 use crate::debrid::Provider as DebridProvider;
@@ -132,6 +133,10 @@ pub(super) fn page(ui: &mut Ui) -> Value {
                 n => format!("{n} episodes"),
             },
             "id": ui.act(Action::OpenPlaylist),
+        },
+        "storage": {
+            "note": "What's kept on this phone to watch, read or play offline",
+            "id": ui.act(Action::Storage(StorageAction::Open)),
         },
         "sections": sections,
     })

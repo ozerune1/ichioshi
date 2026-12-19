@@ -56,6 +56,7 @@ mod removing;
 mod remux_page;
 mod servers_ui;
 mod skips_ui;
+mod storage_ui;
 mod stream_ui;
 mod tracking_ui;
 mod trailer_ui;
@@ -366,6 +367,13 @@ enum Msg {
     },
     /// Removed series' folders, to look at once more.
     Sweep(Vec<PathBuf>),
+    /// What's kept here, measured (the Storage page's), and what's free
+    /// on the library's disk.
+    StorageMeasured {
+        seq: u64,
+        kept: Vec<storage_ui::Kept>,
+        free: Option<u64>,
+    },
     DefaultsApplied {
         anilist_id: u64,
         rel: String,
@@ -679,6 +687,8 @@ enum Action {
     Devices(devices_ui::DevicesAction),
     /// An anime's trailer in the app's own player (yt-dlp, asked for).
     Trailer(trailer_ui::TrailerAction),
+    /// What's kept here, to delete what's been forgotten about.
+    Storage(storage_ui::StorageAction),
 }
 
 /// A download picked on the Downloads page (to remove several at once).
@@ -724,6 +734,9 @@ enum DeleteTarget {
     ArrFiles(Vec<u64>),
     /// The page's series in Sonarr (or film in Radarr).
     ArrOwner,
+    /// Everything something has here, from the Storage page (it stays in
+    /// its library).
+    Stored(storage_ui::Held),
 }
 
 enum EngineState {
@@ -762,6 +775,9 @@ enum Page {
     Calendar,
     /// Watching together: hosting or joining a party.
     Party,
+    /// What's kept here (episodes, chapters, games), biggest first, to
+    /// delete what's been forgotten about.
+    Storage(storage_ui::StoragePage),
 }
 
 struct AnimePage {
@@ -1594,6 +1610,7 @@ impl App {
                 }
                 Msg::Moved { key, name, result } => self.handle_moved(key, name, result),
                 Msg::Sweep(dirs) => self.sweep(dirs),
+                Msg::StorageMeasured { seq, kept, free } => self.storage_measured(seq, kept, free),
                 Msg::DefaultsApplied {
                     anilist_id,
                     rel,
@@ -1710,6 +1727,7 @@ impl App {
                     | Page::Anime(_)
                     | Page::Remux(_)
                     | Page::Playlist(_)
+                    | Page::Storage(_)
                     | Page::Downloads => self.home_or_results(),
                     other => other,
                 };
@@ -1920,6 +1938,7 @@ impl App {
             Action::Party(action) => self.party_action(action),
             Action::Devices(action) => self.devices_action(action),
             Action::Trailer(action) => self.trailer_action(action),
+            Action::Storage(action) => self.storage_action(action),
             Action::Import(action) => self.import_action(action),
             Action::DebridCheck => self.debrid_check(),
             Action::StreamPause(id) => self.streams.pause(id),

@@ -60,6 +60,26 @@ pub fn within(path: &std::path::Path, folder: &std::path::Path) -> bool {
     !folder.as_os_str().is_empty() && path.starts_with(folder)
 }
 
+/// Free space on the disk a folder is on, for what an app may write
+/// (statvfs's; none where it can't be told: Windows).
+#[cfg(unix)]
+pub fn free_space(dir: &std::path::Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a NUL-terminated path and a statvfs to fill in.
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    #[allow(clippy::unnecessary_cast)]
+    Some(stat.f_bavail as u64 * stat.f_frsize as u64)
+}
+
+#[cfg(not(unix))]
+pub fn free_space(_dir: &std::path::Path) -> Option<u64> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,5 +91,13 @@ mod tests {
         assert_eq!(portable_name("A<b>:c\"d|e*f/g\\h"), "A_b__c_d_e_f_g_h");
         assert_eq!(portable_name("Your Name. "), "Your Name");
         assert_eq!(portable_name("Plain Title"), "Plain Title");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn free_space_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(free_space(dir.path()).is_some_and(|b| b > 0));
+        assert_eq!(free_space(&dir.path().join("not there")), None);
     }
 }

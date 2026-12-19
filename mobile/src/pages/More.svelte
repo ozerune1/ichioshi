@@ -1,6 +1,6 @@
 <script lang="ts">
-  // More: how things are, the playlist, and the settings' groups (each a
-  // page of its own).
+  // More: how things are, the playlist, what's kept on the phone, and the
+  // settings' groups (each a page of its own).
   import Form from "../lib/Form.svelte";
   import { press } from "../lib/api";
   import { app } from "../lib/store.svelte";
@@ -26,6 +26,13 @@
         <span class="what"><b>Playlist</b><span>{page.playlist.note}</span></span>
         <span class="go">›</span>
       </button>
+      {#if page.storage}
+        <button class="row" onclick={() => press(page.storage.id)}>
+          <span class="icon">⬒</span>
+          <span class="what"><b>Storage</b><span>{page.storage.note}</span></span>
+          <span class="go">›</span>
+        </button>
+      {/if}
     </div>
 
     <p class="label">Settings</p>

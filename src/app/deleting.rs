@@ -322,6 +322,8 @@ impl App {
                 self.book_doomed(*id, key)?,
                 "What you've read is kept, and it can be saved again.",
             ),
+            // Everything something has here (the Storage page's).
+            DeleteTarget::Stored(held) => return self.stored_question(held),
             _ => return None,
         };
         let names: Vec<String> = doomed

@@ -160,6 +160,10 @@ impl Gui {
                     key: key.clone(),
                 }))
             }
+            // Everything something has here (from Storage).
+            DeleteTarget::Stored(held) => Some(Action::Storage(
+                crate::app::storage_ui::StorageAction::Delete(held.clone()),
+            )),
             _ => None,
         };
         if let Some(confirm) = one {
@@ -369,7 +373,8 @@ impl Gui {
             | DeleteTarget::Queued(..)
             | DeleteTarget::Many(_)
             | DeleteTarget::ArrFiles(_)
-            | DeleteTarget::ArrOwner => unreachable!("asked above"),
+            | DeleteTarget::ArrOwner
+            | DeleteTarget::Stored(_) => unreachable!("asked above"),
         };
         let content = column![
             dialog_title(title.into(), Some(note)),

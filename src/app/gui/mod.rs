@@ -45,6 +45,7 @@ mod search;
 mod series;
 mod servers;
 mod settings;
+mod storage;
 mod style;
 #[cfg(not(target_os = "android"))]
 mod subs_overlay;
@@ -1862,6 +1863,7 @@ impl Gui {
             Page::Settings => self.settings_page(),
             Page::Remux(rp) => self.remux_page(rp),
             Page::Playlist(pp) => self.playlist_page(pp),
+            Page::Storage(sp) => self.storage_page(sp),
             Page::Discover => self.discover_page(),
             Page::Calendar => self.calendar_page(),
             Page::Party => self.party_page(),
