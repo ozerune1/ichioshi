@@ -76,7 +76,7 @@
 
 <div class="novel" data-layer bind:this={novelEl}>
   {#if chrome}
-    <div class="bar">
+    <div class="top">
       <button class="back" onclick={() => press(n.close)} aria-label="Close">←</button>
       <div class="what">
         <span class="title">{n.title}</span>
@@ -130,7 +130,7 @@
 
 <style>
   .novel { position: fixed; inset: 0; z-index: 50; background: var(--bg); color: var(--text); display: flex; flex-direction: column; }
-  .bar { display: flex; align-items: center; gap: 10px; padding: calc(env(safe-area-inset-top) + 6px) 10px 6px; background: var(--sidebar, #11141b); flex: none; }
+  .top { display: flex; align-items: center; gap: 10px; padding: calc(env(safe-area-inset-top) + 6px) 10px 6px; background: var(--bars); flex: none; }
   .back { background: none; border: none; color: var(--text); font-size: 20px; padding: 6px 10px; }
   .what { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .title { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -150,10 +150,10 @@
   img.glyph { display: inline; height: 1em; width: auto; max-width: none; margin: 0 0.05em; vertical-align: -0.15em; }
   .error { color: var(--red, #f87171); }
   /* (The app's type, not the book's.) */
-  .on { display: flex; justify-content: center; margin-top: 2em; font-family: var(--font-ui, Inter, system-ui, sans-serif); line-height: normal; }
+  .on { display: flex; justify-content: center; margin-top: 2em; font-family: var(--font, Inter), system-ui, sans-serif; line-height: normal; }
   .contents { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 4px; }
   .entry { text-align: left; background: var(--surface); color: var(--text); border: none; border-radius: 8px; padding: 12px; font-size: 15px; }
   .entry.here { color: var(--accent); font-weight: 600; background: var(--surface2); }
-  .tools { display: flex; gap: 8px; align-items: center; padding: 8px 10px calc(env(safe-area-inset-bottom) + 8px); background: var(--sidebar, #11141b); flex: none; }
+  .tools { display: flex; gap: 8px; align-items: center; padding: 8px 10px calc(env(safe-area-inset-bottom) + 8px); background: var(--bars); flex: none; }
   .grow { flex: 1; }
 </style>

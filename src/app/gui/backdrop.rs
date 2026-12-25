@@ -10,7 +10,7 @@ use iced::widget::image::{FilterMethod, Handle};
 use iced::{Color, Element, Event, Length, Rectangle, Size};
 
 use super::Message;
-use super::look::{Look, desk, now};
+use super::look::{Look, beside_sidebar, desk, now};
 use super::paint::*;
 use super::style::*;
 
@@ -22,6 +22,11 @@ pub(super) fn crown() -> f32 {
         Look::Festival => 78.0,
         _ => 0.0,
     }
+}
+
+/// Whether the theme has something hanging from the top of its pages.
+pub(super) fn hangs() -> bool {
+    crown() > 0.0 || now() == Look::Sakura
 }
 
 /// The picture behind Glass's panels: softened a little, to be behind
@@ -125,7 +130,10 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Backdrop {
         } else {
             40.0
         };
-        backdrop(r, layout.bounds(), *viewport, self.lit.as_ref(), t);
+        let b = layout.bounds();
+        if let Some(seen) = b.intersection(viewport) {
+            backdrop(r, b, seen, self.lit.as_ref(), t);
+        }
     }
 }
 
@@ -147,7 +155,11 @@ fn around(b: Rectangle, x: f32, y: f32, w: f32, h: f32) -> Rectangle {
 
 fn backdrop(r: &mut iced::Renderer, b: Rectangle, view: Rectangle, lit: Option<&Lit>, t: f32) {
     let d = desk();
-    let page_x = b.x + d.sidebar + d.float;
+    let page_x = if beside_sidebar() {
+        b.x + d.sidebar + d.float
+    } else {
+        b.x
+    };
     quad(r, b, 0.0, bg());
     match now() {
         Look::Studio
@@ -190,6 +202,9 @@ fn backdrop(r: &mut iced::Renderer, b: Rectangle, view: Rectangle, lit: Option<&
                 );
             }
             curtain(r, rect(b.x + b.width - 26.0, b.y, 26.0, b.height));
+            if !beside_sidebar() {
+                curtain(r, rect(b.x, b.y, 26.0, b.height));
+            }
             r.with_layer(view, |r| {
                 quad(
                     r,
@@ -629,18 +644,20 @@ fn sakura_backdrop(r: &mut iced::Renderer, b: Rectangle, view: Rectangle, t: f32
             (1.0, hex(0x5a3156)),
         ]),
     );
-    let moon = rect(b.x + b.width - 640.0, b.y + 24.0, 160.0, 160.0);
+    // (The moon and the bough over the pages' titles' line, not down in the
+    // line under it: words there can be as long as the page.)
+    let moon = rect(b.x + b.width - 612.0, b.y - 26.0, 110.0, 110.0);
     shaded(
         r,
         moon,
-        80.0,
+        55.0,
         linear(PI * 0.75, &[(0.0, hex(0xfff9ec)), (1.0, hex(0xf3d7d0))]),
         0.0,
         Color::TRANSPARENT,
-        glow(hex(0xffdce1).scale_alpha(0.4), 110.0),
+        glow(hex(0xffdce1).scale_alpha(0.4), 90.0),
     );
     r.with_layer(view, |r| {
-        let at = rect(b.x + b.width - 860.0, b.y - 60.0, 520.0, 260.0);
+        let at = rect(b.x + b.width - 770.0, b.y - 46.0, 364.0, 182.0);
         art(r, at, "bough", None, bough);
         for i in 0..18 {
             let speed = 0.05 + chance(i, 3) * 0.04;

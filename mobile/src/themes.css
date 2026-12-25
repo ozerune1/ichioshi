@@ -126,6 +126,20 @@ html[data-theme] {
   .cont .shade { background: linear-gradient(transparent 12%, #000000b3 64%, #000000e0); }
   .watched span, .art .bar span { background: var(--progress); }
   .tab .badge { background: var(--accent); color: var(--on-accent); }
+
+  /* What a remote or a keyboard has picked: a ring (--mark) that shows on
+     white and on the theme's own colour too, dark inside where it's drawn
+     inside. */
+  :focus-visible { outline-color: var(--mark, #fff); }
+  :is(.shelf, .chips, .tools, .list) :focus-visible:not(.cont > .art) { box-shadow: inset 0 0 0 5px #000000d9 !important; }
+}
+
+/* Continue's is round the whole card, whatever shape its picture's cut to,
+   and shows on a pale one: in every theme, Studio too. */
+.cont .art:focus-visible { outline: none; }
+.cont:has(> .art:focus-visible)::after {
+  content: ""; position: absolute; inset: 0; z-index: 3; border-radius: var(--r-cover, 12px); pointer-events: none;
+  box-shadow: inset 0 0 0 3px var(--mark, #fff), inset 0 0 0 6px #000000b3;
 }
 
 /* ── Glass: frosted panels over the art ──────────────────────────────── */
@@ -250,7 +264,7 @@ html[data-theme="lights"] {
   .tab.on { font-weight: 400; }
   .tab.on .pill { background: none; }
   .tab.on .tn::before { content: ""; display: inline-block; width: 5px; height: 5px; border-radius: 9px; background: #fff; margin-right: 6px; vertical-align: 2px; }
-  h2 { font-size: 16px; font-weight: 300; color: var(--muted); }
+  h2 { font-size: 16px; font-weight: 300; }
   div.switch { background: none; padding: 0; gap: 22px; }
   div.switch > button { flex: none; padding: 6px 0; font-weight: 300; font-size: 16px; }
   div.switch > button.on { background: none; font-weight: 400; }
@@ -400,6 +414,7 @@ html[data-theme="sumi"] {
 /* ── Manga night: white ink on black, screentone ─────────────────────── */
 
 html[data-theme="manga"] {
+  --mark: var(--accent);
   --font: "Zen Kaku Gothic New"; --display: "Dela Gothic One";
   --r5: 0; --r6: 0; --r8: 0; --r9: 0; --r10: 0; --r12: 0; --pill: 0; --r-cover: 0; --r-sheet: 0;
 
@@ -466,6 +481,7 @@ html[data-theme="cockpit"] {
   div.switch > button.on { background: var(--accent); color: var(--on-accent); }
   .chip { background: var(--surface2); border: none; clip-path: var(--lean); padding: 7px 16px; }
   .btn:not(.link), .play, .search, .cont .poster, .cont .shade, .cover .poster { clip-path: var(--cut); }
+  :is(.btn:not(.link), .play, .search, .chip, div.switch > button):focus-visible { outline-offset: -3px; box-shadow: inset 0 0 0 5px #000000d9; }
   .search { border-color: var(--progress); }
   .cont .play { border-radius: 0; }
   :is(div, span).bar { border-radius: 0; background: var(--marks); }
@@ -486,6 +502,7 @@ html[data-theme="cockpit"] {
 /* ── Quest: role-playing game windows, pixel letters ─────────────────── */
 
 html[data-theme="quest"] {
+  --mark: var(--accent);
   --font: DotGothic16; --display: "Pixelify Sans";
   --r5: 0; --r6: 0; --r8: 0; --r9: 0; --r10: 2px; --r12: 2px; --pill: 0; --r-cover: 0; --r-sheet: 3px;
   --window: linear-gradient(#2b3cab, #131a5c);
@@ -759,6 +776,7 @@ html[data-theme="mochi"] {
 /* ── Big type: huge letters, hard lines ──────────────────────────────── */
 
 html[data-theme="poster"] {
+  --mark: var(--accent);
   --font: Archivo; --display: Anton;
   --r5: 0; --r6: 0; --r8: 0; --r9: 0; --r10: 0; --r12: 0; --pill: 0; --r-cover: 0; --r-sheet: 0;
 
@@ -796,6 +814,7 @@ html[data-theme="poster"] {
   .chips + .grid, .chips + .hint + .grid { margin-top: -6px; }
   .grid .card { padding: 9px 9px 12px; border: solid var(--line); border-width: 2px 2px 0 0; }
   .grid .card:nth-child(3n) { border-right: none; }
+  .grid .card:focus-visible { outline-offset: -3px; }
   .grid .card .t { font: 400 16px/1.15 Anton, sans-serif; }
   .cover .status { left: 0; top: 0; background: var(--bg); color: var(--text); font-weight: 800; }
   .cover .status[style*="watching"] { background: var(--accent); color: var(--on-accent); }
@@ -904,6 +923,8 @@ html[data-theme="sakura"] {
   .backdrop i:nth-of-type(2) { left: 62%; animation-delay: -5s; animation-duration: 18s; }
   .backdrop i:nth-of-type(3) { left: 112%; animation-delay: -9s; animation-duration: 13s; }
   .frame > header { background: linear-gradient(90deg, #150e28b3, transparent 80%); }
+  /* (Over the blossoms.) */
+  .frame > header button.icon:not([aria-label="Back"]) { background: #1d1330cc; border-radius: 50%; }
   .frame > header h1 { font-weight: 700; font-size: 23px; }
   .tab.on .pill { background: var(--accent-gradient); border-radius: 14px 5px; }
   .tab.on .ti { color: var(--on-accent); }
@@ -973,9 +994,55 @@ html[data-theme="festival"] {
   .cover .dl { bottom: 18px; }
 }
 
-/* Billboard's picture on a tablet or a TV: as wide, not as high. */
+/* (Clear of the white frames.) */
+html:is([data-theme="manga"], [data-theme="quest"]) .grid .card:focus-visible { outline-offset: 7px; }
+
+/* On a tablet or a TV: Billboard's picture as wide, not as high; Big type's
+   lines between more than three covers a row. */
 @media (min-width: 600px) {
+  html[data-theme="poster"] .grid .card:nth-child(3n) { border-right: 2px solid var(--line); }
   html[data-theme="billboard"] .cont .poster { aspect-ratio: 3 / 1 !important; }
+}
+
+/* Words with a line under the one picked: the remote's is turned round
+   (a ring would cross the letters). */
+html:is([data-theme="billboard"], [data-theme="lights"], [data-theme="sumi"], [data-theme="magazine"]) div.switch > button:focus-visible,
+html:is([data-theme="billboard"], [data-theme="lights"], [data-theme="sumi"], [data-theme="magazine"], [data-theme="terminal"]) .chips .chip:focus-visible {
+  outline: none; border-radius: 2px; background: var(--text); color: var(--bg); box-shadow: 0 0 0 5px var(--text) !important;
+}
+
+/* ── On a TV ───────────────────────────────────────────────────────────
+   The tabs are down the left side (html.tv in app.css and App.svelte).
+   What the bars are drawn with goes to the screen's edges, which some TVs
+   cut off; what's on them stays clear of those. */
+
+html[data-theme].tv {
+  .frame { padding: 0; }
+  .frame > header { height: auto; min-height: 66px; padding: 12px 32px 2px 8px; }
+  .frame > nav { padding: 18px 10px 12px 24px; border-top: none; border-right: 1px solid var(--line); }
+  main > .page { padding-right: 40px; padding-bottom: 40px; }
+}
+html[data-theme="glass"].tv .frame > nav { margin: 14px 6px 14px 18px; padding: 8px 6px; border: none; }
+html[data-theme="theatre"].tv .frame > nav { border-right: 2px solid #c9973f; }
+html:is([data-theme="billboard"], [data-theme="lights"], [data-theme="aurora"], [data-theme="festival"]).tv .frame > nav { border: none; }
+html[data-theme="aurora"].tv .frame > nav { background: linear-gradient(90deg, #050d20b3, transparent); }
+html[data-theme="study"].tv .frame > nav { border: none; box-shadow: 4px 0 12px #0008; }
+html[data-theme="hifi"].tv .frame > nav { border-right: 1px solid #0c0d0e; box-shadow: 1px 0 0 #ffffff14; }
+html[data-theme="mochi"].tv .frame > nav { margin: 14px 6px 14px 18px; padding: 10px 6px; border: none; }
+html[data-theme="magazine"].tv .frame > header { margin-right: 40px; padding-inline: 0; }
+html[data-theme="quest"].tv {
+  .frame > header { height: 50px; min-height: 0; margin: 16px 40px 8px 14px; padding: 0 8px; }
+  .frame > nav { margin: 16px 0 16px 20px; padding: 10px 8px; border: none; }
+}
+/* (Blocks from the edge, lines between them.) */
+html:is([data-theme="manga"], [data-theme="poster"]).tv {
+  .frame > nav { padding: 0; gap: 0; border-right: 4px solid #fff; }
+  .tab { padding: 14px 10px 12px 24px; border-left: none; border-bottom: 3px solid #fff; }
+  .tab:focus-visible { outline-offset: -3px; box-shadow: inset 0 0 0 5px #000000d9; }
+}
+html[data-theme="poster"].tv {
+  .frame > nav { border-right: 2px solid var(--line); }
+  .tab { border-bottom-width: 2px; border-color: var(--line); }
 }
 
 @media (prefers-reduced-motion: reduce) {

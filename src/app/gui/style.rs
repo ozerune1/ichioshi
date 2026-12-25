@@ -327,7 +327,7 @@ fn heading_ink() -> Color {
         Look::Neon => blue(),
         Look::Terminal => gold(),
         Look::Cockpit => progress(),
-        Look::LightsOut | Look::Hifi => muted(),
+        Look::Hifi => muted(),
         Look::MangaNight => Color::BLACK,
         _ => ink(),
     }

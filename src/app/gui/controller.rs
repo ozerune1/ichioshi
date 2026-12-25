@@ -543,6 +543,13 @@ impl Gui {
         // (The focus starts on the page, not along the top.)
         let page = container(page).width(Fill).height(Fill);
         if !studio() {
+            // (What hangs from the top of a theme's pages hangs under the
+            // bar.)
+            if super::backdrop::hangs() {
+                let page = nav::start(self.on_backdrop(page.into()));
+                let frame = column![self.couch_bar(), page, self.hint_bar()];
+                return container(frame).style(|_| fill(bg())).into();
+            }
             let frame = column![self.couch_bar(), nav::start(page), self.hint_bar()];
             return self.on_backdrop(frame.into());
         }

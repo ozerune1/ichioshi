@@ -92,7 +92,7 @@
 </script>
 
 <div class="web" data-layer>
-  <div class="bar">
+  <div class="top">
     <button class="close" onclick={() => close()} aria-label="Close">←</button>
     <span class="what"><b>{w.title}</b><span>{w.name} · on {w.site}</span></span>
   </div>
@@ -108,12 +108,12 @@
 
 <style>
   .web { position: fixed; inset: 0; z-index: 60; background: black; color: white; display: flex; flex-direction: column; }
-  .bar { display: flex; align-items: center; gap: 10px; padding: calc(env(safe-area-inset-top) + 6px) 10px 6px; background: rgba(13, 15, 20, 0.92); flex: none; }
+  .top { display: flex; align-items: center; gap: 10px; padding: calc(env(safe-area-inset-top) + 6px) 10px 6px; background: color-mix(in srgb, var(--bg) 92%, transparent); flex: none; }
   .close { width: 40px; height: 40px; border-radius: 20px; border: none; background: none; color: white; font-size: 20px; flex: none; }
   .what { display: flex; flex-direction: column; min-width: 0; }
   .what b, .what span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .what span { font-size: 12px; color: var(--muted); }
-  .error { margin: 0; padding: 8px 14px; font-size: 13px; background: rgba(13, 15, 20, 0.92); color: var(--red); flex: none; }
+  .error { margin: 0; padding: 8px 14px; font-size: 13px; background: color-mix(in srgb, var(--bg) 92%, transparent); color: var(--red); flex: none; }
   iframe { flex: 1; width: 100%; border: 0; padding-bottom: env(safe-area-inset-bottom); background: black; }
   iframe:fullscreen { padding: 0; }
 </style>

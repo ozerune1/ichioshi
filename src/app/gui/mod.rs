@@ -1880,6 +1880,12 @@ impl Gui {
         };
         // (The controller UI's: over the page, between its bars.)
         if self.controller_ui() && !style::compact() {
+            let page = match backdrop::crown() {
+                0.0 => page,
+                crown => container(page)
+                    .padding(iced::Padding::ZERO.top(crown))
+                    .into(),
+            };
             let page = self.chooser(self.dialogs(page));
             return self.with_note(self.controller_frame(page));
         }
@@ -1960,10 +1966,13 @@ impl Gui {
         }
     }
 
-    /// The page, with the app's note in the corner if there is one.
+    /// The page, with the app's note in the corner if there is one. (The
+    /// page is in the same place in the tree of widgets with a note and
+    /// without: what they hold, a controller's focus and how far lists are
+    /// scrolled, would be lost as a note came or went.)
     fn with_note<'a>(&'a self, page: Element<'a, Message>) -> Element<'a, Message> {
         let Some(status) = &self.app.status else {
-            return page;
+            return stack![page].into();
         };
         let color = if status.error { red() } else { green() };
         let toast = button(

@@ -304,8 +304,9 @@ fn a_controller_brings_up_its_ui_and_moves_round_the_app() {
     let first = h.pad.focus.clone().expect("the focus, on the page");
     // It starts on the first "continue watching" card (X plays it).
     assert_eq!(first.also.as_deref(), Some("Play episode 2"));
-    // Right: the next card; down: the posters.
-    s.go(&mut h, Dir::Right);
+    // Right: the next card; down: the posters. (Under the first in the
+    // themes that have it as wide as the page.)
+    s.go(&mut h, second_card());
     assert_eq!(
         h.pad.focus.as_ref().and_then(|f| f.also.as_deref()),
         Some("Play episode 2")
@@ -351,6 +352,9 @@ fn a_controller_brings_up_its_ui_and_moves_round_the_app() {
         h.pad.focus.as_ref().and_then(|f| f.also.as_deref()),
         Some("Play episode 2")
     );
+    if second_card() == Dir::Down {
+        s.go(&mut h, Dir::Down);
+    }
     s.go(&mut h, Dir::Down);
     assert!(on_choice(&h), "no dropdown found");
     s.press(&mut h, Button::South);
@@ -422,6 +426,63 @@ fn a_dialog_keeps_the_focus_and_gives_it_back() {
     s.press(&mut h, Button::East);
     assert!(h.app.pages.languages.is_none());
     assert_eq!(h.pad.focus, before);
+}
+
+/// Where the second "continue watching" card is from the first.
+fn second_card() -> Dir {
+    use super::look::{Look, now};
+    match now() {
+        Look::Theatre | Look::Billboard | Look::Magazine => Dir::Down,
+        _ => Dir::Right,
+    }
+}
+
+/// A note in the corner (a download done, say) leaves the focus where it
+/// is, on a page as in a dropdown's list; so does its going.
+#[test]
+fn a_note_leaves_the_focus_where_it_is() {
+    let _net = Offline::new();
+    let base = tempfile::tempdir().unwrap();
+    let mut h = deck(base.path());
+    let mut s = Screen::new(&h);
+    s.with_ui(&h, |_, _| ());
+    s.press(&mut h, Button::South);
+    // On the second card, as a note comes, or goes.
+    for note in [true, false] {
+        h.app.status = None;
+        if !note {
+            h.app.set_info("Paper Moon Club: episode 3 is here");
+        }
+        s.with_ui(&h, |_, _| ());
+        s.go(&mut h, second_card());
+        h.app.status = None;
+        if note {
+            h.app.set_info("Paper Moon Club: episode 3 is here");
+        }
+        s.with_ui(&h, |_, _| ());
+        s.press(&mut h, Button::South);
+        let Page::Anime(ap) = &h.app.page else {
+            panic!("nothing pressed (a note come: {note})");
+        };
+        assert_eq!(ap.anime.title, "Night Tide", "as a note comes: {note}");
+        h.app.status = None;
+        // (Back: on the first card again.)
+        s.press(&mut h, Button::East);
+    }
+    // In a dropdown's list (the types, under the cards).
+    for _ in 0..4 {
+        if h.pad.focus.as_ref().is_some_and(|f| f.choice) {
+            break;
+        }
+        s.go(&mut h, Dir::Down);
+    }
+    s.press(&mut h, Button::South);
+    assert!(h.pad.choosing.is_some(), "the dropdown's options");
+    s.go(&mut h, Dir::Down);
+    h.app.set_info("Paper Moon Club: episode 3 is here");
+    s.with_ui(&h, |_, _| ());
+    s.press(&mut h, Button::South);
+    assert!(h.lib_type.is_some(), "the second option picked");
 }
 
 #[test]

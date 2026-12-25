@@ -1312,15 +1312,25 @@ fn first<'f>(pool: &[&'f Found], near: Option<Rectangle>) -> Option<&'f Found> {
 /// going `dir`: Android's way of finding focus. Of those that are that
 /// way, one in line with `from` (a "beam" across it) beats one that isn't,
 /// unless the other is wholly nearer; then the nearest, distance along the
-/// way counting far more than across it.
+/// way counting far more than across it. Going up or down, no row in line
+/// is gone past: from a card as wide as the page, what's at the end of the
+/// next row comes before what's in the middle of the one after.
 pub(super) fn best(
     from: Rectangle,
     dir: Dir,
     candidates: impl Iterator<Item = (usize, Rectangle)>,
 ) -> Option<usize> {
+    let candidates: Vec<(usize, Rectangle)> = candidates
+        .filter(|(_, r)| is_candidate(from, *r, dir))
+        .collect();
+    let rows = matches!(dir, Dir::Up | Dir::Down);
+    let next = |r: Rectangle| in_beam(dir, from, r) && wholly_beyond(dir, from, r);
+    let past = |r: Rectangle| {
+        rows && next(r) && (candidates.iter()).any(|(_, n)| next(*n) && wholly_beyond(dir, *n, r))
+    };
     let mut best: Option<(usize, Rectangle)> = None;
-    for (o, r) in candidates {
-        if !is_candidate(from, r, dir) {
+    for (o, r) in candidates.iter().copied() {
+        if past(r) {
             continue;
         }
         match best {
@@ -1617,6 +1627,24 @@ mod tests {
             layer: 0,
             in_root: true,
         }
+    }
+
+    #[test]
+    fn goes_past_no_row_from_a_wide_one() {
+        // A card as wide as the page; a dropdown at the left under it, then
+        // a row of posters, one of them under the card's middle.
+        let card = r(0.0, 0.0, 1000.0, 300.0);
+        let types = r(0.0, 320.0, 90.0, 30.0);
+        let mut all = vec![(0, card), (1, types)];
+        all.extend((0..5).map(|i| (2 + i, r(i as f32 * 200.0, 370.0, 180.0, 250.0))));
+        let go = |from: Rectangle, dir| {
+            let others = all.iter().copied().filter(|(_, r)| *r != from);
+            best(from, dir, others)
+        };
+        assert_eq!(go(card, Dir::Down), Some(1));
+        assert_eq!(go(types, Dir::Down), Some(2));
+        assert_eq!(go(all[2].1, Dir::Up), Some(1));
+        assert_eq!(go(all[4].1, Dir::Up), Some(0));
     }
 
     #[test]

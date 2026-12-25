@@ -93,11 +93,16 @@ function nearest(from: HTMLElement, dir: Dir, all: HTMLElement[]): HTMLElement |
   const a = from.getBoundingClientRect();
   const ax = (a.left + a.right) / 2;
   const ay = (a.top + a.bottom) / 2;
+  // On a TV the tabs are beside the page: up and down stay on the one
+  // they're on; left and right go between the two.
+  const beside = document.documentElement.classList.contains("tv") && (dir === "up" || dir === "down");
+  const rail = !!from.closest("nav");
   let best: HTMLElement | null = null;
   let bestScore = Infinity;
   for (const pass of [true, false]) {
     for (const el of all) {
       if (el === from || el.contains(from) || from.contains(el)) continue;
+      if (beside && !!el.closest("nav") !== rail) continue;
       const b = el.getBoundingClientRect();
       const bx = (b.left + b.right) / 2;
       const by = (b.top + b.bottom) / 2;

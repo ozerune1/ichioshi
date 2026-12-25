@@ -127,7 +127,7 @@
 
 <div class="reader" data-layer bind:this={readerEl}>
   {#if chrome}
-    <div class="bar">
+    <div class="top">
       <button class="close" onclick={() => press(r.close)} aria-label="Close">←</button>
       <span class="what"><b>{r.title}</b><span>{r.chapter}{r.saved ? " · saved here" : ""}</span></span>
       {#if r.count != null}<span class="count">{Math.min(r.at + 1, r.count)} / {r.count}</span>{/if}
@@ -185,7 +185,7 @@
 
 <style>
   .reader { position: fixed; inset: 0; z-index: 50; background: black; color: white; display: flex; flex-direction: column; }
-  .bar { display: flex; align-items: center; gap: 10px; padding: calc(env(safe-area-inset-top) + 6px) 10px 6px; background: rgba(13, 15, 20, 0.92); flex: none; }
+  .top { display: flex; align-items: center; gap: 10px; padding: calc(env(safe-area-inset-top) + 6px) 10px 6px; background: color-mix(in srgb, var(--bg) 92%, transparent); flex: none; }
   .close { width: 40px; height: 40px; border-radius: 20px; border: none; background: none; color: white; font-size: 20px; flex: none; }
   .what { display: flex; flex-direction: column; min-width: 0; flex: 1; }
   .what b, .what span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -201,11 +201,11 @@
   .end, .center { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 40px 20px; text-align: center; }
   .center { flex: 1; }
   .error { color: var(--red); }
-  .tools { display: flex; gap: 8px; overflow-x: auto; padding: 8px 10px calc(env(safe-area-inset-bottom) + 8px); background: rgba(13, 15, 20, 0.92); flex: none; scrollbar-width: none; }
-  .chip { flex: none; font: inherit; font-size: 13px; padding: 7px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); white-space: nowrap; }
-  .chip.on { background: var(--accent-gradient); color: white; border-color: transparent; }
-  .btn { font: inherit; font-size: 15px; padding: 10px 18px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: white; }
-  .btn.primary { background: var(--accent-gradient); border-color: transparent; }
+  .tools { display: flex; gap: 8px; overflow-x: auto; padding: 8px 10px calc(env(safe-area-inset-bottom) + 8px); background: color-mix(in srgb, var(--bg) 92%, transparent); flex: none; scrollbar-width: none; }
+  .chip { flex: none; font: inherit; font-size: 13px; padding: 7px 12px; border-radius: var(--pill, 999px); border: 1px solid var(--line); background: var(--surface); color: var(--muted); white-space: nowrap; }
+  .chip.on { background: var(--accent-gradient); color: var(--on-accent); border-color: transparent; }
+  .btn { font: inherit; font-size: 15px; padding: 10px 18px; border-radius: var(--r12, 12px); border: 1px solid var(--line); background: var(--surface); color: white; }
+  .btn.primary { background: var(--accent-gradient); color: var(--on-accent); border-color: transparent; }
   .link { background: none; border: none; color: var(--accent); font: inherit; }
   h2 { margin: 0; }
 </style>
