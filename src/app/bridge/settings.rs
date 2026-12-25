@@ -23,6 +23,13 @@ pub(super) fn page(ui: &mut Ui) -> Value {
     let lists = signed_in_as(app);
     let sections = vec![
         section(
+            "theme",
+            "◐",
+            "Theme",
+            app.settings.theme.name().to_owned(),
+            themes(ui),
+        ),
+        section(
             "library",
             "▦",
             "Library",
@@ -140,6 +147,28 @@ pub(super) fn page(ui: &mut Ui) -> Value {
         },
         "sections": sections,
     })
+}
+
+/// How the app looks: every theme (the app has a picture of each), the
+/// one it's in marked.
+fn themes(ui: &mut Ui) -> Vec<Value> {
+    let now = ui.app.settings.theme;
+    let options: Vec<Value> = crate::look::Look::ALL
+        .iter()
+        .map(|look| {
+            json!({
+                "key": look.key(),
+                "name": look.name(),
+                "about": look.about(),
+                "on": *look == now,
+                "id": ui.act(Action::SetTheme(*look)),
+            })
+        })
+        .collect();
+    vec![
+        said("How Ichioshi looks. Everything stays where it is.", "muted"),
+        json!({"t": "themes", "options": options}),
+    ]
 }
 
 fn section(key: &str, icon: &str, name: &str, note: String, items: Vec<Value>) -> Value {
@@ -1151,4 +1180,74 @@ fn party(ui: &mut Ui) -> Vec<Value> {
         }
     }
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::super::Core;
+    use super::super::ui::Handles;
+    use super::super::view::{Command, command, view};
+    use super::*;
+    use crate::app::{Page, Waker};
+    use crate::look::Look;
+
+    /// More › Theme on the phone: every theme, the one worn marked; a tap
+    /// wears another, and the view brings its colours.
+    #[test]
+    fn a_theme_picked_on_the_phone() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            Waker::new(|| {}, |_| {}),
+        );
+        let mut core = Core {
+            handles: Handles::default(),
+            emit: Arc::new(|_, _| {}),
+            rt: rt.handle().clone(),
+        };
+        app.page = Page::Settings;
+        let themes = |v: &Value| -> Vec<Value> {
+            let section = (v["page"]["sections"].as_array().unwrap().iter())
+                .find(|s| s["key"] == "theme")
+                .expect("Theme in Settings");
+            let list = (section["items"].as_array().unwrap().iter())
+                .find(|i| i["t"] == "themes")
+                .expect("the themes");
+            list["options"].as_array().unwrap().clone()
+        };
+        let worn = |v: &Value| -> Vec<String> {
+            (themes(v).iter().filter(|t| t["on"] == true))
+                .map(|t| t["key"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let v = view(&app, &mut core.handles);
+        assert_eq!(themes(&v).len(), Look::ALL.len());
+        assert_eq!(worn(&v), ["studio"]);
+        assert_eq!(v["theme"]["key"], "studio");
+        let neon = (themes(&v).iter())
+            .find(|t| t["key"] == "neon")
+            .and_then(|t| t["id"].as_str().map(str::to_owned))
+            .unwrap();
+        command(&mut app, &mut core, Command::Press { id: neon });
+        let v = view(&app, &mut core.handles);
+        assert_eq!(worn(&v), ["neon"]);
+        assert_eq!(v["theme"], Look::from_key("neon").unwrap().css());
+        // Each has its picture and its styles in the phone app.
+        let mobile = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("mobile");
+        let styles = std::fs::read_to_string(mobile.join("src/themes.css")).unwrap();
+        for look in Look::ALL {
+            let key = look.key();
+            let picture = mobile.join(format!("public/themes/{key}.webp"));
+            assert!(picture.is_file(), "no {}", picture.display());
+            let named = styles.contains(&format!("html[data-theme=\"{key}\"]"));
+            assert_eq!(named, *look != Look::default(), "{key} in themes.css");
+        }
+    }
 }

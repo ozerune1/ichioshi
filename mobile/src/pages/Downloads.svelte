@@ -99,10 +99,10 @@
   .pickbar { display: flex; align-items: center; gap: 10px; }
   .grow { flex: 1; }
   .check { display: flex; align-items: center; gap: 10px; background: none; border: none; color: var(--text); font: inherit; padding: 0; }
-  .tick { width: 20px; height: 20px; border-radius: 5px; border: 1px solid var(--line); background: var(--surface2); display: grid; place-items: center; font-size: 13px; color: white; flex: none; }
+  .tick { width: 20px; height: 20px; border-radius: var(--r5, 5px); border: 1px solid var(--line); background: var(--surface2); display: grid; place-items: center; font-size: 13px; color: white; flex: none; }
   .tick.on { background: var(--accent); border-color: var(--accent); }
-  .danger { font: inherit; font-size: 13px; font-weight: 600; color: var(--red); background: none; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
-  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+  .danger { font: inherit; font-size: 13px; font-weight: 600; color: var(--red); background: none; border: 1px solid var(--line); border-radius: var(--r8, 8px); padding: 6px 10px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r12, 12px); padding: 12px; display: flex; flex-direction: column; gap: 6px; }
   .row { display: flex; gap: 10px; align-items: flex-start; }
   .pick { background: none; border: none; padding: 2px 0 0; }
   .thumb { width: 40px; flex: none; }

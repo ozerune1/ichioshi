@@ -11,6 +11,7 @@ use iced::Task;
 use iced::widget::image::Handle;
 
 use super::Message;
+use super::backdrop::Lit;
 
 /// An image, and its size in pixels (from its header).
 pub(super) type Picture = (Handle, Option<(u32, u32)>);
@@ -31,6 +32,8 @@ pub(super) struct Images {
     loading: HashSet<String>,
     /// Asked for while drawing, not fetched yet.
     wanted: RefCell<HashSet<String>>,
+    /// The last few softened, to be behind things ([`Images::lit`]).
+    soft: RefCell<Vec<(String, Option<Lit>)>>,
 }
 
 impl Images {
@@ -41,6 +44,7 @@ impl Images {
             failed: HashSet::new(),
             loading: HashSet::new(),
             wanted: RefCell::new(HashSet::new()),
+            soft: RefCell::default(),
         }
     }
 
@@ -54,6 +58,27 @@ impl Images {
             self.wanted.borrow_mut().insert(url.to_owned());
         }
         None
+    }
+
+    /// The image softened, for a page to be lit by; until it's here, the
+    /// one before it.
+    pub(super) fn lit(&self, url: Option<&str>) -> Option<Lit> {
+        let mut soft = self.soft.borrow_mut();
+        let last = |soft: &Vec<(String, Option<Lit>)>| soft.iter().rev().find_map(|s| s.1.clone());
+        let Some(url) = url.filter(|u| !u.is_empty()) else {
+            return last(&soft);
+        };
+        if let Some((_, l)) = soft.iter().find(|(u, _)| u == url) {
+            return l.clone().or_else(|| last(&soft));
+        }
+        let Some(Handle::Bytes(_, bytes)) = self.get(Some(url)) else {
+            return last(&soft);
+        };
+        if soft.len() >= 6 {
+            soft.remove(0);
+        }
+        soft.push((url.to_owned(), soften(&bytes)));
+        last(&soft)
     }
 
     /// It couldn't be fetched (or read).
@@ -115,6 +140,36 @@ impl Images {
             }
         }
     }
+}
+
+/// A picture out of focus: a little, and a lot (with its colors stronger,
+/// as they are through frosted glass). Small, as there's nothing sharp in
+/// them.
+fn soften(bytes: &[u8]) -> Option<Lit> {
+    let whole = image::load_from_memory(bytes).ok()?.into_rgb8();
+    let ratio = whole.width() as f32 / whole.height() as f32;
+    let small = |longest: u32, blur: f32, vivid: f32| {
+        let part = longest as f32 / whole.width().max(whole.height()) as f32;
+        let side = |n: u32| ((n as f32 * part) as u32).max(2);
+        let img = image::imageops::thumbnail(&whole, side(whole.width()), side(whole.height()));
+        let img = image::imageops::blur(&img, blur);
+        let (w, h) = img.dimensions();
+        let rgba = img
+            .pixels()
+            .flat_map(|p| {
+                let [r, g, b] = p.0.map(f32::from);
+                let gray = 0.3 * r + 0.59 * g + 0.11 * b;
+                let push = |c: f32| (gray + (c - gray) * vivid).clamp(0.0, 255.0) as u8;
+                [push(r), push(g), push(b), 255]
+            })
+            .collect::<Vec<u8>>();
+        Handle::from_rgba(w, h, rgba)
+    };
+    Some(Lit {
+        soft: small(420, 2.2, 1.15),
+        frost: small(120, 5.0, 1.5),
+        ratio,
+    })
 }
 
 /// From the disk copy, else the web (and kept).

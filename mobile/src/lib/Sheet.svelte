@@ -27,8 +27,8 @@
   .dim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); z-index: 30; }
   .sheet {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 31; max-height: calc(100% - 56px);
-    display: flex; flex-direction: column; background: var(--surface);
-    border: 1px solid var(--line); border-bottom: none; border-radius: 20px 20px 0 0;
+    display: flex; flex-direction: column; background: var(--raised, var(--surface));
+    border: 1px solid var(--line); border-bottom: none; border-radius: var(--r-sheet, 20px 20px 0 0);
     animation: up 0.18s ease-out;
   }
   @keyframes up { from { transform: translateY(40px); opacity: 0; } }

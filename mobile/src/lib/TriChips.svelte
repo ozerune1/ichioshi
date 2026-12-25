@@ -16,9 +16,9 @@
 <style>
   .chips { display: flex; flex-wrap: wrap; gap: 8px; }
   .chip {
-    flex: none; font: inherit; font-size: 13px; font-weight: 500; padding: 7px 13px; border-radius: 999px;
+    flex: none; font: inherit; font-size: 13px; font-weight: 500; padding: 7px 13px; border-radius: var(--pill, 999px);
     border: 1px solid var(--line); background: var(--surface); color: var(--muted); white-space: nowrap;
   }
-  .chip.in { background: var(--accent-gradient); color: white; border-color: transparent; }
+  .chip.in { background: var(--accent-gradient); color: var(--on-accent); border-color: transparent; }
   .chip.out { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--red); border-color: color-mix(in srgb, var(--red) 60%, transparent); }
 </style>

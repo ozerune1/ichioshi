@@ -16,7 +16,7 @@
 {/if}
 
 <style>
-  .switch { display: flex; gap: 4px; padding: 4px; margin-bottom: 12px; border-radius: 12px; background: var(--surface); }
-  .switch button { flex: 1; padding: 8px; border: none; border-radius: 9px; background: none; color: var(--muted); font: inherit; font-weight: 600; }
-  .switch button.on { background: rgba(139, 124, 255, 0.22); color: var(--text); }
+  .switch { display: flex; gap: 4px; padding: 4px; margin-bottom: 12px; border-radius: var(--r12, 12px); background: var(--surface); }
+  .switch button { flex: 1; padding: 8px; border: none; border-radius: var(--r9, 9px); background: none; color: var(--muted); font: inherit; font-weight: 600; }
+  .switch button.on { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); }
 </style>

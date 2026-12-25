@@ -2,7 +2,7 @@
 //! and Radarr; the library page's line about them; and a series' place on
 //! them.
 
-use iced::widget::{Column, column, row, space, text};
+use iced::widget::{Column, column, row, space};
 use iced::{Alignment, Element, Fill};
 
 use super::series::{open_url, with_tip};
@@ -26,7 +26,7 @@ impl Gui {
     pub(super) fn servers_settings(&self) -> Element<'_, Message> {
         let s = &self.app.servers;
         let offline = column![
-            text("Offline copies").size(15).font(SEMI).color(TEXT),
+            text("Offline copies").size(15).font(semi()).color(ink()),
             weak(format!(
                 "Episodes saved from Jellyfin go in {}",
                 self.app.library_dir().join("Offline").display()
@@ -97,7 +97,7 @@ impl Gui {
         let s = &self.app.servers;
         let j = &s.config.jellyfin;
         let head = column![
-            text("Jellyfin").size(15).font(SEMI).color(TEXT),
+            text("Jellyfin").size(15).font(semi()).color(ink()),
             weak("Plays your library here, and keeps where you are in each episode."),
         ]
         .spacing(2);
@@ -105,14 +105,14 @@ impl Gui {
             return column![
                 head,
                 row![
-                    dot(GREEN),
+                    dot(green()),
                     text(format!(
                         "Signed in as {} on {}",
                         j.username,
                         j.server_name.as_deref().unwrap_or("Jellyfin")
                     ))
                     .size(13)
-                    .color(TEXT),
+                    .color(ink()),
                     desktop_layout(weak(crate::servers::base(&j.url))),
                     space::horizontal(),
                     small("Sign out", Some(servers(ServersAction::SignOut))),
@@ -187,7 +187,7 @@ impl Gui {
         let about = s.about.get(&kind);
         let mut c = column![
             column![
-                text(kind.name()).size(15).font(SEMI).color(TEXT),
+                text(kind.name()).size(15).font(semi()).color(ink()),
                 weak(what)
             ]
             .spacing(2),
@@ -234,10 +234,10 @@ impl Gui {
                     .find(|f| Some(&f.path) == account.root_folder.as_ref())
                     .cloned();
                 let version = row![
-                    dot(GREEN),
+                    dot(green()),
                     text(format!("{} {}", kind.name(), about.version))
                         .size(13)
-                        .color(TEXT),
+                        .color(ink()),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center);
@@ -312,8 +312,8 @@ impl Gui {
                 names.join(" · ")
             })
             .size(13)
-            .font(SEMI)
-            .color(TEXT),
+            .font(semi())
+            .color(ink()),
             weak(when),
             link(
                 "Read again",
@@ -324,7 +324,7 @@ impl Gui {
         .align_y(Alignment::Center);
         if !s.problems.is_empty() {
             line = line.push(with_tip(
-                text("⚠").size(14).color(GOLD).into(),
+                text("⚠").size(14).color(gold()).into(),
                 s.problems.join("\n"),
             ));
         }
@@ -347,7 +347,7 @@ impl Gui {
                 "Anime you add go to Sonarr or Radarr; only anime AniList knows of show here.",
             )
         };
-        let mut c = column![text(title).size(22).font(BOLD).color(TEXT), weak(note)]
+        let mut c = column![text(title).size(22).font(bold()).color(ink()), weak(note)]
             .spacing(8)
             .align_x(Alignment::Center);
         for p in &s.problems {
@@ -394,8 +394,8 @@ impl Gui {
             row![
                 text(format!("On {}", kind.name()))
                     .size(15)
-                    .font(SEMI)
-                    .color(GREEN),
+                    .font(semi())
+                    .color(green()),
                 weak(format!(
                     "{what} · {} · {have} of {} there",
                     if r.monitored {
@@ -408,7 +408,7 @@ impl Gui {
             ]
             .spacing(10)
             .align_y(Alignment::Center),
-            text(&r.path).size(12).color(FAINT),
+            text(&r.path).size(12).color(faint()),
             links,
         ]
         .spacing(8);

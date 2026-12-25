@@ -146,20 +146,20 @@
 <style>
   .hero { position: relative; height: 230px; overflow: hidden; background: var(--surface); }
   .banner { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-  .shade { position: absolute; inset: 0; background: linear-gradient(rgba(13, 15, 20, 0.35), rgba(13, 15, 20, 0.75) 55%, var(--bg)); }
+  .shade { position: absolute; inset: 0; background: linear-gradient(color-mix(in srgb, var(--bg) 35%, transparent), color-mix(in srgb, var(--bg) 75%, transparent) 55%, var(--bg)); }
   .head { position: absolute; left: 16px; right: 16px; bottom: 10px; display: flex; gap: 14px; align-items: flex-end; }
   .cover { width: 96px; flex: none; }
   .names { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .names b { font-size: 22px; line-height: 1.15; color: white; }
+  .names b { font-size: 22px; line-height: 1.15; color: var(--strong); }
   .names span { font-size: 13px; color: var(--muted); }
   .page { padding: 10px 16px 28px; display: flex; flex-direction: column; gap: 12px; }
-  .facts { margin: 0; font-size: 13px; color: #c9ceda; }
+  .facts { margin: 0; font-size: 13px; color: var(--facts); }
   .tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-  .genre { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); }
+  .genre { font-size: 12px; padding: 4px 10px; border-radius: var(--pill, 999px); background: rgba(255, 255, 255, 0.08); }
   .link { background: none; border: none; color: var(--accent); font: inherit; font-size: 13px; padding: 2px 4px; }
   .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-  .in { font-size: 12px; font-weight: 600; color: white; background: var(--green); padding: 4px 10px; border-radius: 999px; }
-  .box { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .in { font-size: 12px; font-weight: 600; color: var(--on-status); background: var(--green); padding: 4px 10px; border-radius: var(--pill, 999px); }
+  .box { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r12, 12px); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
   .box p { margin: 0; }
   .lists .row2 { display: grid; grid-template-columns: 3fr 2fr; gap: 8px; }
   .progress { display: flex; align-items: center; gap: 10px; }
@@ -169,7 +169,7 @@
   .staff p { margin: 0 0 4px; font-size: 14px; }
   .error { color: var(--red); }
   .chapters { display: flex; flex-direction: column; gap: 4px; }
-  .chapter { display: flex; align-items: center; border-radius: 10px; background: var(--surface); }
+  .chapter { display: flex; align-items: center; border-radius: var(--r10, 10px); background: var(--surface); }
   .copen { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: none; background: none; color: var(--text); font: inherit; text-align: left; }
   .save { flex: none; width: 44px; align-self: stretch; border: none; border-left: 1px solid var(--line); background: none; color: var(--accent); font-size: 18px; }
   .del { color: var(--muted); font-size: 16px; }
@@ -192,7 +192,7 @@
   .recs { display: flex; gap: 10px; overflow-x: auto; margin: 0 -16px; padding: 0 16px 4px; scrollbar-width: none; }
   .rec { flex: none; width: 112px; display: flex; flex-direction: column; gap: 2px; padding: 0; border: none; background: none; color: inherit; text-align: left; font: inherit; }
   .rcover { position: relative; margin-bottom: 4px; }
-  .rcover .pill { position: absolute; top: 6px; left: 6px; font-size: 10px; font-weight: 600; color: white; padding: 2px 7px; border-radius: 999px; background: var(--green); }
+  .rcover .pill { position: absolute; top: 6px; left: 6px; font-size: 10px; font-weight: 600; color: var(--on-status); padding: 2px 7px; border-radius: var(--pill, 999px); background: var(--green); }
   .rt { font-size: 12px; font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .rm { font-size: 11px; color: var(--muted); }
 </style>

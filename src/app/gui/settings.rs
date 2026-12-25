@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use iced::widget::{Column, Row, column, container, row, space, text};
+use iced::widget::{Column, Row, column, container, row, space};
 use iced::{Alignment, Element, Fill};
 
 use super::library::rule;
@@ -34,7 +34,7 @@ fn group<'a>(
     }
     card(
         column![
-            column![text(title).size(17).font(SEMI).color(TEXT), weak(note)].spacing(4),
+            column![box_title(title), weak(note)].spacing(4),
             rule(),
             content.into(),
         ]
@@ -54,6 +54,11 @@ impl Gui {
                 Section::Library => column![self.library_settings(), self.adult_settings()]
                     .spacing(18)
                     .into(),
+                Section::Theme => group(
+                    "Theme",
+                    "How Ichioshi looks. Everything stays where it is.",
+                    self.theme_settings(),
+                ),
                 Section::Languages => self.language_settings(),
                 Section::Downloading => self.download_settings(),
                 Section::Usenet => self.usenet_settings(),
@@ -77,6 +82,11 @@ impl Gui {
                     .into()
             ),
             gap(10.0),
+            group(
+                "Theme",
+                "How Ichioshi looks. Everything stays where it is.",
+                self.theme_settings(),
+            ),
             self.library_settings(),
             self.adult_settings(),
             self.language_settings(),
@@ -286,19 +296,19 @@ impl Gui {
                 if a.premium {
                     text(format!("✓ {} · premium{until}", a.name))
                         .size(13)
-                        .color(GREEN)
+                        .color(green())
                         .into()
                 } else {
                     text(format!("{} · not premium: downloads may not work", a.name))
                         .size(13)
-                        .color(GOLD)
+                        .color(gold())
                         .into()
                 }
             }
             Some((p, Err(e))) if *p == provider => error_text(e.clone()).into(),
             _ if d.config.key(provider).is_none() => text("Add your API key to download.")
                 .size(13)
-                .color(GOLD)
+                .color(gold())
                 .into(),
             _ => space().into(),
         };
@@ -312,7 +322,7 @@ impl Gui {
         c = c
             .push(providers)
             .push(line(vec![
-                text("API key").size(14).color(MUTED).width(80).into(),
+                text("API key").size(14).color(muted()).width(80).into(),
                 pasteable(
                     field("Paste it here", &key)
                         .id("debrid-key")
@@ -368,7 +378,7 @@ impl Gui {
             for p in providers {
                 list = list.push(
                     row![
-                        dot(GREEN),
+                        dot(green()),
                         body(p.label().to_owned()),
                         weak(format!(
                             "{} connections{}",
@@ -451,13 +461,13 @@ impl Gui {
         }
         let service = v.config.service;
         let mut forwarding = column![
-            text("Port forwarding").size(14).font(MEDIUM).color(TEXT),
+            text("Port forwarding").size(14).font(medium()).color(ink()),
             weak(service.forwarding_help())
         ]
         .spacing(4);
         if service.forwarding() == Forwarding::Manual {
             let mut r = row![
-                text("Forwarded port").size(13).color(MUTED),
+                text("Forwarded port").size(13).color(muted()),
                 field("none", &v.port_text)
                     .on_input(move |t| edit(move |g| {
                         let vpn = &mut g.app.vpn;
@@ -521,7 +531,10 @@ impl Gui {
             .vertical_spacing(8);
         c = c.push(
             column![
-                text("Network interface").size(14).font(MEDIUM).color(TEXT),
+                text("Network interface")
+                    .size(14)
+                    .font(medium())
+                    .color(ink()),
                 weak("Torrents are bound to this connection. Automatic finds your VPN's."),
                 interfaces,
             ]
@@ -573,7 +586,7 @@ impl Gui {
     /// Signed in, signing in, or how to.
     fn account_box(&self, service: Service) -> Element<'_, Message> {
         let t = &self.app.tracking;
-        let mut c = column![text(service.name()).size(15).font(SEMI).color(TEXT)].spacing(8);
+        let mut c = column![text(service.name()).size(15).font(semi()).color(ink())].spacing(8);
         if let Some(e) = t.errors.get(&service) {
             c = c.push(error_text(e.clone()));
         }
@@ -586,7 +599,7 @@ impl Gui {
             return c
                 .push(
                     row![
-                        dot(GREEN),
+                        dot(green()),
                         body(format!("Signed in as {who}")),
                         space::horizontal(),
                         secondary(
@@ -691,9 +704,9 @@ impl Gui {
             .push(
                 row![
                     weak("2. Give it the redirect URL"),
-                    container(text(redirect.clone()).size(12).font(MONO).color(TEXT))
+                    container(text(redirect.clone()).size(12).font(MONO).color(ink()))
                         .padding([3, 8])
-                        .style(|_| pill(SURFACE2)),
+                        .style(|_| pill(surface2())),
                     link("Copy", Some(copy(redirect))),
                 ]
                 .spacing(8)
@@ -803,12 +816,16 @@ impl Gui {
         };
         let uploading = upload.is_some_and(|r| r.running());
         let folder: Element<'_, Message> = match &d.account.folder {
-            Some(f) => text(f.path.clone()).size(14).font(SEMI).color(TEXT).into(),
-            None => text("no folder chosen").size(14).color(GOLD).into(),
+            Some(f) => text(f.path.clone())
+                .size(14)
+                .font(semi())
+                .color(ink())
+                .into(),
+            None => text("no folder chosen").size(14).color(gold()).into(),
         };
         let mut c = column![
             row![
-                dot(GREEN),
+                dot(green()),
                 body(format!("Signed in as {email}")),
                 link("Sign out", (!uploading).then(|| act(Action::DriveSignOut))),
             ]
@@ -836,7 +853,7 @@ impl Gui {
                             run.items.len(),
                             run.current_name()
                         )),
-                        bar(run.progress, ACCENT, 6.0).length(220),
+                        container(bar(run.progress, accent(), 6.0)).width(220),
                         weak(format!(
                             "{:.0}% · {}",
                             run.progress * 100.0,
@@ -883,7 +900,7 @@ impl Gui {
                                 folder.name
                             ))
                             .size(13)
-                            .color(GREEN),
+                            .color(green()),
                         );
                         if let Some(l) = &folder.link {
                             r = r.push(link("Open in Drive ↗", Some(open_url(l.clone()))));
@@ -993,7 +1010,7 @@ impl Gui {
             Some(Engine::Flatpak(r)) => c.push(
                 text(format!("✓ It runs in GNOME's runtime from Flathub ({r})"))
                     .size(13)
-                    .color(GREEN),
+                    .color(green()),
             ),
             Some(Engine::Missing { flatpak: false }) => c.push(body(
                 "Install webkit2gtk-4.1 from your system's packages, then start Ichioshi again.",
@@ -1013,7 +1030,7 @@ impl Gui {
             ),
         };
         if let Some(e) = b.error.as_ref().filter(|_| !b.getting) {
-            c = c.push(text(format!("Couldn't get it: {e}")).size(13).color(RED));
+            c = c.push(text(format!("Couldn't get it: {e}")).size(13).color(red()));
         }
         group(
             "Ichioshi's browser",
@@ -1041,7 +1058,7 @@ impl Gui {
         .spacing(12);
         let whats_new = |r: &crate::update::Release| {
             column![
-                text(r.name.clone()).size(15).font(SEMI).color(TEXT),
+                text(r.name.clone()).size(15).font(semi()).color(ink()),
                 weak(clip(&r.summary(8), 700)),
                 link("What's new ↗", Some(open_url(r.page.clone()))),
             ]
@@ -1054,7 +1071,7 @@ impl Gui {
                 row![
                     text(format!("✓ It's the latest{checked}"))
                         .size(13)
-                        .color(GREEN),
+                        .color(green()),
                     small("Check again", Some(up(A::Check))),
                 ]
                 .spacing(12)
@@ -1084,7 +1101,7 @@ impl Gui {
                             small("Cancel", Some(up(A::Cancel))),
                         ]
                         .align_y(Alignment::Center),
-                        bar(p, ACCENT, 6.0),
+                        bar(p, accent(), 6.0),
                     ]
                     .spacing(8),
                 )
@@ -1135,7 +1152,7 @@ fn vpn_status<'a>(status: &Status) -> Element<'a, Message> {
         Status::Checking => weak("Looking for the VPN…").into(),
         Status::Down { reason, .. } => text(format!("Not connected: {reason}"))
             .size(13)
-            .color(GOLD)
+            .color(gold())
             .into(),
         Status::Up {
             interface,
@@ -1144,16 +1161,16 @@ fn vpn_status<'a>(status: &Status) -> Element<'a, Message> {
             ..
         } => {
             let (color, line) = match port {
-                Port::Open(p) => (GREEN, format!("✓ Port {p} forwarded")),
-                Port::Requesting => (MUTED, "Getting a forwarded port…".to_owned()),
+                Port::Open(p) => (green(), format!("✓ Port {p} forwarded")),
+                Port::Requesting => (muted(), "Getting a forwarded port…".to_owned()),
                 Port::Unavailable(why) | Port::None(why) => {
-                    (FAINT, format!("No forwarded port: {why}"))
+                    (faint(), format!("No forwarded port: {why}"))
                 }
             };
             column![
                 text(format!("✓ Connected through {interface} ({ip})"))
                     .size(13)
-                    .color(GREEN),
+                    .color(green()),
                 text(line).size(13).color(color),
             ]
             .spacing(4)

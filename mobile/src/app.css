@@ -16,6 +16,13 @@
   --faint: #5a6274;
   --accent: #8b7cff;
   --accent-gradient: linear-gradient(135deg, #8b7cff, #5b8cff);
+  /* Written on the accent, and on a status; what stands out over a
+     picture, and the facts under it; round what's chosen of a few. */
+  --on-accent: #fff;
+  --on-status: #fff;
+  --strong: #fff;
+  --facts: #c9ceda; --caption: #d0d5e0;
+  --ring: #c9c2ff;
   --green: #34d399;
   --blue: #60a5fa;
   --gold: #fbbf24;
@@ -68,3 +75,6 @@ p, span, b { overflow-wrap: anywhere; }
 html.tv #app { zoom: 1.2; }
 html.tv .grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
 html.tv .sheet { left: max(0px, calc(50% - 320px)); right: max(0px, calc(50% - 320px)); }
+
+/* A title in Japanese, for a theme that shows it. */
+.jp { display: none; }

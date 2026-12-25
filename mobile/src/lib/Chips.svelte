@@ -14,8 +14,8 @@
   .chips { display: flex; flex-wrap: wrap; gap: 8px; }
   .chips.scroll { flex-wrap: nowrap; overflow-x: auto; margin: 0 -16px; padding: 0 16px 2px; scrollbar-width: none; }
   .chip {
-    flex: none; font: inherit; font-size: 13px; font-weight: 500; padding: 8px 14px; border-radius: 999px;
+    flex: none; font: inherit; font-size: 13px; font-weight: 500; padding: 8px 14px; border-radius: var(--pill, 999px);
     border: 1px solid var(--line); background: var(--surface); color: var(--muted); white-space: nowrap;
   }
-  .chip.on { background: var(--accent-gradient); color: white; border-color: transparent; }
+  .chip.on { background: var(--accent-gradient); color: var(--on-accent); border-color: transparent; }
 </style>

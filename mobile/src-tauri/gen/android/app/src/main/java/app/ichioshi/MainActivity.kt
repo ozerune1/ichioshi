@@ -2,6 +2,7 @@ package app.ichioshi
 
 import android.content.pm.ActivityInfo
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.view.View
 import androidx.activity.SystemBarStyle
@@ -40,6 +41,9 @@ class MainActivity : TauriActivity() {
     )
     window.isNavigationBarContrastEnforced = false
     super.onCreate(savedInstanceState)
+    // (The theme's, from last time, until the page says.)
+    val look = getSharedPreferences("look", MODE_PRIVATE)
+    if (look.contains("bars")) window.setBackgroundDrawable(ColorDrawable(look.getInt("bars", 0)))
     // The page stays clear of the status bar, the navigation bar or
     // buttons, the screen's cutout and the keyboard (whose areas show the
     // window's background, the app's bar colour). In fullscreen the bars
@@ -68,6 +72,13 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     LibraryAccess.backFromSettings(this)
+  }
+
+  /** The theme's bar colour, behind the phone's bars (and kept, for the
+   *  next start). */
+  fun barsColor(color: Int) {
+    window.setBackgroundDrawable(ColorDrawable(color))
+    getSharedPreferences("look", MODE_PRIVATE).edit().putInt("bars", color).apply()
   }
 
   /**

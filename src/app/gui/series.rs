@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use iced::widget::{Column, Row, column, container, mouse_area, row, space, stack, text, tooltip};
+use iced::widget::{Column, Row, column, container, mouse_area, row, space, stack, tooltip};
 use iced::{Alignment, Background, Color, Element, Fill, Length, gradient};
 
 use super::library::{change, rule};
@@ -22,6 +22,7 @@ use crate::seadex::Entry;
 use crate::tracking::Change;
 
 use super::style::*;
+use super::tiles;
 
 /// Change the anime page's state, if it's still showing.
 fn on_page(f: impl Fn(&mut AnimePage) + Send + Sync + 'static) -> Message {
@@ -37,15 +38,19 @@ impl Gui {
         let id = ap.anime.anilist_id;
         let mut body = Column::new().spacing(0);
         body = body.push(self.hero(ap));
-        let side = if compact() { 14 } else { 36 };
-        let mut rest = Column::new().spacing(28).padding([8, side]);
+        let side = if compact() {
+            14.0
+        } else {
+            super::style::side()
+        };
+        let mut rest = Column::new().spacing(28).padding([8.0, side]);
         rest = rest.push(self.series_actions(ap));
         // What it's about, with its trailer beside it (under it, on a phone).
         let about = self
             .app
             .details(id)
             .and_then(|d| d.description.clone())
-            .map(|d| container(text(d).size(14).line_height(1.55).color(MUTED)).max_width(920));
+            .map(|d| container(text(d).size(14).line_height(1.55).color(muted())).max_width(920));
         match (about, self.trailer(id)) {
             // (The description takes what the trailer leaves.)
             (Some(about), Some(trailer)) if !compact() => {
@@ -132,13 +137,17 @@ impl Gui {
         };
         let shown = self.images.get(Some(trailer.picture().as_str()));
         let play = container(
-            container(text("▶").size(20).color(Color::WHITE))
-                .center(56)
-                .style(|_| container::Style {
-                    background: Some(fill_color(Color { a: 0.72, ..BG })),
-                    border: rounded(999.0),
-                    ..Default::default()
-                }),
+            container(
+                text("▶")
+                    .size(20)
+                    .color(if studio() { Color::WHITE } else { ink() }),
+            )
+            .center(56)
+            .style(|_| container::Style {
+                background: Some(fill_color(Color { a: 0.72, ..bg() })),
+                border: rounded(999.0),
+                ..Default::default()
+            }),
         )
         .center_x(w)
         .center_y(h);
@@ -153,10 +162,10 @@ impl Gui {
             row![
                 text(trailer.label().to_owned())
                     .size(14)
-                    .font(SEMI)
-                    .color(TEXT)
+                    .font(semi())
+                    .color(ink())
                     .wrapping(text::Wrapping::None),
-                text(note).size(13).color(MUTED),
+                text(note).size(13).color(muted()),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -181,7 +190,7 @@ impl Gui {
             small("‹", step(false)),
             text(format!("{} of {}", at + 1, all.len()))
                 .size(13)
-                .color(MUTED)
+                .color(muted())
                 .width(Fill)
                 .center(),
             small("›", step(true)),
@@ -203,6 +212,7 @@ impl Gui {
         let details = self.app.details(id);
         let banner = self.images.get(details.and_then(|d| d.banner.as_deref()));
         let backdrop: Element<'_, Message> = match banner {
+            art if !studio() => tiles::hero_art(art, hero),
             Some(h) => iced::widget::image(h)
                 .width(Fill)
                 .height(hero)
@@ -211,20 +221,22 @@ impl Gui {
             None => container(space())
                 .width(Fill)
                 .height(hero)
-                .style(|_| fill(SURFACE))
+                .style(|_| fill(surface()))
                 .into(),
         };
         let shade = container(space())
             .width(Fill)
             .height(hero)
             .style(|_| container::Style {
-                background: Some(Background::Gradient(
-                    gradient::Linear::new(std::f32::consts::PI)
-                        .add_stop(0.0, Color { a: 0.35, ..BG })
-                        .add_stop(0.55, Color { a: 0.75, ..BG })
-                        .add_stop(1.0, BG)
-                        .into(),
-                )),
+                background: studio().then(|| {
+                    Background::Gradient(
+                        gradient::Linear::new(std::f32::consts::PI)
+                            .add_stop(0.0, Color { a: 0.35, ..bg() })
+                            .add_stop(0.55, Color { a: 0.75, ..bg() })
+                            .add_stop(1.0, bg())
+                            .into(),
+                    )
+                }),
                 ..Default::default()
             });
         // A recommendation's page goes back to the anime it was on.
@@ -233,13 +245,13 @@ impl Gui {
             None => ap.origin.name().to_owned(),
         };
         let back = iced::widget::button(
-            row![text("←").size(14), text(back_to).size(13).font(MEDIUM)].spacing(6),
+            row![text("←").size(14), text(back_to).size(13).font(medium())].spacing(6),
         )
         .padding([7, 12])
         .on_press(act(Action::Back))
         .style(|_, _| iced::widget::button::Style {
-            background: Some(fill_color(Color { a: 0.6, ..BG })),
-            text_color: TEXT,
+            background: Some(fill_color(Color { a: 0.6, ..bg() })),
+            text_color: ink(),
             border: rounded(8.0),
             ..Default::default()
         });
@@ -258,9 +270,9 @@ impl Gui {
             .take(6)
         {
             genres = genres.push(
-                container(text(g.clone()).size(12).font(MEDIUM).color(TEXT))
+                container(text(g.clone()).size(12).font(medium()).color(ink()))
                     .padding([4, 10])
-                    .style(|_| pill(Color::WHITE.scale_alpha(0.1))),
+                    .style(|_| genre_style()),
             );
         }
         let mut links = row![link("AniList ↗", Some(open_url(anime.anilist_url())))].spacing(4);
@@ -274,25 +286,21 @@ impl Gui {
             }
             None => anime.summary(),
         };
-        let mut titles = column![
-            text(anime.title.clone())
-                .size(if small { 24 } else { 34 })
-                .font(BOLD)
-                .color(Color::WHITE),
-        ]
-        .spacing(2)
-        .width(Fill);
+        let mut titles = column![hero_title(anime.title.clone(), tiles::room() - 200.0),]
+            .spacing(2)
+            .width(Fill);
         if let Some(alt) = anime
             .alt_title
             .clone()
             .or(details.and_then(|d| d.native.clone()))
         {
-            titles = titles.push(text(alt).size(14).color(MUTED));
+            titles = titles.push(text(alt).size(14).color(muted()));
         }
-        let facts = text(facts)
-            .size(13)
-            .font(MEDIUM)
-            .color(Color::from_rgb8(0xc9, 0xce, 0xda));
+        let facts = text(facts).size(13).font(medium()).color(if studio() {
+            Color::from_rgb8(0xc9, 0xce, 0xda)
+        } else {
+            ink()
+        });
         if small {
             let tags = genres.push(links).wrap().vertical_spacing(6);
             return stack![
@@ -324,11 +332,18 @@ impl Gui {
             column![
                 back,
                 space::vertical(),
-                row![picture(cover, 170.0, 242.0, 14.0), titles]
-                    .spacing(26)
-                    .align_y(Alignment::End)
+                row![
+                    if studio() {
+                        picture(cover, 170.0, 242.0, 14.0)
+                    } else {
+                        tiles::hero_cover(cover, 170.0, 242.0)
+                    },
+                    titles
+                ]
+                .spacing(26)
+                .align_y(Alignment::End)
             ]
-            .padding([22, 36])
+            .padding([22.0, super::style::side()])
             .height(hero),
         ]
         .into()
@@ -487,7 +502,7 @@ impl Gui {
         let kind = self.app.kind_of(id);
         let done = if kind.is_book() { "read" } else { "watched" };
         let episodes = self.app.episode_count(id);
-        let mut top = row![text("Your lists").size(12).font(SEMI).color(FAINT)]
+        let mut top = row![text("Your lists").size(12).font(semi()).color(faint())]
             .spacing(10)
             .align_y(Alignment::Center);
         if let Some(e) = t.shown_of(kind, id) {
@@ -505,7 +520,7 @@ impl Gui {
                         None => format!("{p} {done}"),
                     })
                     .size(13)
-                    .color(TEXT),
+                    .color(ink()),
                     small("+1", (p < max).then(|| change(id, Change::Progress(p + 1)))),
                 ]
                 .spacing(6)
@@ -550,14 +565,14 @@ impl Gui {
                     if saving { " · saving…" } else { "" }
                 ))
                 .size(12)
-                .color(FAINT)
+                .color(faint())
                 .into(),
             );
         }
         if let [a, b] = entries.as_slice()
             && !crate::app::tracking_ui::same(a, b)
         {
-            says.push(text("⚠ Not the same on both").size(12).color(GOLD).into());
+            says.push(text("⚠ Not the same on both").size(12).color(gold()).into());
         }
         // A phone's: wrapped, a list a line.
         let (top, says): (Element<'_, Message>, Element<'_, Message>) = if compact() {
@@ -575,7 +590,7 @@ impl Gui {
             } else {
                 iced::Length::Shrink
             })
-            .style(|_| card_style(SURFACE))
+            .style(|_| card_style(surface()))
             .into()
     }
 
@@ -637,8 +652,8 @@ impl Gui {
         let header: Element<'_, Message> = if compact() {
             column![
                 row![
-                    text("Episodes").size(18).font(SEMI).color(TEXT),
-                    text(summary).size(13).color(MUTED).width(Fill),
+                    heading("Episodes"),
+                    text(summary).size(13).color(muted()).width(Fill),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
@@ -648,8 +663,8 @@ impl Gui {
             .into()
         } else {
             row![
-                text("Episodes").size(18).font(SEMI).color(TEXT),
-                text(summary).size(13).color(MUTED),
+                heading("Episodes"),
+                text(summary).size(13).color(muted()),
                 space::horizontal(),
                 tools,
             ]
@@ -677,8 +692,8 @@ impl Gui {
             for (rel, len) in extras {
                 files = files.push(
                     row![
-                        text(fmt_bytes(len)).size(12).color(FAINT).width(80),
-                        text(rel).size(12).color(MUTED)
+                        text(fmt_bytes(len)).size(12).color(faint()).width(80),
+                        text(rel).size(12).color(muted())
                     ]
                     .spacing(10),
                 );
@@ -721,40 +736,41 @@ impl Gui {
         } else {
             space().width(20).into()
         };
-        let number = container(text(format!("{n:02}")).size(13).font(SEMI).color(if done {
-            GREEN
-        } else {
-            MUTED
-        }))
+        let number = container(
+            text(format!("{n:02}"))
+                .size(13)
+                .font(semi())
+                .color(if done { green() } else { muted() }),
+        )
         .center(36)
         .style(move |_| container::Style {
             background: Some(fill_color(if done {
-                GREEN.scale_alpha(0.12)
+                green().scale_alpha(0.12)
             } else {
-                SURFACE2
+                surface2()
             })),
             border: rounded(9.0),
             ..Default::default()
         });
         let mal = self.app.episode_scores.episode(id, n);
-        let mut title = row![text(clip(&e.title, 80)).size(14).font(MEDIUM).color(
+        let mut title = row![text(clip(&e.title, 80)).size(14).font(medium()).color(
             if present || e.downloading.is_some() {
-                TEXT
+                ink()
             } else {
-                FAINT
+                faint()
             }
         )]
         .spacing(8)
         .align_y(Alignment::Center);
         if mal.is_some_and(|m| m.filler) {
-            title = title.push(badge("Filler", GOLD));
+            title = title.push(badge("Filler", gold()));
         }
         if mal.is_some_and(|m| m.recap) {
-            title = title.push(badge("Recap", MUTED));
+            title = title.push(badge("Recap", muted()));
         }
         // Watched, as your lists say.
         if let Some((mark, what)) = self.app.listed_watched(id, n) {
-            title = title.push(with_tip(badge(mark, GREEN), what));
+            title = title.push(with_tip(badge(mark, green()), what));
         }
         let mut middle = column![title].spacing(5);
         // Its file's release: group, BD or WEB, dual audio, censored.
@@ -764,10 +780,10 @@ impl Gui {
         if let Some(w) = watch.filter(|w| !w.done && w.position > 0.0 && w.duration > 0.0) {
             middle = middle.push(
                 row![
-                    bar((w.position / w.duration) as f32, ACCENT, 3.0).length(200),
+                    container(bar((w.position / w.duration) as f32, accent(), 3.0)).width(200),
                     text(format!("Watched to {}", clock(w.position)))
                         .size(11)
-                        .color(FAINT)
+                        .color(faint())
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -784,7 +800,7 @@ impl Gui {
                 .unwrap_or_default(),
         )
         .size(12)
-        .color(FAINT)
+        .color(faint())
         .width(if compact() {
             iced::Length::Shrink
         } else {
@@ -796,17 +812,17 @@ impl Gui {
             if compact() {
                 space().width(0).into()
             } else {
-                text(fmt_bytes(len)).size(12).color(FAINT).into()
+                text(fmt_bytes(len)).size(12).color(faint()).into()
             }
         };
 
         let right: Element<'_, Message> = if let Some(p) = e.downloading {
             row![
-                bar(p, GREEN, 6.0).length(160),
+                container(bar(p, green(), 6.0)).width(160),
                 text(format!("{:.0}%", p * 100.0))
                     .size(12)
-                    .font(SEMI)
-                    .color(GREEN)
+                    .font(semi())
+                    .color(green())
                     .width(40),
             ]
             .spacing(10)
@@ -819,16 +835,24 @@ impl Gui {
             let copy = self.app.offline_copy(id, n).is_some();
             let playable = on_jellyfin || copy;
             let play: Element<'_, Message> = if done {
-                text("✓ Watched").size(12).font(SEMI).color(GREEN).into()
+                text("✓ Watched")
+                    .size(12)
+                    .font(semi())
+                    .color(green())
+                    .into()
             } else if !playable {
                 with_tip(
-                    text("Not in Jellyfin").size(12).color(FAINT).into(),
+                    text("Not in Jellyfin").size(12).color(faint()).into(),
                     "Jellyfin hasn't found the file yet (or you're not signed in to it)".into(),
                 )
             } else if watch.and_then(crate::library::Watch::resume_at).is_some() {
-                text("▶ Resume").size(12).font(SEMI).color(ACCENT).into()
+                text("▶ Resume")
+                    .size(12)
+                    .font(semi())
+                    .color(accent())
+                    .into()
             } else {
-                text("▶ Play").size(12).font(SEMI).color(ACCENT).into()
+                text("▶ Play").size(12).font(semi()).color(accent()).into()
             };
             row![
                 self.offline_controls(id, n, on_jellyfin),
@@ -842,7 +866,7 @@ impl Gui {
             let path = s.folder.join(rel);
             let in_playlist = self.app.playlist.items.iter().any(|i| i.path == path);
             let playlist: Element<'_, Message> = if in_playlist {
-                text("In playlist").size(12).color(FAINT).into()
+                text("In playlist").size(12).color(faint()).into()
             } else {
                 small(
                     "+ Playlist",
@@ -853,11 +877,11 @@ impl Gui {
                 )
             };
             let play = if done {
-                text("✓ Watched").size(12).font(SEMI).color(GREEN)
+                text("✓ Watched").size(12).font(semi()).color(green())
             } else if watch.and_then(crate::library::Watch::resume_at).is_some() {
-                text("▶ Resume").size(12).font(SEMI).color(ACCENT)
+                text("▶ Resume").size(12).font(semi()).color(accent())
             } else {
-                text("▶ Play").size(12).font(SEMI).color(ACCENT)
+                text("▶ Play").size(12).font(semi()).color(accent())
             };
             row![
                 size(*len),
@@ -882,7 +906,7 @@ impl Gui {
             .align_y(Alignment::Center)
             .into()
         } else if !e.out {
-            text("Not out yet").size(12).color(FAINT).into()
+            text("Not out yet").size(12).color(faint()).into()
         } else if self.app.streamable(id, n) && !self.app.page_on_servers() {
             // Streamed, or saved.
             row![
@@ -937,8 +961,8 @@ impl Gui {
                     .unwrap_or_default(),
             )
             .size(12)
-            .font(SEMI)
-            .color(GOLD)
+            .font(semi())
+            .color(gold())
             .width(56)
             .into(),
             "MyAnimeList's episode rating, out of 5".into(),
@@ -991,9 +1015,9 @@ impl Gui {
             .width(Fill)
             .style(move |_| container::Style {
                 background: Some(fill_color(if present {
-                    SURFACE
+                    surface()
                 } else {
-                    Color { a: 0.5, ..SURFACE }
+                    surface().scale_alpha(0.5)
                 })),
                 border: rounded(10.0),
                 ..Default::default()
@@ -1036,7 +1060,7 @@ impl Gui {
         };
         let mut c = column![
             row![
-                text(title).size(16).font(SEMI).color(TEXT).width(Fill),
+                text(title).size(16).font(semi()).color(ink()).width(Fill),
                 toggle
             ]
             .spacing(10)
@@ -1052,7 +1076,7 @@ impl Gui {
                 c = c.push(
                     text("⚠ SeaDex marks this entry as incomplete.")
                         .size(13)
-                        .color(GOLD),
+                        .color(gold()),
                 );
             }
             if !entry.theoretical_best.is_empty() {
@@ -1105,9 +1129,9 @@ impl Gui {
             let mut cells: Vec<Element<'_, Message>> = vec![
                 radio_cell(&r.group, chosen, nyaa_id.is_some()),
                 if r.is_best {
-                    badge("★ Best", GOLD)
+                    badge("★ Best", gold())
                 } else {
-                    text("Alt").size(12).color(FAINT).into()
+                    text("Alt").size(12).color(faint()).into()
                 },
                 cell(if r.dual_audio {
                     "Dual audio"
@@ -1127,7 +1151,7 @@ impl Gui {
                     None => with_tip(
                         text(format!("{} (private)", r.tracker))
                             .size(12)
-                            .color(FAINT)
+                            .color(faint())
                             .into(),
                         "Private tracker: this app downloads from Nyaa only.".into(),
                     ),
@@ -1250,11 +1274,11 @@ impl Gui {
     ) -> Element<'a, Message> {
         let problem = r.problem();
         let rank: Element<'_, Message> = if r.rank.is_blocked() {
-            text(r.rank.label.clone()).size(12).color(RED).into()
+            text(r.rank.label.clone()).size(12).color(red()).into()
         } else if r.rank.score > 0 {
             text(format!("★ {}", r.rank.label))
                 .size(12)
-                .color(GOLD)
+                .color(gold())
                 .into()
         } else {
             cell(r.rank.label.clone())
@@ -1264,7 +1288,7 @@ impl Gui {
             None => rank,
         };
         let seeders = if r.max_seeders == 0 && r.stream_site().is_none() {
-            text("0").size(12).color(RED).into()
+            text("0").size(12).color(red()).into()
         } else {
             cell(r.seeders_label())
         };
@@ -1278,7 +1302,7 @@ impl Gui {
                 with_tip(
                     text(format!("{} (incomplete)", r.episodes_label()))
                         .size(12)
-                        .color(FAINT)
+                        .color(faint())
                         .into(),
                     "Has far fewer episodes than other releases, so it ranks lower.".into(),
                 )
@@ -1294,7 +1318,7 @@ impl Gui {
                     format!("{} ↗", item.site.name()),
                     Some(open_url(crate::nyaa::view_url(item.torrent()))),
                 ),
-                ReleaseKind::Episodes(_) => text("Per episode").size(12).color(FAINT).into(),
+                ReleaseKind::Episodes(_) => text("Per episode").size(12).color(faint()).into(),
                 ReleaseKind::Stream { site, episodes } => link(
                     format!("{} ↗", site.name()),
                     Some(open_url(site.page(&episodes[0]))),
@@ -1333,13 +1357,13 @@ impl Gui {
     fn usenet_cell<'a>(&self, hashes: &[&str]) -> Element<'a, Message> {
         let found: Vec<_> = hashes.iter().map(|h| self.app.usenet.links(h)).collect();
         if found.iter().any(Option::is_none) {
-            return text("checking…").size(12).color(FAINT).into();
+            return text("checking…").size(12).color(faint()).into();
         }
         match found.as_slice() {
             [Some(links)] if !links.is_empty() => {
                 let mut names: Vec<&str> = links.iter().map(|l| l.indexer.name()).collect();
                 names.dedup();
-                with_tip(badge("NZB", GREEN), format!("On {}", names.join(", ")))
+                with_tip(badge("NZB", green()), format!("On {}", names.join(", ")))
             }
             [_] => cell("—"),
             many => {
@@ -1351,7 +1375,7 @@ impl Gui {
                     cell("—")
                 } else {
                     with_tip(
-                        badge(format!("NZB {on}/{}", many.len()), GREEN),
+                        badge(format!("NZB {on}/{}", many.len()), green()),
                         "Episodes on Usenet download from there; the rest as torrents.".into(),
                     )
                 }
@@ -1455,7 +1479,10 @@ impl Gui {
             let why = self.app.why_not_addable(anime.anilist_id);
             return card(
                 column![
-                    text("Not on your servers").size(16).font(SEMI).color(TEXT),
+                    text("Not on your servers")
+                        .size(16)
+                        .font(semi())
+                        .color(ink()),
                     weak(why.unwrap_or_else(|| {
                         "Adding it puts it in Sonarr or Radarr, watched for (not searched \
                          for: send them the release above, or have them search)."
@@ -1473,7 +1500,10 @@ impl Gui {
             return card(
                 row![
                     column![
-                        text("Not in your library").size(16).font(SEMI).color(TEXT),
+                        text("Not in your library")
+                            .size(16)
+                            .font(semi())
+                            .color(ink()),
                         weak(format!(
                             "It would go in {}. Downloading episodes adds it too.",
                             folder.display()
@@ -1504,7 +1534,7 @@ impl Gui {
             }));
         }
         let about = column![
-            text("In your library").size(16).font(SEMI).color(GREEN),
+            text("In your library").size(16).font(semi()).color(green()),
             weak(folder.display().to_string()),
         ]
         .spacing(4);
@@ -1539,7 +1569,7 @@ impl Gui {
         let offline = |a: OfflineAction| act(Action::Offline(a));
         if self.app.offline_copy(id, n).is_some() {
             return row![
-                badge("Offline ✓", GREEN),
+                badge("Offline ✓", green()),
                 small(
                     "Remove copy",
                     Some(offline(OfflineAction::Remove { id, episode: n }))
@@ -1552,16 +1582,16 @@ impl Gui {
         if let Some(j) = self.app.offline_job(id, n) {
             let (status, extra): (Element<'_, Message>, Element<'_, Message>) = match &j.state {
                 Saving::Waiting => (
-                    text("Waiting to save").size(12).color(FAINT).into(),
+                    text("Waiting to save").size(12).color(faint()).into(),
                     small("Stop", Some(offline(OfflineAction::Cancel(j.id)))),
                 ),
                 Saving::Getting => {
                     let progress: Element<'_, Message> = row![
-                        bar(j.fraction(), ACCENT, 4.0).length(80),
+                        container(bar(j.fraction(), accent(), 4.0)).width(80),
                         text(format!("{:.0}%", j.fraction() * 100.0))
                             .size(12)
-                            .font(SEMI)
-                            .color(ACCENT),
+                            .font(semi())
+                            .color(accent()),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center)
@@ -1569,7 +1599,7 @@ impl Gui {
                     // (Waiting to try again by itself: why, as its tip.)
                     let progress = match j.note() {
                         Some(note) => with_tip(
-                            row![progress, text("retrying").size(12).color(GOLD)]
+                            row![progress, text("retrying").size(12).color(gold())]
                                 .spacing(6)
                                 .align_y(Alignment::Center)
                                 .into(),
@@ -1583,7 +1613,10 @@ impl Gui {
                     )
                 }
                 Saving::Failed(e) => (
-                    with_tip(text("Couldn't save").size(12).color(RED).into(), e.clone()),
+                    with_tip(
+                        text("Couldn't save").size(12).color(red()).into(),
+                        e.clone(),
+                    ),
                     small("Retry", Some(offline(OfflineAction::Retry(j.id)))),
                 ),
             };
@@ -1625,19 +1658,19 @@ fn release_words(r: &crate::library::EpisodeRelease) -> String {
 fn release_tags<'a>(r: &crate::library::EpisodeRelease) -> Element<'a, Message> {
     let mut tags = Row::new().spacing(6).align_y(Alignment::Center);
     if let Some(g) = &r.group {
-        tags = tags.push(text(g.clone()).size(11).font(SEMI).color(MUTED));
+        tags = tags.push(text(g.clone()).size(11).font(semi()).color(muted()));
     }
     if let Some(s) = &r.source {
-        tags = tags.push(badge(s.clone(), if s == "BD" { ACCENT } else { MUTED }));
+        tags = tags.push(badge(s.clone(), if s == "BD" { accent() } else { muted() }));
     }
     match (r.dual_audio, r.audio_label()) {
-        (Some(true), Some(l)) => tags = tags.push(badge(l, GREEN)),
-        (_, Some(l)) => tags = tags.push(text(l).size(11).color(FAINT)),
+        (Some(true), Some(l)) => tags = tags.push(badge(l, green())),
+        (_, Some(l)) => tags = tags.push(text(l).size(11).color(faint())),
         _ => {}
     }
     match r.censored {
-        Some(true) => tags = tags.push(badge("Censored", GOLD)),
-        Some(false) => tags = tags.push(badge("Uncensored", GREEN)),
+        Some(true) => tags = tags.push(badge("Censored", gold())),
+        Some(false) => tags = tags.push(badge("Uncensored", green())),
         None => {}
     }
     tags.into()
@@ -1701,17 +1734,17 @@ pub(super) fn open_url(url: String) -> Message {
 pub(super) fn with_tip<'a>(content: Element<'a, Message>, tip: String) -> Element<'a, Message> {
     tooltip(
         content,
-        container(text(tip).size(12).color(TEXT))
+        container(text(tip).size(12).color(ink()))
             .padding([6, 10])
             .max_width(360)
-            .style(|_| card_style(SURFACE2)),
+            .style(|_| card_style(surface2())),
         tooltip::Position::Top,
     )
     .into()
 }
 
 fn cell<'a>(s: impl text::IntoFragment<'a>) -> Element<'a, Message> {
-    text(s).size(12).color(MUTED).into()
+    text(s).size(12).color(muted()).into()
 }
 
 fn radio_cell<'a>(group: &str, chosen: bool, enabled: bool) -> Element<'a, Message> {
@@ -1719,17 +1752,17 @@ fn radio_cell<'a>(group: &str, chosen: bool, enabled: bool) -> Element<'a, Messa
         container(space())
             .width(8)
             .height(8)
-            .style(|_| pill(Color::WHITE))
+            .style(|_| pill(on_accent()))
     } else {
         container(space())
     })
     .center(16)
     .style(move |_| container::Style {
-        background: Some(fill_color(if chosen { ACCENT } else { SURFACE2 })),
+        background: Some(fill_color(if chosen { accent() } else { surface2() })),
         border: iced::Border {
-            color: if chosen { ACCENT } else { LINE },
+            color: if chosen { accent() } else { line_color() },
             width: 1.0,
-            radius: 999.0.into(),
+            radius: round(ROUND).into(),
         },
         ..Default::default()
     });
@@ -1737,8 +1770,8 @@ fn radio_cell<'a>(group: &str, chosen: bool, enabled: bool) -> Element<'a, Messa
         mark,
         text(group.to_owned())
             .size(13)
-            .font(SEMI)
-            .color(if enabled { TEXT } else { FAINT })
+            .font(semi())
+            .color(if enabled { ink() } else { faint() })
     ]
     .spacing(10)
     .align_y(Alignment::Center)
@@ -1748,7 +1781,8 @@ fn radio_cell<'a>(group: &str, chosen: bool, enabled: bool) -> Element<'a, Messa
 pub(super) fn header_row<'a>(headers: &[&str], widths: &[Length]) -> Element<'a, Message> {
     let mut r = Row::new().spacing(12).padding([4, 12]);
     for (h, w) in headers.iter().zip(widths) {
-        r = r.push(container(text(h.to_uppercase()).size(11).font(SEMI).color(FAINT)).width(*w));
+        r = r
+            .push(container(text(h.to_uppercase()).size(11).font(semi()).color(faint())).width(*w));
     }
     r.into()
 }
@@ -1769,18 +1803,18 @@ fn release_row<'a>(
         .width(Fill)
         .style(move |_| container::Style {
             background: Some(fill_color(if chosen {
-                ACCENT.scale_alpha(0.12)
+                accent().scale_alpha(0.12)
             } else {
-                SURFACE2.scale_alpha(0.5)
+                surface2().scale_alpha(0.5)
             })),
             border: iced::Border {
                 color: if chosen {
-                    ACCENT.scale_alpha(0.5)
+                    accent().scale_alpha(0.5)
                 } else {
                     Color::TRANSPARENT
                 },
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: round(8.0).into(),
             },
             ..Default::default()
         });
@@ -1834,7 +1868,7 @@ pub(super) fn lang_editor<'a>(
     let (p1, p2, p3) = (prefs.clone(), prefs.clone(), prefs.clone());
     let (f1, f2, f3) = (on_change.clone(), on_change.clone(), on_change);
     let row_of = |name: &'static str, picker: Element<'a, Message>| {
-        row![text(name).size(13).color(MUTED).width(90), picker]
+        row![text(name).size(13).color(muted()).width(90), picker]
             .spacing(10)
             .align_y(Alignment::Center)
     };

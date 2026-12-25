@@ -44,6 +44,7 @@ mod hstream;
 mod library;
 #[cfg(test)]
 mod live_tests;
+mod look;
 mod manga;
 mod mangadex;
 mod media;

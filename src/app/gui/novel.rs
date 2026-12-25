@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use iced::widget::{
-    Column, button, column, container, image, rich_text, row, scrollable, space, span, text,
+    Column, button, column, container, image, rich_text, row, scrollable, space, span,
 };
 use iced::{Alignment, Element, Fill, Font, Task, font};
 
@@ -102,15 +102,15 @@ impl Gui {
         let close = button(
             row![
                 text("←").size(14),
-                text(clip(&r.title, 40)).size(13).font(MEDIUM)
+                text(clip(&r.title, 40)).size(13).font(medium())
             ]
             .spacing(6),
         )
         .padding([7, 12])
         .on_press(act(Action::Reader(ReaderAction::Close)))
         .style(|_, _| button::Style {
-            background: Some(fill_color(SURFACE)),
-            text_color: TEXT,
+            background: Some(fill_color(surface())),
+            text_color: ink(),
             border: rounded(8.0),
             ..Default::default()
         });
@@ -119,15 +119,15 @@ impl Gui {
             close,
             text(clip(&r.part_title(), 48))
                 .size(14)
-                .font(SEMI)
-                .color(TEXT),
+                .font(semi())
+                .color(ink()),
             space::horizontal(),
             text({
                 let (at, of) = r.place();
                 format!("{at} / {of}")
             })
             .size(13)
-            .color(MUTED),
+            .color(muted()),
             small("A−", Some(novel(NovelAction::Font(-1)))),
             small("A+", Some(novel(NovelAction::Font(1)))),
             small(
@@ -150,7 +150,7 @@ impl Gui {
             .padding([10, 16])
             .width(Fill)
             .style(|_| container::Style {
-                background: Some(fill_color(SIDEBAR)),
+                background: Some(fill_color(bars())),
                 ..Default::default()
             });
         let body: Element<'_, Message> = if r.contents {
@@ -162,7 +162,7 @@ impl Gui {
             .width(Fill)
             .height(Fill)
             .style(|_| container::Style {
-                background: Some(fill_color(BG)),
+                background: Some(fill_color(bg())),
                 ..Default::default()
             })
             .into()
@@ -178,8 +178,8 @@ impl Gui {
             let item = button(
                 text(name)
                     .size(15)
-                    .font(if on { SEMI } else { INTER })
-                    .color(if on { ACCENT } else { TEXT }),
+                    .font(if on { semi() } else { regular() })
+                    .color(if on { accent() } else { ink() }),
             )
             .width(Fill)
             .padding([8, 12])
@@ -187,12 +187,12 @@ impl Gui {
             .style(move |_, status| button::Style {
                 background: Some(fill_color(
                     if on || matches!(status, button::Status::Hovered) {
-                        SURFACE2
+                        surface2()
                     } else {
-                        SURFACE
+                        surface()
                     },
                 )),
-                text_color: TEXT,
+                text_color: ink(),
                 border: rounded(8.0),
                 ..Default::default()
             });
@@ -306,18 +306,18 @@ impl Gui {
         };
         let has_symbol = |s: &[Span]| s.iter().any(|x| x.image.is_some());
         match b {
-            Block::Para(s) if has_symbol(s) => flowing(s, 1.0, false, TEXT),
-            Block::Quote(s) if has_symbol(s) => container(flowing(s, 1.0, false, MUTED))
+            Block::Para(s) if has_symbol(s) => flowing(s, 1.0, false, ink()),
+            Block::Quote(s) if has_symbol(s) => container(flowing(s, 1.0, false, muted()))
                 .padding(iced::Padding {
                     left: size,
                     ..Default::default()
                 })
                 .into(),
-            Block::Heading(_, s) if has_symbol(s) => flowing(s, 1.25, true, TEXT),
+            Block::Heading(_, s) if has_symbol(s) => flowing(s, 1.25, true, ink()),
             Block::Para(s) => rich_text(spans(s, false, false))
                 .size(size)
                 .line_height(1.6)
-                .color(TEXT)
+                .color(ink())
                 .into(),
             Block::Heading(level, s) => {
                 let scale = match level {
@@ -330,7 +330,7 @@ impl Gui {
                     rich_text(spans(s, true, false))
                         .size(size * scale)
                         .line_height(1.3)
-                        .color(TEXT),
+                        .color(ink()),
                 )
                 .padding(iced::Padding {
                     top: size * 0.6,
@@ -342,14 +342,14 @@ impl Gui {
                 rich_text(spans(s, false, false))
                     .size(size)
                     .line_height(1.6)
-                    .color(MUTED),
+                    .color(muted()),
             )
             .padding(iced::Padding {
                 left: size,
                 ..Default::default()
             })
             .into(),
-            Block::Rule => container(text("⁂").size(size).color(FAINT))
+            Block::Rule => container(text("⁂").size(size).color(faint()))
                 .center_x(Fill)
                 .into(),
             Block::Image(entry) => match self.novel_images.images.get(entry) {

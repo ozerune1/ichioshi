@@ -43,14 +43,14 @@
   .bar { display: flex; gap: 10px; align-items: flex-end; }
   .grow { flex: 1; min-width: 0; }
   p { margin: 0; }
-  .result { display: flex; gap: 12px; padding: 10px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: inherit; font: inherit; text-align: left; }
+  .result { display: flex; gap: 12px; padding: 10px; border-radius: var(--r12, 12px); border: 1px solid var(--line); background: var(--surface); color: inherit; font: inherit; text-align: left; }
   .thumb { width: 60px; flex: none; }
   .info { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
   .info b { font-size: 15px; }
   .best { font-size: 12px; color: var(--muted); }
   .best.good { color: var(--gold); }
   .lib { font-size: 11px; font-weight: 600; color: var(--green); }
-  .switch { display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: var(--surface); }
-  .switch button { flex: 1; padding: 8px; border: none; border-radius: 9px; background: none; color: var(--muted); font: inherit; font-weight: 600; }
-  .switch button.on { background: rgba(139, 124, 255, 0.22); color: var(--text); }
+  .switch { display: flex; gap: 4px; padding: 4px; border-radius: var(--r12, 12px); background: var(--surface); }
+  .switch button { flex: 1; padding: 8px; border: none; border-radius: var(--r9, 9px); background: none; color: var(--muted); font: inherit; font-weight: 600; }
+  .switch button.on { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); }
 </style>

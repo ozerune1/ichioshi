@@ -19,7 +19,7 @@ use iced::{
 use iced_video_player::VideoPlayer;
 
 use super::player::{Msg, Panel, Player, SKIP, SPEEDS, Setting, TrackChoice, clock, speed_label};
-use super::style::{ACCENT, BOLD, MEDIUM, SEMI, fill_color, rounded};
+use super::style::{BOLD, MEDIUM, SEMI, accent, exactly as rounded, fill_color};
 use super::{Message, nav};
 use crate::player::{Part, TrackKind};
 
@@ -111,7 +111,7 @@ fn tool<'a>(handle: &svg::Handle, size: f32, msg: Option<Msg>, on: bool) -> Elem
     let color = if !enabled {
         FAINT
     } else if on {
-        ACCENT
+        accent()
     } else {
         WHITE
     };
@@ -124,7 +124,7 @@ fn tool<'a>(handle: &svg::Handle, size: f32, msg: Option<Msg>, on: bool) -> Elem
                 button::Status::Hovered | button::Status::Pressed => {
                     Some(fill_color(Color::WHITE.scale_alpha(0.12)))
                 }
-                _ if on => Some(fill_color(ACCENT.scale_alpha(0.16))),
+                _ if on => Some(fill_color(accent().scale_alpha(0.16))),
                 _ => None,
             },
             border: rounded(999.0),
@@ -346,7 +346,7 @@ impl Player {
                         .girth(3)
                         .style(|_| progress_bar::Style {
                             background: fill_color(Color::WHITE.scale_alpha(0.25)),
-                            bar: fill_color(ACCENT),
+                            bar: fill_color(accent()),
                             border: rounded(0.0),
                         }),
                 )
@@ -617,7 +617,7 @@ impl Player {
             } else {
                 Color::WHITE.scale_alpha(0.22)
             };
-            let played = if marked { AMBER } else { ACCENT };
+            let played = if marked { AMBER } else { accent() };
             let mut seg = row![].height(5);
             if done > 0 {
                 seg = seg.push(
@@ -773,7 +773,7 @@ impl Player {
                 .map(|c: TrackChoice| {
                     let on = c.index == chosen;
                     let mark: Element<'a, Message> = if on {
-                        icon(&CHECK, 16.0, ACCENT)
+                        icon(&CHECK, 16.0, accent())
                     } else {
                         space().width(16).into()
                     };
@@ -883,7 +883,7 @@ fn settings_panel<'a>(
                         toggler::Status::Active { is_toggled: true }
                             | toggler::Status::Hovered { is_toggled: true }
                     ) {
-                        ACCENT
+                        accent()
                     } else {
                         Color::WHITE.scale_alpha(0.2)
                     },
@@ -954,7 +954,7 @@ fn speed_choices<'a>(speed: f64, locked: bool) -> Element<'a, Message> {
         .on_press_maybe((!locked).then_some(m(Msg::Speed(s))))
         .style(move |_, status| button::Style {
             background: Some(fill_color(if on {
-                ACCENT
+                accent()
             } else if status == button::Status::Hovered {
                 Color::WHITE.scale_alpha(0.18)
             } else {

@@ -137,6 +137,10 @@ Discover and Search; Downloads, Settings and the watch party are shared.
   - Nothing to set up: no server of your own. The host is found by its
     code through iroh's public lookup, which says only which relay it's
     on, never its IP address.
+- **Looks how you like.** 21 dark themes (Settings › Theme, or More › Theme
+  on a phone), from plain to frosted glass, a velvet theatre, neon tubes,
+  bookshelves or a console's big tiles: other letters, shapes, frames and
+  backgrounds, with everything where it was.
 - **Works with your server.** Jellyfin: stream your library, or save
   episodes to watch offline. Sonarr and Radarr: manage series and films,
   with split cours mapped right. You can also upload to Google Drive.

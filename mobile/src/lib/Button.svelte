@@ -27,16 +27,16 @@
     font: inherit;
     font-weight: 600;
     font-size: 14px;
-    border-radius: 10px;
+    border-radius: var(--r10, 10px);
     padding: 10px 16px;
     border: 1px solid var(--line);
     background: var(--surface2);
     color: var(--text);
     white-space: nowrap;
   }
-  .btn.small { font-size: 13px; padding: 6px 12px; border-radius: 8px; }
+  .btn.small { font-size: 13px; padding: 6px 12px; border-radius: var(--r8, 8px); }
   .btn.wide { width: 100%; }
-  .primary { border: none; background: var(--accent-gradient); color: white; }
+  .primary { border: none; background: var(--accent-gradient); color: var(--on-accent); }
   .danger { color: var(--red); background: transparent; }
   .link { border: none; background: none; color: var(--accent); padding: 4px 2px; font-weight: 500; }
   .off { opacity: 0.45; }

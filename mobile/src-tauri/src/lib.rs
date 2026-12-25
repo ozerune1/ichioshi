@@ -207,6 +207,30 @@ async fn to_background(app: tauri::AppHandle) -> Result<(), String> {
     }
 }
 
+/// A theme's bar colour ("#rrggbb"): what's behind the phone's own bars
+/// (Android).
+#[tauri::command]
+async fn bars_color(app: tauri::AppHandle, color: String) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let player = app.state::<Player>();
+        player
+            .0
+            .run_mobile_plugin_async::<serde_json::Value>(
+                "barsColor",
+                serde_json::json!({ "color": color }),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, color);
+        Ok(())
+    }
+}
+
 /// The page went in or out of fullscreen (YouTube's player): on Android,
 /// the whole screen (the system bars hidden, sideways), or as it was.
 #[tauri::command]
@@ -585,7 +609,8 @@ pub fn run() {
             scan_code,
             web_sign_in,
             to_background,
-            fullscreen
+            fullscreen,
+            bars_color
         ])
         .run(tauri::generate_context!())
         .expect("error while running Ichioshi");

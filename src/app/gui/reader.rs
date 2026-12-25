@@ -11,9 +11,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use iced::widget::image::Handle;
-use iced::widget::{
-    Column, Row, button, column, container, mouse_area, row, scrollable, space, text,
-};
+use iced::widget::{Column, Row, button, column, container, mouse_area, row, scrollable, space};
 use iced::{Alignment, Color, Element, Fill, Task};
 
 use super::{Gui, Message, act, edit, nav};
@@ -284,15 +282,15 @@ impl Gui {
         let close = button(
             row![
                 text("←").size(14),
-                text(clip(&r.title, 28)).size(13).font(MEDIUM)
+                text(clip(&r.title, 28)).size(13).font(medium())
             ]
             .spacing(6),
         )
         .padding([7, 12])
         .on_press(reader(ReaderAction::Close))
         .style(|_, _| button::Style {
-            background: Some(fill_color(SURFACE)),
-            text_color: TEXT,
+            background: Some(fill_color(surface())),
+            text_color: ink(),
             border: rounded(8.0),
             ..Default::default()
         });
@@ -301,9 +299,9 @@ impl Gui {
         if let Some(t) = &r.chapter.title {
             label = format!("{label} · {t}");
         }
-        bar = bar.push(text(clip(&label, 48)).size(14).font(SEMI).color(TEXT));
+        bar = bar.push(text(clip(&label, 48)).size(14).font(semi()).color(ink()));
         if r.saved {
-            bar = bar.push(text("saved here").size(12).color(GREEN));
+            bar = bar.push(text("saved here").size(12).color(green()));
         }
         bar = bar.push(space::horizontal());
         if let Some(n) = n {
@@ -311,7 +309,7 @@ impl Gui {
                 ReadMode::Vertical => self.vertical_index(r, n) + 1,
                 _ => (r.at + 1).min(n),
             };
-            bar = bar.push(text(format!("{shown} / {n}")).size(13).color(MUTED));
+            bar = bar.push(text(format!("{shown} / {n}")).size(13).color(muted()));
         }
         for mode in ReadMode::ALL {
             bar = bar.push(chip(
@@ -345,7 +343,7 @@ impl Gui {
             .padding([8, 14])
             .height(BAR)
             .width(Fill)
-            .style(|_| fill(SIDEBAR));
+            .style(|_| fill(bars()));
 
         let area = iced::Size::new(self.window.width, self.window.height - BAR);
         let body: Element<'_, Message> = match &r.count {
@@ -451,7 +449,7 @@ impl Gui {
                     room.height
                 })
                 .into(),
-            _ => container(text(format!("Page {}…", i + 1)).size(13).color(FAINT))
+            _ => container(text(format!("Page {}…", i + 1)).size(13).color(faint()))
                 .center_x(if by_width {
                     room.width
                 } else {
@@ -505,8 +503,8 @@ impl Gui {
         let mut c = column![
             text(format!("End of {}", r.chapter.label()))
                 .size(22)
-                .font(BOLD)
-                .color(TEXT),
+                .font(bold())
+                .color(ink()),
         ]
         .spacing(12)
         .align_x(Alignment::Center);

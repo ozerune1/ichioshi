@@ -96,10 +96,10 @@
   .link { align-self: flex-start; background: none; border: none; color: var(--accent); font: inherit; padding: 0; }
   .week { display: flex; align-items: center; gap: 8px; }
   .week b { flex: 1; text-align: center; font-size: 15px; }
-  .arrow { width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: 20px; }
+  .arrow { width: 36px; height: 36px; border-radius: var(--r10, 10px); border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: 20px; }
   .days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
-  .day { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 8px 0; border-radius: 10px; border: 1px solid transparent; background: none; color: var(--text); font: inherit; }
-  .day.on { background: rgba(139, 124, 255, 0.18); border-color: rgba(139, 124, 255, 0.5); }
+  .day { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 8px 0; border-radius: var(--r10, 10px); border: 1px solid transparent; background: none; color: var(--text); font: inherit; }
+  .day.on { background: color-mix(in srgb, var(--accent) 18%, transparent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
   .day .wd { font-size: 11px; color: var(--muted); }
   .day .n { font-size: 16px; font-weight: 600; }
   .day.today .n { color: var(--accent); }
@@ -108,8 +108,8 @@
   .day .dot.new { background: var(--gold); }
   .options { display: flex; align-items: center; justify-content: space-between; }
   .check { display: flex; align-items: center; gap: 10px; background: none; border: none; color: var(--text); font: inherit; padding: 0; }
-  .box { width: 20px; height: 20px; border-radius: 5px; border: 1px solid var(--line); background: var(--surface2); display: grid; place-items: center; font-size: 13px; }
-  .box.on { background: var(--accent); border-color: var(--accent); color: white; }
+  .box { width: 20px; height: 20px; border-radius: var(--r5, 5px); border: 1px solid var(--line); background: var(--surface2); display: grid; place-items: center; font-size: 13px; }
+  .box.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
   .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--muted); }
   .key { display: flex; align-items: center; gap: 6px; }
   .swatch { width: 8px; height: 8px; border-radius: 4px; }
@@ -118,8 +118,8 @@
   .key.coming .swatch { background: var(--accent); }
   .key.out .swatch { background: var(--faint); }
   h2 { margin: 8px 0 0; font-size: 16px; }
-  .entry { display: flex; gap: 10px; align-items: center; padding: 8px; border-radius: 10px; border: 1px solid transparent; background: var(--surface); color: inherit; font: inherit; text-align: left; }
-  .entry.new { border-color: rgba(251, 191, 36, 0.45); }
+  .entry { display: flex; gap: 10px; align-items: center; padding: 8px; border-radius: var(--r10, 10px); border: 1px solid transparent; background: var(--surface); color: inherit; font: inherit; text-align: left; }
+  .entry.new { border-color: color-mix(in srgb, var(--gold) 45%, transparent); }
   .entry.seen, .entry.out { background: none; }
   .thumb { width: 44px; flex: none; }
   .info { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
@@ -130,8 +130,8 @@
   .new .time { color: var(--gold); }
   .out .time { color: var(--faint); }
   .what, .detail { font-size: 12px; color: var(--faint); }
-  .badge { align-self: flex-start; margin-top: 3px; font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 999px; color: var(--accent); background: rgba(139, 124, 255, 0.16); }
-  .seen .badge { color: var(--green); background: rgba(52, 211, 153, 0.14); }
-  .new .badge { color: var(--gold); background: rgba(251, 191, 36, 0.14); }
+  .badge { align-self: flex-start; margin-top: 3px; font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: var(--pill, 999px); color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  .seen .badge { color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent); }
+  .new .badge { color: var(--gold); background: color-mix(in srgb, var(--gold) 14%, transparent); }
   .out .badge { color: var(--muted); background: var(--surface2); }
 </style>

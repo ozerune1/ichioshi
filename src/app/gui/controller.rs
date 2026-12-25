@@ -12,7 +12,7 @@
 use std::sync::LazyLock;
 use std::time::Instant;
 
-use iced::widget::{Row, column, container, row, space, svg, text};
+use iced::widget::{Row, column, container, row, space, svg};
 use iced::{Alignment, Color, Element, Fill, Length, Task, Vector};
 
 use super::nav::{self, Dir};
@@ -189,9 +189,10 @@ impl Gui {
             a.reader.reading.is_some(),
         );
         let over = format!(
-            "{} {} {} {} {} {} {} {:?} {:?} {}",
+            "{} {} {} {} {} {} {} {} {:?} {:?} {}",
             a.confirm_delete.is_some(),
             a.pages.languages.is_some(),
+            a.pages.themes,
             a.usenet.dialog.is_some(),
             a.drive.browser.is_some(),
             a.discussion.is_some(),
@@ -540,7 +541,12 @@ impl Gui {
         page: Element<'a, Message>,
     ) -> Element<'a, Message> {
         // (The focus starts on the page, not along the top.)
-        let page = nav::start(container(page).width(Fill).height(Fill).style(|_| fill(BG)));
+        let page = container(page).width(Fill).height(Fill);
+        if !studio() {
+            let frame = column![self.couch_bar(), nav::start(page), self.hint_bar()];
+            return self.on_backdrop(frame.into());
+        }
+        let page = nav::start(page.style(|_| fill(bg())));
         column![self.couch_bar(), page, self.hint_bar()].into()
     }
 
@@ -563,7 +569,7 @@ impl Gui {
         let kinds = row![
             glyph(family, Button::L2),
             container(kinds).padding(3).style(|_| container::Style {
-                background: Some(fill_color(SURFACE)),
+                background: Some(fill_color(surface())),
                 border: rounded(12.0),
                 ..Default::default()
             }),
@@ -592,9 +598,9 @@ impl Gui {
         .padding([10, 20])
         .width(Fill)
         .style(|_| container::Style {
-            background: Some(fill_color(SIDEBAR)),
+            background: Some(fill_color(bars())),
             border: iced::Border {
-                color: LINE,
+                color: line_color(),
                 width: 0.0,
                 radius: 0.0.into(),
             },
@@ -611,7 +617,7 @@ impl Gui {
                 let part = done.map_or(String::new(), |d| format!(" · {:.0}%", d * 100.0));
                 text(format!("↓ {active} downloading{part}"))
                     .size(13)
-                    .color(MUTED)
+                    .color(muted())
                     .into()
             } else {
                 space().into()
@@ -626,7 +632,7 @@ impl Gui {
         .height(48)
         .width(Fill)
         .align_y(Alignment::Center)
-        .style(|_| fill(SIDEBAR))
+        .style(|_| fill(bars()))
         .into()
     }
 
@@ -655,6 +661,7 @@ impl Gui {
         let a = &self.app;
         let dialog = a.confirm_delete.is_some()
             || a.pages.languages.is_some()
+            || a.pages.themes
             || a.usenet.dialog.is_some()
             || a.drive.browser.is_some()
             || a.discussion.is_some()
@@ -766,9 +773,9 @@ impl Gui {
         }
         Some(
             container(container(r).padding([6, 14]).style(|_| container::Style {
-                background: Some(fill_color(SIDEBAR.scale_alpha(0.92))),
+                background: Some(fill_color(bars().scale_alpha(0.92))),
                 border: iced::Border {
-                    color: LINE,
+                    color: line_color(),
                     width: 1.0,
                     radius: 999.0.into(),
                 },
@@ -800,12 +807,12 @@ impl Gui {
                     row![
                         text(if on { "✓" } else { "" })
                             .size(15)
-                            .color(ACCENT)
+                            .color(accent())
                             .width(18),
                         text(name.clone())
                             .size(15)
-                            .font(if on { SEMI } else { MEDIUM })
-                            .color(TEXT),
+                            .font(if on { semi() } else { medium() })
+                            .color(ink()),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
@@ -813,7 +820,7 @@ impl Gui {
                 .padding([10, 14])
                 .width(Fill)
                 .style(move |_| container::Style {
-                    background: Some(fill_color(if on { SURFACE2 } else { SURFACE })),
+                    background: Some(fill_color(if on { surface2() } else { surface() })),
                     border: rounded(10.0),
                     ..Default::default()
                 }),
@@ -843,27 +850,27 @@ fn tab<'a>(
 ) -> Element<'a, Message> {
     let mut r = Row::new().spacing(8).align_y(Alignment::Center);
     if let Some(i) = icon {
-        r = r.push(text(i).size(16).color(if on { ACCENT } else { MUTED }));
+        r = r.push(text(i).size(16).color(if on { accent() } else { muted() }));
     }
     if named {
         r = r.push(
             text(name)
                 .size(15)
-                .font(if on { SEMI } else { MEDIUM })
-                .color(if on { TEXT } else { MUTED }),
+                .font(if on { semi() } else { medium() })
+                .color(if on { ink() } else { muted() }),
         );
     }
     if let Some(b) = badge {
         r = r.push(
-            container(text(b).size(11).font(SEMI).color(TEXT))
+            container(text(b).size(11).font(semi()).color(ink()))
                 .padding([1, 7])
-                .style(|_| pill(SURFACE2)),
+                .style(|_| pill(surface2())),
         );
     }
     let tab = container(r)
         .padding([7, 12])
         .style(move |_| container::Style {
-            background: on.then(|| fill_color(ACCENT.scale_alpha(0.22))),
+            background: on.then(|| fill_color(accent().scale_alpha(0.22))),
             border: rounded(9.0),
             ..Default::default()
         });
@@ -886,10 +893,13 @@ fn hint_row<'a>(f: Family, list: Vec<(Button, String)>) -> Element<'a, Message> 
 
 /// A button's glyph and what it does.
 fn hint<'a>(f: Family, b: Button, label: String) -> Element<'a, Message> {
-    row![glyph(f, b), text(label).size(14).font(MEDIUM).color(TEXT)]
-        .spacing(7)
-        .align_y(Alignment::Center)
-        .into()
+    row![
+        glyph(f, b),
+        text(label).size(14).font(medium()).color(ink())
+    ]
+    .spacing(7)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// Two buttons, one thing (LB and RB: the episode before and after).
@@ -897,7 +907,7 @@ fn pair<'a>(f: Family, a: Button, b: Button, label: &'a str) -> Element<'a, Mess
     row![
         glyph(f, a),
         glyph(f, b),
-        text(label).size(14).font(MEDIUM).color(TEXT)
+        text(label).size(14).font(medium()).color(ink())
     ]
     .spacing(5)
     .align_y(Alignment::Center)
@@ -907,18 +917,18 @@ fn pair<'a>(f: Family, a: Button, b: Button, label: &'a str) -> Element<'a, Mess
 /// The d-pad's ways and what they do.
 fn arrows<'a>(ways: &'a str, label: &'a str) -> Element<'a, Message> {
     row![
-        container(text(ways).size(10).color(TEXT))
+        container(text(ways).size(10).color(ink()))
             .padding([3, 7])
             .style(|_| container::Style {
-                background: Some(fill_color(SURFACE2)),
+                background: Some(fill_color(surface2())),
                 border: iced::Border {
-                    color: LINE,
+                    color: line_color(),
                     width: 1.0,
-                    radius: 6.0.into(),
+                    radius: super::style::round(6.0).into(),
                 },
                 ..Default::default()
             }),
-        text(label).size(14).font(MEDIUM).color(TEXT)
+        text(label).size(14).font(medium()).color(ink())
     ]
     .spacing(7)
     .align_y(Alignment::Center)
@@ -944,7 +954,7 @@ pub(super) fn glyph<'a>(f: Family, b: Button) -> Element<'a, Message> {
                 (_, Button::L2) => "L2",
                 _ => "R2",
             };
-            key_cap(text(name).size(11).font(BOLD).color(TEXT).into(), 30.0)
+            key_cap(text(name).size(11).font(bold()).color(ink()).into(), 30.0)
         }
         Button::Start | Button::Select => {
             let start = b == Button::Start;
@@ -952,26 +962,26 @@ pub(super) fn glyph<'a>(f: Family, b: Button) -> Element<'a, Message> {
                 Family::PlayStation => key_cap(
                     text(if start { "OPTIONS" } else { "CREATE" })
                         .size(9)
-                        .font(BOLD)
-                        .color(TEXT)
+                        .font(bold())
+                        .color(ink())
                         .into(),
                     0.0,
                 ),
                 Family::Nintendo => round(
                     text(if start { "+" } else { "−" })
                         .size(15)
-                        .font(BOLD)
-                        .color(TEXT)
+                        .font(bold())
+                        .color(ink())
                         .into(),
-                    SURFACE2,
+                    surface2(),
                 ),
                 Family::Xbox | Family::SteamDeck => {
-                    round(icon(if start { &MENU } else { &VIEW }, 13.0), SURFACE2)
+                    round(icon(if start { &MENU } else { &VIEW }, 13.0), surface2())
                 }
             }
         }
-        Button::L3 => key_cap(text("L3").size(11).font(BOLD).color(TEXT).into(), 30.0),
-        Button::R3 => key_cap(text("R3").size(11).font(BOLD).color(TEXT).into(), 30.0),
+        Button::L3 => key_cap(text("L3").size(11).font(bold()).color(ink()).into(), 30.0),
+        Button::R3 => key_cap(text("R3").size(11).font(bold()).color(ink()).into(), 30.0),
     }
 }
 
@@ -979,7 +989,7 @@ pub(super) fn glyph<'a>(f: Family, b: Button) -> Element<'a, Message> {
 /// as this maker does.
 fn face<'a>(f: Family, b: Button) -> Element<'a, Message> {
     let letter = |l: &'static str, bg: Color, fg: Color| {
-        round(text(l).size(13).font(BOLD).color(fg).into(), bg)
+        round(text(l).size(13).font(bold()).color(fg).into(), bg)
     };
     match f {
         Family::Xbox => {
@@ -989,7 +999,7 @@ fn face<'a>(f: Family, b: Button) -> Element<'a, Message> {
                 Button::West => ("X", Color::from_rgb8(0x3b, 0x8e, 0xe0)),
                 _ => ("Y", Color::from_rgb8(0xf2, 0xc2, 0x30)),
             };
-            letter(l, c, BG)
+            letter(l, c, bg())
         }
         Family::SteamDeck => {
             let l = match b {
@@ -998,7 +1008,7 @@ fn face<'a>(f: Family, b: Button) -> Element<'a, Message> {
                 Button::West => "X",
                 _ => "Y",
             };
-            letter(l, SURFACE2, TEXT)
+            letter(l, surface2(), ink())
         }
         Family::Nintendo => {
             let l = match b {
@@ -1007,7 +1017,7 @@ fn face<'a>(f: Family, b: Button) -> Element<'a, Message> {
                 Button::West => "Y",
                 _ => "X",
             };
-            letter(l, Color::from_rgb8(0xd8, 0xdc, 0xe4), BG)
+            letter(l, Color::from_rgb8(0xd8, 0xdc, 0xe4), bg())
         }
         Family::PlayStation => {
             let shape: &svg::Handle = match b {
@@ -1016,7 +1026,7 @@ fn face<'a>(f: Family, b: Button) -> Element<'a, Message> {
                 Button::West => &SQUARE,
                 _ => &TRIANGLE,
             };
-            round(icon(shape, 14.0), SURFACE2)
+            round(icon(shape, 14.0), surface2())
         }
     }
 }
@@ -1049,11 +1059,11 @@ fn key_cap<'a>(content: Element<'a, Message>, min_width: f32) -> Element<'a, Mes
         .align_x(Alignment::Center)
         .align_y(Alignment::Center)
         .style(|_| container::Style {
-            background: Some(fill_color(SURFACE2)),
+            background: Some(fill_color(surface2())),
             border: iced::Border {
                 color: Color::WHITE.scale_alpha(0.12),
                 width: 1.0,
-                radius: 6.0.into(),
+                radius: super::style::round(6.0).into(),
             },
             ..Default::default()
         })
@@ -1237,7 +1247,7 @@ pub(super) fn settings<'a>(gui: &'a Gui) -> Element<'a, Message> {
 }
 
 fn labelled_block<'a>(name: &'a str, content: Element<'a, Message>) -> Element<'a, Message> {
-    column![text(name).size(14).color(MUTED), content]
+    column![text(name).size(14).color(muted()), content]
         .spacing(8)
         .into()
 }

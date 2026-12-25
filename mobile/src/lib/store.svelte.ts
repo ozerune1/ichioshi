@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { command, getView, type View } from "./api";
+import { wear } from "./theme";
 
 export const app = $state<{
   view: View | null;
@@ -30,7 +31,9 @@ export async function refresh() {
   try {
     do {
       again = false;
-      app.view = await getView();
+      const view = await getView();
+      wear(view.theme);
+      app.view = view;
     } while (again);
   } finally {
     busy = false;

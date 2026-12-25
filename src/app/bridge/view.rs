@@ -360,6 +360,7 @@ pub(super) fn view(app: &App, handles: &mut Handles) -> Value {
     let reader = super::manga::reader(&mut ui);
     let novel = super::manga::novel(&mut ui);
     json!({
+        "theme": app.settings.theme.css(),
         "page": page,
         "reader": reader,
         "novel": novel,
@@ -1509,5 +1510,58 @@ mod tests {
 
         command(&mut app, &mut core, Command::Back);
         assert!(matches!(app.page, Page::Settings));
+    }
+
+    /// `LIVE_TEST_DIR=<folder>`: the themes' colours as the phone app gets
+    /// them (looks.json: scripts/theme-pictures.mjs draws with them), and
+    /// with `DEMO_DIR=<demo library>` what it's shown on a few pages, to
+    /// draw them in a browser.
+    #[test]
+    #[ignore = "writes files, to LIVE_TEST_DIR"]
+    fn phone_views() {
+        let Some(out) = std::env::var_os("LIVE_TEST_DIR").map(std::path::PathBuf::from) else {
+            return;
+        };
+        std::fs::create_dir_all(&out).unwrap();
+        let looks: Vec<Value> = (crate::look::Look::ALL.iter()).map(|l| l.css()).collect();
+        std::fs::write(out.join("looks.json"), json!(looks).to_string()).unwrap();
+        let Some(demo) = std::env::var_os("DEMO_DIR").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["library.json", "lists-cache.json"] {
+            std::fs::copy(demo.join("state").join(name), dir.path().join(name)).unwrap();
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().to_owned(),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        let lists = std::fs::read(dir.path().join("lists-cache.json")).unwrap();
+        (app.tracking).pretend_lists(serde_json::from_slice(&lists).unwrap());
+        let mut handles = Handles::default();
+        let mut save = |app: &App, name: &str| {
+            let json = view(app, &mut handles).to_string();
+            std::fs::write(out.join(format!("{name}.json")), json).unwrap();
+        };
+        save(&app, "library");
+        let id = app.library.series[0].anilist_id;
+        app.open_series(id);
+        save(&app, "series");
+        for (page, name) in [
+            (Page::Discover, "discover"),
+            (Page::Downloads, "downloads"),
+            (Page::Calendar, "calendar"),
+            (Page::Settings, "more"),
+        ] {
+            app.page = page;
+            save(&app, name);
+        }
+        app.pages.languages = Some(app.settings.prefs.clone());
+        save(&app, "dialog");
     }
 }

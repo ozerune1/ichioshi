@@ -4,6 +4,7 @@
   import { onBackButtonPress } from "@tauri-apps/api/app";
   import { app, start } from "./lib/store.svelte";
   import { back, dismissNote, goTab, type View } from "./lib/api";
+  import { lights } from "./lib/theme";
   import Library from "./pages/Library.svelte";
   import More from "./pages/More.svelte";
   import Series from "./pages/Series.svelte";
@@ -99,6 +100,14 @@
     }
   });
 
+  // The picture some themes' backgrounds are lit by: the page's, or what's
+  // next to watch; on pages without one, the last.
+  let lit = $state<string | null>(null);
+  $effect(() => {
+    const art = page?.banner ?? page?.cover ?? page?.continue?.[0]?.art ?? page?.series?.[0]?.cover;
+    if (typeof art === "string" && art) lit = art;
+  });
+
   // Each page keeps where it was scrolled to.
   let scroller: HTMLElement | undefined = $state();
   const scrolled = new Map<string, number>();
@@ -113,7 +122,12 @@
   });
 </script>
 
-<div class="frame">
+<div class="frame" data-page={page?.kind}>
+  <!-- What a theme draws behind the page (themes.css). -->
+  <div class="backdrop" aria-hidden="true">
+    {#if lit && lights(app.view?.theme?.key)}<img src={lit} alt="" />{/if}
+    <i></i><i></i><i></i>
+  </div>
   <header>
     {#if deeper}
       <button class="icon" onclick={goBack} aria-label="Back">←</button>
@@ -225,6 +239,7 @@
 </div>
 
 <style>
+  .backdrop { display: none; }
   .frame { display: flex; flex-direction: column; height: 100%; }
   header {
     display: flex; align-items: center; gap: 4px;
@@ -241,7 +256,7 @@
   }
   .title h1 { flex: 0 1 auto; }
   .caret { color: var(--muted); font-size: 15px; flex: none; }
-  .kinds { display: flex; flex-direction: column; background: var(--surface); border-bottom: 1px solid var(--line); flex: none; }
+  .kinds { display: flex; flex-direction: column; background: var(--raised, var(--surface)); border-bottom: 1px solid var(--line); flex: none; }
   .kinds button {
     display: flex; align-items: center; gap: 12px; padding: 13px 20px;
     background: none; border: none; color: var(--text); font: inherit; font-size: 16px; text-align: left;
@@ -270,21 +285,21 @@
   }
   .tab .pill {
     display: flex; align-items: center; gap: 4px;
-    padding: 4px 18px; border-radius: 999px;
+    padding: 4px 18px; border-radius: var(--pill, 999px);
   }
   .tab .ti { font-size: 18px; line-height: 1; }
   .tab.on { color: var(--text); font-weight: 600; }
-  .tab.on .pill { background: rgba(139, 124, 255, 0.18); }
+  .tab.on .pill { background: color-mix(in srgb, var(--accent) 18%, transparent); }
   .tab.on .ti { color: var(--accent); }
   .badge {
     font-size: 10px; font-weight: 600; color: var(--text);
-    background: rgba(139, 124, 255, 0.6); border-radius: 999px; padding: 0 5px;
+    background: color-mix(in srgb, var(--accent) 60%, transparent); border-radius: var(--pill, 999px); padding: 0 5px;
   }
   .note {
     position: fixed; left: 12px; right: 12px; top: calc(56px + 8px); z-index: 20;
     display: flex; align-items: center; gap: 10px; text-align: left;
-    background: var(--surface2); color: var(--text); border: 1px solid var(--line);
-    border-radius: 10px; padding: 10px 14px; font: inherit; font-size: 13px;
+    background: var(--raised, var(--surface2)); color: var(--text); border: 1px solid var(--line);
+    border-radius: var(--r10, 10px); padding: 10px 14px; font: inherit; font-size: 13px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
   }
   .note .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--green); flex: none; }

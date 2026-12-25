@@ -2,7 +2,7 @@
 //! type, genre, tag and your lists.
 
 use chrono::Datelike;
-use iced::widget::{Column, Row, column, container, row, space, stack, text};
+use iced::widget::{Column, Row, column, container, row, space, stack};
 use iced::{Alignment, Color, Element};
 
 use super::{Gui, Message, act, edit, nav};
@@ -12,6 +12,7 @@ use crate::browse::{self, COUNTRIES, Filter, GENRES, Media, Season, Sort};
 use crate::tracking::{Service, Status};
 
 use super::style::*;
+use super::tiles::{self, Poster};
 
 /// A choice in a dropdown: a value (or none) and what it's called.
 #[derive(Debug, Clone, PartialEq)]
@@ -467,12 +468,73 @@ impl Gui {
         self.poster_card(m, act(Action::OpenMedia(Box::new(m.clone()), origin)))
     }
 
+    /// The same as [`Gui::poster_card`], for a theme to draw.
+    fn media_poster<'a>(&'a self, m: &'a Media, on_press: Message) -> Poster<'a> {
+        let small = compact();
+        let mut tags = Vec::new();
+        if let Some(status) = self.list_status(m) {
+            tags.push((status.name().to_owned(), status_color(status)));
+        }
+        if self.app.library.find(m.id).is_some() {
+            tags.push(("In library".to_owned(), green()));
+        }
+        let mut facts = Vec::new();
+        if let Some(format) = &m.format {
+            facts.push(match m.kind {
+                crate::media::MediaKind::Anime => format.replace('_', " "),
+                _ => {
+                    crate::manga::library::kind_name(Some(format), m.country.as_deref()).to_owned()
+                }
+            });
+        }
+        if let Some(n) = m.episodes.or(m.chapters) {
+            facts.push(format!("{n} {}", m.kind.unit_short()));
+        }
+        if let (Some(season), Some(year)) = (&m.season, m.year) {
+            facts.push(browse::season_name((season.as_str(), year)));
+        }
+        let more = match m.next_airing {
+            Some((ep, at)) if small => (format!("Ep {ep} · {}", when(at, "%a %-d %b")), accent()),
+            Some((ep, at)) => (
+                format!("Ep {ep} airs {}", when(at, "%a %-d %b, %H:%M")),
+                accent(),
+            ),
+            None => (
+                m.genres
+                    .iter()
+                    .take(2)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                faint(),
+            ),
+        };
+        Poster {
+            art: self.images.get(m.cover.as_deref()),
+            title: m.title(),
+            native: None,
+            tags,
+            marks: m
+                .score
+                .map(|s| (format!("★ {s}%"), gold()))
+                .into_iter()
+                .collect(),
+            progress: 0.0,
+            lines: vec![(facts.join(" · "), muted()), more],
+            under: None,
+            open: on_press,
+        }
+    }
+
     /// [`Gui::media_card`], doing `on_press` when clicked.
     pub(super) fn poster_card<'a>(
         &'a self,
         m: &'a Media,
         on_press: Message,
     ) -> Element<'a, Message> {
+        if !studio() {
+            return tiles::poster(self.media_poster(m, on_press), 0, false);
+        }
         let (w, h) = poster_size((176.0, 250.0));
         let small = compact();
         let note = if small { 11 } else { 12 };
@@ -484,23 +546,33 @@ impl Gui {
         if let Some(status) = self.list_status(m) {
             let color = status_color(status);
             badges = badges.push(
-                container(text(status.name()).size(11).font(SEMI).color(Color::WHITE))
-                    .padding([3, 9])
-                    .style(move |_| pill(color.scale_alpha(0.92))),
+                container(
+                    text(status.name())
+                        .size(11)
+                        .font(semi())
+                        .color(Color::WHITE),
+                )
+                .padding([3, 9])
+                .style(move |_| pill(color.scale_alpha(0.92))),
             );
         }
         if self.app.library.find(m.id).is_some() {
             badges = badges.push(
-                container(text("In library").size(11).font(SEMI).color(Color::WHITE))
+                container(text("In library").size(11).font(semi()).color(Color::WHITE))
                     .padding([3, 9])
-                    .style(|_| pill(GREEN.scale_alpha(0.92))),
+                    .style(|_| pill(green().scale_alpha(0.92))),
             );
         }
         if let Some(score) = m.score {
             badges = badges.push(space::vertical()).push(
-                container(text(format!("★ {score}%")).size(11).font(SEMI).color(GOLD))
-                    .padding([3, 8])
-                    .style(|_| pill(Color { a: 0.85, ..BG })),
+                container(
+                    text(format!("★ {score}%"))
+                        .size(11)
+                        .font(semi())
+                        .color(gold()),
+                )
+                .padding([3, 8])
+                .style(|_| pill(Color { a: 0.85, ..bg() })),
             );
         }
         let poster = stack![
@@ -528,10 +600,10 @@ impl Gui {
             space().height(if small { 6 } else { 10 }),
             text(clip(m.title(), if small { 28 } else { 34 }))
                 .size(if small { 13 } else { 14 })
-                .font(SEMI)
-                .color(TEXT)
+                .font(semi())
+                .color(ink())
                 .height(if small { 34 } else { 38 }),
-            text(facts.join(" · ")).size(note).color(MUTED),
+            text(facts.join(" · ")).size(note).color(muted()),
         ]
         .width(w)
         .spacing(2);
@@ -543,7 +615,7 @@ impl Gui {
                     format!("Episode {ep} airs {}", when(at, "%a %-d %b, %H:%M"))
                 })
                 .size(note)
-                .color(ACCENT),
+                .color(accent()),
             );
         } else if !m.genres.is_empty() {
             c = c.push(
@@ -556,7 +628,7 @@ impl Gui {
                         .join(" · "),
                 )
                 .size(note)
-                .color(FAINT),
+                .color(faint()),
             );
         }
         nav::tap(c, on_press).radius(12.0).into()

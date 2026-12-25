@@ -1,7 +1,7 @@
 //! What's downloading: from Usenet, through a debrid service, or as
 //! torrents here. Finished downloads go into the library.
 
-use iced::widget::{Column, Row, column, container, row, space, text};
+use iced::widget::{Column, Row, column, container, row, space};
 use iced::{Alignment, Color, Element, Fill};
 use librqbit::TorrentStatsState;
 
@@ -85,7 +85,7 @@ impl Gui {
             page_c = page_c.push(
                 column![
                     row![
-                        text(kind.name()).size(17).font(SEMI).color(TEXT),
+                        box_title(kind.name()),
                         weak(match items.len() {
                             1 => "1 in its queue".to_owned(),
                             n => format!("{n} in its queue"),
@@ -114,7 +114,7 @@ impl Gui {
             page_c = page_c
                 .push(
                     row![
-                        text("Saving offline").size(17).font(SEMI).color(TEXT),
+                        box_title("Saving offline"),
                         weak(format!(
                             "{} from Jellyfin · into {}",
                             saving.len(),
@@ -140,8 +140,8 @@ impl Gui {
                         "On this phone"
                     })
                     .size(17)
-                    .font(SEMI)
-                    .color(TEXT),
+                    .font(semi())
+                    .color(ink()),
                 )
                 .push(gap(12.0))
                 .push(self.own_downloads(false));
@@ -196,14 +196,14 @@ impl Gui {
         }
         let head = row![
             badge(kind.name(), color),
-            text(clip(&title, 90)).size(15).font(SEMI).color(TEXT),
-            desktop_layout(text(which.clone()).size(13).color(MUTED)),
+            text(clip(&title, 90)).size(15).font(semi()).color(ink()),
+            desktop_layout(text(which.clone()).size(13).color(muted())),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
         // A phone's: the episode on a line of its own.
         let head: Element<'_, Message> = if compact() {
-            column![head, text(which).size(13).color(MUTED)]
+            column![head, text(which).size(13).color(muted())]
                 .spacing(4)
                 .into()
         } else {
@@ -212,17 +212,17 @@ impl Gui {
         let mut info = column![
             head,
             bar(q.fraction(), color, 8.0),
-            text(detail.join(" · ")).size(12).color(MUTED),
-            text(clip(&q.title, 140)).size(12).color(FAINT),
+            text(detail.join(" · ")).size(12).color(muted()),
+            text(clip(&q.title, 140)).size(12).color(faint()),
         ]
         .spacing(8)
         .width(Fill);
         if let Some(p) = &q.problem {
-            info = info.push(
-                text(p.clone())
-                    .size(13)
-                    .color(if color == RED { RED } else { GOLD }),
-            );
+            info = info.push(text(p.clone()).size(13).color(if color == red() {
+                red()
+            } else {
+                gold()
+            }));
         }
         let mut buttons = Row::new().spacing(6).align_y(Alignment::Center);
         if let Some(s) = series {
@@ -269,7 +269,7 @@ impl Gui {
         )
         .padding(16)
         .width(Fill)
-        .style(|_| card_style(SURFACE))
+        .style(|_| card_style(surface()))
         .into()
     }
 
@@ -290,17 +290,17 @@ impl Gui {
         let speed = *j.speed.lock().unwrap();
         let note = j.note();
         let (status, color) = match &j.state {
-            Saving::Waiting => ("Waiting its turn".to_owned(), MUTED),
+            Saving::Waiting => ("Waiting its turn".to_owned(), muted()),
             // (Tried again by itself, a while after the connection dropped.)
             Saving::Getting if note.is_some() => {
                 let note = note.unwrap_or_default();
                 if len == 0 {
-                    (note, GOLD)
+                    (note, gold())
                 } else {
-                    (format!("{:.0}% · {note}", j.fraction() * 100.0), GOLD)
+                    (format!("{:.0}% · {note}", j.fraction() * 100.0), gold())
                 }
             }
-            Saving::Getting if len == 0 => ("Asking Jellyfin for it…".to_owned(), ACCENT),
+            Saving::Getting if len == 0 => ("Asking Jellyfin for it…".to_owned(), accent()),
             Saving::Getting => {
                 let mut s = format!(
                     "{:.0}% · {} of {}",
@@ -315,9 +315,9 @@ impl Gui {
                         fmt_duration((len - have.min(len)) as f64 / speed)
                     );
                 }
-                (s, ACCENT)
+                (s, accent())
             }
-            Saving::Failed(e) => (format!("Couldn't save it: {e}"), RED),
+            Saving::Failed(e) => (format!("Couldn't save it: {e}"), red()),
         };
         let mut buttons = Row::new().spacing(6);
         if matches!(j.state, Saving::Failed(_)) {
@@ -335,16 +335,18 @@ impl Gui {
                 picture(cover, 40.0, 56.0, 6.0),
                 column![
                     row![
-                        badge("Jellyfin", ACCENT),
-                        text(clip(&j.title, 90)).size(15).font(SEMI).color(TEXT),
-                        text(format!("Episode {}", j.episode)).size(13).color(MUTED),
+                        badge("Jellyfin", accent()),
+                        text(clip(&j.title, 90)).size(15).font(semi()).color(ink()),
+                        text(format!("Episode {}", j.episode))
+                            .size(13)
+                            .color(muted()),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
                     bar(j.fraction(), color, 6.0),
                     text(status)
                         .size(12)
-                        .color(if color == RED { RED } else { MUTED }),
+                        .color(if color == red() { red() } else { muted() }),
                     buttons,
                 ]
                 .spacing(8)
@@ -354,7 +356,7 @@ impl Gui {
         )
         .padding(16)
         .width(Fill)
-        .style(|_| card_style(SURFACE))
+        .style(|_| card_style(surface()))
         .into()
     }
 
@@ -419,7 +421,10 @@ impl Gui {
                 c = c.push(
                     container(
                         column![
-                            text("Nothing downloading").size(20).font(BOLD).color(TEXT),
+                            text("Nothing downloading")
+                                .size(20)
+                                .font(bold())
+                                .color(ink()),
                             weak("Finished downloads go into your library."),
                         ]
                         .spacing(6)
@@ -477,7 +482,7 @@ impl Gui {
         let mut info = column![
             row![
                 badge(d.source, color),
-                text(clip(&d.name, 110)).size(15).font(SEMI).color(TEXT),
+                text(clip(&d.name, 110)).size(15).font(semi()).color(ink()),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
@@ -485,9 +490,9 @@ impl Gui {
             row![
                 text(format!("{:.0}%", d.fraction * 100.0))
                     .size(12)
-                    .font(SEMI)
-                    .color(TEXT),
-                text(d.detail).size(12).color(MUTED),
+                    .font(semi())
+                    .color(ink()),
+                text(d.detail).size(12).color(muted()),
             ]
             .spacing(10),
         ]
@@ -497,7 +502,7 @@ impl Gui {
             info = info.push(error_text(e));
         }
         if let Some(n) = d.note {
-            info = info.push(text(n).size(13).color(GOLD));
+            info = info.push(text(n).size(13).color(gold()));
         }
         let open = self.expanded.contains(&d.key);
         let key = d.key.clone();
@@ -524,12 +529,12 @@ impl Gui {
             for (fraction, path) in d.files {
                 files = files.push(
                     row![
-                        bar(fraction, color, 4.0).length(80),
+                        container(bar(fraction, color, 4.0)).width(80),
                         text(format!("{:.0}%", fraction * 100.0))
                             .size(11)
-                            .color(FAINT)
+                            .color(faint())
                             .width(36),
-                        text(path).size(12).color(MUTED),
+                        text(path).size(12).color(muted()),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
@@ -548,7 +553,7 @@ impl Gui {
         )
         .padding(16)
         .width(Fill)
-        .style(|_| card_style(SURFACE))
+        .style(|_| card_style(surface()))
         .into()
     }
 
@@ -557,8 +562,8 @@ impl Gui {
         let mut c = column![
             text("Torrents are waiting for the VPN")
                 .size(15)
-                .font(SEMI)
-                .color(GOLD),
+                .font(semi())
+                .color(gold()),
         ]
         .spacing(6);
         if !reason.is_empty() {
@@ -578,11 +583,11 @@ impl Gui {
             .width(Fill)
             .style(|_| container::Style {
                 border: iced::Border {
-                    color: GOLD.scale_alpha(0.4),
+                    color: gold().scale_alpha(0.4),
                     width: 1.0,
-                    radius: 12.0.into(),
+                    radius: round(12.0).into(),
                 },
-                ..card_style(GOLD.scale_alpha(0.06))
+                ..card_style(gold().scale_alpha(0.06))
             })
             .into()
     }
@@ -675,11 +680,11 @@ fn queue_status(q: &Queued) -> (String, Color) {
         _ => "Downloading",
     };
     let color = if failed {
-        RED
+        red()
     } else if q.problem.is_some() || q.state == "importPending" {
-        GOLD
+        gold()
     } else {
-        GREEN
+        green()
     };
     (s.to_owned(), color)
 }
@@ -729,22 +734,22 @@ fn buttons<'a>(
 }
 
 fn outlined_red<'a>(label: &'a str, m: Message) -> Element<'a, Message> {
-    let b = iced::widget::button(text(label).size(12).font(MEDIUM).color(RED))
+    let b = iced::widget::button(text(label).size(12).font(medium()).color(red()))
         .padding([5, 10])
         .on_press(m.clone())
         .style(|_, status| iced::widget::button::Style {
             background: Some(fill_color(
                 if matches!(status, iced::widget::button::Status::Hovered) {
-                    RED.scale_alpha(0.12)
+                    red().scale_alpha(0.12)
                 } else {
-                    SURFACE
+                    surface()
                 },
             )),
-            text_color: RED,
+            text_color: red(),
             border: iced::Border {
-                color: LINE,
+                color: line_color(),
                 width: 1.0,
-                radius: 9.0.into(),
+                radius: round(9.0).into(),
             },
             ..Default::default()
         });
@@ -809,7 +814,7 @@ fn torrent_card<'a>(id: crate::engine::TorrentId, handle: &TorrentHandle, book: 
         key: format!("t{id}"),
         picked: Picked::Torrent(id),
         source: "BitTorrent",
-        color: BLUE,
+        color: blue(),
         hash: handle.info_hash().as_string().to_ascii_lowercase(),
         folder: Some(handle.output_folder().to_owned()),
         manga: None,
@@ -898,7 +903,7 @@ fn stream_card<'a>(v: &crate::streams::View) -> Card<'a> {
         key: format!("s{id}"),
         picked: Picked::Stream(id),
         source: site,
-        color: ACCENT,
+        color: accent(),
         name: job.stem(),
         hash: String::new(),
         folder: Some(job.folder.clone()),
@@ -951,7 +956,7 @@ fn chapter_card<'a>(v: &crate::manga::jobs::View) -> Card<'a> {
         key: format!("m{id}"),
         picked: Picked::Chapter(id),
         source: site,
-        color: GOLD,
+        color: gold(),
         name: format!("{} · {}", job.series, job.chapter.label()),
         hash: String::new(),
         folder: Some(job.folder.clone()),
@@ -984,7 +989,7 @@ fn game_card<'a>(a: &crate::app::App, id: u32, d: &crate::app::vn_ui::Download) 
         key: format!("g{id}"),
         picked: Picked::Game(id),
         source: d.from,
-        color: ACCENT,
+        color: accent(),
         name: title,
         hash: String::new(),
         folder: entry.map(|e| e.folder.clone()),
@@ -1069,7 +1074,7 @@ fn debrid_card<'a>(v: &crate::debrid::jobs::View, book: bool) -> Card<'a> {
         key: format!("d{}", job.id),
         picked: Picked::Debrid(job.id),
         source: service,
-        color: ACCENT,
+        color: accent(),
         name: job.name.clone(),
         hash: job.info_hash.clone(),
         folder: Some(job.output_folder.clone()),
@@ -1165,7 +1170,7 @@ fn usenet_card<'a>(v: &crate::usenet::jobs::View, book: bool) -> Card<'a> {
         key: format!("u{}", job.id),
         picked: Picked::Usenet(job.id),
         source: "Usenet",
-        color: GREEN,
+        color: green(),
         name: job.name.clone(),
         hash: job.info_hash.clone(),
         folder: Some(job.output_folder.clone()),

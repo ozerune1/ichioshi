@@ -1,7 +1,7 @@
 //! Dialogs over the page: confirming deletes, the library's languages,
 //! Usenet providers, and choosing a Google Drive folder.
 
-use iced::widget::{Column, Row, column, container, row, space, text};
+use iced::widget::{Column, Row, column, container, row, space};
 use iced::{Alignment, Element, Fill};
 
 use super::library::rule;
@@ -63,6 +63,9 @@ impl Gui {
         }
         if let Some(i) = &a.import {
             return self.import_dialog(base, i);
+        }
+        if a.pages.themes {
+            return self.theme_dialog(base);
         }
         if let Some(prefs) = &a.pages.languages {
             let content = column![
@@ -446,17 +449,17 @@ impl Gui {
                     facts.extend(cand.group.clone());
                     let which: Element<'_, Message> = if i.kind == crate::servers::arr::Kind::Radarr
                     {
-                        text("The film").size(12).color(MUTED).into()
+                        text("The film").size(12).color(muted()).into()
                     } else if !cand.labels.is_empty() && !i.assigned.contains_key(&n) {
                         text(cand.labels.join(", "))
                             .size(12)
-                            .font(SEMI)
-                            .color(TEXT)
+                            .font(semi())
+                            .color(ink())
                             .into()
                     } else if choices.is_empty() {
                         text("Which episode isn't known")
                             .size(12)
-                            .color(GOLD)
+                            .color(gold())
                             .into()
                     } else {
                         #[derive(Clone, PartialEq)]
@@ -479,13 +482,13 @@ impl Gui {
                         })
                     };
                     let mut info = column![
-                        text(clip(&cand.name, 90)).size(13).color(TEXT),
-                        text(facts.join(" · ")).size(12).color(FAINT),
+                        text(clip(&cand.name, 90)).size(13).color(ink()),
+                        text(facts.join(" · ")).size(12).color(faint()),
                     ]
                     .spacing(2)
                     .width(Fill);
                     if !cand.rejections.is_empty() {
-                        info = info.push(text(cand.rejections.join(" · ")).size(12).color(GOLD));
+                        info = info.push(text(cand.rejections.join(" · ")).size(12).color(gold()));
                     }
                     rows = rows.push(
                         row![
@@ -551,7 +554,7 @@ impl Gui {
                 Some(Check::Running(_)) => weak("Connecting…").into(),
                 Some(Check::Done(Ok(()))) => text("✓ Connected and logged in")
                     .size(13)
-                    .color(GREEN)
+                    .color(green())
                     .into(),
                 Some(Check::Done(Err(e))) => error_text(e.clone()).into(),
                 None => small("Check", Some(act(Action::UsenetCheck(id)))),
@@ -606,7 +609,7 @@ impl Gui {
                 )
                 .padding(14)
                 .width(Fill)
-                .style(|_| card_style(SURFACE2.scale_alpha(0.5))),
+                .style(|_| card_style(surface2().scale_alpha(0.5))),
             );
         }
         column![
@@ -639,14 +642,14 @@ impl Gui {
         let last = b.trail.len().saturating_sub(1);
         for (depth, (name, _)) in b.trail.iter().enumerate() {
             if depth == last {
-                trail = trail.push(text(name.clone()).size(14).font(SEMI).color(TEXT));
+                trail = trail.push(text(name.clone()).size(14).font(semi()).color(ink()));
             } else {
                 trail = trail
                     .push(link(
                         name.clone(),
                         Some(act(Action::DriveBrowseBack(depth))),
                     ))
-                    .push(text("›").size(14).color(FAINT));
+                    .push(text("›").size(14).color(faint()));
             }
         }
         let mut entries = Column::new().spacing(2);
@@ -661,8 +664,8 @@ impl Gui {
                     let into = act(Action::DriveBrowseInto(entry.clone()));
                     let b = iced::widget::button(
                         row![
-                            text("▸").size(13).color(ACCENT),
-                            text(entry.name.clone()).size(14).color(TEXT)
+                            text("▸").size(13).color(accent()),
+                            text(entry.name.clone()).size(14).color(ink())
                         ]
                         .spacing(10),
                     )
@@ -672,12 +675,12 @@ impl Gui {
                     .style(|_, status| iced::widget::button::Style {
                         background: Some(fill_color(
                             if matches!(status, iced::widget::button::Status::Hovered) {
-                                SURFACE2
+                                surface2()
                             } else {
                                 iced::Color::TRANSPARENT
                             },
                         )),
-                        text_color: TEXT,
+                        text_color: ink(),
                         border: rounded(8.0),
                         ..Default::default()
                     });
@@ -742,11 +745,11 @@ fn provider_form<'a>(p: &Provider, new: bool) -> Element<'a, Message> {
             if name.is_empty() {
                 return input;
             }
-            return column![text(name).size(13).color(MUTED), input]
+            return column![text(name).size(13).color(muted()), input]
                 .spacing(4)
                 .into();
         }
-        row![text(name).size(13).color(MUTED).width(110), input]
+        row![text(name).size(13).color(muted()).width(110), input]
             .spacing(10)
             .align_y(Alignment::Center)
             .into()
@@ -771,8 +774,8 @@ fn provider_form<'a>(p: &Provider, new: bool) -> Element<'a, Message> {
             "Edit provider"
         })
         .size(16)
-        .font(SEMI)
-        .color(TEXT),
+        .font(semi())
+        .color(ink()),
         line(
             "Name",
             field("e.g. Eweka", &p.name)

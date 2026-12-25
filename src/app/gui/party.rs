@@ -1,7 +1,7 @@
 //! The watch party page: host one or join one; who's there, whether they
 //! have the episode, and starting it; what's being read together.
 
-use iced::widget::{Column, column, row, space, text};
+use iced::widget::{Column, column, row, space};
 use iced::{Alignment, Element, Fill};
 
 use super::style::*;
@@ -35,7 +35,7 @@ impl Gui {
                 ]
                 .spacing(6);
                 let host = column![
-                    text("Host a party").size(17).font(SEMI).color(TEXT),
+                    box_title("Host a party"),
                     weak(
                         "You get a code to send your friends. Then play an episode: it starts for \
                          everyone once they all have it, and your player controls theirs."
@@ -55,7 +55,7 @@ impl Gui {
                     .on_input(|s| party(PartyAction::SetCode(s)))
                     .on_submit(party(PartyAction::Join));
                 let join = column![
-                    text("Join a party").size(17).font(SEMI).color(TEXT),
+                    box_title("Join a party"),
                     pasteable(code, |s| party(PartyAction::SetCode(s))),
                     primary(
                         if p.busy { "Joining…" } else { "Join" },
@@ -72,11 +72,11 @@ impl Gui {
                 let code = h.code.clone();
                 c = c.push(card(
                     column![
-                        text("Your party's code").size(17).font(SEMI).color(TEXT),
+                        box_title("Your party's code"),
                         text(code.chars().map(String::from).collect::<Vec<_>>().join(" "))
                             .size(44)
-                            .font(BOLD)
-                            .color(TEXT),
+                            .font(bold())
+                            .color(ink()),
                         weak(
                             "Tell your friends (anyone with it can join): they enter it on their \
                              Watch party page."
@@ -99,10 +99,7 @@ impl Gui {
             Some(Role::Member(m)) => {
                 let host = self.app.party_host_name().unwrap_or("the host".into());
                 let mut top = column![
-                    text(format!("You're in {host}'s party"))
-                        .size(17)
-                        .font(SEMI)
-                        .color(TEXT),
+                    box_title(format!("You're in {host}'s party")),
                     weak(format!(
                         "{host} leads: your player opens, pauses and moves with theirs (pausing \
                          asks {host} to pause), and your reader goes where they're reading."
@@ -132,7 +129,7 @@ impl Gui {
     fn party_reading_card(&self) -> Element<'_, Message> {
         let app = &self.app;
         let host = matches!(app.party.role, Some(Role::Host(_)));
-        let mut c = column![text("Reading").size(17).font(SEMI).color(TEXT)].spacing(10);
+        let mut c = column![box_title("Reading")].spacing(10);
         let Some(label) = app.party_reading_label() else {
             c = c.push(weak(if host {
                 "Nothing yet: open a manga's chapter or a novel, and everyone's reader goes \
@@ -158,7 +155,7 @@ impl Gui {
     fn party_episode_card(&self) -> Element<'_, Message> {
         let app = &self.app;
         let host = matches!(app.party.role, Some(Role::Host(_)));
-        let mut c = column![text("Watching").size(17).font(SEMI).color(TEXT)].spacing(10);
+        let mut c = column![box_title("Watching")].spacing(10);
         let Some(e) = app.party_episode() else {
             c = c.push(weak(if host {
                 "Nothing yet: play an episode from your library, and it starts for everyone \
@@ -269,9 +266,9 @@ impl Gui {
         let chosen = self.app.party_episode().is_some();
         let rows = people.into_iter().map(|(id, name, have, you)| {
             let color = match have {
-                Have::Ready => GREEN,
-                Have::Downloading(_) => ACCENT,
-                Have::Missing => MUTED,
+                Have::Ready => green(),
+                Have::Downloading(_) => accent(),
+                Have::Missing => muted(),
             };
             let who = match (you, id == crate::party::HOST) {
                 (true, true) => format!("{name} (you, hosting)"),
@@ -289,10 +286,7 @@ impl Gui {
         });
         card(
             column![
-                text(format!("People ({})", self.app.party_size().unwrap_or(1)))
-                    .size(17)
-                    .font(SEMI)
-                    .color(TEXT),
+                box_title(format!("People ({})", self.app.party_size().unwrap_or(1))),
                 Column::with_children(rows).spacing(10),
             ]
             .spacing(12),

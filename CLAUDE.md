@@ -13,6 +13,11 @@ macOS) and Android. Licence GPL-3.0.
 - `src/app/gui/`: the desktop GUI, iced 0.14 (`--features gui`, on by
   default). The player: GStreamer through iced_video_player, subtitles drawn
   by libass into a GPU texture (`subs_overlay.rs`).
+- Themes: `src/look.rs` lists them (names, colours) for both apps. Drawn on
+  the desktop by `src/app/gui/{look,paint,backdrop,skin,tiles}.rs`, on the
+  phone by `mobile/src/themes.css`. "Studio", the default, must look exactly
+  as it would without them. After changing one, remake the phone picker's
+  pictures: `scripts/theme-pictures.mjs`.
 - `src/app/bridge/`: the core as JSON views and commands, for the phone app.
 - `mobile/`: the phone app, Tauri 2 + Svelte (`mobile/src`); its Android
   project `mobile/src-tauri/gen/android` (Kotlin: the libmpv player, the

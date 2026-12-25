@@ -90,16 +90,16 @@
   .head { position: absolute; left: 16px; right: 16px; bottom: 10px; display: flex; gap: 14px; align-items: flex-end; }
   .cover { width: 96px; flex: none; }
   .names { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .names b { font-size: 22px; line-height: 1.15; color: white; }
+  .names b { font-size: 22px; line-height: 1.15; color: var(--strong); }
   .names span { font-size: 13px; color: var(--muted); }
   .page { padding: 10px 16px 28px; display: flex; flex-direction: column; gap: 12px; }
-  .facts { margin: 0; font-size: 13px; color: #c9ceda; }
+  .facts { margin: 0; font-size: 13px; color: var(--facts); }
   .tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-  .genre { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); }
+  .genre { font-size: 12px; padding: 4px 10px; border-radius: var(--pill, 999px); background: rgba(255, 255, 255, 0.08); }
   .link { background: none; border: none; color: var(--accent); font: inherit; font-size: 13px; padding: 2px 4px; }
   .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-  .in { font-size: 12px; font-weight: 600; color: white; background: var(--green); padding: 4px 10px; border-radius: 999px; }
-  .box { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .in { font-size: 12px; font-weight: 600; color: var(--on-status); background: var(--green); padding: 4px 10px; border-radius: var(--pill, 999px); }
+  .box { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r12, 12px); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
   .box p, .game p { margin: 0; }
   .row2 { display: grid; grid-template-columns: 3fr 2fr; gap: 8px; }
   h2 { margin: 8px 0 0; font-size: 17px; }

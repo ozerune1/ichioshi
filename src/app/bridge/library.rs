@@ -152,6 +152,7 @@ fn card(ui: &mut Ui, s: &Series) -> Value {
     json!({
         "id": id,
         "title": s.title(),
+        "native": details.and_then(|d| d.native.clone()),
         "cover": s.cover.clone().or(details.and_then(|d| d.cover.clone())),
         "meta": match (have, total) {
             (0, _) => "No episodes yet".to_owned(),

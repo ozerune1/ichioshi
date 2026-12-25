@@ -153,7 +153,8 @@
         <button class="card" onclick={() => press(s.open)}>
           <div class="cover">
             <Poster src={s.cover} />
-            {#if s.status}<span class="status" style="background: var(--{s.status.key})">{s.status.name}</span>{/if}
+            {#if s.native}<span class="jp" lang="ja" aria-hidden="true">{s.native}</span>{/if}
+            {#if s.status}<span class="status" style="--status: var(--{s.status.key})">{s.status.name}</span>{/if}
             {#if s.downloading !== null}<span class="dl">↓ {Math.round(s.downloading * 100)}%</span>{/if}
             {#if s.watched > 0}<span class="watched"><span style="width: {s.watched * 100}%"></span></span>{/if}
           </div>
@@ -167,34 +168,34 @@
 </div>
 
 <style>
-  .types { flex: none; font: inherit; font-size: 13px; padding: 7px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }
+  .types { flex: none; font: inherit; font-size: 13px; padding: 7px 10px; border-radius: var(--pill, 999px); border: 1px solid var(--line); background: var(--surface); color: var(--text); }
   .page { padding: 14px 16px 24px; }
   p { margin: 0 0 6px; }
   .about { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .error { color: var(--red); }
   .empty { text-align: center; margin-top: 18vh; }
   .search {
-    width: 100%; margin: 10px 0 4px; padding: 10px 14px; border-radius: 10px;
+    width: 100%; margin: 10px 0 4px; padding: 10px 14px; border-radius: var(--r10, 10px);
     border: 1px solid var(--line); background: var(--surface); color: var(--text);
   }
   .shelf { display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 4px; }
   .cont { position: relative; flex: none; width: min(86vw, 360px); scroll-snap-align: start; }
   .art { display: block; width: 100%; padding: 0; border: none; background: none; color: inherit; text-align: left; position: relative; }
-  .shade { position: absolute; inset: 0; border-radius: 12px; background: linear-gradient(transparent 20%, rgba(13, 15, 20, 0.92)); }
-  .cap { position: absolute; left: 14px; right: 60px; bottom: 12px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: #d0d5e0; }
-  .cap b { font-size: 16px; color: white; }
+  .shade { position: absolute; inset: 0; border-radius: var(--r12, 12px); background: linear-gradient(transparent 20%, color-mix(in srgb, var(--bg) 92%, transparent)); }
+  .cap { position: absolute; left: 14px; right: 60px; bottom: 12px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--caption); }
+  .cap b { font-size: 16px; color: var(--strong); }
   .bar { height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.2); margin-top: 6px; overflow: hidden; }
   .bar span { display: block; height: 100%; background: var(--accent); }
   .play {
     position: absolute; right: 12px; bottom: 12px; width: 44px; height: 44px; border-radius: 22px;
-    border: none; background: var(--accent-gradient); color: white; font-size: 16px;
+    border: none; background: var(--accent-gradient); color: var(--on-accent); font-size: 16px;
   }
   .chips { display: flex; gap: 8px; overflow-x: auto; margin: 14px 0 4px; padding-bottom: 2px; }
   .chip {
-    flex: none; font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 999px;
+    flex: none; font: inherit; font-size: 13px; padding: 6px 12px; border-radius: var(--pill, 999px);
     border: 1px solid var(--line); background: var(--surface); color: var(--muted);
   }
-  .chip.on { background: var(--accent-gradient); color: white; border-color: transparent; }
+  .chip.on { background: var(--accent-gradient); color: var(--on-accent); border-color: transparent; }
   .none { margin-top: 18px; text-align: center; }
   .hint { margin: 14px 0 0; }
   .link { background: none; border: none; padding: 0; font: inherit; color: var(--accent); }
@@ -206,10 +207,10 @@
   .cover { position: relative; margin-bottom: 6px; }
   .status, .dl {
     position: absolute; left: 6px; font-size: 10px; font-weight: 600; color: white;
-    padding: 2px 7px; border-radius: 999px;
+    padding: 2px 7px; border-radius: var(--pill, 999px);
   }
-  .status { top: 6px; }
-  .dl { bottom: 12px; background: rgba(13, 15, 20, 0.85); color: var(--green); }
+  .status { top: 6px; background: var(--status); color: var(--on-status); }
+  .dl { bottom: 12px; background: color-mix(in srgb, var(--bg) 85%, transparent); color: var(--green); }
   .watched { position: absolute; left: 8px; right: 8px; bottom: 6px; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.15); overflow: hidden; }
   .watched span { display: block; height: 100%; background: var(--green); }
   .t { font-size: 13px; font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

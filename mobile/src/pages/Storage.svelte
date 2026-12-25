@@ -54,11 +54,11 @@
   .warn { color: var(--gold); }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .chip {
-    font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 999px;
+    font: inherit; font-size: 13px; padding: 6px 12px; border-radius: var(--pill, 999px);
     border: 1px solid var(--line); background: var(--surface); color: var(--muted);
   }
-  .chip.on { background: var(--accent-gradient); border-color: transparent; color: white; }
-  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; gap: 12px; align-items: flex-start; }
+  .chip.on { background: var(--accent-gradient); border-color: transparent; color: var(--on-accent); }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r12, 12px); padding: 12px; display: flex; gap: 12px; align-items: flex-start; }
   .thumb { width: 48px; flex: none; }
   .info { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
   .info b { font-size: 15px; word-break: break-word; }

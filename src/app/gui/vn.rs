@@ -2,7 +2,7 @@
 //! your VNDB list; its game, on GOG or Steam), the library of them, and
 //! the accounts (VNDB, Steam, GOG) in Settings › Lists.
 
-use iced::widget::{Column, Row, column, container, rich_text, row, space, span, stack, text};
+use iced::widget::{Column, Row, column, container, rich_text, row, space, span, stack};
 use iced::{Alignment, Color, Element, Fill};
 
 use super::library::rule;
@@ -15,6 +15,7 @@ use crate::vn::vndb::{Label, Sort, Vn};
 use crate::vn::{gog, play, runners, windows_locale};
 
 use super::style::*;
+use super::tiles::{self, Poster};
 
 /// A Wine or Proton build to pick: the default (what it is now, said) or
 /// one here.
@@ -192,8 +193,63 @@ impl Gui {
         ])
     }
 
+    /// The same as [`Gui::vn_card`], for a theme to draw.
+    fn vn_poster<'a>(&'a self, v: &'a Vn, on_press: Message) -> Poster<'a> {
+        let s = &self.app.vn;
+        let mut tags = Vec::new();
+        if let Some(l) = s.list.get(&v.id).and_then(|e| e.label) {
+            tags.push((l.name().to_owned(), label_color(l)));
+        }
+        let saved = s.library.find(v.id);
+        if saved.is_some_and(|e| e.installed.is_some()) {
+            tags.push(("Installed".to_owned(), green()));
+        } else if s.owned(v.id) {
+            tags.push(("Owned".to_owned(), blue()));
+        } else if s.only_demo(v.id) {
+            tags.push(("Demo".to_owned(), blue()));
+        } else if saved.is_some() {
+            tags.push(("In library".to_owned(), green()));
+        }
+        if let Some((store, p)) = self.app.vn_sale(v.id)
+            && let Some(off) = p.off
+        {
+            tags.push((format!("-{off}% {store}"), green()));
+        }
+        let mut marks = Vec::new();
+        if let Some((secs, _)) = self.app.playtime(v.id, false) {
+            marks.push((crate::app::vn_ui::playtime_short(secs), ink()));
+        }
+        if let Some(r) = v.rating {
+            marks.push((format!("★ {r:.0}%"), gold()));
+        }
+        let facts: Vec<String> = [
+            v.year().map(|y| y.to_owned()),
+            v.length_label(),
+            v.developers.first().cloned(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        Poster {
+            art: (v.cover_safe() || self.app.adult_on())
+                .then(|| self.images.get(v.cover.as_deref()))
+                .flatten(),
+            title: &v.title,
+            native: None,
+            tags,
+            marks,
+            progress: 0.0,
+            lines: vec![(facts.join(" · "), muted())],
+            under: None,
+            open: on_press,
+        }
+    }
+
     /// A visual novel's poster: your list's label, whether it's yours.
     pub(super) fn vn_card<'a>(&'a self, v: &'a Vn, on_press: Message) -> Element<'a, Message> {
+        if !studio() {
+            return tiles::poster(self.vn_poster(v, on_press), 0, false);
+        }
         let s = &self.app.vn;
         let (w, h) = poster_size((176.0, 250.0));
         let small = compact();
@@ -206,26 +262,26 @@ impl Gui {
         if let Some(l) = s.list.get(&v.id).and_then(|e| e.label) {
             let color = label_color(l);
             badges = badges.push(
-                container(text(l.name()).size(11).font(SEMI).color(Color::WHITE))
+                container(text(l.name()).size(11).font(semi()).color(Color::WHITE))
                     .padding([3, 9])
                     .style(move |_| pill(color.scale_alpha(0.92))),
             );
         }
         let installed = s.library.find(v.id).is_some_and(|e| e.installed.is_some());
         let tag = if installed {
-            Some(("Installed", GREEN))
+            Some(("Installed", green()))
         } else if s.owned(v.id) {
-            Some(("Owned", ACCENT))
+            Some(("Owned", accent()))
         } else if s.only_demo(v.id) {
-            Some(("Demo", ACCENT))
+            Some(("Demo", accent()))
         } else if s.library.find(v.id).is_some() {
-            Some(("In library", GREEN))
+            Some(("In library", green()))
         } else {
             None
         };
         if let Some((t, color)) = tag {
             badges = badges.push(
-                container(text(t).size(11).font(SEMI).color(Color::WHITE))
+                container(text(t).size(11).font(semi()).color(Color::WHITE))
                     .padding([3, 9])
                     .style(move |_| pill(color.scale_alpha(0.92))),
             );
@@ -238,11 +294,11 @@ impl Gui {
                 container(
                     text(format!("-{off}% {store}"))
                         .size(11)
-                        .font(SEMI)
+                        .font(semi())
                         .color(Color::WHITE),
                 )
                 .padding([3, 9])
-                .style(move |_| pill(GREEN.scale_alpha(0.92))),
+                .style(move |_| pill(green().scale_alpha(0.92))),
             );
         }
         badges = badges.push(space::vertical());
@@ -252,18 +308,23 @@ impl Gui {
                 container(
                     text(crate::app::vn_ui::playtime_short(secs))
                         .size(11)
-                        .font(SEMI)
+                        .font(semi())
                         .color(Color::WHITE),
                 )
                 .padding([3, 8])
-                .style(|_| pill(Color { a: 0.85, ..BG })),
+                .style(|_| pill(Color { a: 0.85, ..bg() })),
             );
         }
         if let Some(r) = v.rating {
             badges = badges.push(
-                container(text(format!("★ {:.0}%", r)).size(11).font(SEMI).color(GOLD))
-                    .padding([3, 8])
-                    .style(|_| pill(Color { a: 0.85, ..BG })),
+                container(
+                    text(format!("★ {:.0}%", r))
+                        .size(11)
+                        .font(semi())
+                        .color(gold()),
+                )
+                .padding([3, 8])
+                .style(|_| pill(Color { a: 0.85, ..bg() })),
             );
         }
         // An 18+ cover only with 18+ on.
@@ -288,15 +349,15 @@ impl Gui {
             space().height(if small { 6 } else { 10 }),
             text(clip(&v.title, if small { 28 } else { 34 }))
                 .size(if small { 13 } else { 14 })
-                .font(SEMI)
-                .color(TEXT)
+                .font(semi())
+                .color(ink())
                 .height(if small { 34 } else { 38 }),
-            text(facts.join(" · ")).size(note).color(MUTED),
+            text(facts.join(" · ")).size(note).color(muted()),
         ]
         .width(w)
         .spacing(2);
         if let Some(d) = s.downloads.get(&v.id) {
-            c = c.push(bar(d.progress.fraction(), ACCENT, 4.0));
+            c = c.push(bar(d.progress.fraction(), accent(), 4.0));
         } else if !v.tags.is_empty() {
             c = c.push(
                 text(
@@ -308,7 +369,7 @@ impl Gui {
                         .join(" · "),
                 )
                 .size(note)
-                .color(FAINT),
+                .color(faint()),
             );
         }
         nav::tap(c, on_press).radius(12.0).into()
@@ -319,19 +380,22 @@ impl Gui {
         let v = &p.vn;
         let id = v.id;
         let small = compact();
-        let side = if small { 14 } else { 36 };
+        let side = if small { 14.0 } else { super::style::side() };
         let back = secondary(format!("←  {}", p.origin.name()), Some(act(Action::Back)));
         let cover = if v.cover_safe() || self.app.adult_on() {
             self.images.get(v.cover.as_deref())
         } else {
             None
         };
-        let mut titles = column![
+        let mut titles = column![if studio() {
             text(v.title.clone())
                 .size(if small { 24 } else { 32 })
-                .font(BOLD)
-                .color(TEXT)
-        ]
+                .font(bold())
+                .color(ink())
+                .into()
+        } else {
+            hero_title(v.title.clone(), tiles::room() - 200.0)
+        }]
         .spacing(4)
         .width(Fill);
         // (Under its English title: its romanized one, and its own script's.)
@@ -342,7 +406,7 @@ impl Gui {
             .collect::<Vec<_>>()
             .join(" · ");
         if let Some(alt) = Some(alt).filter(|a| !a.is_empty()) {
-            titles = titles.push(text(alt).size(14).color(MUTED));
+            titles = titles.push(text(alt).size(14).color(muted()));
         }
         let mut facts = Vec::new();
         if let Some(r) = &v.released {
@@ -357,24 +421,33 @@ impl Gui {
         if !v.developers.is_empty() {
             facts.push(v.developers.join(", "));
         }
-        titles = titles.push(text(facts.join(" · ")).size(13).font(MEDIUM).color(MUTED));
+        titles = titles.push(
+            text(facts.join(" · "))
+                .size(13)
+                .font(medium())
+                .color(muted()),
+        );
         let mut tags = Row::new().spacing(6);
         for t in v.tags.iter().take(8) {
             tags = tags.push(
-                container(text(t.clone()).size(12).font(MEDIUM).color(TEXT))
+                container(text(t.clone()).size(12).font(medium()).color(ink()))
                     .padding([4, 10])
-                    .style(|_| pill(Color::WHITE.scale_alpha(0.1))),
+                    .style(|_| genre_style()),
             );
         }
         tags = tags.push(link("VNDB ↗", Some(open_url(v.url()))));
         titles = titles.push(tags.wrap().vertical_spacing(6));
         let hero = row![
-            picture(
-                cover,
-                if small { 100.0 } else { 170.0 },
-                if small { 142.0 } else { 242.0 },
-                12.0
-            ),
+            if studio() || small {
+                picture(
+                    cover,
+                    if small { 100.0 } else { 170.0 },
+                    if small { 142.0 } else { 242.0 },
+                    12.0,
+                )
+            } else {
+                tiles::hero_cover(cover, 170.0, 242.0)
+            },
             titles
         ]
         .spacing(if small { 14 } else { 26 })
@@ -385,7 +458,7 @@ impl Gui {
         match s.library.find(id) {
             Some(_) => {
                 buttons = buttons
-                    .push(badge("In your library", GREEN))
+                    .push(badge("In your library", green()))
                     .push(secondary("Remove", Some(vn(VnAction::AskRemove(id)))));
             }
             None => buttons = buttons.push(primary("+  Add to library", Some(vn(VnAction::Add)))),
@@ -411,7 +484,7 @@ impl Gui {
             }
             for r in b.rows {
                 let mut line = Row::new().spacing(10).align_y(Alignment::Center);
-                line = line.push(text(r.text).size(13).color(TEXT));
+                line = line.push(text(r.text).size(13).color(ink()));
                 if let Some(label) = r.button {
                     line = line.push(secondary(label, r.action.map(vn)));
                 }
@@ -439,7 +512,7 @@ impl Gui {
                 if let Some(p) = self.app.store_price(&store.url) {
                     r = r.push(price(p));
                 }
-                r = r.push(text(store.said()).size(13).color(MUTED));
+                r = r.push(text(store.said()).size(13).color(muted()));
                 c = c.push(r);
             }
             if let Some(said) = stores_18 {
@@ -468,7 +541,7 @@ impl Gui {
                 for (label, url) in links {
                     r = r.push(link(format!("{label} ↗"), Some(open_url(url))));
                 }
-                c = c.push(column![text(said).size(13).color(TEXT), r.wrap()].spacing(2));
+                c = c.push(column![text(said).size(13).color(ink()), r.wrap()].spacing(2));
             }
             if let Some(said) = adult_said {
                 c = c.push(weak(said));
@@ -480,14 +553,15 @@ impl Gui {
             .and_then(|v| v.description.clone())
             .or(v.description.clone())
         {
-            rest = rest
-                .push(container(text(desc).size(14).line_height(1.55).color(MUTED)).max_width(920));
+            rest = rest.push(
+                container(text(desc).size(14).line_height(1.55).color(muted())).max_width(920),
+            );
         }
         if let Some((Loaded::Failed(e), _)) = s.details.get(&id) {
             rest = rest.push(error_text(format!("Couldn't read VNDB: {e}")));
         }
         iced::widget::scrollable(
-            column![back, gap(10.0), hero, gap(20.0), rest, gap(20.0)].padding([18, side]),
+            column![back, gap(10.0), hero, gap(20.0), rest, gap(20.0)].padding([18.0, side]),
         )
         .height(Fill)
         .style(scroll_style)
@@ -518,7 +592,7 @@ impl Gui {
         }
         let vote = entry.and_then(|e| e.vote);
         let mut votes = Row::new().spacing(4).align_y(Alignment::Center);
-        votes = votes.push(text("Your vote").size(13).color(MUTED));
+        votes = votes.push(text("Your vote").size(13).color(muted()));
         for n in 1..=10u8 {
             votes = votes.push(chip(
                 n.to_string(),
@@ -553,16 +627,16 @@ impl Gui {
             c = c.push(
                 text(crate::app::vn_ui::playtime_said(secs, last))
                     .size(13)
-                    .color(MUTED),
+                    .color(muted()),
             );
         }
         if let Some(d) = s.downloads.get(&id) {
             let what = d.said();
             c = c.push(
                 column![
-                    text(what).size(13).color(MUTED),
+                    text(what).size(13).color(muted()),
                     row![
-                        container(bar(d.progress.fraction(), ACCENT, 8.0)).width(w(360.0)),
+                        container(bar(d.progress.fraction(), accent(), 8.0)).width(w(360.0)),
                         secondary("Cancel", Some(vn(VnAction::CancelDownload(id)))),
                     ]
                     .spacing(10)
@@ -738,7 +812,7 @@ impl Gui {
         let dlcs = self.app.vn_dlcs(id);
         if !dlcs.is_empty() {
             let busy = s.downloads.contains_key(&id);
-            c = c.push(text("DLC").size(14).font(SEMI).color(TEXT));
+            c = c.push(text("DLC").size(14).font(semi()).color(ink()));
             for d in dlcs {
                 let title = d.dlc.title.clone();
                 if !d.owned {
@@ -915,7 +989,12 @@ impl Gui {
         }
         c = c
             .push(rule())
-            .push(text("Download a version").size(15).font(SEMI).color(TEXT))
+            .push(
+                text("Download a version")
+                    .size(15)
+                    .font(semi())
+                    .color(ink()),
+            )
             .push(weak(
                 "Proton-GE, Proton-CachyOS, and Wine (Kron4ek's builds: plain, Staging and \
                  Staging-TkG), from their releases on GitHub.",
@@ -1093,7 +1172,7 @@ impl Gui {
     pub(super) fn vn_settings(&self) -> Element<'_, Message> {
         let s = &self.app.vn;
         let a = &s.accounts;
-        let mut vndb = column![text("VNDB").size(15).font(SEMI).color(TEXT)].spacing(8);
+        let mut vndb = column![text("VNDB").size(15).font(semi()).color(ink())].spacing(8);
         match &a.vndb {
             Some(acc) => {
                 vndb = vndb.push(
@@ -1146,7 +1225,7 @@ impl Gui {
                     ]));
             }
         }
-        let mut steam = column![text("Steam").size(15).font(SEMI).color(TEXT)].spacing(8);
+        let mut steam = column![text("Steam").size(15).font(semi()).color(ink())].spacing(8);
         match &a.steam {
             Some(acc) => {
                 let set = |k: String| edit(move |g| g.app.vn.typed_steam_key = k.clone());
@@ -1221,7 +1300,7 @@ impl Gui {
                 );
             }
         }
-        let mut gog_box = column![text("GOG").size(15).font(SEMI).color(TEXT)].spacing(8);
+        let mut gog_box = column![text("GOG").size(15).font(semi()).color(ink())].spacing(8);
         match &a.gog {
             Some(acc) => {
                 gog_box = gog_box
@@ -1282,7 +1361,7 @@ impl Gui {
         }
         // JAST: its games downloaded and set up here; their patches put in
         // games from any store.
-        let mut jast_box = column![text("JAST").size(15).font(SEMI).color(TEXT)].spacing(8);
+        let mut jast_box = column![text("JAST").size(15).font(semi()).color(ink())].spacing(8);
         match &a.jast {
             Some(acc) => {
                 jast_box = jast_box.push(
@@ -1334,7 +1413,7 @@ impl Gui {
             }
         }
         // itch.io: an API key of yours (its official API).
-        let mut itch_box = column![text("itch.io").size(15).font(SEMI).color(TEXT)].spacing(8);
+        let mut itch_box = column![text("itch.io").size(15).font(semi()).color(ink())].spacing(8);
         match &a.itch {
             Some(acc) => {
                 itch_box = itch_box.push(
@@ -1406,7 +1485,7 @@ impl Gui {
             if shop.adult() && !self.app.adult_on() {
                 continue;
             }
-            let mut b = column![text(shop.name()).size(15).font(SEMI).color(TEXT)].spacing(8);
+            let mut b = column![text(shop.name()).size(15).font(semi()).color(ink())].spacing(8);
             if a.shops.contains_key(&shop) {
                 let n = s.shop_items.get(&shop).map_or(0, Vec::len);
                 b = b.push(
@@ -1460,16 +1539,17 @@ impl Gui {
 /// and how much off.
 fn price<'a>(p: &crate::vn::prices::Price) -> Element<'a, Message> {
     type Span<'s> = iced::advanced::text::Span<'s, ()>;
-    let now: Span = span(p.now_said())
-        .font(SEMI)
-        .color(if p.was.is_some() { GREEN } else { TEXT });
+    let now: Span =
+        span(p.now_said())
+            .font(semi())
+            .color(if p.was.is_some() { green() } else { ink() });
     let spans: Vec<Span> = match p.sale_said() {
         Some((was, off)) => vec![
-            span(was).color(MUTED).strikethrough(true),
+            span(was).color(muted()).strikethrough(true),
             span("  "),
             now,
             span("  "),
-            span(off).font(SEMI).color(GREEN),
+            span(off).font(semi()).color(green()),
         ],
         None => vec![now],
     };
@@ -1567,7 +1647,7 @@ impl Gui {
             ),
         ]
         .spacing(10);
-        let label = |t: &str| text(t.to_owned()).size(13).font(SEMI).color(MUTED);
+        let label = |t: &str| text(t.to_owned()).size(13).font(semi()).color(muted());
         let state = |list: &[(u8, crate::browse::Choice)], k: u8| {
             list.iter().find(|(x, _)| *x == k).map(|(_, c)| *c)
         };

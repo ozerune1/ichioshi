@@ -27,7 +27,7 @@
   let url = $derived(src && tries ? `${src}${src.includes("?") ? "&" : "?"}try=${tries}` : src);
 </script>
 
-<div class="poster" style="aspect-ratio: {ratio}; border-radius: {radius}px">
+<div class="poster" style="aspect-ratio: {ratio}; border-radius: var(--r-cover, {radius}px)">
   {#if url && !failed}<img src={url} alt="" loading="lazy" onerror={missed} />{/if}
 </div>
 

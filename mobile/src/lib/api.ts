@@ -11,7 +11,12 @@ export type Field = { value: string; id: string };
 
 export type Note = { text: string; error: boolean } | null;
 
+/** How the app looks: a theme's name (its styles in themes.css) and its
+ *  colours, as CSS variables. */
+export type Theme = { key: string; vars: Record<string, string> };
+
 export type View = {
+  theme: Theme;
   page: any;
   /** Opens the search page. */
   search: string;

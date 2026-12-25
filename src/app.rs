@@ -132,6 +132,8 @@ struct Settings {
     /// theirs, deleted here once you're done with them (off unless you
     /// turn it on).
     delete_finished: bool,
+    /// How the app looks.
+    theme: crate::look::Look,
 }
 
 impl Default for Settings {
@@ -158,6 +160,7 @@ impl Default for Settings {
             novel_font: 18.0,
             controller: Default::default(),
             delete_finished: false,
+            theme: Default::default(),
         }
     }
 }
@@ -647,6 +650,9 @@ enum Action {
         episode: u32,
     },
     OpenLanguages,
+    /// The themes to pick from; and one of them, picked.
+    OpenThemes,
+    SetTheme(crate::look::Look),
     SetSeriesPrefs {
         id: u64,
         prefs: Option<crate::prefs::LangPrefs>,
@@ -1395,11 +1401,11 @@ impl App {
         }
     }
 
-    /// Close whatever dialog is open (Escape).
-    /// Close whichever dialog is open: was one?
+    /// Close whichever dialog is open (Escape): was one?
     pub(super) fn close_any_dialog(&mut self) -> bool {
         let open = self.confirm_delete.is_some()
             || self.pages.languages.is_some()
+            || self.pages.themes
             || self.usenet.dialog.is_some()
             || self.drive.browser.is_some()
             || self.discussion.is_some()
@@ -1411,6 +1417,7 @@ impl App {
     fn close_dialogs(&mut self) {
         self.confirm_delete = None;
         self.pages.languages = None;
+        self.pages.themes = false;
         self.usenet.dialog = None;
         self.drive.browser = None;
         self.discussion = None;
@@ -1918,6 +1925,11 @@ impl App {
                 self.delete_one(DeleteTarget::Episode(id, episode))
             }
             Action::OpenLanguages => self.pages.languages = Some(self.settings.prefs.clone()),
+            Action::OpenThemes => self.pages.themes = true,
+            Action::SetTheme(look) => {
+                self.settings.theme = look;
+                self.save_settings();
+            }
             Action::SetSeriesPrefs { id, prefs } => self.set_series_prefs(id, prefs),
             Action::RemuxLibrary { id, files } => self.remux_library(id, files),
             // The servers download whole releases themselves (18+ anime

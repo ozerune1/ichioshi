@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use iced::widget::{Column, column, container, row, space, text};
+use iced::widget::{Column, column, container, row, space};
 use iced::{Alignment, Element, Fill, Length};
 
 use super::series::{header_row, with_tip};
@@ -141,18 +141,18 @@ impl Gui {
                     names.join(", ")
                 ))
                 .size(13)
-                .color(GOLD)
+                .color(gold())
                 .into(),
                 why,
             ));
         }
         let tracks = card(
             column![
-                text("Audio").size(16).font(SEMI).color(TEXT),
+                text("Audio").size(16).font(semi()).color(ink()),
                 language_pick(analysis, Kind::Audio, rp.audio_lang.clone(), locked),
                 track_choice(rp, analysis, Kind::Audio, locked),
                 gap(6.0),
-                text("Subtitles").size(16).font(SEMI).color(TEXT),
+                text("Subtitles").size(16).font(semi()).color(ink()),
                 language_pick(analysis, Kind::Subtitles, rp.sub_lang.clone(), locked),
                 track_choice(rp, analysis, Kind::Subtitles, locked),
             ]
@@ -210,7 +210,7 @@ fn language_pick<'a>(
     }));
     let current = options.iter().find(|o| o.code == selected).cloned();
     row![
-        text("Language").size(13).color(MUTED).width(80),
+        text("Language").size(13).color(muted()).width(80),
         dropdown(options, current, move |o: LangPick| {
             if locked {
                 Message::Wake
@@ -263,7 +263,7 @@ fn track_choice<'a>(
         let mut item = column![
             row![
                 radio_dot(on),
-                text(label).size(13).color(if on { TEXT } else { MUTED })
+                text(label).size(13).color(if on { ink() } else { muted() })
             ]
             .spacing(10)
             .align_y(Alignment::Center)
@@ -277,10 +277,12 @@ fn track_choice<'a>(
                 .collect::<Vec<_>>()
                 .join("  ");
             item = item.push(
-                container(text(clip(&preview, 160)).size(12).color(FAINT)).padding(iced::Padding {
-                    left: 26.0,
-                    ..Default::default()
-                }),
+                container(text(clip(&preview, 160)).size(12).color(faint())).padding(
+                    iced::Padding {
+                        left: 26.0,
+                        ..Default::default()
+                    },
+                ),
             );
         }
         let sig = cand.sig.clone();
@@ -299,7 +301,7 @@ fn track_choice<'a>(
                     .width(Fill)
                     .style(move |_| {
                         fill(if on {
-                            ACCENT.scale_alpha(0.1)
+                            accent().scale_alpha(0.1)
                         } else {
                             iced::Color::TRANSPARENT
                         })
@@ -320,17 +322,17 @@ fn radio_dot<'a>(on: bool) -> Element<'a, Message> {
         container(space())
             .width(8)
             .height(8)
-            .style(|_| pill(iced::Color::WHITE))
+            .style(|_| pill(on_accent()))
     } else {
         container(space())
     })
     .center(16)
     .style(move |_| container::Style {
-        background: Some(fill_color(if on { ACCENT } else { SURFACE2 })),
+        background: Some(fill_color(if on { accent() } else { surface2() })),
         border: iced::Border {
-            color: if on { ACCENT } else { LINE },
+            color: if on { accent() } else { line_color() },
             width: 1.0,
-            radius: 999.0.into(),
+            radius: round(ROUND).into(),
         },
         ..Default::default()
     })
@@ -352,11 +354,11 @@ fn remux_controls<'a>(rp: &'a RemuxPage, plan: &[PlannedFile]) -> Element<'a, Me
                 .sum::<f32>()
                 / runnable.max(1) as f32;
             row![
-                bar(progress, ACCENT, 8.0).length(if compact() { 150 } else { 320 }),
+                container(bar(progress, accent(), 8.0)).width(if compact() { 150 } else { 320 }),
                 text(format!("{:.0}%", progress * 100.0))
                     .size(13)
-                    .font(SEMI)
-                    .color(TEXT),
+                    .font(semi())
+                    .color(ink()),
                 secondary("Cancel", Some(act(Action::CancelRemux))),
             ]
             .spacing(12)
@@ -422,24 +424,28 @@ fn episode_table<'a>(rp: &'a RemuxPage, plan: &[PlannedFile]) -> Element<'a, Mes
         let state: Element<'_, Message> = match rp.run.as_ref().and_then(|r| r.states.get(i)) {
             Some(FileState::Waiting) => weak("Waiting").into(),
             Some(FileState::Running(f)) => row![
-                bar(*f, ACCENT, 5.0).length(120),
-                text(format!("{:.0}%", f * 100.0)).size(12).color(MUTED)
+                container(bar(*f, accent(), 5.0)).width(120),
+                text(format!("{:.0}%", f * 100.0)).size(12).color(muted())
             ]
             .spacing(8)
             .align_y(Alignment::Center)
             .into(),
-            Some(FileState::Done) => text("Done").size(12).font(SEMI).color(GREEN).into(),
+            Some(FileState::Done) => text("Done").size(12).font(semi()).color(green()).into(),
             Some(FileState::Failed(e)) => {
-                with_tip(text("Failed").size(12).color(RED).into(), e.clone())
+                with_tip(text("Failed").size(12).color(red()).into(), e.clone())
             }
-            Some(FileState::Skipped(why)) => {
-                text(format!("Skipped: {why}")).size(12).color(GOLD).into()
-            }
+            Some(FileState::Skipped(why)) => text(format!("Skipped: {why}"))
+                .size(12)
+                .color(gold())
+                .into(),
             Some(FileState::Cancelled) => weak("Cancelled").into(),
             None => match item.problem() {
-                Some(p) => text(format!("Will skip: {p}")).size(12).color(GOLD).into(),
+                Some(p) => text(format!("Will skip: {p}"))
+                    .size(12)
+                    .color(gold())
+                    .into(),
                 None if !item.notes.is_empty() => {
-                    text(item.notes.join("; ")).size(12).color(GOLD).into()
+                    text(item.notes.join("; ")).size(12).color(gold()).into()
                 }
                 None => space().into(),
             },
@@ -457,28 +463,28 @@ fn episode_table<'a>(rp: &'a RemuxPage, plan: &[PlannedFile]) -> Element<'a, Mes
             rows = rows.push(
                 container(
                     column![
-                        text(name).size(13).color(TEXT),
+                        text(name).size(13).color(ink()),
                         text(format!("Audio {audio} · subtitles {subtitles}"))
                             .size(12)
-                            .color(MUTED),
+                            .color(muted()),
                         state,
                     ]
                     .spacing(4),
                 )
                 .padding([8, 12])
                 .width(Fill)
-                .style(|_| fill(SURFACE.scale_alpha(0.6))),
+                .style(|_| fill(surface().scale_alpha(0.6))),
             );
             continue;
         }
         let cells = row![
             container(with_tip(
-                text(name).size(13).color(TEXT).into(),
+                text(name).size(13).color(ink()).into(),
                 format!("From {}", item.input.display())
             ))
             .width(widths[0]),
-            container(text(audio).size(12).color(MUTED)).width(widths[1]),
-            container(text(subtitles).size(12).color(MUTED)).width(widths[2]),
+            container(text(audio).size(12).color(muted())).width(widths[1]),
+            container(text(subtitles).size(12).color(muted())).width(widths[2]),
             container(state).width(widths[3]),
         ]
         .spacing(12)
@@ -487,7 +493,7 @@ fn episode_table<'a>(rp: &'a RemuxPage, plan: &[PlannedFile]) -> Element<'a, Mes
             container(cells)
                 .padding([8, 12])
                 .width(Fill)
-                .style(|_| fill(SURFACE.scale_alpha(0.6))),
+                .style(|_| fill(surface().scale_alpha(0.6))),
         );
     }
     column![section("Episodes", None), rows].into()

@@ -2,7 +2,7 @@
 //! Google Drive (if that's set up) episode by episode, never zipped.
 
 use chrono::Local;
-use iced::widget::{Column, column, container, row, space, text};
+use iced::widget::{Column, column, container, row, space};
 use iced::{Alignment, Element, Fill};
 
 use super::series::with_tip;
@@ -73,12 +73,12 @@ impl Gui {
                 .map_or(name.as_str(), |(stem, _)| stem)
                 .to_owned();
             let size: Element<'_, Message> = match sizes[i] {
-                Some(s) => text(fmt_bytes(s)).size(12).color(FAINT).into(),
-                None => text("File missing").size(12).color(RED).into(),
+                Some(s) => text(fmt_bytes(s)).size(12).color(faint()).into(),
+                None => text("File missing").size(12).color(red()).into(),
             };
             let enabled = !exporting;
             let name = with_tip(
-                text(shown).size(14).color(TEXT).into(),
+                text(shown).size(14).color(ink()).into(),
                 item.path.display().to_string(),
             );
             let tools = row![
@@ -109,7 +109,7 @@ impl Gui {
                 container(entry)
                     .padding([8, 14])
                     .width(Fill)
-                    .style(|_| card_style(SURFACE)),
+                    .style(|_| card_style(surface())),
             );
         }
         c = c.push(list);
@@ -142,11 +142,15 @@ impl Gui {
             .spacing(10);
             let run: Element<'_, Message> = match &pp.export {
                 Some(run) if run.running() => row![
-                    bar(run.progress, ACCENT, 8.0).length(if compact() { 150 } else { 300 }),
+                    container(bar(run.progress, accent(), 8.0)).width(if compact() {
+                        150
+                    } else {
+                        300
+                    }),
                     text(format!("{:.0}%", run.progress * 100.0))
                         .size(13)
-                        .font(SEMI)
-                        .color(TEXT),
+                        .font(semi())
+                        .color(ink()),
                     secondary("Cancel", Some(act(Action::CancelExport))),
                 ]
                 .spacing(12)
@@ -180,7 +184,7 @@ impl Gui {
                                         path.file_name().unwrap_or_default().to_string_lossy()
                                     ))
                                     .size(13)
-                                    .color(GREEN),
+                                    .color(green()),
                                 )
                                 .push(desktop_only(small(
                                     "Open folder",
@@ -198,18 +202,14 @@ impl Gui {
                 }
             };
             export = export.push(run);
-            c = c.push(gap(8.0)).push(card(
-                column![text("Export").size(17).font(SEMI).color(TEXT), export].spacing(14),
-            ));
+            c = c
+                .push(gap(8.0))
+                .push(card(column![box_title("Export"), export].spacing(14)));
         }
         c = c.push(self.remuxes_section(pp));
         if DESKTOP {
             c = c.push(card(
-                column![
-                    text("Google Drive").size(17).font(SEMI).color(TEXT),
-                    self.drive_section(true),
-                ]
-                .spacing(14),
+                column![box_title("Google Drive"), self.drive_section(true),].spacing(14),
             ));
         }
         page(c)
@@ -224,7 +224,7 @@ impl Gui {
         let mut c = column![
             row![
                 column![
-                    text("Remuxed copies").size(17).font(SEMI).color(TEXT),
+                    box_title("Remuxed copies"),
                     weak(format!(
                         "{count} episode{} · {} · kept in {} until you delete them (the \
                          episodes in your library are separate, and stay)",
@@ -256,7 +256,7 @@ impl Gui {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 let listed = self.app.playlist.items.iter().any(|i| &i.path == path);
                 let add: Element<'_, Message> = if listed {
-                    text("In playlist").size(12).color(FAINT).into()
+                    text("In playlist").size(12).color(faint()).into()
                 } else {
                     small(
                         "+ Playlist",
@@ -266,9 +266,9 @@ impl Gui {
                         })),
                     )
                 };
-                let name = text(name.into_owned()).size(13).color(TEXT).width(Fill);
+                let name = text(name.into_owned()).size(13).color(ink()).width(Fill);
                 let tools = row![
-                    text(fmt_bytes(*len)).size(12).color(FAINT),
+                    text(fmt_bytes(*len)).size(12).color(faint()),
                     add,
                     small("Delete…", Some(act(Action::AskDeleteRemux(path.clone())))),
                 ]
@@ -289,7 +289,7 @@ impl Gui {
                     column![
                         row![
                             column![
-                                text(&r.name).size(14).font(SEMI).color(TEXT),
+                                text(&r.name).size(14).font(semi()).color(ink()),
                                 weak(format!(
                                     "{} episode{} · {}",
                                     r.files.len(),
@@ -316,7 +316,7 @@ impl Gui {
                 )
                 .padding([10, 14])
                 .width(Fill)
-                .style(|_| card_style(SURFACE)),
+                .style(|_| card_style(surface())),
             );
         }
         card(c)

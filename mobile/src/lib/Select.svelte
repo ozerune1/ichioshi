@@ -20,7 +20,7 @@
   .select { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
   .name { font-size: 13px; color: var(--muted); }
   select {
-    padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
+    padding: 10px 12px; border-radius: var(--r10, 10px); border: 1px solid var(--line);
     background: var(--surface); color: var(--text); font-size: 14px; min-width: 0;
   }
 </style>

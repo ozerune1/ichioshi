@@ -54,6 +54,10 @@ pub(super) fn harness(base: &Path, state_dir: &Path) -> Harness {
     let mut app = App::create(rt.handle().clone(), state_dir.to_owned(), waker);
     app.settings.library_dir = base.join("library");
     app.settings.download_dir = base.join("downloads");
+    // THEME=neon: any test's screens in that theme.
+    if let Ok(key) = std::env::var("THEME") {
+        app.settings.theme = crate::look::Look::from_key(&key).expect("one of the themes");
+    }
     let mut gui = Gui::with(app, wake);
     let _ = gui.duties();
     Harness { gui, _rt: rt }
@@ -64,6 +68,7 @@ fn settings() -> iced::Settings {
         default_font: INTER,
         fonts: super::style::FONTS
             .iter()
+            .chain(super::look::THEME_FONTS)
             .map(|f| std::borrow::Cow::Borrowed(*f))
             .collect(),
         ..Default::default()
@@ -80,6 +85,12 @@ thread_local! {
 const PHONE: (f32, f32) = (412.0, 1500.0);
 
 pub(super) fn set_size(w: f32, h: f32) {
+    // (Some themes' pages are taller than Studio's.)
+    let h = if std::env::var_os("THEME").is_some() {
+        (h * 1.5).min(4000.0).max(h)
+    } else {
+        h
+    };
     SIZE.with(|s| s.set((w, h)));
 }
 
@@ -216,7 +227,9 @@ pub(super) fn fetch_images(h: &mut Harness) {
 
 /// A screenshot, once images are in.
 pub(super) fn snapshot(gui: &Gui, path: &Path) {
-    snapshot_after(gui, path, 4);
+    // SHOT_TRIES=0: sooner, for pages with no pictures.
+    let tries = std::env::var("SHOT_TRIES").ok();
+    snapshot_after(gui, path, tries.and_then(|t| t.parse().ok()).unwrap_or(4));
 }
 
 /// A screenshot after `tries` draws, a tenth of a second apart (large
@@ -391,6 +404,125 @@ fn library_screens() {
         ],
     );
     snapshot(&h, &out.join("8-playlist"));
+}
+
+/// Settings › Theme: every theme's in the picker, drawn small; one click
+/// wears it, and it's still worn the next time.
+#[test]
+fn picks_a_theme() {
+    use crate::look::Look;
+    let base = tempfile::tempdir().unwrap();
+    let state = one_series(base.path(), &[]);
+    let mut h = harness(base.path(), &state);
+    h.app.settings.theme = Look::default();
+    h.app.page = Page::Settings;
+    assert!(shows(&h, "Studio"), "the one worn, in Settings");
+    click(&mut h, "Choose a theme…");
+    for look in Look::ALL {
+        assert!(shows(&h, look.name()), "{} in the picker", look.name());
+    }
+    click(&mut h, "Glass");
+    assert_eq!(h.app.settings.theme.key(), "glass");
+    assert!(shows(&h, "Done"), "still open, to try another");
+    click(&mut h, "Done");
+    assert!(!shows(&h, "Done"));
+    // The menu's the same in all of them, whatever's drawn around it.
+    for look in Look::ALL {
+        send(&mut h, [act(Action::SetTheme(*look))]);
+        click(&mut h, "Downloads");
+        assert!(matches!(h.app.page, Page::Downloads), "{}", look.name());
+        click(&mut h, "Settings");
+        assert!(matches!(h.app.page, Page::Settings), "{}", look.name());
+    }
+    drop(h);
+    let h = harness(base.path(), &state);
+    if std::env::var_os("THEME").is_none() {
+        assert_eq!(Some(&h.app.settings.theme), Look::ALL.last(), "saved");
+    }
+}
+
+/// `DEMO_DIR=<demo library>`, `LIVE_TEST_DIR=<folder>`: each theme on the
+/// pages it changes most (`THEMES=glass,neon`: only those).
+#[test]
+#[ignore = "needs DEMO_DIR"]
+fn theme_screens() {
+    let _net = crate::mock_http::real();
+    let base = tempfile::tempdir().unwrap();
+    let Some(mut h) = demo(base.path()) else {
+        return;
+    };
+    // Some way into the first two.
+    let first: Vec<u64> = (h.app.library.series.iter())
+        .filter(|s| {
+            (h.app.tracking.shown(s.anilist_id))
+                .is_some_and(|e| e.status == crate::tracking::Status::Watching)
+        })
+        .map(|s| s.anilist_id)
+        .take(2)
+        .collect();
+    for id in &first {
+        let s = h
+            .app
+            .library
+            .series
+            .iter_mut()
+            .find(|s| s.anilist_id == *id);
+        let next = crate::app::watching::up_next(s.as_ref().unwrap(), 1..=99, None);
+        s.unwrap().watched.insert(
+            next.unwrap_or(1),
+            Watch {
+                position: 610.0,
+                duration: 1420.0,
+                ..Watch::default()
+            },
+        );
+    }
+    let out = std::env::var_os("LIVE_TEST_DIR").map_or(base.path().join("screens"), |d| {
+        PathBuf::from(d).join("themes")
+    });
+    std::fs::create_dir_all(&out).unwrap();
+    let only = std::env::var("THEMES").unwrap_or_default();
+    let pages = std::env::var("PAGES").unwrap_or_else(|_| "library,series,settings".into());
+    for look in crate::look::Look::ALL {
+        if !only.is_empty() && !only.split(',').any(|k| k == look.key()) {
+            continue;
+        }
+        h.app.settings.theme = *look;
+        for page in pages.split(',') {
+            match page {
+                "series" => {
+                    let id = first
+                        .first()
+                        .copied()
+                        .unwrap_or_else(|| h.app.library.series[0].anilist_id);
+                    send(&mut h, [act(Action::OpenSeries(id))]);
+                }
+                "settings" => h.app.page = Page::Settings,
+                "downloads" => h.app.page = Page::Downloads,
+                "themes" => {
+                    h.app.page = Page::Settings;
+                    send(&mut h, [act(Action::OpenThemes)]);
+                }
+                _ => h.app.page = Page::Home,
+            }
+            let file = out.join(format!("{}-{page}", look.key()));
+            snapshot(&h, &file);
+            // (The dialog of them, scrolled.)
+            if page == "themes" && only == look.key() {
+                let mut ui = simulator(&h);
+                ui.point_at(iced::Point::new(720.0, 500.0));
+                for n in 1..5 {
+                    let delta = iced::mouse::ScrollDelta::Pixels { x: 0.0, y: -560.0 };
+                    ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+                        delta,
+                    })]);
+                    let shot = ui.snapshot(&Theme::Dark).unwrap();
+                    let name = format!("{}-{page}{n}", look.key());
+                    let _ = shot.matches_image(out.join(name));
+                }
+            }
+        }
+    }
 }
 
 // ── The player ────────────────────────────────────────────────────────

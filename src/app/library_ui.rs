@@ -756,6 +756,8 @@ pub(super) struct PagesState {
     pub(super) details: HashMap<u64, Details>,
     /// The library's languages, while being changed.
     pub(super) languages: Option<LangPrefs>,
+    /// Whether the themes to pick from are open.
+    pub(super) themes: bool,
     /// The files of releases on series pages, by Nyaa ID.
     pub(super) release_files: HashMap<TorrentId, ReleaseFiles>,
 }
@@ -1535,6 +1537,18 @@ pub(super) fn airing_line(d: &Details) -> Option<String> {
         "HIATUS" => "On hiatus".to_owned(),
         other => title_case(other),
     })
+}
+
+/// [`airing_line`], to fit on one line under a poster.
+pub(super) fn airing_short(d: &Details) -> Option<String> {
+    if let Some((episode, at)) = d.next_episode {
+        let when = chrono::DateTime::from_timestamp(at, 0)?.with_timezone(&chrono::Local);
+        return Some(format!(
+            "Ep {episode} · {}",
+            when.format("%a %-d %b, %H:%M")
+        ));
+    }
+    airing_line(d)
 }
 
 fn title_case(s: &str) -> String {

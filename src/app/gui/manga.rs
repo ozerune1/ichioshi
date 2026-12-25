@@ -1,7 +1,7 @@
 //! Manga: a manga's page (what it is, your lists, the library, what
 //! AniList's users recommend) and the manga library.
 
-use iced::widget::{Column, Row, column, container, mouse_area, row, space, stack, text};
+use iced::widget::{Column, Row, column, container, mouse_area, row, space, stack};
 use iced::{Alignment, Background, Color, Element, Fill, gradient};
 
 use super::series::open_url;
@@ -15,6 +15,7 @@ use crate::media::MediaKind;
 use crate::tracking::Status;
 
 use super::style::*;
+use super::tiles::{self, Poster};
 
 /// A manga action, as a message.
 fn manga(a: MangaAction) -> Message {
@@ -50,13 +51,17 @@ impl std::fmt::Display for TypePick {
 impl Gui {
     pub(super) fn manga_page<'a>(&'a self, mp: &'a MangaPage) -> Element<'a, Message> {
         let id = mp.media.id;
-        let side = if compact() { 14 } else { 36 };
-        let mut rest = Column::new().spacing(28).padding([8, side]);
+        let side = if compact() {
+            14.0
+        } else {
+            super::style::side()
+        };
+        let mut rest = Column::new().spacing(28).padding([8.0, side]);
         rest = rest.push(self.manga_actions(mp));
         if let Some(d) = self.app.details(id) {
             if let Some(desc) = d.description.clone() {
                 rest = rest.push(
-                    container(text(desc).size(14).line_height(1.55).color(MUTED)).max_width(920),
+                    container(text(desc).size(14).line_height(1.55).color(muted())).max_width(920),
                 );
             }
             if !d.staff.is_empty() {
@@ -64,8 +69,8 @@ impl Gui {
                 for (name, role) in &d.staff {
                     staff = staff.push(
                         row![
-                            text(name.clone()).size(13).font(SEMI).color(TEXT),
-                            text(role.clone()).size(13).color(MUTED),
+                            text(name.clone()).size(13).font(semi()).color(ink()),
+                            text(role.clone()).size(13).color(muted()),
                         ]
                         .spacing(10),
                     );
@@ -99,6 +104,7 @@ impl Gui {
                 .or(details.and_then(|d| d.banner.as_deref())),
         );
         let backdrop: Element<'_, Message> = match banner {
+            art if !studio() => tiles::hero_art(art, hero),
             Some(h) => iced::widget::image(h)
                 .width(Fill)
                 .height(hero)
@@ -107,20 +113,22 @@ impl Gui {
             None => container(space())
                 .width(Fill)
                 .height(hero)
-                .style(|_| fill(SURFACE))
+                .style(|_| fill(surface()))
                 .into(),
         };
         let shade = container(space())
             .width(Fill)
             .height(hero)
             .style(|_| container::Style {
-                background: Some(Background::Gradient(
-                    gradient::Linear::new(std::f32::consts::PI)
-                        .add_stop(0.0, Color { a: 0.35, ..BG })
-                        .add_stop(0.55, Color { a: 0.75, ..BG })
-                        .add_stop(1.0, BG)
-                        .into(),
-                )),
+                background: studio().then(|| {
+                    Background::Gradient(
+                        gradient::Linear::new(std::f32::consts::PI)
+                            .add_stop(0.0, Color { a: 0.35, ..bg() })
+                            .add_stop(0.55, Color { a: 0.75, ..bg() })
+                            .add_stop(1.0, bg())
+                            .into(),
+                    )
+                }),
                 ..Default::default()
             });
         let back_to = match &mp.back {
@@ -128,13 +136,13 @@ impl Gui {
             None => mp.origin.name().to_owned(),
         };
         let back = iced::widget::button(
-            row![text("←").size(14), text(back_to).size(13).font(MEDIUM)].spacing(6),
+            row![text("←").size(14), text(back_to).size(13).font(medium())].spacing(6),
         )
         .padding([7, 12])
         .on_press(act(Action::Back))
         .style(|_, _| iced::widget::button::Style {
-            background: Some(fill_color(Color { a: 0.6, ..BG })),
-            text_color: TEXT,
+            background: Some(fill_color(Color { a: 0.6, ..bg() })),
+            text_color: ink(),
             border: rounded(8.0),
             ..Default::default()
         });
@@ -152,9 +160,9 @@ impl Gui {
         let mut genres = Row::new().spacing(6);
         for g in genres_of.iter().take(6) {
             genres = genres.push(
-                container(text(g.clone()).size(12).font(MEDIUM).color(TEXT))
+                container(text(g.clone()).size(12).font(medium()).color(ink()))
                     .padding([4, 10])
-                    .style(|_| pill(Color::WHITE.scale_alpha(0.1))),
+                    .style(|_| genre_style()),
             );
         }
         // A gallery's page is nhentai's.
@@ -168,14 +176,9 @@ impl Gui {
                 Some(open_url(MediaKind::Manga.anilist_url(m.id)))
             ),
         }];
-        let mut titles = column![
-            text(m.title().to_owned())
-                .size(if small { 24 } else { 34 })
-                .font(BOLD)
-                .color(Color::WHITE),
-        ]
-        .spacing(2)
-        .width(Fill);
+        let mut titles = column![hero_title(m.title().to_owned(), tiles::room() - 200.0),]
+            .spacing(2)
+            .width(Fill);
         if let Some(alt) = m
             .romaji
             .clone()
@@ -183,12 +186,16 @@ impl Gui {
             .or(m.native.clone())
             .or(details.and_then(|d| d.native.clone()))
         {
-            titles = titles.push(text(alt).size(14).color(MUTED));
+            titles = titles.push(text(alt).size(14).color(muted()));
         }
         let facts = text(facts(m, details))
             .size(13)
-            .font(MEDIUM)
-            .color(Color::from_rgb8(0xc9, 0xce, 0xda));
+            .font(medium())
+            .color(if studio() {
+                Color::from_rgb8(0xc9, 0xce, 0xda)
+            } else {
+                ink()
+            });
         if small {
             let tags = genres.push(links).wrap().vertical_spacing(6);
             return stack![
@@ -219,11 +226,18 @@ impl Gui {
             column![
                 back,
                 space::vertical(),
-                row![picture(cover, 170.0, 242.0, 14.0), titles]
-                    .spacing(26)
-                    .align_y(Alignment::End)
+                row![
+                    if studio() {
+                        picture(cover, 170.0, 242.0, 14.0)
+                    } else {
+                        tiles::hero_cover(cover, 170.0, 242.0)
+                    },
+                    titles
+                ]
+                .spacing(26)
+                .align_y(Alignment::End)
             ]
-            .padding([22, 36])
+            .padding([22.0, super::style::side()])
             .height(hero),
         ]
         .into()
@@ -236,7 +250,7 @@ impl Gui {
         match self.app.manga.library.find(id) {
             Some(_) => {
                 buttons = buttons
-                    .push(badge("In your manga library", GREEN))
+                    .push(badge("In your manga library", green()))
                     .push(secondary("Remove", Some(manga(MangaAction::AskRemove(id)))));
             }
             None => {
@@ -406,18 +420,18 @@ impl Gui {
             let read = a.chapter_read(id, c, &chapters);
             let mut right = Row::new().spacing(10).align_y(Alignment::Center);
             match mark {
-                _ if read => right = right.push(text("✓ Read").size(12).color(GREEN)),
+                _ if read => right = right.push(text("✓ Read").size(12).color(green())),
                 Some(m) if m.page > 0 => {
                     right = right.push(
                         text(format!("Page {} of {}", m.page + 1, m.pages))
                             .size(12)
-                            .color(GOLD),
+                            .color(gold()),
                     )
                 }
                 _ => {}
             }
             if here && !child {
-                right = right.push(badge("Saved", GREEN));
+                right = right.push(badge("Saved", green()));
             } else if child {
             } else if a.in_saved_volume(id, c) {
                 right = right.push(badge(
@@ -425,10 +439,10 @@ impl Gui {
                         "In volume {} · saved",
                         c.volume.as_deref().unwrap_or_default()
                     ),
-                    GREEN,
+                    green(),
                 ));
             } else if coming.iter().any(|w| w.covers(c)) {
-                right = right.push(text("Coming in a torrent").size(12).color(MUTED));
+                right = right.push(text("Coming in a torrent").size(12).color(muted()));
             } else if let Some(l) = jobs.get(&c.id) {
                 right = right.push(
                     text(match &l.phase {
@@ -442,11 +456,11 @@ impl Gui {
                         Phase::Done => "Saved".to_owned(),
                     })
                     .size(12)
-                    .color(MUTED),
+                    .color(muted()),
                 );
             }
             if c.external.is_some() && !here && !a.in_saved_volume(id, c) {
-                right = right.push(text("On its publisher's site ↗").size(12).color(ACCENT));
+                right = right.push(text("On its publisher's site ↗").size(12).color(accent()));
             } else if saveable(c) {
                 right = right.push(small(
                     "Save",
@@ -526,12 +540,11 @@ impl Gui {
                 seen,
                 nav::target(
                     column![
-                        text(clip(&what, 80)).size(14).font(MEDIUM).color(if read {
-                            MUTED
-                        } else {
-                            TEXT
-                        }),
-                        text(by.join(" · ")).size(12).color(FAINT),
+                        text(clip(&what, 80))
+                            .size(14)
+                            .font(medium())
+                            .color(if read { muted() } else { ink() }),
+                        text(by.join(" · ")).size(12).color(faint()),
                     ]
                     .spacing(2)
                     .width(Fill),
@@ -546,7 +559,7 @@ impl Gui {
                 container(line)
                     .padding([8, 12])
                     .width(Fill)
-                    .style(|_| card_style(SURFACE)),
+                    .style(|_| card_style(surface())),
             )
             .on_press(reader(ReaderAction::Open { id, key }))
             .interaction(iced::mouse::Interaction::Pointer);
@@ -625,9 +638,9 @@ impl Gui {
                         column![
                             text(clip(&item.title, 110))
                                 .size(14)
-                                .font(MEDIUM)
-                                .color(TEXT),
-                            text(facts).size(12).color(FAINT),
+                                .font(medium())
+                                .color(ink()),
+                            text(facts).size(12).color(faint()),
                         ]
                         .spacing(2)
                         .width(Fill),
@@ -638,7 +651,7 @@ impl Gui {
                 )
                 .padding([8, 12])
                 .width(Fill)
-                .style(|_| card_style(SURFACE)),
+                .style(|_| card_style(surface())),
             );
         }
         c.push(rows).into()
@@ -660,8 +673,8 @@ impl Gui {
             let empty = column![
                 text(format!("Your {noun} library is empty"))
                     .size(22)
-                    .font(BOLD)
-                    .color(TEXT),
+                    .font(bold())
+                    .color(ink()),
                 weak(if kind == MediaKind::Novel {
                     "Find light novels and web novels in Discover or Search, then add them \
                      to keep them here."
@@ -775,9 +788,13 @@ impl Gui {
                 MangaFilter::Adult => s.adult,
             })
             .filter(|s| manga_type.is_none() || Some(s.kind_name()) == manga_type)
-            .filter(|s| search.is_empty() || s.title().to_lowercase().contains(&search))
-            .map(|s| self.manga_card(s));
-        let grid = Row::with_children(cards)
+            .filter(|s| search.is_empty() || s.title().to_lowercase().contains(&search));
+        if !studio() {
+            let grid = tiles::posters(cards.map(|s| self.manga_poster(s)), true);
+            let chips = (a.tracking.any() || adult_tab || typed).then(|| tiles::choices(chips));
+            return tiles::library(header, None, chips, grid);
+        }
+        let grid = Row::with_children(cards.map(|s| self.manga_card(s)))
             .spacing(if compact() { POSTER_GAP } else { 24.0 })
             .wrap()
             .vertical_spacing(if compact() { 18 } else { 28 });
@@ -786,6 +803,46 @@ impl Gui {
             body = body.push(chips.wrap().vertical_spacing(8)).push(gap(18.0));
         }
         page(body.push(grid))
+    }
+
+    /// The same as [`Gui::manga_card`], for a theme to draw.
+    fn manga_poster<'a>(&'a self, s: &'a MangaSeries) -> Poster<'a> {
+        let a = &self.app;
+        let id = s.anilist_id;
+        let details = s.details.as_ref();
+        let entry = a.tracking.shown_of(MediaKind::Manga, id);
+        let read = entry.map_or(0, |e| e.progress);
+        let total = s.chapter_count();
+        let meta = match total {
+            Some(t) if read > 0 => format!("{read} of {t} chapters read"),
+            None if read > 0 => format!("{read} chapters read"),
+            Some(t) => format!("{} · {t} chapters", s.kind_name()),
+            None => s.kind_name().to_owned(),
+        };
+        Poster {
+            art: self.images.get(
+                s.cover
+                    .as_deref()
+                    .or(details.and_then(|d| d.cover.as_deref())),
+            ),
+            title: s.title(),
+            native: details.and_then(|d| d.native.as_deref()),
+            tags: entry
+                .map(|e| {
+                    let name = e.status.label(MediaKind::Manga).to_owned();
+                    (name, status_color(e.status))
+                })
+                .into_iter()
+                .collect(),
+            marks: Vec::new(),
+            progress: match total {
+                Some(t) if t > 0 => read as f32 / t as f32,
+                _ => 0.0,
+            },
+            lines: vec![(meta, muted())],
+            under: (a.tracking.any() && !compact()).then(|| self.list_pickers(id, true)),
+            open: manga(MangaAction::OpenSaved(id)),
+        }
     }
 
     /// A manga's poster: its list status, how much is read.
@@ -808,7 +865,7 @@ impl Gui {
                 container(
                     text(e.status.label(MediaKind::Manga))
                         .size(11)
-                        .font(SEMI)
+                        .font(semi())
                         .color(Color::WHITE),
                 )
                 .padding([3, 9])
@@ -829,10 +886,10 @@ impl Gui {
                     space().height(10),
                     text(clip(s.title(), if small { 28 } else { 34 }))
                         .size(if small { 13 } else { 14 })
-                        .font(SEMI)
-                        .color(TEXT)
+                        .font(semi())
+                        .color(ink())
                         .height(if small { 34 } else { 38 }),
-                    text(meta).size(if small { 11 } else { 12 }).color(MUTED),
+                    text(meta).size(if small { 11 } else { 12 }).color(muted()),
                 ],
                 manga(MangaAction::OpenSaved(id))
             )

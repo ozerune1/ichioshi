@@ -2,7 +2,7 @@
 //! (biggest first, or untouched longest), to open, find in its folder, or
 //! delete.
 
-use iced::widget::{Column, Row, column, container, row, text};
+use iced::widget::{Column, Row, column, container, row};
 use iced::{Alignment, Color, Element, Fill};
 
 use super::{Gui, Message, act};
@@ -19,11 +19,11 @@ fn storage(a: StorageAction) -> Message {
 /// A kind's color, for its tag.
 fn color(k: &Kept) -> Color {
     match (&k.held, k.kind) {
-        (Held::Remuxed(_), _) => MUTED,
-        (_, MediaKind::Anime) => ACCENT,
-        (_, MediaKind::Manga) => BLUE,
-        (_, MediaKind::Novel) => GREEN,
-        (_, MediaKind::VisualNovel) => GOLD,
+        (Held::Remuxed(_), _) => muted(),
+        (_, MediaKind::Anime) => accent(),
+        (_, MediaKind::Manga) => blue(),
+        (_, MediaKind::Novel) => green(),
+        (_, MediaKind::VisualNovel) => gold(),
     }
 }
 
@@ -82,13 +82,13 @@ impl Gui {
         let mut info = column![
             row![
                 badge(k.label(), color(k)),
-                text(k.title.as_str()).size(15).font(SEMI).color(TEXT),
+                text(k.title.as_str()).size(15).font(semi()).color(ink()),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
             row![
-                text(fmt_bytes(k.bytes)).size(13).font(SEMI).color(TEXT),
-                text(k.what.as_str()).size(13).color(MUTED),
+                text(fmt_bytes(k.bytes)).size(13).font(semi()).color(ink()),
+                text(k.what.as_str()).size(13).color(muted()),
             ]
             .spacing(8),
         ]
@@ -96,10 +96,10 @@ impl Gui {
         .width(Fill);
         let when = k.when(now);
         if !when.is_empty() {
-            info = info.push(text(when).size(12).color(FAINT));
+            info = info.push(text(when).size(12).color(faint()));
         }
         if let Some(w) = &why {
-            info = info.push(text(w.clone()).size(12).color(GOLD));
+            info = info.push(text(w.clone()).size(12).color(gold()));
         }
         let folder = k.dirs.first().cloned();
         info = info.push(
@@ -125,7 +125,7 @@ impl Gui {
         )
         .padding(14)
         .width(Fill)
-        .style(|_| card_style(SURFACE))
+        .style(|_| card_style(surface()))
         .into()
     }
 }

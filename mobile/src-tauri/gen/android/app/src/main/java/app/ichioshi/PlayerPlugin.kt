@@ -164,6 +164,12 @@ class FullscreenArgs {
   var on: Boolean = false
 }
 
+/** The theme's bar colour ("#rrggbb"). */
+@InvokeArg
+class BarsColorArgs {
+  var color: String = ""
+}
+
 /**
  * The phone app's own player (PlayerActivity, libmpv), sending the app to
  * the background (back on its first page), and installing updates.
@@ -526,6 +532,15 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
   fun fullscreen(invoke: Invoke) {
     val args = invoke.parseArgs(FullscreenArgs::class.java)
     activity.runOnUiThread { (activity as? MainActivity)?.pageFullscreen(args.on) }
+    invoke.resolve()
+  }
+
+  /** A theme picked: the colour behind the phone's own bars. */
+  @Command
+  fun barsColor(invoke: Invoke) {
+    val args = invoke.parseArgs(BarsColorArgs::class.java)
+    val color = try { android.graphics.Color.parseColor(args.color) } catch (e: IllegalArgumentException) { null }
+    if (color != null) activity.runOnUiThread { (activity as? MainActivity)?.barsColor(color) }
     invoke.resolve()
   }
 

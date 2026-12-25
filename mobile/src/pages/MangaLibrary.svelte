@@ -103,7 +103,7 @@
         <button class="card" onclick={() => press(s.open)}>
           <div class="cover">
             <Poster src={s.cover} />
-            {#if s.status}<span class="status" style="background: var(--{s.status.key})">{s.status.name}</span>{/if}
+            {#if s.status}<span class="status" style="--status: var(--{s.status.key})">{s.status.name}</span>{/if}
           </div>
           <span class="t">{s.title}</span>
           <span class="m">{s.line}</span>
@@ -117,16 +117,16 @@
   .page { padding: 14px 16px 24px; }
   p { margin: 0 0 6px; }
   .empty { text-align: center; margin-top: 18vh; display: flex; flex-direction: column; align-items: center; gap: 8px; }
-  .search { width: 100%; margin: 10px 0 4px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }
+  .search { width: 100%; margin: 10px 0 4px; padding: 10px 14px; border-radius: var(--r10, 10px); border: 1px solid var(--line); background: var(--surface); color: var(--text); }
   .chips { display: flex; gap: 8px; overflow-x: auto; margin: 14px 0 4px; padding-bottom: 2px; }
-  .chip { flex: none; font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); }
-  .chip.on { background: var(--accent-gradient); color: white; border-color: transparent; }
-  .types { flex: none; font: inherit; font-size: 13px; padding: 7px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }
+  .chip { flex: none; font: inherit; font-size: 13px; padding: 6px 12px; border-radius: var(--pill, 999px); border: 1px solid var(--line); background: var(--surface); color: var(--muted); }
+  .chip.on { background: var(--accent-gradient); color: var(--on-accent); border-color: transparent; }
+  .types { flex: none; font: inherit; font-size: 13px; padding: 7px 10px; border-radius: var(--pill, 999px); border: 1px solid var(--line); background: var(--surface); color: var(--text); }
   .none { margin-top: 18px; text-align: center; }
   .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px 10px; margin-top: 14px; }
   .card { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 0; border: none; background: none; color: inherit; text-align: left; font: inherit; }
   .cover { position: relative; margin-bottom: 6px; }
-  .status { position: absolute; left: 6px; top: 6px; font-size: 10px; font-weight: 600; color: white; padding: 2px 7px; border-radius: 999px; }
+  .status { position: absolute; left: 6px; top: 6px; font-size: 10px; font-weight: 600; color: var(--on-status); padding: 2px 7px; border-radius: var(--pill, 999px); background: var(--status); }
   .t { font-size: 13px; font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .m { font-size: 11px; color: var(--muted); }
 </style>

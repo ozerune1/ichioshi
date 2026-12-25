@@ -57,12 +57,12 @@
   .name { font-size: 13px; color: var(--muted); }
   .row { display: flex; gap: 8px; }
   input {
-    flex: 1; min-width: 0; padding: 12px 14px; border-radius: 10px;
+    flex: 1; min-width: 0; padding: 12px 14px; border-radius: var(--r10, 10px);
     border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 15px;
   }
   input:focus { outline: none; border-color: var(--accent); }
   .eye {
-    flex: none; font: inherit; font-size: 13px; padding: 0 12px; border-radius: 10px;
+    flex: none; font: inherit; font-size: 13px; padding: 0 12px; border-radius: var(--r10, 10px);
     border: 1px solid var(--line); background: var(--surface2); color: var(--muted);
   }
 </style>

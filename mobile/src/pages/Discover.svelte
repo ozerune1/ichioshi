@@ -121,8 +121,8 @@
         <div class="cover">
           <Poster src={m.cover} />
           <span class="badges">
-            {#if m.status}<span class="pill" style="background: var(--{m.status.key})">{m.status.name}</span>{/if}
-            {#if m.in_library}<span class="pill" style="background: var(--green)">In library</span>{/if}
+            {#if m.status}<span class="pill" style="--status: var(--{m.status.key})">{m.status.name}</span>{/if}
+            {#if m.in_library}<span class="pill" style="--status: var(--green)">In library</span>{/if}
           </span>
           {#if m.score}<span class="score">★ {m.score}%</span>{/if}
         </div>
@@ -137,15 +137,15 @@
 
 <style>
   .page { padding: 12px 16px 28px; display: flex; flex-direction: column; gap: 12px; }
-  .switch { display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: var(--surface); }
+  .switch { display: flex; gap: 4px; padding: 4px; border-radius: var(--r12, 12px); background: var(--surface); }
   .bar { display: flex; gap: 10px; align-items: flex-end; }
   .grow { flex: 1; min-width: 0; }
-  .switch button { flex: 1; padding: 8px; border: none; border-radius: 9px; background: none; color: var(--muted); font: inherit; font-weight: 600; }
-  .switch button.on { background: rgba(139, 124, 255, 0.22); color: var(--text); }
+  .switch button { flex: 1; padding: 8px; border: none; border-radius: var(--r9, 9px); background: none; color: var(--muted); font: inherit; font-weight: 600; }
+  .switch button.on { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); }
   .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .choose { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; font-size: 14px; }
+  .choose { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: var(--r10, 10px); border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; font-size: 14px; }
   .choose span:first-child { flex: 1; text-align: left; }
-  .count { font-size: 12px; font-weight: 600; color: white; background: var(--accent-gradient); border-radius: 999px; padding: 1px 8px; }
+  .count { font-size: 12px; font-weight: 600; color: var(--on-accent); background: var(--accent-gradient); border-radius: var(--pill, 999px); padding: 1px 8px; }
   .caret { color: var(--muted); }
   .choices { display: flex; flex-direction: column; gap: 8px; }
   .label { margin: 6px 0 0; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--faint); }
@@ -157,13 +157,13 @@
   .card { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 0; border: none; background: none; color: inherit; text-align: left; font: inherit; }
   .cover { position: relative; margin-bottom: 6px; }
   .badges { position: absolute; top: 6px; left: 6px; right: 6px; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
-  .pill { font-size: 10px; font-weight: 600; color: white; padding: 2px 7px; border-radius: 999px; }
-  .score { position: absolute; left: 6px; bottom: 6px; font-size: 10px; font-weight: 600; color: var(--gold); background: rgba(13, 15, 20, 0.85); padding: 2px 6px; border-radius: 999px; }
+  .pill { font-size: 10px; font-weight: 600; color: var(--on-status); padding: 2px 7px; border-radius: var(--pill, 999px); background: var(--status); }
+  .score { position: absolute; left: 6px; bottom: 6px; font-size: 10px; font-weight: 600; color: var(--gold); background: color-mix(in srgb, var(--bg) 85%, transparent); padding: 2px 6px; border-radius: var(--pill, 999px); }
   .t { font-size: 13px; font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .m { font-size: 11px; color: var(--muted); }
   .faint { color: var(--faint); }
   .air { font-size: 11px; color: var(--accent); }
   .check { display: flex; align-items: center; gap: 10px; background: none; border: none; color: var(--text); font: inherit; padding: 0; }
-  .box { width: 20px; height: 20px; border-radius: 5px; border: 1px solid var(--line); background: var(--surface2); display: grid; place-items: center; font-size: 13px; }
-  .box.on { background: var(--accent); border-color: var(--accent); color: white; }
+  .box { width: 20px; height: 20px; border-radius: var(--r5, 5px); border: 1px solid var(--line); background: var(--surface2); display: grid; place-items: center; font-size: 13px; }
+  .box.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 </style>

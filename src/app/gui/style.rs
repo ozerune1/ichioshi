@@ -1,31 +1,52 @@
-//! The look ("Studio"): colors, fonts and the pieces every page is made
-//! of: buttons, fields, cards, badges, progress bars, dialogs.
+//! The pieces every page is made of (buttons, fields, cards, badges,
+//! progress bars, dialogs), in the theme's colors, letters and shapes.
 
 use iced::widget::{
     Column, Row, Space, button, checkbox, column, container, image, mouse_area, opaque, pick_list,
-    progress_bar, row, scrollable, space, stack, text, text_input,
+    progress_bar, row, scrollable, space, stack, text_input,
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Fill, Font, Length, Shadow, Theme,
-    Vector, font, gradient,
+    Vector, font,
 };
 
+use super::look::{self, color, now};
+pub(super) use super::look::{desk, studio};
+use super::paint::{self, dressed};
+use super::skin::{self, Part};
 use super::{Message, nav};
 use crate::tracking::Status;
 
-pub(super) const BG: Color = Color::from_rgb8(0x0d, 0x0f, 0x14);
-pub(super) const SIDEBAR: Color = Color::from_rgb8(0x11, 0x14, 0x1b);
-pub(super) const SURFACE: Color = Color::from_rgb8(0x17, 0x1b, 0x24);
-pub(super) const SURFACE2: Color = Color::from_rgb8(0x1f, 0x24, 0x30);
-pub(super) const LINE: Color = Color::from_rgb8(0x27, 0x2d, 0x3b);
-pub(super) const TEXT: Color = Color::from_rgb8(0xe9, 0xec, 0xf3);
-pub(super) const MUTED: Color = Color::from_rgb8(0x8b, 0x94, 0xa8);
-pub(super) const FAINT: Color = Color::from_rgb8(0x5a, 0x62, 0x74);
-pub(super) const ACCENT: Color = Color::from_rgb8(0x8b, 0x7c, 0xff);
-pub(super) const GREEN: Color = Color::from_rgb8(0x34, 0xd3, 0x99);
-pub(super) const BLUE: Color = Color::from_rgb8(0x60, 0xa5, 0xfa);
-pub(super) const GOLD: Color = Color::from_rgb8(0xfb, 0xbf, 0x24);
-pub(super) const RED: Color = Color::from_rgb8(0xf8, 0x71, 0x71);
+macro_rules! theme_colors {
+    ($($(#[$about:meta])* $name:ident = $field:ident),* $(,)?) => {
+        $($(#[$about])*
+        pub(super) fn $name() -> Color {
+            color(now().colors().$field)
+        })*
+    };
+}
+
+theme_colors! {
+    bg = bg,
+    bars = bars,
+    surface = surface,
+    surface2 = surface2,
+    /// What's over the page (dialogs, menus, tips): never see-through.
+    raised = raised,
+    line_color = line,
+    ink = text,
+    muted = muted,
+    faint = faint,
+    accent = accent,
+    accent2 = accent2,
+    /// What's written on the accent.
+    on_accent = on_accent,
+    progress = progress,
+    green = green,
+    blue = blue,
+    gold = gold,
+    red = red,
+}
 
 pub(super) const INTER: Font = Font::with_name("Inter");
 /// Inter's weights the app uses (built in: not every system has Inter), and
@@ -50,6 +71,29 @@ pub(super) const BOLD: Font = Font {
     weight: font::Weight::Bold,
     ..INTER
 };
+
+/// The theme's letters, by weight.
+pub(super) fn regular() -> Font {
+    desk().body[0]
+}
+
+pub(super) fn medium() -> Font {
+    desk().body[1]
+}
+
+pub(super) fn semi() -> Font {
+    desk().body[2]
+}
+
+pub(super) fn bold() -> Font {
+    desk().body[3]
+}
+
+/// Titles' and headings'.
+pub(super) fn display() -> Font {
+    desk().display
+}
+
 /// (Android's own: iced finds no "monospace" there; gui/mod.rs loads it.)
 #[cfg(target_os = "android")]
 pub(super) const MONO: Font = Font::with_name("Droid Sans Mono");
@@ -58,12 +102,12 @@ pub(super) const MONO: Font = Font::MONOSPACE;
 
 pub(super) fn status_color(s: Status) -> Color {
     match s {
-        Status::Watching => BLUE,
-        Status::Completed => GREEN,
+        Status::Watching => blue(),
+        Status::Completed => green(),
         Status::Planning => Color::from_rgb8(0xc0, 0x84, 0xfc),
         Status::Rewatching => Color::from_rgb8(0x22, 0xd3, 0xee),
-        Status::Paused => GOLD,
-        Status::Dropped => RED,
+        Status::Paused => gold(),
+        Status::Dropped => red(),
     }
 }
 
@@ -80,7 +124,24 @@ pub(super) fn fill(c: Color) -> container::Style {
     }
 }
 
+/// How round the theme makes what's rounded this much in Studio.
+pub(super) fn round(r: f32) -> f32 {
+    if r >= 100.0 {
+        desk().pill
+    } else {
+        r * desk().round
+    }
+}
+
 pub(super) fn rounded(r: f32) -> Border {
+    Border {
+        radius: round(r).into(),
+        ..Border::default()
+    }
+}
+
+/// Rounded this much whatever the theme (the player's always the same).
+pub(super) fn exactly(r: f32) -> Border {
     Border {
         radius: r.into(),
         ..Border::default()
@@ -90,18 +151,39 @@ pub(super) fn rounded(r: f32) -> Border {
 pub(super) fn pill(bg: Color) -> container::Style {
     container::Style {
         background: Some(fill_color(bg)),
-        border: rounded(999.0),
+        border: rounded(ROUND),
         ..Default::default()
     }
 }
+
+/// A genre on a series' page.
+pub(super) fn genre_style() -> container::Style {
+    if studio() {
+        return pill(Color::WHITE.scale_alpha(0.1));
+    }
+    container::Style {
+        border: Border {
+            color: line_color(),
+            width: 1.0,
+            ..rounded(ROUND)
+        },
+        ..pill(Color {
+            a: surface2().a.min(0.72),
+            ..surface2()
+        })
+    }
+}
+
+/// Round-ended, or as near as the theme goes.
+pub(super) const ROUND: f32 = 999.0;
 
 pub(super) fn card_style(bg: Color) -> container::Style {
     container::Style {
         background: Some(fill_color(bg)),
         border: Border {
-            color: LINE,
+            color: line_color(),
             width: 1.0,
-            radius: 12.0.into(),
+            radius: round(12.0).into(),
         },
         ..Default::default()
     }
@@ -109,18 +191,27 @@ pub(super) fn card_style(bg: Color) -> container::Style {
 
 /// A bordered box around a group of things.
 pub(super) fn card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    if !studio() {
+        let inside = container(content)
+            .padding(if compact() { 14 } else { 20 })
+            .width(Fill);
+        return dressed(inside)
+            .under(|r, b, _| skin::part(r, b, Part::Card, false))
+            .layered()
+            .into();
+    }
     container(content)
         .padding(if compact() { 14 } else { 18 })
         .width(Fill)
-        .style(|_| card_style(SURFACE))
+        .style(|_| card_style(surface()))
         .into()
 }
 
 pub(super) fn accent_gradient() -> Background {
     Background::Gradient(
-        gradient::Linear::new(std::f32::consts::FRAC_PI_2 * 1.5)
-            .add_stop(0.0, ACCENT)
-            .add_stop(1.0, Color::from_rgb8(0x5b, 0x8c, 0xff))
+        iced::gradient::Linear::new(std::f32::consts::FRAC_PI_2 * 1.5)
+            .add_stop(0.0, accent())
+            .add_stop(1.0, accent2())
             .into(),
     )
 }
@@ -135,26 +226,221 @@ pub(super) fn dot<'a>(color: Color) -> Element<'a, Message> {
 
 // ── Text ──────────────────────────────────────────────────────────────
 
+// (`text` the module: `text::Wrapping`, `text::IntoFragment`.)
+pub(super) use iced::widget::text::{self};
+
+/// Text in the theme's letters. (Some fonts are small for their size, some
+/// wide: `size` is Inter's, and set to look as big.)
+pub(super) fn text<'a>(s: impl text::IntoFragment<'a>) -> Txt<'a> {
+    Txt(iced::widget::text(s)
+        .font(regular())
+        .size(16.0 * desk().scale))
+}
+
+pub(super) struct Txt<'a>(iced::widget::Text<'a>);
+
+impl<'a> Txt<'a> {
+    pub(super) fn size(self, size: impl Into<iced::Pixels>) -> Self {
+        Self(self.0.size(size.into().0 * desk().scale))
+    }
+
+    pub(super) fn font(self, font: Font) -> Self {
+        Self(self.0.font(font))
+    }
+
+    pub(super) fn color(self, color: Color) -> Self {
+        Self(self.0.color(color))
+    }
+
+    pub(super) fn width(self, width: impl Into<Length>) -> Self {
+        Self(self.0.width(width))
+    }
+
+    /// (So many lines' height, as big as the letters.)
+    pub(super) fn height(self, height: impl Into<Length>) -> Self {
+        Self(self.0.height(match height.into() {
+            Length::Fixed(h) => Length::Fixed((h * desk().scale).ceil()),
+            h => h,
+        }))
+    }
+
+    pub(super) fn line_height(self, height: impl Into<text::LineHeight>) -> Self {
+        Self(self.0.line_height(height))
+    }
+
+    pub(super) fn wrapping(self, wrapping: text::Wrapping) -> Self {
+        Self(self.0.wrapping(wrapping))
+    }
+
+    pub(super) fn center(self) -> Self {
+        Self(self.0.center())
+    }
+}
+
+impl<'a, M: 'a> From<Txt<'a>> for Element<'a, M> {
+    fn from(t: Txt<'a>) -> Self {
+        t.0.into()
+    }
+}
+
+/// A title, or a heading: in the theme's display letters, lit its way.
+pub(super) fn title_text<'a>(s: impl ToString, size: f32, heading: bool) -> Element<'a, Message> {
+    let s = s.to_string();
+    let one = |c: Color| {
+        iced::widget::text(s.clone())
+            .size(size)
+            .font(display())
+            .color(c)
+            .line_height(text::LineHeight::Relative(desk().leading))
+    };
+    let echoes = skin::echoes(heading);
+    let front = one(if heading { heading_ink() } else { ink() });
+    let lit: Element<'a, Message> = if echoes.is_empty() {
+        front.into()
+    } else {
+        // (Side by side they'd be read twice by what finds text: only the
+        // front one's laid out here, the others drawn under it.)
+        let shadow = s.clone();
+        dressed(front)
+            .under(move |r, b, _| {
+                for (x, y, c) in skin::echoes(heading) {
+                    paint::write(r, &shadow, b, (*x, *y), size, display(), color(*c));
+                }
+            })
+            .layered()
+            .into()
+    };
+    if now() == look::Look::Neon {
+        return dressed(lit)
+            .under(move |r, b, _| skin::halo(r, b, heading))
+            .layered()
+            .into();
+    }
+    lit
+}
+
+/// Headings' color.
+fn heading_ink() -> Color {
+    use look::Look;
+    match now() {
+        Look::Theatre => gold(),
+        Look::Neon => blue(),
+        Look::Terminal => gold(),
+        Look::Cockpit => progress(),
+        Look::LightsOut | Look::Hifi => muted(),
+        Look::MangaNight => Color::BLACK,
+        _ => ink(),
+    }
+}
+
 /// A page's title and what it's about.
 pub(super) fn page_title<'a>(title: &'a str, note: String) -> Element<'a, Message> {
     // A phone's has its title in the bar on top.
     if compact() {
-        return text(note).size(12).color(MUTED).into();
+        return text(note).size(12).color(muted()).into();
     }
-    column![
-        text(title).size(30).font(BOLD).color(TEXT),
-        text(note).size(13).color(MUTED),
-    ]
-    .spacing(2)
-    .into()
+    if studio() {
+        return column![
+            text(title).size(30).font(bold()).color(ink()),
+            text(note).size(13).color(muted()),
+        ]
+        .spacing(2)
+        .into();
+    }
+    let title: Element<'a, Message> = if now() == look::Look::Terminal {
+        row![
+            text("$").size(20).font(bold()).color(accent()),
+            title_text(title.to_lowercase(), desk().title, false),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        title_text(title, desk().title, false)
+    };
+    let note: Element<'a, Message> = if now() == look::Look::MangaNight {
+        container(text(note).size(13).font(bold()).color(Color::BLACK))
+            .padding([3, 12])
+            .style(|_| fill(Color::WHITE))
+            .into()
+    } else {
+        text(note).size(14).color(muted()).into()
+    };
+    column![title, note]
+        .spacing(if desk().title > 44.0 { 8 } else { 4 })
+        .into()
+}
+
+/// What a group of settings or a box is about: smaller than a section's.
+pub(super) fn box_title<'a>(s: impl ToString) -> Element<'a, Message> {
+    let s = s.to_string();
+    // (Letters that are only for large sizes stay out of the boxes.)
+    use look::Look;
+    let font = match now() {
+        Look::Theatre
+        | Look::Sumi
+        | Look::Study
+        | Look::BigType
+        | Look::Magazine
+        | Look::Sakura
+        | Look::Festival => display(),
+        _ => semi(),
+    };
+    let size = if studio() {
+        17.0
+    } else {
+        (desk().heading * 0.95).clamp(17.0, 22.0) / desk().scale
+    };
+    text(s).size(size).font(font).color(ink()).into()
+}
+
+/// A series' title, across the top of its page.
+pub(super) fn hero_title<'a>(s: String, room: f32) -> Element<'a, Message> {
+    let small = compact();
+    if studio() || small {
+        return text(s)
+            .size(if small { 24 } else { 34 })
+            .font(bold())
+            .color(if studio() { Color::WHITE } else { ink() })
+            .into();
+    }
+    // As big as a page's title, but on two lines at most.
+    let wide = if now() == look::Look::MangaNight {
+        0.72
+    } else if desk().leading < 1.05 {
+        0.44
+    } else {
+        0.54
+    };
+    let fits = (2.0 * 0.86 * room / (s.chars().count().max(1) as f32 * wide)).max(26.0);
+    title_text(s, desk().title.clamp(34.0, 72.0).min(fits), false)
+}
+
+/// The heading over a list on a page ("Episodes").
+pub(super) fn heading<'a>(s: &'a str) -> Element<'a, Message> {
+    if studio() {
+        return text(s).size(18).font(semi()).color(ink()).into();
+    }
+    let title = title_text(s, desk().heading, true);
+    if now() == look::Look::MangaNight {
+        // (A label stuck on, black on white.)
+        return container(title)
+            .padding([5, 14])
+            .style(|_| fill(Color::WHITE))
+            .into();
+    }
+    title
 }
 
 pub(super) fn section<'a>(title: &'a str, note: Option<String>) -> Element<'a, Message> {
-    let mut r = row![text(title).size(18).font(SEMI).color(TEXT)]
+    if !studio() {
+        return themed_section(title, note);
+    }
+    let mut r = row![text(title).size(18).font(semi()).color(ink())]
         .spacing(12)
         .align_y(Alignment::End);
     if let Some(n) = note {
-        r = r.push(text(n).size(13).color(MUTED));
+        r = r.push(text(n).size(13).color(muted()));
     }
     container(r)
         .padding(iced::Padding {
@@ -164,30 +450,63 @@ pub(super) fn section<'a>(title: &'a str, note: Option<String>) -> Element<'a, M
         .into()
 }
 
+fn themed_section<'a>(title: &'a str, note: Option<String>) -> Element<'a, Message> {
+    use look::Look;
+    let heading = heading(title);
+    let note = note.map(|n| text(n).size(13).color(muted()));
+    let line: Element<'a, Message> = match now() {
+        // (Instrument marks to the edge.)
+        Look::Cockpit => row![
+            heading,
+            dressed(space().width(Fill).height(9)).under(|r, b, _| {
+                for i in 0..(b.width / 10.0) as usize {
+                    let at = paint::rect(b.x + i as f32 * 10.0, b.y, 1.0, b.height);
+                    paint::quad(r, at, 0.0, line_color());
+                }
+            }),
+        ]
+        .push(note)
+        .spacing(14)
+        .align_y(Alignment::Center)
+        .into(),
+        _ => row![heading]
+            .push(note)
+            .spacing(12)
+            .align_y(Alignment::End)
+            .into(),
+    };
+    container(line)
+        .padding(iced::Padding {
+            bottom: 14.0,
+            ..Default::default()
+        })
+        .into()
+}
+
 /// A small heading in capitals, over a group of settings or a list.
 pub(super) fn label<'a>(s: &'a str) -> Element<'a, Message> {
     text(s.to_uppercase())
         .size(11)
-        .font(SEMI)
-        .color(FAINT)
+        .font(semi())
+        .color(faint())
         .into()
 }
 
-pub(super) fn body<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
-    text(s).size(14).color(TEXT)
+pub(super) fn body<'a>(s: impl text::IntoFragment<'a>) -> Txt<'a> {
+    text(s).size(14).color(ink())
 }
 
-pub(super) fn weak<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
-    text(s).size(13).color(MUTED)
+pub(super) fn weak<'a>(s: impl text::IntoFragment<'a>) -> Txt<'a> {
+    text(s).size(13).color(muted())
 }
 
-pub(super) fn error_text<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
-    text(s).size(13).color(RED)
+pub(super) fn error_text<'a>(s: impl text::IntoFragment<'a>) -> Txt<'a> {
+    text(s).size(13).color(red())
 }
 
 /// A colored tag: "★ Best", "Usenet", "Dual audio".
 pub(super) fn badge<'a>(s: impl text::IntoFragment<'a>, color: Color) -> Element<'a, Message> {
-    container(text(s).size(11).font(SEMI).color(color))
+    container(text(s).size(11).font(semi()).color(color))
         .padding([2, 8])
         .style(move |_| pill(color.scale_alpha(0.15)))
         .into()
@@ -203,6 +522,23 @@ pub(super) fn clip(s: &str, n: usize) -> String {
 
 // ── Buttons ───────────────────────────────────────────────────────────
 
+/// A button drawn the theme's way, `part`, instead of iced's.
+pub(super) fn shaped<'a>(
+    b: button::Button<'a, Message>,
+    part: Part,
+    enabled: bool,
+) -> Element<'a, Message> {
+    let ink = skin::part_ink(part);
+    let b = b.style(move |_, _| button::Style {
+        background: None,
+        text_color: ink,
+        ..button::Style::default()
+    });
+    dressed(b)
+        .under(move |r, b, hot| skin::part(r, b, part, hot && enabled))
+        .into()
+}
+
 /// The main thing to do: filled with the accent. `None` grays it out.
 pub(super) fn primary<'a>(
     label: impl text::IntoFragment<'a>,
@@ -210,20 +546,32 @@ pub(super) fn primary<'a>(
 ) -> Element<'a, Message> {
     let enabled = on_press.is_some();
     let press = on_press.clone();
-    let b = button(text(label).size(14).font(SEMI).color(Color::WHITE))
+    if !studio() {
+        let part = if enabled { Part::Primary } else { Part::Plain };
+        let c = if enabled {
+            skin::part_ink(part)
+        } else {
+            faint()
+        };
+        let b = button(text(label).size(14).font(semi()).color(c))
+            .padding([10, 20])
+            .on_press_maybe(on_press);
+        return nav::target(shaped(b, part, enabled), press).into();
+    }
+    let b = button(text(label).size(14).font(semi()).color(Color::WHITE))
         .padding([10, 18])
         .on_press_maybe(on_press)
         .style(move |_, status| button::Style {
             background: Some(if enabled {
                 accent_gradient()
             } else {
-                fill_color(SURFACE2)
+                fill_color(surface2())
             }),
             text_color: Color::WHITE,
             border: rounded(10.0),
             shadow: if enabled && status != button::Status::Pressed {
                 Shadow {
-                    color: ACCENT.scale_alpha(0.35),
+                    color: accent().scale_alpha(0.35),
                     offset: Vector::new(0.0, 6.0),
                     blur_radius: 18.0,
                 }
@@ -240,7 +588,7 @@ pub(super) fn secondary<'a>(
     label: impl text::IntoFragment<'a>,
     on_press: Option<Message>,
 ) -> Element<'a, Message> {
-    outlined(label, on_press, [10, 16], 14.0, TEXT)
+    outlined(label, on_press, [10, 16], 14.0, ink())
 }
 
 /// A small outlined button, for rows in lists.
@@ -248,7 +596,7 @@ pub(super) fn small<'a>(
     label: impl text::IntoFragment<'a>,
     on_press: Option<Message>,
 ) -> Element<'a, Message> {
-    outlined(label, on_press, [5, 10], 12.0, TEXT)
+    outlined(label, on_press, [5, 10], 12.0, ink())
 }
 
 /// A small button for things that delete.
@@ -256,7 +604,7 @@ pub(super) fn danger<'a>(
     label: impl text::IntoFragment<'a>,
     on_press: Option<Message>,
 ) -> Element<'a, Message> {
-    outlined(label, on_press, [10, 16], 14.0, RED)
+    outlined(label, on_press, [10, 16], 14.0, red())
 }
 
 fn outlined<'a>(
@@ -268,27 +616,33 @@ fn outlined<'a>(
 ) -> Element<'a, Message> {
     let enabled = on_press.is_some();
     let press = on_press.clone();
-    let b = button(
-        text(label)
-            .size(size)
-            .font(MEDIUM)
-            .color(if enabled { color } else { FAINT }),
-    )
-    .padding(padding)
-    .on_press_maybe(on_press)
-    .style(move |_, status| button::Style {
+    let b =
+        button(
+            text(label)
+                .size(size)
+                .font(medium())
+                .color(if enabled { color } else { faint() }),
+        )
+        .padding(padding)
+        .on_press_maybe(on_press);
+    if !studio() {
+        return nav::target(shaped(b, Part::Plain, enabled), press)
+            .radius(9.0)
+            .into();
+    }
+    let b = b.style(move |_, status| button::Style {
         background: Some(fill_color(
             if enabled && matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                SURFACE2
+                surface2()
             } else {
-                SURFACE
+                surface()
             },
         )),
         text_color: color,
         border: Border {
-            color: LINE,
+            color: line_color(),
             width: 1.0,
-            radius: 9.0.into(),
+            radius: round(9.0).into(),
         },
         ..button::Style::default()
     });
@@ -302,8 +656,8 @@ pub(super) fn seen_toggle<'a>(seen: bool, on_press: Message, tip: &str) -> Eleme
         container(
             text("✓")
                 .size(12)
-                .font(BOLD)
-                .color(if seen { BG } else { FAINT }),
+                .font(bold())
+                .color(if seen { bg() } else { faint() }),
         )
         .center(20),
     )
@@ -313,15 +667,15 @@ pub(super) fn seen_toggle<'a>(seen: bool, on_press: Message, tip: &str) -> Eleme
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: Some(fill_color(match (seen, hovered) {
-                (true, false) => GREEN,
-                (true, true) => GREEN.scale_alpha(0.75),
-                (false, false) => SURFACE,
-                (false, true) => SURFACE2,
+                (true, false) => green(),
+                (true, true) => green().scale_alpha(0.75),
+                (false, false) => surface(),
+                (false, true) => surface2(),
             })),
             border: Border {
-                color: if seen { GREEN } else { LINE },
+                color: if seen { green() } else { line_color() },
                 width: 1.0,
-                radius: 10.0.into(),
+                radius: round(10.0).into(),
             },
             ..button::Style::default()
         }
@@ -329,9 +683,9 @@ pub(super) fn seen_toggle<'a>(seen: bool, on_press: Message, tip: &str) -> Eleme
     let mark = nav::target(mark, Some(on_press)).radius(10.0);
     iced::widget::tooltip(
         mark,
-        container(text(tip.to_owned()).size(12).color(TEXT))
+        container(text(tip.to_owned()).size(12).color(ink()))
             .padding([6, 10])
-            .style(|_| card_style(SURFACE2)),
+            .style(|_| card_style(if studio() { surface2() } else { raised() })),
         iced::widget::tooltip::Position::Top,
     )
     .into()
@@ -344,17 +698,17 @@ pub(super) fn link<'a>(
 ) -> Element<'a, Message> {
     let enabled = on_press.is_some();
     let press = on_press.clone();
-    let b = button(text(label).size(13).font(MEDIUM))
+    let b = button(text(label).size(13).font(medium()))
         .padding([4, 6])
         .on_press_maybe(on_press)
         .style(move |_, status| button::Style {
             background: None,
             text_color: if !enabled {
-                FAINT
+                faint()
             } else if status == button::Status::Hovered {
-                TEXT
+                ink()
             } else {
-                ACCENT
+                accent()
             },
             ..button::Style::default()
         });
@@ -376,33 +730,71 @@ pub(super) fn tri_chip<'a>(
         Some(Choice::Exclude) => format!("− {label}"),
     };
     let press = on_press.clone();
-    let b = button(text(shown).size(13).font(MEDIUM).color(match state {
-        None => MUTED,
+    if !studio() {
+        let part = match state {
+            None => Part::Chip(false),
+            Some(Choice::Include) => Part::Chip(true),
+            Some(Choice::Exclude) => Part::Refused,
+        };
+        return chip_button(shown, part, Some(press));
+    }
+    let b = button(text(shown).size(13).font(medium()).color(match state {
+        None => muted(),
         Some(Choice::Include) => Color::WHITE,
-        Some(Choice::Exclude) => RED,
+        Some(Choice::Exclude) => red(),
     }))
     .padding([7, 14])
     .on_press(on_press)
     .style(move |_, status| button::Style {
         background: Some(match state {
             Some(Choice::Include) => accent_gradient(),
-            Some(Choice::Exclude) => fill_color(RED.scale_alpha(0.12)),
-            None if status == button::Status::Hovered => fill_color(SURFACE2),
-            None => fill_color(SURFACE),
+            Some(Choice::Exclude) => fill_color(red().scale_alpha(0.12)),
+            None if status == button::Status::Hovered => fill_color(surface2()),
+            None => fill_color(surface()),
         }),
         border: Border {
             color: match state {
                 Some(Choice::Include) => Color::TRANSPARENT,
-                Some(Choice::Exclude) => RED.scale_alpha(0.6),
-                None => LINE,
+                Some(Choice::Exclude) => red().scale_alpha(0.6),
+                None => line_color(),
             },
             width: 1.0,
-            radius: 999.0.into(),
+            radius: round(ROUND).into(),
         },
-        text_color: TEXT,
+        text_color: ink(),
         ..button::Style::default()
     });
     nav::target(b, Some(press)).radius(18.0).into()
+}
+
+/// A chip in the theme's shape.
+fn chip_button<'a>(
+    label: impl text::IntoFragment<'a>,
+    part: Part,
+    on_press: Option<Message>,
+) -> Element<'a, Message> {
+    use look::Look;
+    let on = part == Part::Chip(true);
+    let press = on_press.clone();
+    let enabled = on_press.is_some();
+    // (Those without a box are bigger, and need no room inside one.)
+    let (size, pad) = match now() {
+        Look::Billboard | Look::Sumi | Look::Magazine | Look::LightsOut => (15, [8, 6]),
+        Look::BigType => (15, [14, 20]),
+        Look::Terminal => (14, [7, 6]),
+        _ => (14, [8, 16]),
+    };
+    let b = button(
+        text(label)
+            .size(size)
+            .font(if on { semi() } else { medium() })
+            .color(skin::part_ink(part)),
+    )
+    .padding(pad)
+    .on_press_maybe(on_press);
+    nav::target(shaped(b, part, enabled), press)
+        .radius(18.0)
+        .into()
 }
 
 pub(super) fn chip<'a>(
@@ -410,31 +802,35 @@ pub(super) fn chip<'a>(
     on: bool,
     on_press: Option<Message>,
 ) -> Element<'a, Message> {
+    if !studio() {
+        return chip_button(label, Part::Chip(on), on_press);
+    }
     let press = on_press.clone();
-    let b = button(
-        text(label)
-            .size(13)
-            .font(MEDIUM)
-            .color(if on { Color::WHITE } else { MUTED }),
-    )
-    .padding([7, 14])
-    .on_press_maybe(on_press)
-    .style(move |_, status| button::Style {
-        background: Some(if on {
-            accent_gradient()
-        } else if status == button::Status::Hovered {
-            fill_color(SURFACE2)
-        } else {
-            fill_color(SURFACE)
-        }),
-        border: Border {
-            color: if on { Color::TRANSPARENT } else { LINE },
-            width: 1.0,
-            radius: 999.0.into(),
-        },
-        text_color: TEXT,
-        ..button::Style::default()
-    });
+    let b =
+        button(
+            text(label)
+                .size(13)
+                .font(medium())
+                .color(if on { Color::WHITE } else { muted() }),
+        )
+        .padding([7, 14])
+        .on_press_maybe(on_press)
+        .style(move |_, status| button::Style {
+            background: Some(if on {
+                accent_gradient()
+            } else if status == button::Status::Hovered {
+                fill_color(surface2())
+            } else {
+                fill_color(surface())
+            }),
+            border: Border {
+                color: if on { Color::TRANSPARENT } else { line_color() },
+                width: 1.0,
+                radius: round(ROUND).into(),
+            },
+            text_color: ink(),
+            ..button::Style::default()
+        });
     nav::target(b, press).radius(18.0).into()
 }
 
@@ -443,23 +839,24 @@ pub(super) fn chip<'a>(
 pub(super) fn field<'a>(placeholder: &str, value: &str) -> text_input::TextInput<'a, Message> {
     text_input(placeholder, value)
         .padding([10, 14])
-        .size(14)
+        .font(regular())
+        .size(14.0 * desk().scale)
         .style(field_style)
 }
 
 pub(super) fn field_style(_: &Theme, status: text_input::Status) -> text_input::Style {
     let focused = matches!(status, text_input::Status::Focused { .. });
     text_input::Style {
-        background: fill_color(SURFACE),
+        background: fill_color(surface()),
         border: Border {
-            color: if focused { ACCENT } else { LINE },
+            color: if focused { accent() } else { line_color() },
             width: 1.0,
-            radius: 10.0.into(),
+            radius: round(10.0).into(),
         },
-        icon: MUTED,
-        placeholder: FAINT,
-        value: TEXT,
-        selection: ACCENT.scale_alpha(0.4),
+        icon: muted(),
+        placeholder: faint(),
+        value: ink(),
+        selection: accent().scale_alpha(0.4),
     }
 }
 
@@ -481,23 +878,23 @@ pub(super) fn check<'a>(
             };
             checkbox::Style {
                 background: fill_color(if checked {
-                    ACCENT
+                    accent()
                 } else if hovered {
-                    SURFACE2
+                    surface2()
                 } else {
-                    SURFACE
+                    surface()
                 }),
-                icon_color: Color::WHITE,
+                icon_color: on_accent(),
                 border: Border {
-                    color: if checked { ACCENT } else { LINE },
+                    color: if checked { accent() } else { line_color() },
                     width: 1.0,
-                    radius: 5.0.into(),
+                    radius: round(5.0).into(),
                 },
-                text_color: Some(TEXT),
+                text_color: Some(ink()),
             }
         });
     let area = mouse_area(
-        row![boxed, text(label).size(14).color(TEXT)]
+        row![boxed, text(label).size(14).color(ink())]
             .spacing(10)
             .align_y(Alignment::Center),
     )
@@ -508,29 +905,33 @@ pub(super) fn check<'a>(
 
 pub(super) fn pick_style(_: &Theme, _: pick_list::Status) -> pick_list::Style {
     pick_list::Style {
-        text_color: TEXT,
-        placeholder_color: FAINT,
-        handle_color: MUTED,
-        background: fill_color(SURFACE2),
+        text_color: ink(),
+        placeholder_color: faint(),
+        handle_color: muted(),
+        background: fill_color(surface2()),
         border: Border {
-            color: LINE,
+            color: line_color(),
             width: 1.0,
-            radius: 8.0.into(),
+            radius: round(8.0).into(),
         },
     }
 }
 
 pub(super) fn menu_style(_: &Theme) -> iced::overlay::menu::Style {
     iced::overlay::menu::Style {
-        background: fill_color(SURFACE2),
+        background: fill_color(if studio() { surface2() } else { raised() }),
         border: Border {
-            color: LINE,
+            color: line_color(),
             width: 1.0,
-            radius: 8.0.into(),
+            radius: round(8.0).into(),
         },
-        text_color: TEXT,
-        selected_text_color: Color::WHITE,
-        selected_background: fill_color(ACCENT.scale_alpha(0.6)),
+        text_color: ink(),
+        selected_text_color: if studio() { Color::WHITE } else { on_accent() },
+        selected_background: fill_color(if studio() {
+            accent().scale_alpha(0.6)
+        } else {
+            accent()
+        }),
         shadow: Shadow {
             color: Color::BLACK.scale_alpha(0.4),
             offset: Vector::new(0.0, 8.0),
@@ -557,7 +958,8 @@ where
         .as_ref()
         .and_then(|s| options.iter().position(|o| o == s));
     let list = pick_list(options, selected, on_select)
-        .text_size(13)
+        .font(regular())
+        .text_size(13.0 * desk().scale)
         .padding([7, 10])
         .style(pick_style)
         .menu_style(menu_style);
@@ -569,8 +971,8 @@ pub(super) fn scroll_style(_: &Theme, _: scrollable::Status) -> scrollable::Styl
         background: None,
         border: Border::default(),
         scroller: scrollable::Scroller {
-            background: fill_color(LINE),
-            border: rounded(999.0),
+            background: fill_color(line_color()),
+            border: rounded(ROUND),
         },
     };
     scrollable::Style {
@@ -579,10 +981,10 @@ pub(super) fn scroll_style(_: &Theme, _: scrollable::Status) -> scrollable::Styl
         horizontal_rail: rail,
         gap: None,
         auto_scroll: scrollable::AutoScroll {
-            background: fill_color(SURFACE),
-            border: rounded(999.0),
+            background: fill_color(surface()),
+            border: rounded(ROUND),
             shadow: Shadow::default(),
-            icon: TEXT,
+            icon: ink(),
         },
     }
 }
@@ -654,6 +1056,19 @@ pub(super) fn window_width() -> f32 {
     WIDTH.with(std::cell::Cell::get)
 }
 
+thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)]
+    static HEIGHT: std::cell::Cell<f32> = const { std::cell::Cell::new(900.0) };
+}
+
+pub(super) fn window_height() -> f32 {
+    HEIGHT.with(std::cell::Cell::get)
+}
+
+pub(super) fn set_height(height: f32) {
+    HEIGHT.with(|h| h.set(height));
+}
+
 /// The window's width (logical pixels), as it changes.
 pub(super) fn set_width(width: f32) {
     WIDTH.with(|w| w.set(width));
@@ -661,7 +1076,7 @@ pub(super) fn set_width(width: f32) {
 
 /// The page's side margin.
 pub(super) fn side() -> f32 {
-    if compact() { 16.0 } else { 36.0 }
+    if compact() { 16.0 } else { desk().side }
 }
 
 /// `px` wide on computers; as wide as there is on a phone (fields and
@@ -700,7 +1115,7 @@ pub(super) fn poster_size(desktop: (f32, f32)) -> (f32, f32) {
 pub(super) const POSTER_GAP: f32 = 10.0;
 
 pub(super) fn page<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    let margin = if compact() { [14, 16] } else { [28, 36] };
+    let margin = [if compact() { 14.0 } else { 28.0 }, side()];
     scrollable(container(content).padding(margin).width(Fill))
         .height(Fill)
         .style(scroll_style)
@@ -742,14 +1157,45 @@ pub(super) fn list_end<'a>(
 
 // ── Progress ──────────────────────────────────────────────────────────
 
-pub(super) fn bar<'a>(value: f32, color: Color, girth: f32) -> progress_bar::ProgressBar<'a> {
+pub(super) fn bar<'a>(value: f32, color: Color, girth: f32) -> Element<'a, Message> {
+    if studio() {
+        return bar_on(value, color, girth, surface2());
+    }
+    // (What's green in Studio is how far you are: the theme's own color
+    // for that.)
+    paint::meter_bar(value, themed_progress(color), girth)
+}
+
+/// The same, over a picture.
+pub(super) fn bar_over<'a>(
+    value: f32,
+    color: Color,
+    girth: f32,
+    back: f32,
+) -> Element<'a, Message> {
+    if studio() {
+        return bar_on(value, color, girth, Color::WHITE.scale_alpha(back));
+    }
+    paint::meter_bar(value, themed_progress(color), girth)
+}
+
+fn themed_progress(c: Color) -> Color {
+    if c == green() || c == accent() {
+        progress()
+    } else {
+        c
+    }
+}
+
+fn bar_on<'a>(value: f32, color: Color, girth: f32, back: Color) -> Element<'a, Message> {
     progress_bar(0.0..=1.0, value.clamp(0.0, 1.0))
         .girth(girth)
         .style(move |_| progress_bar::Style {
-            background: fill_color(SURFACE2),
+            background: fill_color(back),
             bar: fill_color(color),
-            border: rounded(999.0),
+            border: rounded(ROUND),
         })
+        .into()
 }
 
 // ── Pictures ──────────────────────────────────────────────────────────
@@ -762,13 +1208,15 @@ pub(super) fn picture<'a>(
     radius: f32,
 ) -> Element<'a, Message> {
     let (w, h) = (w.into(), h.into());
+    // (Rounded as the theme has it; `radius` is Studio's.)
+    let corner = radius * desk().round;
     match handle {
         Some(handle) => container(
             image(handle)
                 .width(w)
                 .height(h)
                 .content_fit(ContentFit::Cover)
-                .border_radius(radius),
+                .border_radius(corner),
         )
         .style(move |_| container::Style {
             shadow: Shadow {
@@ -784,7 +1232,7 @@ pub(super) fn picture<'a>(
             .width(w)
             .height(h)
             .style(move |_| container::Style {
-                background: Some(fill_color(SURFACE2)),
+                background: Some(fill_color(surface2())),
                 border: rounded(radius),
                 ..Default::default()
             })
@@ -810,11 +1258,11 @@ pub(super) fn dialog<'a>(
         .max_width(width)
         .max_height(760)
         .style(|_| container::Style {
-            background: Some(fill_color(SURFACE)),
+            background: Some(fill_color(raised())),
             border: Border {
-                color: LINE,
+                color: line_color(),
                 width: 1.0,
-                radius: 16.0.into(),
+                radius: round(16.0).into(),
             },
             shadow: Shadow {
                 color: Color::BLACK.scale_alpha(0.6),
@@ -862,13 +1310,13 @@ fn sheet<'a>(
     })
     .width(Fill)
     .style(|_| container::Style {
-        background: Some(fill_color(SURFACE)),
+        background: Some(fill_color(raised())),
         border: Border {
-            color: LINE,
+            color: line_color(),
             width: 1.0,
             radius: iced::border::Radius {
-                top_left: 20.0,
-                top_right: 20.0,
+                top_left: round(20.0),
+                top_right: round(20.0),
                 bottom_right: 0.0,
                 bottom_left: 0.0,
             },
@@ -902,7 +1350,14 @@ fn sheet<'a>(
 
 /// A dialog's heading and what it's about.
 pub(super) fn dialog_title<'a>(title: String, note: Option<String>) -> Element<'a, Message> {
-    let mut c = column![text(title).size(20).font(BOLD).color(TEXT)].spacing(6);
+    let title: Element<'a, Message> = if studio() {
+        text(title).size(20).font(bold()).color(ink()).into()
+    } else {
+        // (Display letters are for being big: small, they're hard to read.)
+        let size = desk().heading.max(22.0);
+        title_text(title, size, false)
+    };
+    let mut c = column![title].spacing(6);
     if let Some(n) = note {
         c = c.push(weak(n));
     }
@@ -920,7 +1375,7 @@ pub(super) fn labelled<'a>(
     input: Element<'a, Message>,
     after: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let name = text(name).size(14).color(MUTED);
+    let name = text(name).size(14).color(muted());
     if compact() {
         let mut c = column![name, input].spacing(6);
         if let Some(a) = after {

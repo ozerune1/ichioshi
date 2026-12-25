@@ -1,7 +1,7 @@
 //! A series' (or film's) panel on its page, on the servers: managing it as
 //! in Sonarr (or Radarr).
 
-use iced::widget::{Column, Row, column, container, row, space, text};
+use iced::widget::{Column, Row, column, container, row, space};
 use iced::{Alignment, Element, Fill};
 
 use super::series::{open_url, with_tip};
@@ -161,8 +161,8 @@ impl Gui {
             links = links.push(link("Open in Jellyfin ↗", Some(open_url(j.page(item)))));
         }
         let head = row![
-            badge(name, GREEN),
-            text(title).size(16).font(SEMI).color(TEXT),
+            badge(name, green()),
+            text(title).size(16).font(semi()).color(ink()),
             weak(place),
             space::horizontal(),
             links,
@@ -264,7 +264,7 @@ impl Gui {
             .vertical_spacing(6),
             text(record["path"].as_str().unwrap_or_default().to_owned())
                 .size(12)
-                .color(FAINT),
+                .color(faint()),
         ]
         .spacing(10);
 
@@ -357,7 +357,7 @@ impl Gui {
             _ => return weak(format!("Reading {}'s profiles and folders…", m.kind.name())).into(),
         };
         let field_row = |label: &'static str, picker: Element<'a, Message>| {
-            row![text(label).size(13).color(MUTED).width(150), picker]
+            row![text(label).size(13).color(muted()).width(150), picker]
                 .spacing(10)
                 .align_y(Alignment::Center)
         };
@@ -497,7 +497,7 @@ impl Gui {
         container(c)
             .padding(14)
             .width(Fill)
-            .style(|_| card_style(SURFACE2))
+            .style(|_| card_style(surface2()))
             .into()
     }
 
@@ -551,7 +551,7 @@ impl Gui {
                         facts.push(format!("score {s:+}"));
                     }
                     let grab: Element<'_, Message> = if m.grabbed.contains(&r.guid) {
-                        text("Sent ✓").size(12).font(SEMI).color(GREEN).into()
+                        text("Sent ✓").size(12).font(semi()).color(green()).into()
                     } else if m.grabbing.contains(&r.guid) {
                         weak("Sending…").into()
                     } else {
@@ -564,24 +564,24 @@ impl Gui {
                         row![
                             badge(
                                 r.quality.as_deref().unwrap_or("?"),
-                                if r.approved { GREEN } else { GOLD }
+                                if r.approved { green() } else { gold() }
                             ),
-                            text(clip(&r.title, 110)).size(13).color(TEXT),
+                            text(clip(&r.title, 110)).size(13).color(ink()),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center),
-                        text(facts.join(" · ")).size(12).color(MUTED),
+                        text(facts.join(" · ")).size(12).color(muted()),
                     ]
                     .spacing(4)
                     .width(Fill);
                     if !r.rejections.is_empty() {
-                        info = info.push(text(r.rejections.join(" · ")).size(12).color(GOLD));
+                        info = info.push(text(r.rejections.join(" · ")).size(12).color(gold()));
                     }
                     c = c.push(
                         container(row![info, grab].spacing(12).align_y(Alignment::Center))
                             .padding([8, 12])
                             .width(Fill)
-                            .style(|_| card_style(SURFACE)),
+                            .style(|_| card_style(surface())),
                     );
                 }
             }
@@ -676,13 +676,16 @@ impl Gui {
                         }),
                         column![
                             row![
-                                text(format!("Episode {n}")).size(13).font(SEMI).color(TEXT),
+                                text(format!("Episode {n}"))
+                                    .size(13)
+                                    .font(semi())
+                                    .color(ink()),
                                 text(clip(f.path.rsplit('/').next().unwrap_or(&f.path), 100))
                                     .size(12)
-                                    .color(MUTED),
+                                    .color(muted()),
                             ]
                             .spacing(10),
-                            text(facts.join(" · ")).size(12).color(FAINT),
+                            text(facts.join(" · ")).size(12).color(faint()),
                         ]
                         .spacing(4)
                         .width(Fill),
@@ -696,7 +699,7 @@ impl Gui {
                 )
                 .padding([8, 12])
                 .width(Fill)
-                .style(|_| card_style(SURFACE)),
+                .style(|_| card_style(surface())),
             );
         }
         c.into()
@@ -733,10 +736,10 @@ impl Gui {
         let mut c = Column::new().spacing(6);
         for e in mine.into_iter().take(100) {
             let color = match e.kind.as_str() {
-                "grabbed" => ACCENT,
-                k if k.contains("Imported") => GREEN,
-                k if k.contains("Failed") => RED,
-                _ => MUTED,
+                "grabbed" => accent(),
+                k if k.contains("Imported") => green(),
+                k if k.contains("Failed") => red(),
+                _ => muted(),
             };
             let mut line = vec![when(e.at)];
             if let Some(n) = e.episode.and_then(number) {
@@ -748,8 +751,8 @@ impl Gui {
                 row![
                     badge(event_name(&e.kind), color),
                     column![
-                        text(clip(&e.title, 120)).size(13).color(TEXT),
-                        text(line.join(" · ")).size(12).color(FAINT),
+                        text(clip(&e.title, 120)).size(13).color(ink()),
+                        text(line.join(" · ")).size(12).color(faint()),
                     ]
                     .spacing(2)
                     .width(Fill),
@@ -833,10 +836,10 @@ impl Gui {
                 if let Some(min) = v["runtime"].as_u64().filter(|m| *m > 0) {
                     head.push(format!("{min} min"));
                 }
-                c = c.push(text(head.join(" · ")).size(13).font(SEMI).color(TEXT));
+                c = c.push(text(head.join(" · ")).size(13).font(semi()).color(ink()));
                 if let Some(o) = v["overview"].as_str().filter(|o| !o.is_empty()) {
                     c = c.push(
-                        container(text(o.to_owned()).size(13).line_height(1.5).color(MUTED))
+                        container(text(o.to_owned()).size(13).line_height(1.5).color(muted()))
                             .max_width(900),
                     );
                 }
@@ -860,8 +863,8 @@ impl Gui {
                 c = c.push(
                     row![
                         column![
-                            text(f.path.clone()).size(12).color(TEXT),
-                            text(facts.join(" · ")).size(12).color(FAINT),
+                            text(f.path.clone()).size(12).color(ink()),
+                            text(facts.join(" · ")).size(12).color(faint()),
                         ]
                         .spacing(2)
                         .width(Fill),
@@ -886,9 +889,9 @@ impl Gui {
                 line.extend(h.detail.clone());
                 c = c.push(
                     row![
-                        badge(event_name(&h.kind), MUTED),
-                        text(clip(&h.title, 90)).size(12).color(TEXT),
-                        text(line.join(" · ")).size(12).color(FAINT),
+                        badge(event_name(&h.kind), muted()),
+                        text(clip(&h.title, 90)).size(12).color(ink()),
+                        text(line.join(" · ")).size(12).color(faint()),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -919,7 +922,7 @@ impl Gui {
             container(c)
                 .padding([12, 16])
                 .width(Fill)
-                .style(|_| card_style(SURFACE2))
+                .style(|_| card_style(surface2()))
                 .into(),
         )
     }
@@ -939,8 +942,8 @@ fn manage_renames(renames: &Loaded<Vec<crate::servers::arr::Rename>>) -> Element
             for r in list {
                 c = c.push(
                     column![
-                        text(r.from.clone()).size(12).color(FAINT),
-                        text(format!("→ {}", r.to)).size(12).color(TEXT),
+                        text(r.from.clone()).size(12).color(faint()),
+                        text(format!("→ {}", r.to)).size(12).color(ink()),
                     ]
                     .spacing(2),
                 );
@@ -964,6 +967,6 @@ fn manage_renames(renames: &Loaded<Vec<crate::servers::arr::Rename>>) -> Element
     container(c)
         .padding(14)
         .width(Fill)
-        .style(|_| card_style(SURFACE2))
+        .style(|_| card_style(surface2()))
         .into()
 }

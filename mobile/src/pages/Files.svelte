@@ -41,11 +41,11 @@
   .warn { color: var(--gold); }
   .muted { color: var(--muted); }
   .tools { display: flex; flex-wrap: wrap; gap: 8px; }
-  .tool { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface2); color: var(--text); }
-  .row { display: flex; gap: 12px; align-items: flex-start; padding: 10px; border-radius: 10px; border: none; background: var(--surface); color: inherit; font: inherit; text-align: left; }
-  .row.on { background: rgba(139, 124, 255, 0.1); }
-  .box { flex: none; width: 22px; height: 22px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface2); display: grid; place-items: center; font-size: 13px; margin-top: 1px; }
-  .box.on { background: var(--accent); border-color: var(--accent); color: white; }
+  .tool { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: var(--r8, 8px); border: 1px solid var(--line); background: var(--surface2); color: var(--text); }
+  .row { display: flex; gap: 12px; align-items: flex-start; padding: 10px; border-radius: var(--r10, 10px); border: none; background: var(--surface); color: inherit; font: inherit; text-align: left; }
+  .row.on { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  .box { flex: none; width: 22px; height: 22px; border-radius: var(--r6, 6px); border: 1px solid var(--line); background: var(--surface2); display: grid; place-items: center; font-size: 13px; margin-top: 1px; }
+  .box.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
   .info { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
   .label { font-size: 14px; word-break: break-word; }
   .meta { font-size: 12px; color: var(--muted); }

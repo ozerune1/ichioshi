@@ -3,7 +3,7 @@
 //! (Library, Discover, Downloads, More), and the settings as a list to tap
 //! into.
 
-use iced::widget::{Column, Row, button, column, container, row, rule, space, text};
+use iced::widget::{Column, Row, button, column, container, row, rule, space};
 use iced::{Alignment, Color, Element, Fill};
 
 use super::style::*;
@@ -14,6 +14,7 @@ use crate::app::{Action, Origin, Page};
 /// The settings' groups: each a page of its own on a phone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Section {
+    Theme,
     Library,
     Languages,
     Downloading,
@@ -28,6 +29,7 @@ pub(super) enum Section {
 impl Section {
     pub(super) fn name(self) -> &'static str {
         match self {
+            Self::Theme => "Theme",
             Self::Library => "Library",
             Self::Languages => "Languages",
             Self::Downloading => "Downloading",
@@ -42,6 +44,7 @@ impl Section {
 
     fn icon(self) -> &'static str {
         match self {
+            Self::Theme => "◐",
             Self::Library => "▦",
             Self::Languages => "A",
             Self::Downloading => "↓",
@@ -70,27 +73,44 @@ impl Gui {
         // The keyboard up (more than a gesture bar covered): no tabs, for
         // room to see what's typed.
         let typing = self.bottom_clear > 120.0;
+        // (A theme's own is behind it all: `on_backdrop`.)
+        let behind = || {
+            fill(if studio() {
+                bg()
+            } else {
+                iced::Color::TRANSPARENT
+            })
+        };
         let mut c = column![
             // What Android's status bar (or the screen's cutout) covers.
             container(space().height(self.top_clear))
                 .width(Fill)
-                .style(|_| fill(BG)),
+                .style(move |_| behind()),
             self.top_bar(),
         ];
         if self.kind_menu && self.kind_switchable() {
             c = c.push(self.kind_menu());
         }
-        c = c.push(container(page).width(Fill).height(Fill).style(|_| fill(BG)));
+        c = c.push(
+            container(page)
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| behind()),
+        );
         if !typing {
             c = c.push(self.tab_bar());
         }
         // What Android's gesture bar or keyboard covers.
-        c.push(
+        let c = c.push(
             container(space().height(self.bottom_clear))
                 .width(Fill)
-                .style(|_| fill(SIDEBAR)),
-        )
-        .into()
+                .style(|_| fill(bars())),
+        );
+        if studio() {
+            c.into()
+        } else {
+            self.on_backdrop(c.into())
+        }
     }
 
     fn tab(&self) -> Tab {
@@ -146,14 +166,14 @@ impl Gui {
                 button(
                     row![
                         text(if on { "◉" } else { "○" }).size(15).color(if on {
-                            ACCENT
+                            accent()
                         } else {
-                            MUTED
+                            muted()
                         }),
                         text(kind.name())
                             .size(16)
-                            .font(if on { SEMI } else { MEDIUM })
-                            .color(TEXT),
+                            .font(if on { semi() } else { medium() })
+                            .color(ink()),
                     ]
                     .spacing(12)
                     .align_y(Alignment::Center),
@@ -166,7 +186,7 @@ impl Gui {
                 }))
                 .style(|_, _| button::Style {
                     background: None,
-                    text_color: TEXT,
+                    text_color: ink(),
                     ..button::Style::default()
                 }),
             );
@@ -174,7 +194,7 @@ impl Gui {
         container(list)
             .width(Fill)
             .padding([4, 8])
-            .style(|_| fill(SURFACE))
+            .style(|_| fill(surface()))
             .into()
     }
 
@@ -222,10 +242,10 @@ impl Gui {
             bar = bar.push(
                 button(
                     row![
-                        text(clip(&name, room)).size(20).font(BOLD).color(TEXT),
+                        text(clip(&name, room)).size(20).font(bold()).color(ink()),
                         text(if self.kind_menu { "▴" } else { "▾" })
                             .size(16)
-                            .color(MUTED),
+                            .color(muted()),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -234,7 +254,7 @@ impl Gui {
                 .on_press(edit(|g| g.kind_menu = !g.kind_menu))
                 .style(|_, _| button::Style {
                     background: None,
-                    text_color: TEXT,
+                    text_color: ink(),
                     ..button::Style::default()
                 }),
             );
@@ -243,8 +263,8 @@ impl Gui {
             bar = bar.push(
                 text(clip(&title, room))
                     .size(20)
-                    .font(BOLD)
-                    .color(TEXT)
+                    .font(bold())
+                    .color(ink())
                     .width(Fill),
             );
         }
@@ -261,7 +281,7 @@ impl Gui {
             .height(56)
             .width(Fill)
             .align_y(Alignment::Center)
-            .style(|_| fill(BG))
+            .style(|_| fill(bg()))
             .into()
     }
 
@@ -286,20 +306,24 @@ impl Gui {
         ];
         let tabs = tabs.into_iter().map(|(tab, icon, name, to)| {
             let on = tab == now;
-            let color = if on { TEXT } else { MUTED };
-            let mut top = row![text(icon).size(18).color(if on { ACCENT } else { MUTED })]
-                .spacing(4)
-                .align_y(Alignment::Center);
+            let color = if on { ink() } else { muted() };
+            let mut top = row![
+                text(icon)
+                    .size(18)
+                    .color(if on { accent() } else { muted() })
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center);
             if tab == Tab::Downloads && active > 0 {
                 top = top.push(
-                    container(text(active.to_string()).size(10).font(SEMI).color(TEXT))
+                    container(text(active.to_string()).size(10).font(semi()).color(ink()))
                         .padding([0, 5])
-                        .style(|_| pill(ACCENT.scale_alpha(0.6))),
+                        .style(|_| pill(accent().scale_alpha(0.6))),
                 );
             }
             let pillbox = container(top).padding([4, 18]).style(move |_| {
                 if on {
-                    pill(ACCENT.scale_alpha(0.18))
+                    pill(accent().scale_alpha(0.18))
                 } else {
                     container::Style::default()
                 }
@@ -309,7 +333,7 @@ impl Gui {
                     pillbox,
                     text(name)
                         .size(12)
-                        .font(if on { SEMI } else { MEDIUM })
+                        .font(if on { semi() } else { medium() })
                         .color(color),
                 ]
                 .spacing(4)
@@ -320,14 +344,14 @@ impl Gui {
             .on_press(to)
             .style(|_, _| button::Style {
                 background: None,
-                text_color: TEXT,
+                text_color: ink(),
                 ..button::Style::default()
             })
             .into()
         });
         container(column![
             rule::horizontal(1).style(|_| rule::Style {
-                color: LINE,
+                color: line_color(),
                 radius: 0.0.into(),
                 fill_mode: rule::FillMode::Full,
                 snap: true,
@@ -337,7 +361,7 @@ impl Gui {
                 .padding([2, 4]),
         ])
         .width(Fill)
-        .style(|_| fill(SIDEBAR))
+        .style(|_| fill(bars()))
         .into()
     }
 
@@ -367,6 +391,7 @@ impl Gui {
         ]);
         let lists = super::library::signed_in_as(&a.tracking.config);
         let mut sections = vec![
+            (Section::Theme, a.settings.theme.name().to_owned()),
             (
                 Section::Library,
                 if a.servers_mode() {
@@ -453,6 +478,7 @@ impl Gui {
         let a = &self.app;
         let dialog = a.confirm_delete.is_some()
             || a.pages.languages.is_some()
+            || a.pages.themes
             || a.usenet.dialog.is_some()
             || a.drive.browser.is_some()
             || a.discussion.is_some()
@@ -485,7 +511,7 @@ impl Gui {
 /// A square button with a symbol (the top bar's).
 fn icon_button<'a>(icon: &'a str, to: Message) -> Element<'a, Message> {
     button(
-        container(text(icon).size(20).color(TEXT))
+        container(text(icon).size(20).color(ink()))
             .center_x(40)
             .center_y(40),
     )
@@ -493,8 +519,8 @@ fn icon_button<'a>(icon: &'a str, to: Message) -> Element<'a, Message> {
     .on_press(to)
     .style(|_, status| button::Style {
         background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-            .then(|| fill_color(SURFACE2)),
-        text_color: TEXT,
+            .then(|| fill_color(surface2())),
+        text_color: ink(),
         border: rounded(20.0),
         ..button::Style::default()
     })
@@ -513,7 +539,7 @@ fn list_box(rows: Vec<Element<'_, Message>>) -> Element<'_, Message> {
     }
     container(c)
         .width(Fill)
-        .style(|_| card_style(SURFACE))
+        .style(|_| card_style(surface()))
         .into()
 }
 
@@ -521,14 +547,14 @@ fn list_box(rows: Vec<Element<'_, Message>>) -> Element<'_, Message> {
 fn list_row<'a>(icon: &'a str, name: &'a str, note: String, to: Message) -> Element<'a, Message> {
     button(
         row![
-            text(icon).size(16).color(ACCENT).width(26),
+            text(icon).size(16).color(accent()).width(26),
             column![
-                text(name).size(15).font(SEMI).color(TEXT),
-                text(note).size(12).color(MUTED),
+                text(name).size(15).font(semi()).color(ink()),
+                text(note).size(12).color(muted()),
             ]
             .spacing(2)
             .width(Fill),
-            text("›").size(22).color(FAINT),
+            text("›").size(22).color(faint()),
         ]
         .spacing(12)
         .align_y(Alignment::Center),
@@ -539,7 +565,7 @@ fn list_row<'a>(icon: &'a str, name: &'a str, note: String, to: Message) -> Elem
     .style(|_, status| button::Style {
         background: matches!(status, button::Status::Pressed)
             .then(|| fill_color(Color::WHITE.scale_alpha(0.05))),
-        text_color: TEXT,
+        text_color: ink(),
         ..button::Style::default()
     })
     .into()

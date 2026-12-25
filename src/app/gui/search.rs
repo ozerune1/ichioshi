@@ -1,7 +1,7 @@
 //! Searching: anime on AniList (with what SeaDex has for each), and
 //! picking which files of a release to download.
 
-use iced::widget::{Column, Row, column, container, row, space, text};
+use iced::widget::{Column, Row, column, container, row, space};
 use iced::{Alignment, Element, Fill, Length};
 
 use super::series::{header_row, with_tip};
@@ -143,41 +143,41 @@ impl Gui {
         let (badge_text, color) = match &anime.entry {
             None => (
                 "Not on SeaDex · Nyaa releases ranked by group".to_owned(),
-                MUTED,
+                muted(),
             ),
             Some(entry) => match entry.best_nyaa(dual) {
                 Some(b) => {
                     let r = &entry.releases[b];
                     let kind = if r.is_best { "Best" } else { "Alt" };
                     let audio = if r.dual_audio { " · dual audio" } else { "" };
-                    (format!("★ {kind} on Nyaa: {}{audio}", r.group), GOLD)
+                    (format!("★ {kind} on Nyaa: {}{audio}", r.group), gold())
                 }
                 None => (
                     "On SeaDex, but not on Nyaa · Nyaa releases ranked by group".to_owned(),
-                    MUTED,
+                    muted(),
                 ),
             },
         };
-        let mut titles = column![text(anime.title.clone()).size(16).font(SEMI).color(TEXT)]
+        let mut titles = column![text(anime.title.clone()).size(16).font(semi()).color(ink())]
             .spacing(4)
             .width(Fill);
         if let Some(alt) = &anime.alt_title {
             titles = titles.push(weak(alt.clone()));
         }
         titles = titles
-            .push(text(anime.summary()).size(13).color(MUTED))
-            .push(text(badge_text).size(13).font(MEDIUM).color(color));
+            .push(text(anime.summary()).size(13).color(muted()))
+            .push(text(badge_text).size(13).font(medium()).color(color));
         let mut r = row![picture(cover, 60.0, 86.0, 8.0), titles]
             .spacing(16)
             .align_y(Alignment::Center);
         if in_library {
-            r = r.push(badge("In your library", GREEN));
+            r = r.push(badge("In your library", green()));
         }
         nav::tap(
             container(r)
                 .padding(12)
                 .width(Fill)
-                .style(|_| card_style(SURFACE)),
+                .style(|_| card_style(surface())),
             act(Action::OpenAnime(i)),
         )
         .radius(12.0)
@@ -201,13 +201,16 @@ impl Gui {
                         "Choose episodes"
                     })
                     .size(26)
-                    .font(BOLD)
-                    .color(TEXT),
+                    .font(bold())
+                    .color(ink()),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center)
             ),
-            text(fp.title().to_owned()).size(15).font(SEMI).color(TEXT),
+            text(fp.title().to_owned())
+                .size(15)
+                .font(semi())
+                .color(ink()),
         ]
         .spacing(6);
         if !fp.subtitle.is_empty() {
@@ -220,7 +223,7 @@ impl Gui {
                      fetches.",
                 )
                 .size(13)
-                .color(GOLD),
+                .color(gold()),
             );
         } else if a.via_usenet(fp) {
             let names: Vec<&str> = fp.nzbs.iter().map(|l| l.indexer.name()).collect();
@@ -230,7 +233,7 @@ impl Gui {
                     names.join(", ")
                 ))
                 .size(13)
-                .color(GREEN),
+                .color(green()),
             );
         } else if let Some(nzbs) = a.episode_nzbs(fp) {
             let on = nzbs
@@ -254,7 +257,7 @@ impl Gui {
                         nzbs.len()
                     ))
                     .size(13)
-                    .color(GREEN),
+                    .color(green()),
                 );
             }
         }
@@ -349,11 +352,11 @@ impl Gui {
             let on = fp.checked[i];
             // A phone's: the name, and under it its size and the rest.
             if small_screen {
-                let mut meta = row![text(fmt_bytes(r.len)).size(12).color(MUTED)]
+                let mut meta = row![text(fmt_bytes(r.len)).size(12).color(muted())]
                     .spacing(10)
                     .align_y(Alignment::Center);
                 if seeders && let Some(n) = r.seeders {
-                    meta = meta.push(text(format!("{n} seeders")).size(12).color(MUTED));
+                    meta = meta.push(text(format!("{n} seeders")).size(12).color(muted()));
                 }
                 if let Some(hashes) = &usenet_hashes {
                     meta = meta.push(self.nzb_cell(&hashes[i]));
@@ -375,9 +378,9 @@ impl Gui {
                     .width(Fill)
                     .style(move |_| {
                         fill(if on {
-                            ACCENT.scale_alpha(0.08)
+                            accent().scale_alpha(0.08)
                         } else {
-                            SURFACE.scale_alpha(0.6)
+                            surface().scale_alpha(0.6)
                         })
                     }),
                 );
@@ -388,7 +391,7 @@ impl Gui {
                     fp.checked[i] = v
                 })))
                 .width(widths[0]),
-                container(text(fmt_bytes(r.len)).size(12).color(MUTED)).width(widths[1]),
+                container(text(fmt_bytes(r.len)).size(12).color(muted())).width(widths[1]),
             ]
             .spacing(12)
             .align_y(Alignment::Center);
@@ -397,7 +400,7 @@ impl Gui {
                     container(
                         text(r.seeders.map(|s| s.to_string()).unwrap_or_default())
                             .size(12)
-                            .color(MUTED),
+                            .color(muted()),
                     )
                     .width(widths[2]),
                 );
@@ -412,9 +415,9 @@ impl Gui {
                     .width(Fill)
                     .style(move |_| {
                         fill(if on {
-                            ACCENT.scale_alpha(0.08)
+                            accent().scale_alpha(0.08)
                         } else {
-                            SURFACE.scale_alpha(0.6)
+                            surface().scale_alpha(0.6)
                         })
                     }),
             );
@@ -459,8 +462,8 @@ impl Gui {
                 fmt_bytes(size)
             ))
             .size(14)
-            .font(SEMI)
-            .color(TEXT),
+            .font(semi())
+            .color(ink()),
             row![
                 weak(format!("Saves to {folder}")),
                 desktop_only(link(
@@ -525,9 +528,9 @@ impl Gui {
                 .padding([if small_screen { 12.0 } else { 16.0 }, side])
                 .width(Fill)
                 .style(|_| container::Style {
-                    background: Some(fill_color(SIDEBAR)),
+                    background: Some(fill_color(bars())),
                     border: iced::Border {
-                        color: LINE,
+                        color: line_color(),
                         width: 1.0,
                         radius: 0.0.into(),
                     },
@@ -540,9 +543,9 @@ impl Gui {
     /// On Usenet or not, for one torrent.
     fn nzb_cell<'a>(&self, hash: &str) -> Element<'a, Message> {
         match self.app.usenet.links(hash) {
-            None => text("checking…").size(12).color(FAINT).into(),
-            Some(links) if !links.is_empty() => badge("NZB", GREEN),
-            Some(_) => text("—").size(12).color(FAINT).into(),
+            None => text("checking…").size(12).color(faint()).into(),
+            Some(links) if !links.is_empty() => badge("NZB", green()),
+            Some(_) => text("—").size(12).color(faint()).into(),
         }
     }
 }

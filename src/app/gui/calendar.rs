@@ -4,22 +4,24 @@
 //! switch on top of both.
 
 use chrono::{Days, Local};
-use iced::widget::{Column, Row, button, column, container, row, space, text};
+use iced::widget::{Column, Row, button, column, container, row, space};
 use iced::{Alignment, Color, Element, Fill, Length};
 
 use super::{Gui, Message, act, edit, nav};
 use crate::app::Action;
 use crate::app::calendar_ui::{CalendarView, Entry, Mark, monday_of};
 
+use super::paint::dressed;
+use super::skin::{self, Part};
 use super::style::*;
 
 /// How a mark's badge (and its legend) is colored.
 fn mark_color(m: Mark) -> Color {
     match m {
-        Mark::Seen => GREEN,
-        Mark::New => GOLD,
-        Mark::Coming => ACCENT,
-        Mark::Out => MUTED,
+        Mark::Seen => green(),
+        Mark::New => gold(),
+        Mark::Coming => accent(),
+        Mark::Out => muted(),
     }
 }
 
@@ -27,13 +29,26 @@ impl Gui {
     /// The library's two halves, side by side: what's in it, and its
     /// calendar.
     fn library_switch(&self, calendar: bool) -> Element<'_, Message> {
-        let half = |name: &'static str, on: bool, to: Message| {
+        let half = |name: &'static str, on: bool, to: Message| -> Element<'_, Message> {
+            if !studio() {
+                let part = Part::Side(on);
+                let b = button(
+                    container(text(name).size(14).font(semi()).color(skin::part_ink(part)))
+                        .center_x(Fill),
+                )
+                .width(Fill)
+                .padding([7, 0])
+                .on_press(to.clone());
+                return nav::target(shaped(b, part, true), Some(to))
+                    .radius(9.0)
+                    .into();
+            }
             let b = button(
                 container(
                     text(name)
                         .size(14)
-                        .font(SEMI)
-                        .color(if on { TEXT } else { MUTED }),
+                        .font(semi())
+                        .color(if on { ink() } else { muted() }),
                 )
                 .center_x(Fill),
             )
@@ -42,19 +57,19 @@ impl Gui {
             .on_press(to.clone())
             .style(move |_, status| button::Style {
                 background: if on {
-                    Some(fill_color(ACCENT.scale_alpha(0.22)))
+                    Some(fill_color(accent().scale_alpha(0.22)))
                 } else if matches!(status, button::Status::Hovered) {
-                    Some(fill_color(SURFACE2))
+                    Some(fill_color(surface2()))
                 } else {
                     None
                 },
-                text_color: TEXT,
+                text_color: ink(),
                 border: rounded(9.0),
                 ..button::Style::default()
             });
-            nav::target(b, Some(to)).radius(9.0)
+            nav::target(b, Some(to)).radius(9.0).into()
         };
-        container(
+        let halves = container(
             row![
                 half("Library", !calendar, act(Action::GoLibrary)),
                 half("Calendar", calendar, act(Action::GoCalendar)),
@@ -66,13 +81,20 @@ impl Gui {
             Fill
         } else {
             Length::Fixed(280.0)
-        })
-        .style(|_| container::Style {
-            background: Some(fill_color(SURFACE)),
-            border: rounded(12.0),
-            ..Default::default()
-        })
-        .into()
+        });
+        if !studio() {
+            return dressed(halves)
+                .under(|r, b, _| skin::part(r, b, Part::Switch, false))
+                .layered()
+                .into();
+        }
+        halves
+            .style(|_| container::Style {
+                background: Some(fill_color(surface())),
+                border: rounded(12.0),
+                ..Default::default()
+            })
+            .into()
     }
 
     /// A library page, or its calendar, under the switch between them
@@ -86,20 +108,11 @@ impl Gui {
         if !self.app.kind().has_calendar() {
             return page;
         }
-        let margin = if compact() {
-            iced::Padding {
-                top: 12.0,
-                right: 16.0,
-                bottom: 0.0,
-                left: 16.0,
-            }
-        } else {
-            iced::Padding {
-                top: 22.0,
-                right: 36.0,
-                bottom: 0.0,
-                left: 36.0,
-            }
+        let margin = iced::Padding {
+            top: if compact() { 12.0 } else { 22.0 },
+            right: side(),
+            bottom: 0.0,
+            left: side(),
         };
         column![
             container(self.library_switch(calendar))
@@ -230,8 +243,8 @@ impl Gui {
             ),
             text(v.range.clone())
                 .size(14)
-                .font(SEMI)
-                .color(TEXT)
+                .font(semi())
+                .color(ink())
                 .width(Fill)
                 .center(),
             small(
@@ -264,20 +277,20 @@ impl Gui {
             let picked = date == day;
             // A dot: gold with something out you haven't seen.
             let dot_color = if d.entries.iter().any(|e| e.mark == Mark::New) {
-                Some(GOLD)
+                Some(gold())
             } else if d.entries.is_empty() {
                 None
             } else {
-                Some(ACCENT)
+                Some(accent())
             };
-            let color = if d.today { ACCENT } else { TEXT };
+            let color = if d.today { accent() } else { ink() };
             let to = edit(move |g| g.cal_day = Some(date));
             let b = button(
                 column![
-                    text(date.format("%a").to_string()).size(11).color(MUTED),
+                    text(date.format("%a").to_string()).size(11).color(muted()),
                     text(date.format("%-d").to_string())
                         .size(16)
-                        .font(SEMI)
+                        .font(semi())
                         .color(color),
                     container(space().width(5).height(5)).style(move |_| match dot_color {
                         Some(c) => pill(c),
@@ -291,16 +304,16 @@ impl Gui {
             .padding([8, 0])
             .on_press(to.clone())
             .style(move |_, _| button::Style {
-                background: picked.then(|| fill_color(ACCENT.scale_alpha(0.18))),
-                text_color: TEXT,
+                background: picked.then(|| fill_color(accent().scale_alpha(0.18))),
+                text_color: ink(),
                 border: iced::Border {
                     color: if picked {
-                        ACCENT.scale_alpha(0.5)
+                        accent().scale_alpha(0.5)
                     } else {
                         Color::TRANSPARENT
                     },
                     width: 1.0,
-                    radius: 10.0.into(),
+                    radius: round(10.0).into(),
                 },
                 ..Default::default()
             });
@@ -308,7 +321,7 @@ impl Gui {
         }))
         .spacing(4);
         let legend = Self::legend(&v);
-        let whose = text(format!("Showing {}", v.whose)).size(11).color(FAINT);
+        let whose = text(format!("Showing {}", v.whose)).size(11).color(faint());
         let body: Element<'_, Message> = match &v.state {
             Some(state) => Self::calendar_state(state),
             None => {
@@ -341,8 +354,8 @@ impl Gui {
             gap(14.0),
             text(CalendarView::long_day(day))
                 .size(16)
-                .font(SEMI)
-                .color(TEXT),
+                .font(semi())
+                .color(ink()),
             gap(8.0),
             body,
         ])
@@ -357,16 +370,16 @@ impl Gui {
         let mut head = row![
             text(day.format("%a").to_string())
                 .size(13)
-                .font(SEMI)
-                .color(if today { ACCENT } else { TEXT }),
+                .font(semi())
+                .color(if today { accent() } else { ink() }),
             text(day.format("%-d").to_string())
                 .size(13)
-                .color(if today { ACCENT } else { MUTED }),
+                .color(if today { accent() } else { muted() }),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
         if today {
-            head = head.push(badge("Today", ACCENT));
+            head = head.push(badge("Today", accent()));
         }
         let list =
             Column::with_children(entries.into_iter().map(|e| self.entry_card(e))).spacing(8);
@@ -376,14 +389,18 @@ impl Gui {
             .height(Length::Shrink)
             .style(move |_| container::Style {
                 background: Some(fill_color(if today {
-                    ACCENT.scale_alpha(0.06)
+                    accent().scale_alpha(0.06)
                 } else {
-                    SURFACE.scale_alpha(0.5)
+                    surface().scale_alpha(0.5)
                 })),
                 border: iced::Border {
-                    color: if today { ACCENT.scale_alpha(0.4) } else { LINE },
+                    color: if today {
+                        accent().scale_alpha(0.4)
+                    } else {
+                        line_color()
+                    },
                     width: 1.0,
-                    radius: 12.0.into(),
+                    radius: round(12.0).into(),
                 },
                 ..Default::default()
             })
@@ -398,19 +415,19 @@ impl Gui {
         let quiet = matches!(mark, Mark::Seen | Mark::Out);
         let mut info = Column::new().spacing(2).width(Fill);
         if let Some(t) = e.time {
-            info = info.push(text(t).size(11).font(SEMI).color(match mark {
-                Mark::Coming => ACCENT,
-                Mark::New => GOLD,
-                _ => FAINT,
+            info = info.push(text(t).size(11).font(semi()).color(match mark {
+                Mark::Coming => accent(),
+                Mark::New => gold(),
+                _ => faint(),
             }));
         }
         info = info.push(
             text(clip(&e.title, 40))
                 .size(12)
-                .font(MEDIUM)
-                .color(if quiet { MUTED } else { TEXT }),
+                .font(medium())
+                .color(if quiet { muted() } else { ink() }),
         );
-        let mut line = row![text(clip(&e.what, 48)).size(11).color(FAINT)]
+        let mut line = row![text(clip(&e.what, 48)).size(11).color(faint())]
             .spacing(6)
             .align_y(Alignment::Center);
         if let Some((s, _)) = e.status {
@@ -418,7 +435,7 @@ impl Gui {
         }
         info = info.push(line);
         if let Some(d) = e.detail {
-            info = info.push(text(d).size(10).color(FAINT));
+            info = info.push(text(d).size(10).color(faint()));
         }
         // Seen or not: beside the words on a phone (a day's as wide as it
         // is); under the cover too in a week's narrow columns, so it isn't
@@ -447,15 +464,19 @@ impl Gui {
             .padding(6)
             .width(Fill)
             .style(move |_| container::Style {
-                background: Some(fill_color(if quiet { Color::TRANSPARENT } else { SURFACE })),
+                background: Some(fill_color(if quiet {
+                    Color::TRANSPARENT
+                } else {
+                    surface()
+                })),
                 border: iced::Border {
                     color: if mark == Mark::New {
-                        GOLD.scale_alpha(0.45)
+                        gold().scale_alpha(0.45)
                     } else {
                         Color::TRANSPARENT
                     },
                     width: 1.0,
-                    radius: 8.0.into(),
+                    radius: round(8.0).into(),
                 },
                 ..Default::default()
             });

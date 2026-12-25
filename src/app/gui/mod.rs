@@ -6,6 +6,7 @@
 //! (moving finished downloads into the library, setting default tracks,
 //! reading lists).
 
+mod backdrop;
 mod calendar;
 mod controller;
 #[cfg(test)]
@@ -21,11 +22,13 @@ mod downloads;
 mod flows;
 mod images;
 mod library;
+mod look;
 mod manage;
 mod manga;
 mod nav;
 mod novel;
 mod pad;
+mod paint;
 mod party;
 #[cfg(test)]
 mod party_tests;
@@ -45,12 +48,15 @@ mod search;
 mod series;
 mod servers;
 mod settings;
+mod skin;
 mod storage;
 mod style;
 #[cfg(not(target_os = "android"))]
 mod subs_overlay;
 #[cfg(test)]
 mod tests;
+mod themes;
+mod tiles;
 mod vn;
 #[cfg(not(target_os = "android"))]
 mod web_player;
@@ -60,8 +66,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::keyboard::{self, Key, key::Named};
-use iced::widget::{button, container, row, stack, text};
-use iced::{Alignment, Element, Fill, Subscription, Task, Theme};
+use iced::widget::{button, container, row, stack};
+use iced::{Alignment, Element, Fill, Subscription, Task};
 use tokio::sync::Notify;
 
 use super::watching::{PlayerAction, episode_files};
@@ -125,12 +131,13 @@ pub fn run(rt: tokio::runtime::Handle, state_dir: PathBuf, play_vn: Option<u32>)
     )
     .title(Gui::title)
     .subscription(Gui::subscription)
-    .theme(|_: &Gui, _| Theme::Dark)
+    .theme(|gui: &Gui, _| look::iced_theme(gui.app.settings.theme))
     .scale_factor(Gui::scale_factor)
     .default_font(INTER);
     let app = style::FONTS
         .iter()
-        .chain(system_fonts().iter())
+        .chain(look::THEME_FONTS)
+        .chain(system_fonts())
         .fold(app, |app, f| app.font(*f));
     app.run()
 }
@@ -1809,6 +1816,9 @@ impl Gui {
     /// The main window: what's on it, with the controller's focus (and
     /// the mouse watched, to give the usual UI back).
     fn view(&self) -> Element<'_, Message> {
+        look::set(self.app.settings.theme);
+        look::set_beside_sidebar(!self.controller_ui());
+        style::set_height(self.window.height);
         nav::root(self.screen(), self.pointer_watch())
     }
 
@@ -1875,12 +1885,70 @@ impl Gui {
         }
         let body: Element<'_, Message> = if style::compact() {
             self.phone_frame(page)
+        } else if !look::studio() {
+            let page = container(page)
+                .width(Fill)
+                .height(Fill)
+                .padding(iced::Padding::ZERO.top(backdrop::crown()));
+            self.on_backdrop(row![self.sidebar(), page].into())
         } else {
-            let page = container(page).width(Fill).height(Fill).style(|_| fill(BG));
+            let page = container(page)
+                .width(Fill)
+                .height(Fill)
+                .style(|_| fill(bg()));
             row![self.sidebar(), page].into()
         };
         let page = self.chooser(self.dialogs(body));
         self.with_note(page)
+    }
+
+    /// A theme's page over what's behind it (and under what's over it).
+    fn on_backdrop<'a>(&'a self, body: Element<'a, Message>) -> Element<'a, Message> {
+        // (What moves in it does while the window's in use.)
+        let motion = self.focused.is_some() && self.focused == self.main_window;
+        let behind = backdrop::Backdrop {
+            lit: self.lit(),
+            motion,
+        };
+        let mut all = stack![behind, body];
+        if look::now() == look::Look::Vhs {
+            all = all.push(backdrop::Film { motion });
+        }
+        all.into()
+    }
+
+    /// The picture a theme's lit by (Glass's panels, Quest's sky): the
+    /// page's series', else the one you're likeliest to watch next.
+    fn lit(&self) -> Option<backdrop::Lit> {
+        if !matches!(look::now(), look::Look::Glass | look::Look::Quest) {
+            return None;
+        }
+        let a = &self.app;
+        let art = |d: Option<&crate::library::Details>| {
+            d.and_then(|d| d.banner.as_deref().or(d.cover.as_deref()))
+                .map(str::to_owned)
+        };
+        let url = match &a.page {
+            Page::Anime(ap) => art(a.details(ap.anime.anilist_id)),
+            Page::Manga(mp) => mp.media.banner.clone().or_else(|| mp.media.cover.clone()),
+            Page::Vn(p) if p.vn.cover_safe() => p.vn.cover.clone(),
+            _ => {
+                let watching = |s: &&crate::library::Series| {
+                    a.tracking
+                        .shown(s.anilist_id)
+                        .is_some_and(|e| e.status == crate::tracking::Status::Watching)
+                };
+                let newest = |list: Vec<&crate::library::Series>| {
+                    (list.into_iter())
+                        .filter(|s| !s.adult)
+                        .max_by(|x, y| x.added.cmp(&y.added))
+                        .and_then(|s| art(s.details.as_ref()).or_else(|| s.cover.clone()))
+                };
+                newest(a.library.series.iter().filter(watching).collect())
+                    .or_else(|| newest(a.library.series.iter().collect()))
+            }
+        };
+        self.images.lit(url.as_deref())
     }
 
     /// A reader with what the controller's buttons do there.
@@ -1897,21 +1965,21 @@ impl Gui {
         let Some(status) = &self.app.status else {
             return page;
         };
-        let color = if status.error { RED } else { GREEN };
+        let color = if status.error { red() } else { green() };
         let toast = button(
-            row![dot(color), text(status.text.clone()).size(13).color(TEXT)]
+            row![dot(color), text(status.text.clone()).size(13).color(ink())]
                 .spacing(10)
                 .align_y(Alignment::Center),
         )
         .padding([10, 14])
         .on_press(Message::DismissNote)
         .style(|_, _| button::Style {
-            background: Some(fill_color(SURFACE2)),
-            text_color: TEXT,
+            background: Some(fill_color(if studio() { surface2() } else { raised() })),
+            text_color: ink(),
             border: iced::Border {
-                color: LINE,
+                color: line_color(),
                 width: 1.0,
-                radius: 10.0.into(),
+                radius: round(10.0).into(),
             },
             ..button::Style::default()
         });

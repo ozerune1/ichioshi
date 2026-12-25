@@ -50,7 +50,7 @@
 
 <style>
   .page { padding: 14px 16px 28px; }
-  .status { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+  .status { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r12, 12px); padding: 12px 14px; }
   .status p { margin: 0; font-size: 13px; display: flex; align-items: center; gap: 8px; color: var(--muted); }
   .status p.faint { color: var(--faint); font-size: 12px; padding-left: 16px; }
   .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--muted); }
@@ -59,7 +59,7 @@
   .error .dot { background: var(--red); }
   .faint .dot { display: none; }
   .label { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); margin: 22px 0 8px; }
-  .list { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; margin-top: 14px; overflow: hidden; }
+  .list { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r12, 12px); margin-top: 14px; overflow: hidden; }
   .label + .list { margin-top: 0; }
   .row {
     width: 100%; display: flex; align-items: center; gap: 12px; padding: 13px 14px;

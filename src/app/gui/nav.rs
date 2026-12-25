@@ -359,7 +359,7 @@ fn ring(renderer: &mut iced::Renderer, bounds: Rectangle, radius: f32) {
                 radius: (radius + 4.0).into(),
             },
             shadow: Shadow {
-                color: super::style::ACCENT.scale_alpha(0.85),
+                color: super::style::accent().scale_alpha(0.85),
                 offset: Vector::ZERO,
                 blur_radius: 16.0,
             },

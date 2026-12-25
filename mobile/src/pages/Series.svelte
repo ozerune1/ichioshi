@@ -257,39 +257,39 @@
   .recs { display: flex; gap: 10px; overflow-x: auto; margin: 0 -16px; padding: 0 16px 4px; scrollbar-width: none; }
   .rec { flex: none; width: 112px; display: flex; flex-direction: column; gap: 2px; padding: 0; border: none; background: none; color: inherit; text-align: left; font: inherit; }
   .rcover { position: relative; margin-bottom: 4px; }
-  .rcover .pill { position: absolute; top: 6px; left: 6px; font-size: 10px; font-weight: 600; color: white; padding: 2px 7px; border-radius: 999px; background: var(--green); }
+  .rcover .pill { position: absolute; top: 6px; left: 6px; font-size: 10px; font-weight: 600; color: var(--on-status); padding: 2px 7px; border-radius: var(--pill, 999px); background: var(--green); }
   .rt { font-size: 12px; font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .rm { font-size: 11px; color: var(--muted); }
   .hero { position: relative; height: 230px; overflow: hidden; background: var(--surface); }
   .banner { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-  .shade { position: absolute; inset: 0; background: linear-gradient(rgba(13, 15, 20, 0.35), rgba(13, 15, 20, 0.75) 55%, var(--bg)); }
+  .shade { position: absolute; inset: 0; background: linear-gradient(color-mix(in srgb, var(--bg) 35%, transparent), color-mix(in srgb, var(--bg) 75%, transparent) 55%, var(--bg)); }
   .head { position: absolute; left: 16px; right: 16px; bottom: 10px; display: flex; gap: 14px; align-items: flex-end; }
   .cover { width: 96px; flex: none; }
   .names { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .names b { font-size: 22px; line-height: 1.15; color: white; }
+  .names b { font-size: 22px; line-height: 1.15; color: var(--strong); }
   .names span { font-size: 13px; color: var(--muted); }
   .page { padding: 10px 16px 28px; display: flex; flex-direction: column; gap: 12px; }
-  .facts { margin: 0; font-size: 13px; color: #c9cedA; }
+  .facts { margin: 0; font-size: 13px; color: var(--facts); }
   .tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-  .genre { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); }
+  .genre { font-size: 12px; padding: 4px 10px; border-radius: var(--pill, 999px); background: rgba(255, 255, 255, 0.08); }
   .link { background: none; border: none; color: var(--accent); font: inherit; font-size: 13px; padding: 2px 4px; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .box { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .box { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r12, 12px); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
   .box p { margin: 0; }
   .green { color: var(--green); }
   .mhead { display: flex; align-items: center; gap: 8px; }
   .mhead b { font-size: 16px; }
-  .kind { font-size: 11px; font-weight: 600; color: white; background: var(--green); padding: 2px 8px; border-radius: 999px; }
-  .details { background: var(--surface2); border-radius: 10px; padding: 12px; }
+  .kind { font-size: 11px; font-weight: 600; color: var(--on-status); background: var(--green); padding: 2px 8px; border-radius: var(--pill, 999px); }
+  .details { background: var(--surface2); border-radius: var(--r10, 10px); padding: 12px; }
   .lists .row2 { display: grid; grid-template-columns: 3fr 2fr; gap: 8px; }
   .progress { display: flex; align-items: center; gap: 10px; }
   .grow { flex: 1; }
   .desc { color: var(--muted); font-size: 14px; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 4; line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
   .desc.more { display: block; }
   .trailer { align-self: flex-start; width: min(100%, 360px); display: flex; flex-direction: column; gap: 6px; padding: 0; border: none; background: none; color: inherit; font: inherit; text-align: left; }
-  .shot { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: var(--surface2); }
+  .shot { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: var(--r12, 12px); overflow: hidden; background: var(--surface2); }
   .shot img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .play { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 26px; display: grid; place-items: center; font-size: 18px; color: white; background: rgba(13, 15, 20, 0.72); }
+  .play { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 26px; display: grid; place-items: center; font-size: 18px; color: white; background: color-mix(in srgb, var(--bg) 72%, transparent); }
   .tcap { display: flex; align-items: baseline; gap: 8px; font-size: 14px; min-width: 0; }
   .tcap b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tcap span { flex: none; }
@@ -297,28 +297,28 @@
   .carousel::-webkit-scrollbar { display: none; }
   .carousel .trailer { flex: none; width: min(85%, 360px); scroll-snap-align: start; }
   .check { display: flex; align-items: center; gap: 10px; background: none; border: none; color: var(--text); font: inherit; font-size: 14px; padding: 0; text-align: left; }
-  .tick { width: 20px; height: 20px; border-radius: 5px; border: 1px solid var(--line); background: var(--surface2); display: grid; place-items: center; font-size: 13px; flex: none; }
-  .tick.on { background: var(--accent); border-color: var(--accent); color: white; }
+  .tick { width: 20px; height: 20px; border-radius: var(--r5, 5px); border: 1px solid var(--line); background: var(--surface2); display: grid; place-items: center; font-size: 13px; flex: none; }
+  .tick.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
   h2 { margin: 10px 0 0; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
   .episodes { display: flex; flex-direction: column; gap: 6px; }
-  .ep { background: rgba(23, 27, 36, 0.6); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .ep { background: color-mix(in srgb, var(--surface) 60%, transparent); border-radius: var(--r10, 10px); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
   .ep.here { background: var(--surface); }
   .top { display: flex; gap: 10px; align-items: center; }
-  .monitor { flex: none; width: 22px; height: 22px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface2); color: white; font-size: 12px; padding: 0; }
+  .monitor { flex: none; width: 22px; height: 22px; border-radius: var(--r6, 6px); border: 1px solid var(--line); background: var(--surface2); color: white; font-size: 12px; padding: 0; }
   .monitor.on { background: var(--accent); border-color: var(--accent); }
-  .num { flex: none; width: 34px; height: 34px; border-radius: 9px; background: var(--surface2); display: grid; place-items: center; font-size: 13px; font-weight: 600; color: var(--muted); }
-  .num.done { color: var(--green); background: rgba(52, 211, 153, 0.12); }
+  .num { flex: none; width: 34px; height: 34px; border-radius: var(--r9, 9px); background: var(--surface2); display: grid; place-items: center; font-size: 13px; font-weight: 600; color: var(--muted); }
+  .num.done { color: var(--green); background: color-mix(in srgb, var(--green) 12%, transparent); }
   /* Tapped: marked watched or not. */
   button.num { border: 1px solid var(--line); padding: 0; font: inherit; font-size: 13px; font-weight: 600; }
-  button.num.done { border-color: rgba(52, 211, 153, 0.5); }
+  button.num.done { border-color: color-mix(in srgb, var(--green) 50%, transparent); }
   .what { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
   .title { font-size: 14px; font-weight: 500; }
   .ep:not(.here) .title { color: var(--faint); }
-  .badge { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--surface2); color: var(--muted); margin-left: 4px; }
+  .badge { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: var(--pill, 999px); background: var(--surface2); color: var(--muted); margin-left: 4px; }
   .badge.gold { color: var(--gold); }
   .badge.green { color: var(--green); }
   .rtags { display: flex; flex-wrap: wrap; gap: 5px; }
-  .rt { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--surface2); color: var(--muted); }
+  .rt { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: var(--pill, 999px); background: var(--surface2); color: var(--muted); }
   .rt.plain { background: none; padding: 1px 0; }
   .rt.accent { color: var(--accent); }
   .rt.good { color: var(--green); }
@@ -335,11 +335,11 @@
   .rhead { display: flex; align-items: center; gap: 10px; }
   .rhead b { flex: 1; font-size: 15px; }
   .search { display: flex; gap: 8px; align-items: flex-end; }
-  .release { display: flex; gap: 10px; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: inherit; font: inherit; text-align: left; }
-  .release.chosen { border-color: var(--accent); background: rgba(139, 124, 255, 0.1); }
+  .release { display: flex; gap: 10px; padding: 10px; border-radius: var(--r10, 10px); border: 1px solid var(--line); background: var(--bg); color: inherit; font: inherit; text-align: left; }
+  .release.chosen { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
   .release.off { opacity: 0.6; }
-  .radio { flex: none; width: 18px; height: 18px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface2); margin-top: 2px; }
-  .radio.on { background: var(--accent); border: 5px solid #c9c2ff; }
+  .radio { flex: none; width: 18px; height: 18px; border-radius: var(--r9, 9px); border: 1px solid var(--line); background: var(--surface2); margin-top: 2px; }
+  .radio.on { background: var(--accent); border: 5px solid var(--ring); }
   .rinfo { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
   .rtop { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .rank { font-size: 11px; color: var(--muted); }

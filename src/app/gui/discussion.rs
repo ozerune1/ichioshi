@@ -1,7 +1,7 @@
 //! An episode's discussion, read here: its AniList thread and its
 //! MyAnimeList topic, with spoilers hidden until asked for.
 
-use iced::widget::{Column, Row, column, container, row, space, text};
+use iced::widget::{Column, Row, column, container, row, space};
 use iced::{Alignment, Element, Fill};
 
 use super::discover::when;
@@ -44,8 +44,8 @@ impl Gui {
                 column![
                     text(format!("Episode {} discussion", d.episode))
                         .size(20)
-                        .font(BOLD)
-                        .color(TEXT),
+                        .font(bold())
+                        .color(ink()),
                     weak(d.title.clone()),
                 ]
                 .spacing(4)
@@ -101,8 +101,8 @@ impl Gui {
                 row![
                     text(format!("Replying to {who}"))
                         .size(12)
-                        .font(SEMI)
-                        .color(ACCENT),
+                        .font(semi())
+                        .color(accent()),
                     link(
                         "Cancel",
                         Some(edit(|g| {
@@ -151,8 +151,8 @@ impl Gui {
             row![
                 text(t.title.clone())
                     .size(15)
-                    .font(SEMI)
-                    .color(TEXT)
+                    .font(semi())
+                    .color(ink())
                     .width(Fill),
                 link(
                     format!("Reply on {} ↗", t.site.name()),
@@ -201,13 +201,13 @@ fn post<'a>(
         == Some(p.id);
     let shown = d.shown.contains(&(site, p.id));
     let mut meta = row![
-        text(p.author.clone()).size(13).font(SEMI).color(TEXT),
-        text(when(p.at, "%-d %b %Y, %H:%M")).size(12).color(FAINT),
+        text(p.author.clone()).size(13).font(semi()).color(ink()),
+        text(when(p.at, "%-d %b %Y, %H:%M")).size(12).color(faint()),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
     if let Some(likes) = p.likes.filter(|n| *n > 0) {
-        meta = meta.push(text(format!("♥ {likes}")).size(12).color(MUTED));
+        meta = meta.push(text(format!("♥ {likes}")).size(12).color(muted()));
     }
     // AniList's comments can be answered here.
     if site == Site::AniList && !opening {
@@ -225,24 +225,28 @@ fn post<'a>(
     let id = p.id;
     for piece in &p.body {
         c = c.push(match piece {
-            Piece::Text(t) => text(t.clone()).size(14).line_height(1.5).color(TEXT).into(),
+            Piece::Text(t) => text(t.clone())
+                .size(14)
+                .line_height(1.5)
+                .color(ink())
+                .into(),
             Piece::Quote(who, t) => {
                 let mut q = column![].spacing(4);
                 if let Some(who) = who {
                     q = q.push(
                         text(format!("{who} said:"))
                             .size(12)
-                            .font(SEMI)
-                            .color(MUTED),
+                            .font(semi())
+                            .color(muted()),
                     );
                 }
-                container(q.push(text(t.clone()).size(13).line_height(1.45).color(MUTED)))
+                container(q.push(text(t.clone()).size(13).line_height(1.45).color(muted())))
                     .padding([8, 12])
                     .width(Fill)
                     .style(|_| container::Style {
-                        background: Some(fill_color(SURFACE2.scale_alpha(0.6))),
+                        background: Some(fill_color(surface2().scale_alpha(0.6))),
                         border: iced::Border {
-                            color: LINE,
+                            color: line_color(),
                             width: 1.0,
                             radius: 8.0.into(),
                         },
@@ -251,9 +255,9 @@ fn post<'a>(
                     .into()
             }
             Piece::Spoiler(t) if shown => {
-                container(text(t.clone()).size(14).line_height(1.5).color(GOLD))
+                container(text(t.clone()).size(14).line_height(1.5).color(gold()))
                     .padding([6, 10])
-                    .style(|_| card_style(GOLD.scale_alpha(0.06)))
+                    .style(|_| card_style(gold().scale_alpha(0.06)))
                     .into()
             }
             // Pictures at their size, up to the post's width.
@@ -272,7 +276,7 @@ fn post<'a>(
                         .into()
                 }
                 None if images.failed(url) => link("Image ↗", Some(open_url(url.clone()))),
-                None => text("Loading the image…").size(12).color(FAINT).into(),
+                None => text("Loading the image…").size(12).color(faint()).into(),
             },
             Piece::Spoiler(_) => small(
                 "Show spoiler",
@@ -288,9 +292,9 @@ fn post<'a>(
         .padding([12, 14])
         .width(Fill)
         .style(|_| container::Style {
-            background: Some(fill_color(SURFACE)),
+            background: Some(fill_color(surface())),
             border: iced::Border {
-                color: LINE,
+                color: line_color(),
                 width: 1.0,
                 radius: 10.0.into(),
             },

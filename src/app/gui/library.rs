@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use iced::widget::{Column, Row, button, column, container, row, scrollable, space, stack, text};
+use iced::widget::{Column, Row, button, column, container, row, scrollable, space, stack};
 use iced::{Alignment, Background, Border, Color, Element, Fill, Shadow, Vector, gradient};
 
 use super::{Filter, Gui, Message, act, edit, nav};
@@ -14,7 +14,10 @@ use crate::library::Series;
 use crate::media::MediaKind;
 use crate::tracking::{Change, Status};
 
+use super::look::Look;
+use super::skin::{self, Part};
 use super::style::*;
+use super::tiles::{self, Next, Poster};
 
 /// A list status to pick (or "Add to list"), named for its kind ("Plan
 /// to read").
@@ -71,6 +74,17 @@ impl std::fmt::Display for TypePick {
 
 impl Gui {
     // ── Sidebar ───────────────────────────────────────────────────────
+
+    /// The sidebar's pages. (In a theme's small picture, the library's open.)
+    fn sidebar_places(&self) -> Vec<(&'static str, &'static str, Option<String>, bool, Message)> {
+        let mut places = self.places();
+        if super::look::miniature() {
+            for (_, name, _, open, _) in &mut places {
+                *open = *name == "Library";
+            }
+        }
+        places
+    }
 
     /// Where the app's pages are: (icon, name, badge, is it this one, go).
     pub(super) fn places(
@@ -184,12 +198,30 @@ impl Gui {
         let mut r = Row::new().spacing(4);
         for kind in MediaKind::ALL {
             let on = kind == now;
+            if !studio() {
+                let part = Part::Side(on);
+                let b = button(
+                    container(
+                        text(kind.short_name())
+                            .size(13)
+                            .font(semi())
+                            .color(skin::part_ink(part))
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .center_x(Fill),
+                )
+                .width(Fill)
+                .padding([7, 0])
+                .on_press(act(Action::SetKind(kind)));
+                r = r.push(shaped(b, part, true));
+                continue;
+            }
             r = r.push(
                 button(
-                    container(text(kind.short_name()).size(13).font(SEMI).color(if on {
-                        TEXT
+                    container(text(kind.short_name()).size(13).font(semi()).color(if on {
+                        ink()
                     } else {
-                        MUTED
+                        muted()
                     }))
                     .center_x(Fill),
                 )
@@ -200,24 +232,36 @@ impl Gui {
                     let hover = matches!(status, button::Status::Hovered);
                     button::Style {
                         background: Some(fill_color(if on {
-                            ACCENT.scale_alpha(0.22)
+                            accent().scale_alpha(0.22)
                         } else if hover {
-                            SURFACE2
+                            surface2()
                         } else {
                             Color::TRANSPARENT
                         })),
-                        text_color: TEXT,
+                        text_color: ink(),
                         border: rounded(7.0),
                         ..button::Style::default()
                     }
                 }),
             );
         }
+        if !studio() {
+            // (Joined up, where they aren't in a box.)
+            let joined = matches!(
+                super::look::now(),
+                Look::Terminal | Look::BigType | Look::MangaNight
+            );
+            let r = r.spacing(if joined { 0 } else { 3 });
+            return super::paint::dressed(container(r).padding(if joined { 3 } else { 4 }))
+                .under(|r, b, _| skin::part(r, b, Part::Switch, false))
+                .layered()
+                .into();
+        }
         container(r)
             .padding(3)
             .width(Fill)
             .style(|_| container::Style {
-                background: Some(fill_color(SURFACE)),
+                background: Some(fill_color(surface())),
                 border: rounded(10.0),
                 ..Default::default()
             })
@@ -225,6 +269,9 @@ impl Gui {
     }
 
     pub(super) fn sidebar(&self) -> Element<'_, Message> {
+        if !studio() {
+            return self.themed_sidebar();
+        }
         let nav = |icon: &'static str,
                    label: &'static str,
                    badge: Option<String>,
@@ -234,20 +281,20 @@ impl Gui {
                 text(icon)
                     .size(15)
                     .width(20)
-                    .color(if active { ACCENT } else { MUTED }),
+                    .color(if active { accent() } else { muted() }),
                 text(label)
                     .size(14)
-                    .font(if active { SEMI } else { MEDIUM })
-                    .color(if active { TEXT } else { MUTED }),
+                    .font(if active { semi() } else { medium() })
+                    .color(if active { ink() } else { muted() }),
                 space::horizontal(),
             ]
             .spacing(10)
             .align_y(Alignment::Center);
             if let Some(b) = badge {
                 r = r.push(
-                    container(text(b).size(11).font(SEMI).color(TEXT))
+                    container(text(b).size(11).font(semi()).color(ink()))
                         .padding([1, 7])
-                        .style(|_| pill(SURFACE2)),
+                        .style(|_| pill(surface2())),
                 );
             }
             button(r)
@@ -258,13 +305,13 @@ impl Gui {
                     let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
                     button::Style {
                         background: Some(fill_color(if active {
-                            ACCENT.scale_alpha(0.14)
+                            accent().scale_alpha(0.14)
                         } else if hover {
-                            SURFACE
+                            surface()
                         } else {
                             Color::TRANSPARENT
                         })),
-                        text_color: TEXT,
+                        text_color: ink(),
                         border: rounded(8.0),
                         ..button::Style::default()
                     }
@@ -275,13 +322,13 @@ impl Gui {
                 .width(30)
                 .height(30),
             column![
-                text("Ichioshi").size(16).font(BOLD).color(TEXT),
+                text("Ichioshi").size(16).font(bold()).color(ink()),
                 text(match self.app.kind() {
                     MediaKind::VisualNovel => "visual novel library".to_owned(),
                     k => format!("{} library", k.key()),
                 })
                 .size(11)
-                .color(FAINT)
+                .color(faint())
             ],
         ]
         .spacing(10)
@@ -313,7 +360,7 @@ impl Gui {
                 space().height(18),
                 label("Browse"),
                 space().height(4),
-                Column::with_children(self.places().into_iter().map(
+                Column::with_children(self.sidebar_places().into_iter().map(
                     |(icon, name, badge, active, to)| nav(icon, name, badge, active, to).into()
                 ))
                 .spacing(2),
@@ -327,8 +374,257 @@ impl Gui {
         container(content)
             .width(236)
             .height(Fill)
-            .style(|_| fill(SIDEBAR))
+            .style(|_| fill(bars()))
             .into()
+    }
+
+    /// The sidebar, a theme's way: the same things in the same places.
+    fn themed_sidebar(&self) -> Element<'_, Message> {
+        let look = super::look::now();
+        let couch = look == Look::Console;
+        let iconless = matches!(
+            look,
+            Look::LightsOut | Look::Terminal | Look::BigType | Look::Magazine
+        );
+        let roomy = window_height() > 780.0;
+        // A name's size, and the room above and below it.
+        let (size, pad) = match look {
+            Look::Magazine => (22, 6),
+            Look::BigType => (23, 9),
+            Look::LightsOut | Look::Study => (16, 9),
+            Look::Festival => (18, 8),
+            Look::Terminal => (14, 8),
+            Look::Sumi | Look::Quest => (16, 9),
+            _ => (15, 10),
+        };
+        let pad = if roomy { pad } else { (pad - 3).max(4) };
+        let item = |icon: &'static str,
+                    name: &'static str,
+                    badge: Option<String>,
+                    active: bool,
+                    to: Message| {
+            let part = Part::Nav(active);
+            let c = skin::part_ink(part);
+            let font = match look {
+                Look::Sumi | Look::BigType | Look::Magazine | Look::Festival => display(),
+                Look::Quest => regular(),
+                _ if active => semi(),
+                _ => medium(),
+            };
+            if couch {
+                let label = container(
+                    column![
+                        text(icon).size(22).color(c),
+                        text(name).size(12).font(font).color(c)
+                    ]
+                    .spacing(2)
+                    .align_x(Alignment::Center),
+                )
+                .center_x(Fill);
+                // (How many, on its corner.)
+                let label: Element<'_, Message> = match badge.filter(|_| name != "Library") {
+                    Some(b) => stack![
+                        label,
+                        container(
+                            container(text(b).size(11).font(bold()).color(Color::WHITE))
+                                .padding([1, 7])
+                                .style(|_| pill(Color::from_rgb8(0xc9, 0x26, 0x40)))
+                        )
+                        .align_x(Alignment::End)
+                        .width(Fill)
+                        .padding([0, 14])
+                    ]
+                    .into(),
+                    None => label.into(),
+                };
+                return shaped(
+                    button(label).width(Fill).padding([pad, 0]).on_press(to),
+                    part,
+                    true,
+                );
+            }
+            // (Room for a mark in front, where a theme draws one.)
+            let before = match look {
+                Look::Quest => 20,
+                Look::LightsOut => 10,
+                Look::Magazine if active => 12,
+                _ => 0,
+            };
+            let mut r = Row::new().spacing(11).align_y(Alignment::Center);
+            if before > 0 {
+                r = r.push(space().width(before));
+            }
+            if !iconless && look != Look::Quest {
+                let c = if active || look == Look::Hifi {
+                    c
+                } else {
+                    c.scale_alpha(0.8)
+                };
+                r = r.push(text(icon).size(15).width(20).color(c));
+            }
+            // (Terminal's prompt, before the one that's open.)
+            if look == Look::Terminal {
+                let mark = if active { ">" } else { " " };
+                r = r.push(text(mark).size(size).font(font).color(c));
+            }
+            r = r
+                .push(
+                    text(name)
+                        .size(size)
+                        .font(font)
+                        .color(c)
+                        .wrapping(text::Wrapping::None),
+                )
+                .push(space::horizontal());
+            if let Some(b) = badge {
+                r = r.push(text(b).size(13).font(semi()).color(c));
+            }
+            // (Hi-fi's lamp.)
+            if look == Look::Hifi {
+                r = r.push(space().width(16));
+            }
+            shaped(
+                button(r).width(Fill).padding([pad, 12]).on_press(to),
+                part,
+                true,
+            )
+        };
+        let name_size = match look {
+            Look::Magazine => 34.0,
+            Look::BigType | Look::Vhs | Look::Study => 25.0,
+            Look::Quest | Look::Neon | Look::Festival => 23.0,
+            Look::Terminal => 15.0,
+            _ => 20.0,
+        };
+        let mark = || {
+            iced::widget::svg(iced::widget::svg::Handle::from_memory(super::ICON_SVG))
+                .width(if couch { 44 } else { 32 })
+                .height(if couch { 44 } else { 32 })
+        };
+        let quiet = Color {
+            a: 0.8,
+            ..skin::part_ink(Part::Nav(false))
+        };
+        let kind = match self.app.kind() {
+            MediaKind::VisualNovel => "visual novel library".to_owned(),
+            k => format!("{} library", k.key()),
+        };
+        let logo: Element<'_, Message> = if couch {
+            container(mark()).center_x(Fill).into()
+        } else {
+            let name = if look == Look::Terminal {
+                text("ichioshi ~/library")
+                    .size(name_size)
+                    .font(bold())
+                    .color(accent())
+                    .into()
+            } else {
+                title_text("Ichioshi", name_size, false)
+            };
+            let words = column![name]
+                .push((look != Look::Terminal).then(|| text(kind).size(12).color(quiet)));
+            if iconless {
+                words.into()
+            } else {
+                row![mark(), words]
+                    .spacing(11)
+                    .align_y(Alignment::Center)
+                    .into()
+            }
+        };
+        let (accounts, status) = self.status_box();
+        let update = self.app.update.release().filter(|r| r.is_newer()).map(|r| {
+            small(
+                format!("⬆  Update to {}", r.version),
+                Some(edit(|g| {
+                    g.app.cancel_listing();
+                    g.app.page = Page::Settings;
+                })),
+            )
+        });
+        let between = match look {
+            Look::Hifi => 7,
+            Look::Neon => 5,
+            Look::Cockpit | Look::Mochi => 4,
+            Look::BigType | Look::Terminal => 0,
+            _ => 2,
+        };
+        let places = Column::with_children(
+            self.sidebar_places()
+                .into_iter()
+                .map(|(icon, name, badge, active, to)| item(icon, name, badge, active, to)),
+        )
+        .spacing(between);
+        let mut c = column![logo].push(update).spacing(16);
+        c = c.push(if couch {
+            // (Four don't fit side by side in it: one under another.)
+            self.kind_stack()
+        } else {
+            self.kind_switch()
+        });
+        c = c.push(places).push(space::vertical());
+        c = if couch {
+            c.push(self.narrow_status())
+        } else {
+            c.push(accounts).push(status)
+        };
+        let d = desk();
+        let pad = match look {
+            Look::Quest => [24, 22],
+            Look::Study => [28, 24],
+            Look::Festival => [44, 18],
+            Look::Magazine | Look::LightsOut => [28, 24],
+            Look::Console => [16, 8],
+            Look::Glass | Look::Mochi => [24, 18],
+            Look::BigType => [18, 14],
+            _ => [22, 18],
+        };
+        // (Its own height, scrolled in a window too low for all of it.)
+        let inside = container(c.padding(pad)).width(d.sidebar).height(Fill);
+        let lit = self.lit();
+        let height = window_height();
+        let panel = super::paint::dressed(inside)
+            .under(move |r, b, _| {
+                // (The window it's in: not at 0, 0 in a theme's small picture.)
+                let float = desk().float;
+                let outer = super::paint::rect(b.x - float, b.y - float, window_width(), height);
+                skin::sidebar(r, b, outer, lit.as_ref());
+            })
+            .layered();
+        container(panel)
+            .padding(iced::Padding {
+                top: d.float,
+                right: 0.0,
+                bottom: d.float,
+                left: d.float,
+            })
+            .height(Fill)
+            .into()
+    }
+
+    /// The kinds, one under another (for a narrow sidebar).
+    fn kind_stack(&self) -> Element<'_, Message> {
+        let now = self.app.kind();
+        let list = MediaKind::ALL.into_iter().map(|kind| {
+            let part = Part::Side(kind == now);
+            shaped(
+                button(
+                    container(
+                        text(kind.short_name())
+                            .size(12)
+                            .font(bold())
+                            .color(skin::part_ink(part)),
+                    )
+                    .center_x(Fill),
+                )
+                .width(Fill)
+                .padding([5, 0])
+                .on_press(act(Action::SetKind(kind))),
+                part,
+                true,
+            )
+        });
+        Column::with_children(list).spacing(2).into()
     }
 
     /// The lists you're signed in to, and how downloading is (the torrent
@@ -340,7 +636,7 @@ impl Gui {
             accounts = accounts.push(label("Lists"));
             for a in names {
                 accounts = accounts.push(
-                    row![dot(GREEN), text(a).size(12).color(MUTED)]
+                    row![dot(green()), text(a).size(12).color(muted())]
                         .spacing(8)
                         .align_y(Alignment::Center),
                 );
@@ -349,7 +645,7 @@ impl Gui {
         let episodes: usize = self.app.pages.stats.values().map(|s| s.files.len()).sum();
         let (color, state) = self.engine_line();
         let mut lines = column![
-            row![dot(color), text(state).size(12).color(MUTED)]
+            row![dot(color), text(state).size(12).color(muted())]
                 .spacing(8)
                 .align_y(Alignment::Center),
         ]
@@ -360,19 +656,19 @@ impl Gui {
         {
             use crate::vpn::{Port, Status};
             let (color, line) = match a.vpn.monitor.status() {
-                Status::Off => (MUTED, String::new()),
-                Status::Checking => (MUTED, "VPN: checking…".to_owned()),
-                Status::Down { .. } => (GOLD, "VPN: not connected".to_owned()),
+                Status::Off => (muted(), String::new()),
+                Status::Checking => (muted(), "VPN: checking…".to_owned()),
+                Status::Down { .. } => (gold(), "VPN: not connected".to_owned()),
                 Status::Up {
                     interface,
                     port: Port::Open(p),
                     ..
-                } => (GREEN, format!("VPN: {interface} · port {p}")),
-                Status::Up { interface, .. } => (GREEN, format!("VPN: {interface}")),
+                } => (green(), format!("VPN: {interface} · port {p}")),
+                Status::Up { interface, .. } => (green(), format!("VPN: {interface}")),
             };
             if !line.is_empty() {
                 lines = lines.push(
-                    row![dot(color), text(line).size(12).color(MUTED)]
+                    row![dot(color), text(line).size(12).color(muted())]
                         .spacing(8)
                         .align_y(Alignment::Center),
                 );
@@ -385,9 +681,9 @@ impl Gui {
                 column![
                     text(format!("Uploading to Drive · {:.0}%", p * 100.0))
                         .size(12)
-                        .color(TEXT),
-                    bar(p, ACCENT, 4.0),
-                    text(left).size(11).color(FAINT),
+                        .color(ink()),
+                    bar(p, accent(), 4.0),
+                    text(left).size(11).color(faint()),
                 ]
                 .spacing(4),
             );
@@ -395,13 +691,31 @@ impl Gui {
         lines = lines.push(
             text(format!("{episodes} episodes in the library"))
                 .size(11)
-                .color(FAINT),
+                .color(faint()),
         );
         let status = container(lines)
             .padding(12)
             .width(Fill)
-            .style(|_| card_style(SURFACE));
+            .style(|_| card_style(surface()));
         (accounts.into(), status.into())
+    }
+
+    /// How downloading is, for a sidebar too narrow for the box of it.
+    fn narrow_status(&self) -> Element<'_, Message> {
+        let (color, state) = self.engine_line();
+        let line = |s: String, c: Color| text(s).size(11).color(c).width(Fill).center();
+        let mut lines = column![dot(color), line(state, muted())]
+            .spacing(5)
+            .align_x(Alignment::Center);
+        if let Some(p) = self.app.drive.upload_progress() {
+            let done = format!("Uploading to Drive · {:.0}%", p * 100.0);
+            let left = self.app.drive.upload_time_left().unwrap_or_default();
+            lines = lines
+                .push(line(done, ink()))
+                .push(bar(p, accent(), 4.0))
+                .push(line(left, faint()));
+        }
+        lines.into()
     }
 
     /// How downloading is: the torrent engine, the VPN, a debrid service.
@@ -409,24 +723,24 @@ impl Gui {
         let a = &self.app;
         // The one time anything's seeded: to a watch party's members.
         if !a.party.share.seeding.is_empty() {
-            return (ACCENT, "Sharing the episode with your party".into());
+            return (accent(), "Sharing the episode with your party".into());
         }
         if let Some(service) = a.debrid.service() {
-            return (ACCENT, format!("Downloads through {service}"));
+            return (accent(), format!("Downloads through {service}"));
         }
         let local = !a.debrid.config.enabled;
         match &a.engine {
-            EngineState::Off => (MUTED, "Ready · nothing seeded".into()),
-            EngineState::WaitingForVpn(_) => (GOLD, "Connecting to the VPN…".into()),
+            EngineState::Off => (muted(), "Ready · nothing seeded".into()),
+            EngineState::WaitingForVpn(_) => (gold(), "Connecting to the VPN…".into()),
             EngineState::Ready(_) if local && a.vpn.waiting.is_some() => {
-                (GOLD, "Torrents wait for the VPN".into())
+                (gold(), "Torrents wait for the VPN".into())
             }
-            EngineState::Starting => (GOLD, "Starting the torrent engine…".into()),
+            EngineState::Starting => (gold(), "Starting the torrent engine…".into()),
             EngineState::Ready(_) if a.vpn.config.enabled => {
-                (GREEN, "Ready · through the VPN".into())
+                (green(), "Ready · through the VPN".into())
             }
-            EngineState::Ready(_) => (GREEN, "Ready · nothing seeded".into()),
-            EngineState::Failed(_) => (RED, "The torrent engine failed".into()),
+            EngineState::Ready(_) => (green(), "Ready · nothing seeded".into()),
+            EngineState::Failed(_) => (red(), "The torrent engine failed".into()),
         }
     }
 
@@ -453,8 +767,8 @@ impl Gui {
                 weak("Languages"),
                 text(a.settings.prefs.summary())
                     .size(13)
-                    .font(SEMI)
-                    .color(TEXT),
+                    .font(semi())
+                    .color(ink()),
                 link("Change…", Some(act(Action::OpenLanguages))),
             ]
             .spacing(8)
@@ -498,8 +812,8 @@ impl Gui {
             let empty = column![
                 text("Your library is empty")
                     .size(22)
-                    .font(BOLD)
-                    .color(TEXT),
+                    .font(bold())
+                    .color(ink()),
                 weak("Search for an anime, then add it or download episodes of it."),
                 weak(
                     "Releases come from what SeaDex (releases.moe) rates best, or, for anime \
@@ -609,6 +923,7 @@ impl Gui {
 
         // Continue watching: series being watched, with what's next.
         let mut shelf = Row::new().spacing(16);
+        let mut themed = Vec::new();
         let mut shelved = 0;
         for s in &order {
             let watching = a
@@ -621,6 +936,10 @@ impl Gui {
             }
             let disk = on_disk(self, s.anilist_id);
             if let Some(next) = up_next(s, disk.iter().copied(), a.list_progress(s.anilist_id)) {
+                if !studio() {
+                    themed.push(self.next_up(s, next));
+                    continue;
+                }
                 // (With a controller, the focus starts on the first.)
                 let card = self.continue_card(s, next);
                 shelf = shelf.push(if shelved == 0 { nav::start(card) } else { card });
@@ -637,9 +956,14 @@ impl Gui {
                 Filter::Adult => s.adult,
             })
             .filter(|s| lib_type.is_none() || type_of(s) == lib_type)
-            .filter(|s| search.is_empty() || s.title().to_lowercase().contains(&search))
-            .map(|s| self.cover_card(s));
-        let grid = Row::with_children(cards)
+            .filter(|s| search.is_empty() || s.title().to_lowercase().contains(&search));
+        if !studio() {
+            let grid = tiles::posters(cards.map(|s| self.library_poster(s)), true);
+            let chips = (a.tracking.any() || adult_tab || typed).then(|| tiles::choices(chips));
+            let shelf = (!themed.is_empty()).then(|| tiles::shelf(themed));
+            return tiles::library(header, shelf, chips, grid);
+        }
+        let grid = Row::with_children(cards.map(|s| self.cover_card(s)))
             .spacing(if compact() { POSTER_GAP } else { 24.0 })
             .wrap()
             .vertical_spacing(if compact() { 18 } else { 28 });
@@ -659,6 +983,102 @@ impl Gui {
             body = body.push(chips.wrap().vertical_spacing(8)).push(gap(18.0));
         }
         page(body.push(grid))
+    }
+
+    /// The same as [`Gui::cover_card`], for a theme to draw.
+    fn library_poster<'a>(&'a self, s: &'a Series) -> Poster<'a> {
+        let a = &self.app;
+        let id = s.anilist_id;
+        let details = s.details.as_ref();
+        let stats = a.pages.stats.get(&id);
+        let have = stats.map_or(0, |s| s.files.len());
+        let total = s.episodes.or(details.and_then(|d| d.episodes));
+        let done = s.seen_here() as f32;
+        let downloading = stats.filter(|s| s.downloading);
+        Poster {
+            art: self.images.get(
+                s.cover
+                    .as_deref()
+                    .or(details.and_then(|d| d.cover.as_deref())),
+            ),
+            title: s.title(),
+            native: details.and_then(|d| d.native.as_deref()),
+            tags: a
+                .tracking
+                .shown(id)
+                .map(|e| (e.status.name().to_owned(), status_color(e.status)))
+                .into_iter()
+                .collect(),
+            marks: downloading
+                .map(|s| {
+                    let n = s.progress.len().max(1) as f32;
+                    let part = s.progress.values().sum::<f32>() / n;
+                    (format!("↓ {:.0}%", part * 100.0), ink())
+                })
+                .into_iter()
+                .collect(),
+            progress: match total {
+                Some(t) if t > 0 => done / t as f32,
+                _ if have > 0 => done / have as f32,
+                _ => 0.0,
+            },
+            lines: vec![
+                (
+                    match (have, total) {
+                        (0, _) => "No episodes yet".to_owned(),
+                        (n, Some(t)) => format!("{n} of {t} episodes"),
+                        (n, None) => format!("{n} episodes"),
+                    },
+                    muted(),
+                ),
+                if downloading.is_some() {
+                    ("Downloading".to_owned(), green())
+                } else {
+                    let airing = details.and_then(crate::app::library_ui::airing_short);
+                    (airing.unwrap_or_default(), faint())
+                },
+            ],
+            under: (a.tracking.any() && !compact()).then(|| self.list_pickers(id, true)),
+            open: act(Action::OpenSeries(id)),
+        }
+    }
+
+    /// What's next of a series: the same as [`Gui::continue_card`], for a
+    /// theme to draw.
+    fn next_up<'a>(&'a self, s: &'a Series, next: u32) -> Next<'a> {
+        let id = s.anilist_id;
+        let details = s.details.as_ref();
+        let cover = s
+            .cover
+            .as_deref()
+            .or(details.and_then(|d| d.cover.as_deref()));
+        let watch = s.watched.get(&next);
+        let resume = watch.and_then(crate::library::Watch::resume_at);
+        let mut line = match resume {
+            Some(at) => format!("Resume episode {next} from {}", clock(at)),
+            None => format!("Up next · Episode {next}"),
+        };
+        if let Some(name) = details
+            .and_then(|d| d.episode(next))
+            .and_then(|e| e.title.as_deref())
+            .filter(|t| !t.starts_with("Episode "))
+        {
+            line = format!("{line} · {name}");
+        }
+        Next {
+            title: s.title(),
+            line,
+            wide: self
+                .images
+                .get(details.and_then(|d| d.banner.as_deref()).or(cover)),
+            tall: self.images.get(cover),
+            progress: watch
+                .filter(|_| resume.is_some())
+                .map_or(0.0, |w| (w.position / w.duration.max(1.0)) as f32),
+            open: act(Action::OpenSeries(id)),
+            play: act(Action::Player(PlayerAction::Play { id, episode: next })),
+            play_name: format!("Play episode {next}"),
+        }
     }
 
     /// A poster: list status, how much is watched, downloading; with the
@@ -692,7 +1112,7 @@ impl Gui {
                 container(
                     text(e.status.name())
                         .size(11)
-                        .font(SEMI)
+                        .font(semi())
                         .color(Color::WHITE),
                 )
                 .padding([3, 9])
@@ -714,21 +1134,14 @@ impl Gui {
                 container(
                     text(format!("↓ {:.0}%", progress * 100.0))
                         .size(11)
-                        .font(SEMI)
-                        .color(TEXT),
+                        .font(semi())
+                        .color(ink()),
                 )
                 .padding([3, 8])
-                .style(|_| pill(Color { a: 0.85, ..BG })),
+                .style(|_| pill(Color { a: 0.85, ..bg() })),
             );
         }
-        let watched_bar =
-            container(
-                bar(watched, GREEN, 4.0).style(|_| iced::widget::progress_bar::Style {
-                    background: fill_color(Color::WHITE.scale_alpha(0.15)),
-                    bar: fill_color(GREEN),
-                    border: rounded(999.0),
-                }),
-            )
+        let watched_bar = container(bar_over(watched, green(), 4.0, 0.15))
             .padding(iced::Padding {
                 top: h - 10.0,
                 right: 12.0,
@@ -747,7 +1160,7 @@ impl Gui {
             (n, None) => format!("{n} episodes"),
         };
         let state = if stats.is_some_and(|s| s.downloading) {
-            text("Downloading").size(12).color(GREEN)
+            text("Downloading").size(12).color(green())
         } else {
             text(
                 details
@@ -755,7 +1168,7 @@ impl Gui {
                     .unwrap_or_default(),
             )
             .size(12)
-            .color(FAINT)
+            .color(faint())
         };
         let mut card = column![
             nav::tap(
@@ -764,10 +1177,10 @@ impl Gui {
                     space().height(10),
                     text(clip(s.title(), if small { 28 } else { 34 }))
                         .size(if small { 13 } else { 14 })
-                        .font(SEMI)
-                        .color(TEXT)
+                        .font(semi())
+                        .color(ink())
                         .height(if small { 34 } else { 38 }),
-                    text(meta).size(if small { 11 } else { 12 }).color(MUTED),
+                    text(meta).size(if small { 11 } else { 12 }).color(muted()),
                     state,
                 ],
                 act(Action::OpenSeries(id))
@@ -803,7 +1216,8 @@ impl Gui {
         let status_choices = statuses.iter().map(|c| (c.to_string(), pick(*c))).collect();
         let status_now = statuses.iter().position(|c| *c == now);
         let status = iced::widget::pick_list(statuses, Some(now), pick)
-            .text_size(12)
+            .font(regular())
+            .text_size(12.0 * desk().scale)
             .padding([5, 8])
             .style(pick_style)
             .menu_style(menu_style);
@@ -827,7 +1241,8 @@ impl Gui {
             let score_choices = scores.iter().map(|c| (c.to_string(), pick(*c))).collect();
             let score_now = scores.iter().position(|c| *c == now);
             let score = iced::widget::pick_list(scores, Some(now), pick)
-                .text_size(12)
+                .font(regular())
+                .text_size(12.0 * desk().scale)
                 .padding([5, 8])
                 .style(pick_style)
                 .menu_style(menu_style);
@@ -866,7 +1281,7 @@ impl Gui {
                 background: Some(Background::Gradient(
                     gradient::Linear::new(std::f32::consts::PI)
                         .add_stop(0.2, Color::TRANSPARENT)
-                        .add_stop(1.0, Color { a: 0.92, ..BG })
+                        .add_stop(1.0, Color { a: 0.92, ..bg() })
                         .into(),
                 )),
                 border: rounded(14.0),
@@ -887,7 +1302,7 @@ impl Gui {
             space::vertical(),
             text(clip(s.title(), 34))
                 .size(16)
-                .font(BOLD)
+                .font(bold())
                 .color(Color::WHITE),
             text(match name {
                 Some(n) => format!("{label} · {}", clip(&n, 26)),
@@ -903,13 +1318,7 @@ impl Gui {
         if progress > 0.0 {
             caption = caption
                 .push(space().height(6))
-                .push(
-                    bar(progress, ACCENT, 4.0).style(|_| iced::widget::progress_bar::Style {
-                        background: fill_color(Color::WHITE.scale_alpha(0.2)),
-                        bar: fill_color(ACCENT),
-                        border: rounded(999.0),
-                    }),
-                );
+                .push(bar_over(progress, accent(), 4.0, 0.2));
         }
         let play = container(
             button(container(text("▶").size(16).color(Color::WHITE)).center(44))
@@ -965,7 +1374,7 @@ pub(super) fn rule<'a>() -> Element<'a, Message> {
         .width(Fill)
         .height(1)
         .style(|_| container::Style {
-            background: Some(fill_color(LINE)),
+            background: Some(fill_color(line_color())),
             border: Border::default(),
             ..Default::default()
         })

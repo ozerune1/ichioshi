@@ -2,7 +2,7 @@
 //! another (a code to show or type in, with its QR code), and syncing them
 //! through an encrypted file in your own Google Drive.
 
-use iced::widget::{column, container, row, svg, text};
+use iced::widget::{column, container, row, svg};
 use iced::{Alignment, Element, Fill};
 
 use super::library::rule;
@@ -29,7 +29,7 @@ impl Gui {
     fn pairing_section(&self) -> Element<'_, Message> {
         let d = &self.app.devices;
         let mut c = column![
-            text("With a code").size(15).font(SEMI).color(TEXT),
+            text("With a code").size(15).font(semi()).color(ink()),
             weak(
                 "Both devices need Ichioshi open and the internet. On one, show a code; on the \
                  other, type it in (or, on a phone, scan it). The code works once."
@@ -56,7 +56,7 @@ impl Gui {
                             ..Default::default()
                         }),
                         column![
-                            text(code.clone()).size(28).font(BOLD).color(TEXT),
+                            text(code.clone()).size(28).font(bold()).color(ink()),
                             body(what),
                             weak("Waiting for the other device (for 10 minutes)…"),
                             small("Cancel", Some(dev(DevicesAction::Cancel))),
@@ -127,7 +127,7 @@ impl Gui {
             }
         }
         match &d.said {
-            Some(Ok(s)) => c = c.push(text(s.clone()).size(13).color(GREEN)),
+            Some(Ok(s)) => c = c.push(text(s.clone()).size(13).color(green())),
             Some(Err(e)) => c = c.push(error_text(e.clone())),
             None => {}
         }
@@ -140,8 +140,8 @@ impl Gui {
         let mut c = column![
             text("Through your Google Drive")
                 .size(15)
-                .font(SEMI)
-                .color(TEXT),
+                .font(semi())
+                .color(ink()),
             weak(
                 "The accounts stay in step on every device signed in here, in a file in your \
                  Drive's hidden app folder, encrypted with a passphrase only you know (never \
@@ -178,7 +178,7 @@ impl Gui {
         } else {
             let email = s.config.email.clone().unwrap_or_default();
             let mut top = row![
-                dot(if s.on() { GREEN } else { GOLD }),
+                dot(if s.on() { green() } else { gold() }),
                 body(if s.on() {
                     format!("Syncing as {email}")
                 } else {
