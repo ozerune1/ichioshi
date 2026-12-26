@@ -99,6 +99,11 @@ impl App {
             .find(|j| j.anilist == id && j.episode == episode)
     }
 
+    /// Whether a copy like this is being saved, or waits to be.
+    pub(super) fn saving_offline(&self, like: impl Fn(&OfflineJob) -> bool) -> bool {
+        (self.offline.jobs.iter()).any(|j| !matches!(j.state, Saving::Failed(_)) && like(j))
+    }
+
     /// Where a series' offline copies go.
     pub(super) fn offline_dir(&self, title: &str) -> PathBuf {
         self.library_dir()
@@ -201,6 +206,22 @@ impl App {
         true
     }
 
+    /// A copy saved: your servers' library knows of it, though this
+    /// computer's may be shown since it was started.
+    fn keep_offline_copy(&mut self, id: u64, episode: u32, path: PathBuf) {
+        let mut other;
+        let library = if self.servers_mode() {
+            &mut self.library
+        } else {
+            other = self.other_library();
+            &mut other
+        };
+        if let Some(s) = library.find_mut(id) {
+            s.offline.insert(episode, path);
+            library.save_or_warn();
+        }
+    }
+
     /// Start the next save, if none is under way.
     pub(super) fn offline_tick(&mut self) {
         if self.offline.jobs.iter().any(|j| j.state == Saving::Getting) {
@@ -223,7 +244,15 @@ impl App {
                 Saving::Failed("sign in to Jellyfin in Settings first".into());
             return;
         };
-        let Some(series) = self.library.find(anilist) else {
+        // (Your servers' library, though this computer's may be shown since.)
+        let other;
+        let library = if self.servers_mode() {
+            &self.library
+        } else {
+            other = self.other_library();
+            &other
+        };
+        let Some(series) = library.find(anilist) else {
             self.offline.jobs.remove(i);
             return;
         };
@@ -266,10 +295,7 @@ impl App {
                 match result {
                     Ok(path) => {
                         let j = self.offline.jobs.remove(i);
-                        if let Some(s) = self.library.find_mut(j.anilist) {
-                            s.offline.insert(j.episode, path);
-                            self.library.save_or_warn();
-                        }
+                        self.keep_offline_copy(j.anilist, j.episode, path);
                     }
                     Err(e) if e.contains("cancelled") => {}
                     Err(e) => self.offline.jobs[i].state = Saving::Failed(e),
@@ -387,6 +413,78 @@ mod tests {
             device_id: "dev".into(),
         };
         Jellyfin::new(&account, &reqwest::Client::new())
+    }
+
+    /// Saves still under way when this computer's library is shown again
+    /// go on: what's saved is in your servers' library, and the next one
+    /// is looked for on it.
+    #[test]
+    fn saves_go_on_with_the_local_library_shown() {
+        use crate::app::servers_ui::ServersAction;
+        use crate::library::{ArrRef, NewSeries, Remote};
+        use crate::servers::LibraryMode;
+        const LAMP: u64 = 990_221;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        app.settings.library_dir = dir.path().join("library");
+        app.servers_action(ServersAction::SetMode(LibraryMode::Servers));
+        let new = NewSeries {
+            anilist_id: LAMP,
+            english: Some("Lamp Street".into()),
+            ..Default::default()
+        };
+        let root = app.library_dir();
+        app.library.add(&new, &root);
+        app.library.find_mut(LAMP).unwrap().remote = Some(Remote {
+            arr: ArrRef::Radarr { id: 1, tmdb: 1 },
+            path: "/tv/lamp".into(),
+            slug: "lamp".into(),
+            monitored: true,
+            jellyfin: None,
+            episodes: Default::default(),
+        });
+        for (id, state) in [(1, Saving::Getting), (2, Saving::Waiting)] {
+            app.offline.jobs.push(OfflineJob {
+                id,
+                anilist: LAMP,
+                episode: id as u32,
+                title: "Lamp Street".into(),
+                state,
+                have: Arc::default(),
+                len: Arc::default(),
+                speed: Arc::default(),
+                note: Arc::default(),
+                cancel: Arc::default(),
+            });
+        }
+        app.servers_action(ServersAction::SetMode(LibraryMode::Local));
+        let copy = app.offline_dir("Lamp Street").join("Lamp Street - 01.mkv");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, b"episode").unwrap();
+        app.servers.config.jellyfin = JellyfinAccount {
+            url: "http://127.0.0.1:9".into(),
+            token: Some("tok".into()),
+            user_id: Some("u1".into()),
+            ..Default::default()
+        };
+        app.handle_offline_msg(OfflineMsg::Saved {
+            job: 1,
+            result: Ok(copy.clone()),
+        });
+        assert_eq!(app.offline.jobs.len(), 1, "the next one's not dropped");
+        assert_eq!(
+            app.offline.jobs[0].state,
+            Saving::Failed("Jellyfin doesn't have it".into()),
+            "it was looked for in the servers' library"
+        );
+        assert!(app.library.find(LAMP).is_none());
+        app.servers_action(ServersAction::SetMode(LibraryMode::Servers));
+        assert_eq!(app.offline_copy(LAMP, 1), Some(&copy));
     }
 
     fn live() -> Live {

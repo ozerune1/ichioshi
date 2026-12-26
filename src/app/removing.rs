@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{App, DeleteTarget, Msg};
+use crate::library::Series;
 
 /// A series' downloads, of every kind.
 #[derive(Default)]
@@ -153,17 +154,31 @@ impl App {
         d
     }
 
-    /// What an anime series has here: its folder (when it's this
-    /// computer's), its offline copies' folder, its downloads.
-    pub(super) fn series_here(&self, id: u64) -> Option<(Vec<PathBuf>, Downloads)> {
+    /// An anime series' folder here: its own, or, when it's on your
+    /// servers, its offline copies'. (Those are the servers' library's
+    /// alone: a series in this computer's of the same name leaves them be.)
+    pub(super) fn series_dirs(&self, s: &Series) -> Vec<PathBuf> {
+        let dir = match s.remote {
+            Some(_) => self.offline_dir(s.title()),
+            None => s.folder.clone(),
+        };
+        Some(dir)
+            .filter(|d| self.deletable(d))
+            .into_iter()
+            .collect()
+    }
+
+    /// An anime series' downloads.
+    pub(super) fn series_downloads(&self, s: &Series) -> Downloads {
+        let folder = Some(s.folder.as_path()).filter(|d| s.remote.is_none() && self.deletable(d));
+        self.downloads_for(folder, &s.downloads)
+    }
+
+    /// What an anime series has here: its folder (its own, or its offline
+    /// copies'), its downloads.
+    fn series_here(&self, id: u64) -> Option<(Vec<PathBuf>, Downloads)> {
         let s = self.library.find(id)?;
-        let mut dirs = vec![self.offline_dir(s.title())];
-        if s.remote.is_none() {
-            dirs.push(s.folder.clone());
-        }
-        dirs.retain(|d| self.deletable(d));
-        let folder = dirs.iter().find(|d| **d == s.folder).cloned();
-        Some((dirs, self.downloads_for(folder.as_deref(), &s.downloads)))
+        Some((self.series_dirs(s), self.series_downloads(s)))
     }
 
     /// What a manga has here: its folder, its downloads.

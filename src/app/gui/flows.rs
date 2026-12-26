@@ -9495,6 +9495,131 @@ fn storage_lists_whats_kept_and_deletes_it() {
     assert!(matches!(&h.app.page, Page::Anime(ap) if ap.anime.anilist_id == TIDE));
 }
 
+/// Storage lists what both libraries have here, whichever is shown: the
+/// offline copies saved while your servers' was, in this computer's, and
+/// this computer's episodes in your servers'; and copies neither knows of
+/// any more. Deleting one there leaves the other library's alone, as
+/// removing a series does.
+#[test]
+fn storage_lists_what_the_other_library_has_here() {
+    use crate::app::servers_ui::ServersAction;
+    use crate::app::storage_ui::{Held, StorageAction};
+    use crate::library::{ArrRef, Remote};
+    use crate::servers::LibraryMode;
+    const LAMP: u64 = 990_211;
+    const TIDE: u64 = 990_212;
+    let _net = Nowhere::new();
+    let (base, out) = dir("storage-both");
+    let mut h = app_harness(base.path());
+    engine_settled(&mut h);
+    set_size(1440.0, 1200.0);
+    let mode = |m| act(Action::Servers(ServersAction::SetMode(m)));
+    let storage = |a| act(Action::Storage(a));
+    let rows = |g: &Gui| -> Vec<(String, String)> {
+        match &g.app.page {
+            Page::Storage(sp) if !sp.measuring => (sp.shown().iter())
+                .map(|k| (k.title.clone(), k.what.clone()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let row = |title: &str, what: &str| (title.to_owned(), what.to_owned());
+
+    // On your servers: two episodes of Lamp Street saved to watch offline,
+    // one watched.
+    send(&mut h, [mode(LibraryMode::Servers)]);
+    series_with(&mut h, LAMP, "Lamp Street", &[]);
+    let copies = h.app.offline_dir("Lamp Street");
+    std::fs::create_dir_all(&copies).unwrap();
+    let s = h.app.library.find_mut(LAMP).unwrap();
+    s.folder = Default::default();
+    s.remote = Some(Remote {
+        arr: ArrRef::Radarr { id: 1, tmdb: 1 },
+        path: "/tv/lamp".into(),
+        slug: "lamp".into(),
+        monitored: true,
+        jellyfin: None,
+        episodes: Default::default(),
+    });
+    for n in [1, 2] {
+        let copy = copies.join(format!("Lamp Street - 0{n}.mkv"));
+        std::fs::write(&copy, vec![0u8; 20_000]).unwrap();
+        s.offline.insert(n, copy);
+    }
+    h.app.save_watch(LAMP, 1, 1400.0, 1420.0, true);
+
+    // On this computer: Night Tide, and Lamp Street again.
+    send(&mut h, [mode(LibraryMode::Local)]);
+    let tide = series_with(&mut h, TIDE, "Night Tide", &["Night Tide - 01.mkv"]);
+    series_with(&mut h, LAMP, "Lamp Street", &["Lamp Street - 01.mkv"]);
+    // Copies of something taken off the servers since.
+    let left = h.app.offline_dir("Wisteria Gate");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("Wisteria Gate - 01.mkv"), vec![0u8; 9_000]).unwrap();
+
+    send(&mut h, [storage(StorageAction::Open)]);
+    wait_until(&mut h, "both measured", |g| rows(g).len() == 4);
+    assert_eq!(
+        rows(&h)[..2],
+        [
+            row("Lamp Street", "2 offline copies from your servers"),
+            row("Wisteria Gate", "1 offline copy"),
+        ]
+    );
+    for local in ["Lamp Street", "Night Tide"] {
+        assert!(rows(&h).contains(&row(local, "1 episode")), "{local}");
+    }
+    assert!(shows(&h, "Last watched today"), "on the servers' library");
+    save(&h, &out, "1-local");
+
+    // Taken out of this computer's library: the servers' copies stay.
+    h.app.remove_series(LAMP);
+    assert!(h.app.library.find(LAMP).is_none());
+    assert!(copies.join("Lamp Street - 01.mkv").exists());
+
+    // Its page opens, though this library hasn't got it.
+    send(
+        &mut h,
+        [storage(StorageAction::Show(Held::Elsewhere(LAMP)))],
+    );
+    assert!(matches!(&h.app.page, Page::Anime(ap) if ap.anime.anilist_id == LAMP));
+
+    // Deleted: gone, and the servers' library knows (still watched).
+    send(&mut h, [storage(StorageAction::Open)]);
+    wait_until(&mut h, "measured again", |g| rows(g).len() == 3);
+    send(
+        &mut h,
+        [storage(StorageAction::AskDelete(Held::Elsewhere(LAMP)))],
+    );
+    assert!(shows(&h, "Delete what Lamp Street has here?"));
+    assert!(shows_containing(&h, "Your server keeps"));
+    save(&h, &out, "2-asked");
+    click(&mut h, "Delete");
+    assert!(!copies.join("Lamp Street - 01.mkv").exists());
+    let servers = h.app.other_library();
+    let s = servers.find(LAMP).expect("still in the servers' library");
+    assert!(s.offline.is_empty());
+    assert!(s.watched.get(&1).is_some_and(|w| w.done));
+    assert!(tide.join("Night Tide - 01.mkv").exists());
+
+    // Copies nothing knows of: gone, with their folder.
+    let copies_left = Held::Copies(left.clone());
+    send(&mut h, [storage(StorageAction::AskDelete(copies_left))]);
+    assert!(shows_containing(&h, "no longer in your library"));
+    click(&mut h, "Delete");
+    assert!(!left.exists());
+
+    // The other way round: this computer's episodes, with the servers'
+    // library shown.
+    send(&mut h, [mode(LibraryMode::Servers)]);
+    send(&mut h, [storage(StorageAction::Open)]);
+    wait_until(&mut h, "measured in servers mode", |g| rows(g).len() == 1);
+    assert_eq!(
+        rows(&h),
+        [row("Night Tide", "1 episode in your local library")]
+    );
+}
+
 /// Deleting what you've finished, once it's turned on (Settings): an
 /// episode watched to its end goes once the player's let go of it; a
 /// chapter read to its end once the reader's on to the next; a novel's

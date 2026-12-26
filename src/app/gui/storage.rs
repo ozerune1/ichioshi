@@ -19,7 +19,7 @@ fn storage(a: StorageAction) -> Message {
 /// A kind's color, for its tag.
 fn color(k: &Kept) -> Color {
     match (&k.held, k.kind) {
-        (Held::Remuxed(_), _) => muted(),
+        (Held::Remuxed(_) | Held::Copies(_), _) => muted(),
         (_, MediaKind::Anime) => accent(),
         (_, MediaKind::Manga) => blue(),
         (_, MediaKind::Novel) => green(),
@@ -102,9 +102,11 @@ impl Gui {
             info = info.push(text(w.clone()).size(12).color(gold()));
         }
         let folder = k.dirs.first().cloned();
+        let open = (k.held.has_page())
+            .then(|| small("Open", Some(storage(StorageAction::Show(k.held.clone())))));
         info = info.push(
             row![
-                small("Open", Some(storage(StorageAction::Show(k.held.clone())))),
+                open,
                 desktop_only(small(
                     "Show folder",
                     folder.map(|f| act(Action::OpenFolder(f)))

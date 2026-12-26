@@ -252,6 +252,12 @@ pub(super) fn storage(ui: &mut Ui, sp: &StoragePage) -> Value {
                 .then(|| Action::Storage(StorageAction::AskDelete(k.held.clone())));
             let mut delete = ui.button_why("Delete…", ask, why.clone());
             delete["kind"] = json!("danger");
+            let open = (k.held.has_page()).then(|| {
+                ui.button(
+                    "Open",
+                    Some(Action::Storage(StorageAction::Show(k.held.clone()))),
+                )
+            });
             json!({
                 "key": format!("{:?}", k.held),
                 "title": k.title,
@@ -261,7 +267,7 @@ pub(super) fn storage(ui: &mut Ui, sp: &StoragePage) -> Value {
                 "what": k.what,
                 "when": k.when(now),
                 "why": why,
-                "open": ui.button("Open", Some(Action::Storage(StorageAction::Show(k.held.clone())))),
+                "open": open,
                 "delete": delete,
             })
         })

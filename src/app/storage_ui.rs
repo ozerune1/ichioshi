@@ -5,6 +5,11 @@
 //! series' remuxed copies. Biggest first, or what's gone untouched
 //! longest, so what's been forgotten about is found and deleted.
 //!
+//! All of it, whichever library is shown: this computer's and your
+//! servers' are kept apart (see [`App::other_library`]), and what the
+//! other one has here is listed too, saying so; and offline copies of
+//! what's been taken off your servers since, which neither knows of.
+//!
 //! Deleting here takes only the files: it stays in its library, with what
 //! you've watched, read or played, and can be downloaded again (taking it
 //! out of the library altogether is its page's). Not while it's playing,
@@ -18,20 +23,33 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::vn_ui::VnAction;
 use super::{App, DeleteTarget, Msg, Page, fmt_bytes};
-use crate::library::Series;
+use crate::library::{Library, Series};
 use crate::media::MediaKind;
 
 /// Something kept here, by what it is.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Held {
-    /// An anime series (its AniList ID): its episodes, its offline copies.
+    /// An anime series (its AniList ID): its episodes, or its offline
+    /// copies.
     Anime(u64),
+    /// One of the library that isn't shown now.
+    Elsewhere(u64),
     /// A manga or novel (its AniList ID): its chapters and volumes.
     Book(u64),
     /// A visual novel (its VNDB number): its game, its extras.
     Vn(u32),
     /// A series' remuxed copies (their folder in the library's Remuxed).
     Remuxed(PathBuf),
+    /// Offline copies of a series neither library has any more (their
+    /// folder in the library's Offline).
+    Copies(PathBuf),
+}
+
+impl Held {
+    /// Whether it has a page to open.
+    pub(super) fn has_page(&self) -> bool {
+        !matches!(self, Held::Copies(_))
+    }
 }
 
 /// Something kept here, measured: a row of the page.
@@ -43,10 +61,11 @@ pub(super) struct Kept {
     pub(super) cover: Option<String>,
     /// What deleting it frees: everything in its folders.
     pub(super) bytes: u64,
-    /// What's there: "12 episodes", "3 offline copies", "40 chapters and
-    /// 2 volumes", "its game and 2 extras", "4 remuxed episodes".
+    /// What's there: "12 episodes", "3 offline copies from your servers",
+    /// "40 chapters and 2 volumes", "its game and 2 extras", "4 remuxed
+    /// episodes".
     pub(super) what: String,
-    /// When it was last watched, read or played (a remuxed copy: made),
+    /// When it was last watched, read or played (just files: made),
     /// and added to its library (Unix time; 0: never, not known).
     pub(super) last: i64,
     pub(super) added: i64,
@@ -69,6 +88,7 @@ impl Kept {
     pub(super) fn label(&self) -> &'static str {
         match (&self.held, self.kind) {
             (Held::Remuxed(_), _) => "Remuxed copies",
+            (Held::Copies(_), _) => "Offline copies",
             (_, MediaKind::Anime) => "Anime",
             (_, MediaKind::Manga) => "Manga",
             (_, MediaKind::Novel) => "Novel",
@@ -87,13 +107,14 @@ impl Kept {
     pub(super) fn when(&self, now: i64) -> String {
         let verb = match (&self.held, self.kind) {
             (Held::Remuxed(_), _) => "Made",
+            (Held::Copies(_), _) => "Saved",
             (_, MediaKind::Anime) => "watched",
             (_, MediaKind::VisualNovel) => "played",
             _ => "read",
         };
         match (&self.held, self.last, self.added) {
-            (Held::Remuxed(_), 0, _) => String::new(),
-            (Held::Remuxed(_), t, _) => format!("{verb} {}", ago(now, t)),
+            (Held::Remuxed(_) | Held::Copies(_), 0, _) => String::new(),
+            (Held::Remuxed(_) | Held::Copies(_), t, _) => format!("{verb} {}", ago(now, t)),
             (_, 0, 0) => format!("Never {verb}"),
             (_, 0, added) => format!("Added {}, never {verb}", ago(now, added)),
             (_, t, _) => format!("Last {verb} {}", ago(now, t)),
@@ -133,6 +154,8 @@ pub(super) struct StoragePage {
     pub(super) kind: Option<MediaKind>,
     /// What's free on the library's disk, when it can be told.
     pub(super) free: Option<u64>,
+    /// The library that isn't shown now, as it was when this was measured.
+    other: Option<Library>,
     seq: u64,
 }
 
@@ -210,6 +233,8 @@ struct Plan {
     added: i64,
     dirs: Vec<PathBuf>,
     count: Count,
+    /// Whose it is, after what's there (nothing: the library's shown).
+    whose: &'static str,
 }
 
 enum Count {
@@ -221,8 +246,8 @@ enum Count {
     Books,
     /// A visual novel's game (if it's downloaded) and extras.
     Game { installed: bool },
-    /// Remuxed episodes.
-    Videos,
+    /// The videos in its folder, by what one and several are called.
+    Videos(&'static str, &'static str),
 }
 
 /// Each page's measuring its own (a newer one's wins).
@@ -342,16 +367,20 @@ fn measure(p: Plan) -> Option<Kept> {
                 (false, n) => count(n, "extra", "extras"),
             }
         }
-        Count::Videos => {
+        Count::Videos(one, many) => {
             let n = (std::fs::read_dir(&first).into_iter().flatten().flatten())
                 .filter(|e| crate::remux::is_video(&e.path()))
                 .count();
-            count(n, "remuxed episode", "remuxed episodes")
+            match n {
+                0 => count(files, "file", "files"),
+                n => count(n, one, many),
+            }
         }
     };
+    let what = what + p.whose;
     Some(Kept {
         last: match p.held {
-            Held::Remuxed(_) => newest,
+            Held::Remuxed(_) | Held::Copies(_) => newest,
             _ => p.last,
         },
         held: p.held,
@@ -397,6 +426,14 @@ fn empty_folder(dir: &Path) -> (Vec<PathBuf>, Option<String>) {
     (gone, failed)
 }
 
+/// What was kept about a series' files goes with them; what you've
+/// watched stays.
+fn forget_files(s: &mut Series) {
+    s.offline.retain(|_, p| p.exists());
+    s.releases.clear();
+    s.applied.clear();
+}
+
 impl App {
     pub(super) fn storage_action(&mut self, action: StorageAction) {
         match action {
@@ -418,6 +455,16 @@ impl App {
                 }
                 Held::Vn(id) => self.vn_action(VnAction::OpenSaved(id)),
                 Held::Remuxed(_) => self.open_playlist(),
+                Held::Elsewhere(id) => {
+                    if let Some(s) = self.stored_series(&held).cloned() {
+                        // (In the library shown too: as it is there.)
+                        match self.library.find(id) {
+                            Some(_) => self.open_series(id),
+                            None => self.show_series(&s),
+                        }
+                    }
+                }
+                Held::Copies(_) => {}
             },
             StorageAction::AskDelete(held) => {
                 if let Some(why) = self.storage_why_not(&held) {
@@ -447,6 +494,7 @@ impl App {
             sort: Sort::default(),
             kind: None,
             free: None,
+            other: None,
             seq: 0,
         });
         self.measure_storage();
@@ -455,11 +503,16 @@ impl App {
     /// Measure what's kept here again (the page shows what it had
     /// meanwhile).
     pub(super) fn measure_storage(&mut self) {
-        let plans = self.storage_plans();
+        if !matches!(self.page, Page::Storage(_)) {
+            return;
+        }
+        let other = self.other_library();
+        let plans = self.storage_plans(&other);
         let library = self.library_dir();
         let Page::Storage(sp) = &mut self.page else {
             return;
         };
+        sp.other = Some(other);
         let seq = SEQ.fetch_add(1, Ordering::Relaxed) + 1;
         sp.seq = seq;
         sp.measuring = true;
@@ -488,13 +541,19 @@ impl App {
         }
     }
 
-    /// An anime series' folders here: its own (unless it's on your
-    /// servers), its offline copies' (wherever they were saved).
+    /// The anime series a row's of, if it's (still) in its library.
+    fn stored_series(&self, held: &Held) -> Option<&Series> {
+        match (held, &self.page) {
+            (Held::Anime(id), _) => self.library.find(*id),
+            (Held::Elsewhere(id), Page::Storage(sp)) => sp.other.as_ref()?.find(*id),
+            _ => None,
+        }
+    }
+
+    /// An anime series' folders here: its own, or, when it's on your
+    /// servers, its offline copies' (wherever they were saved).
     fn anime_dirs(&self, s: &Series) -> Vec<PathBuf> {
-        let mut dirs = self
-            .series_here(s.anilist_id)
-            .map(|(dirs, _)| dirs)
-            .unwrap_or_default();
+        let mut dirs = self.series_dirs(s);
         let offline = self.library_dir().join("Offline");
         for copy in s.offline.values() {
             if let Some(d) = copy.parent()
@@ -526,27 +585,64 @@ impl App {
             .collect()
     }
 
-    /// What there is to measure: everything in the libraries, and the
+    /// What there is to measure: everything in the libraries (`other`:
+    /// the one that isn't shown), offline copies neither knows of, and the
     /// remuxed copies.
-    fn storage_plans(&self) -> Vec<Plan> {
-        let mut plans = Vec::new();
-        for s in &self.library.series {
+    fn storage_plans(&self, other: &Library) -> Vec<Plan> {
+        let mut plans: Vec<Plan> = Vec::new();
+        let shown = self.library.series.iter().map(|s| (s, true));
+        for (s, shown) in shown.chain(other.series.iter().map(|s| (s, false))) {
+            let mut dirs = self.anime_dirs(s);
+            // (18+ series are in both libraries: listed once.)
+            dirs.retain(|d| !plans.iter().any(|p| p.dirs.contains(d)));
             let last = s.watched.values().map(|w| w.at).max().unwrap_or(0);
             let cover = (s.cover.clone()).or(s.details.as_ref().and_then(|d| d.cover.clone()));
             plans.push(Plan {
-                held: Held::Anime(s.anilist_id),
+                held: match shown {
+                    true => Held::Anime(s.anilist_id),
+                    false => Held::Elsewhere(s.anilist_id),
+                },
                 kind: MediaKind::Anime,
                 title: s.title().to_owned(),
                 cover,
                 last,
                 added: s.added,
-                dirs: self.anime_dirs(s),
+                dirs,
                 count: if s.remote.is_some() {
                     Count::Copies(s.offline.values().cloned().collect())
                 } else {
                     Count::Episodes(Box::new(s.clone()))
                 },
+                whose: match (shown, s.remote.is_some()) {
+                    (true, _) => "",
+                    (false, true) => " from your servers",
+                    (false, false) => " in your local library",
+                },
             });
+        }
+        // Offline copies of what's in neither library now (taken off your
+        // servers since). Not in a series' own folder, though it's called
+        // "Offline".
+        let offline = self.library_dir().join("Offline");
+        for e in std::fs::read_dir(&offline).into_iter().flatten().flatten() {
+            let dir = e.path();
+            let known = |d: &PathBuf| crate::fsutil::within(&dir, d);
+            if e.file_type().is_ok_and(|t| t.is_dir())
+                && self.deletable(&dir)
+                && !plans.iter().any(|p| p.dirs.iter().any(known))
+            {
+                plans.push(Plan {
+                    held: Held::Copies(dir.clone()),
+                    kind: MediaKind::Anime,
+                    title: e.file_name().to_string_lossy().into_owned(),
+                    cover: None,
+                    last: 0,
+                    added: 0,
+                    dirs: vec![dir],
+                    count: Count::Videos("offline copy", "offline copies"),
+                    whose: "",
+                });
+            }
         }
         for s in &self.manga.library.series {
             let last = s.read.values().map(|r| r.at).max().unwrap_or(0);
@@ -560,6 +656,7 @@ impl App {
                 added: s.added,
                 dirs: self.book_dirs(s.anilist_id),
                 count: Count::Books,
+                whose: "",
             });
         }
         for e in &self.vn.library.items {
@@ -577,6 +674,7 @@ impl App {
                 count: Count::Game {
                     installed: e.installed.is_some(),
                 },
+                whose: "",
             });
         }
         for r in super::playlist_page::scan_remuxes(&self.remux_root()) {
@@ -588,7 +686,8 @@ impl App {
                 last: 0,
                 added: 0,
                 dirs: vec![r.dir],
-                count: Count::Videos,
+                count: Count::Videos("remuxed episode", "remuxed episodes"),
+                whose: "",
             });
         }
         plans.retain(|p| !p.dirs.is_empty());
@@ -598,10 +697,12 @@ impl App {
     /// What it's called, if it's (still) in its library.
     pub(super) fn stored_title(&self, held: &Held) -> Option<String> {
         match held {
-            Held::Anime(id) => self.library.find(*id).map(|s| s.title().to_owned()),
+            Held::Anime(_) | Held::Elsewhere(_) => {
+                self.stored_series(held).map(|s| s.title().to_owned())
+            }
             Held::Book(id) => self.manga.library.find(*id).map(|s| s.title().to_owned()),
             Held::Vn(id) => self.vn.library.find(*id).map(|e| e.vn.title.clone()),
-            Held::Remuxed(dir) => (dir.is_dir())
+            Held::Remuxed(dir) | Held::Copies(dir) => (dir.is_dir())
                 .then(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
                 .flatten(),
         }
@@ -613,16 +714,22 @@ impl App {
         const DOWNLOADING: &str = "It's still downloading: let it finish, or remove its \
                                    downloads on the Downloads page first";
         match held {
-            Held::Anime(id) => {
+            Held::Anime(id) | Held::Elsewhere(id) => {
                 if self.playing.is_some_and(|(p, _)| p == *id) {
                     return Some("It's playing: close the player first".into());
                 }
-                let saving = (self.offline.jobs.iter()).any(|j| {
-                    j.anilist == *id && !matches!(j.state, super::offline_ui::Saving::Failed(_))
-                });
-                let downloads = self.series_here(*id).map_or(0, |(_, d)| d.len());
-                (saving || downloads > 0).then(|| DOWNLOADING.into())
+                let s = self.stored_series(held)?;
+                // (Offline copies are your servers' library's.)
+                let coming = if s.remote.is_some() {
+                    self.saving_offline(|j| j.anilist == *id)
+                } else {
+                    self.series_downloads(s).len() > 0
+                };
+                coming.then(|| DOWNLOADING.into())
             }
+            Held::Copies(dir) => self
+                .saving_offline(|j| self.offline_dir(&j.title) == *dir)
+                .then(|| DOWNLOADING.into()),
             Held::Book(id) => {
                 let open = (self.reader.reading.as_ref()).is_some_and(|r| r.id == *id)
                     || (self.reader.novel.as_ref()).is_some_and(|r| r.id == *id);
@@ -657,13 +764,19 @@ impl App {
             None => "its files".into(),
         };
         let note = match held {
-            Held::Anime(id) if self.library.find(*id).is_some_and(|s| s.remote.is_some()) => {
+            Held::Anime(_) | Held::Elsewhere(_)
+                if (self.stored_series(held)).is_some_and(|s| s.remote.is_some()) =>
+            {
                 format!(
                     "This deletes its offline copies here ({what}). Your server keeps its own; \
                      it stays in your library, with what you've watched. It can't be undone."
                 )
             }
-            Held::Anime(_) => format!(
+            Held::Copies(_) => format!(
+                "This deletes its offline copies here ({what}). It's no longer in your library, \
+                 so they can't be saved again from here. It can't be undone."
+            ),
+            Held::Anime(_) | Held::Elsewhere(_) => format!(
                 "This deletes everything in its folder ({what}). It stays in your library, with \
                  what you've watched, and can be downloaded again. It can't be undone."
             ),
@@ -707,9 +820,10 @@ impl App {
             _ => None,
         };
         let dirs = match &held {
-            Held::Anime(id) => (self.library.find(*id).cloned())
-                .map(|s| self.anime_dirs(&s))
+            Held::Anime(_) | Held::Elsewhere(_) => (self.stored_series(&held))
+                .map(|s| self.anime_dirs(s))
                 .unwrap_or_default(),
+            Held::Copies(dir) => vec![dir.clone()],
             Held::Book(id) => self.book_dirs(*id),
             Held::Vn(id) => self.vn_dirs(*id),
             Held::Remuxed(dir) => {
@@ -729,24 +843,34 @@ impl App {
             gone.extend(g);
             failed = failed.or(f);
         }
-        match held {
+        match &held {
             Held::Anime(id) => {
+                let id = *id;
                 if let Some(s) = self.library.find_mut(id) {
-                    // What was kept about its files goes with them; what
-                    // you've watched stays.
-                    s.offline.retain(|_, p| p.exists());
-                    s.releases.clear();
-                    s.applied.clear();
+                    forget_files(s);
                 }
                 self.library.save_or_warn();
                 self.to_delete
                     .retain(|f| !matches!(f, super::deleting::Finished::Episode(i, _) if *i == id));
                 self.pages.last_stats = None;
             }
+            Held::Elsewhere(id) => {
+                // (Read again: a copy may have been saved since.)
+                let mut other = self.other_library();
+                if let Some(s) = other.find_mut(*id) {
+                    forget_files(s);
+                    other.save_or_warn();
+                }
+            }
             Held::Book(id) => {
+                let id = *id;
                 self.to_delete
                     .retain(|f| !matches!(f, super::deleting::Finished::Book(i, _) if *i == id));
                 self.manga.rescan(id, true);
+            }
+            // (Its folder's no series': gone too, if it's empty now.)
+            Held::Copies(dir) => {
+                let _ = std::fs::remove_dir(dir);
             }
             Held::Vn(_) | Held::Remuxed(_) => {}
         }
@@ -758,13 +882,14 @@ impl App {
         self.playlist.forget(&lost);
         match failed {
             Some(e) => self.set_error(format!("Deleted some of what {title} has here, but {e}")),
-            None => self.set_info(match freed {
-                Some(b) => format!(
-                    "Deleted what {title} had here ({}); it's still in your library",
-                    fmt_bytes(b)
-                ),
-                None => format!("Deleted what {title} had here; it's still in your library"),
-            }),
+            None => {
+                let freed = freed.map_or(String::new(), |b| format!(" ({})", fmt_bytes(b)));
+                let stays = match &held {
+                    Held::Copies(_) => "",
+                    _ => "; it's still in your library",
+                };
+                self.set_info(format!("Deleted what {title} had here{freed}{stays}"));
+            }
         }
         tracing::info!("storage: deleted {} things of {title}", gone.len());
         self.measure_storage();

@@ -165,6 +165,16 @@ impl App {
         self.servers.config.mode == LibraryMode::Servers
     }
 
+    /// The library that isn't shown now, as it was left: this computer's
+    /// while your servers' is shown, and the other way round.
+    pub(super) fn other_library(&self) -> Library {
+        let other = match self.servers.config.mode {
+            LibraryMode::Local => LibraryMode::Servers,
+            LibraryMode::Servers => LibraryMode::Local,
+        };
+        Library::load(library_file(&self.state_dir, other), &self.library_dir())
+    }
+
     pub(super) fn jellyfin(&self) -> Option<Jellyfin> {
         let j = &self.servers.config.jellyfin;
         j.signed_in().then(|| Jellyfin::new(j, &self.http))

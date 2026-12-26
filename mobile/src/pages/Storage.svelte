@@ -38,7 +38,7 @@
         {#if r.when}<span class="muted small">{r.when}</span>{/if}
         {#if r.why}<span class="small warn">{r.why}</span>{/if}
         <span class="buttons">
-          <Button b={r.open} small />
+          {#if r.open}<Button b={r.open} small />{/if}
           <Button b={r.delete} kind="danger" small />
         </span>
       </span>

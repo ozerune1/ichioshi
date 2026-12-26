@@ -1068,9 +1068,15 @@ impl App {
     /// Open a series from the library: its page, with its SeaDex releases
     /// looked up.
     pub(super) fn open_series(&mut self, id: u64) {
-        let Some(series) = self.library.find(id) else {
-            return;
-        };
+        if let Some(series) = self.library.find(id).cloned() {
+            self.show_series(&series);
+        }
+    }
+
+    /// A series' page (it may be the other library's: see
+    /// [`App::other_library`]).
+    pub(super) fn show_series(&mut self, series: &Series) {
+        let id = series.anilist_id;
         let d = series.details.as_ref();
         let romaji = series.romaji.clone();
         let english = series.english.clone();
@@ -1169,13 +1175,8 @@ impl App {
             return;
         };
         let title = series.title().to_owned();
-        let mut dirs = vec![self.offline_dir(&title)];
-        if series.remote.is_none() {
-            dirs.push(series.folder.clone());
-        }
-        dirs.retain(|d| self.deletable(d));
-        let folder = dirs.iter().find(|d| **d == series.folder).cloned();
-        let downloads = self.downloads_for(folder.as_deref(), &series.downloads);
+        let dirs = self.series_dirs(series);
+        let downloads = self.series_downloads(series);
         let files: Vec<PathBuf> = series.offline.values().cloned().collect();
         self.stop_offline(id);
         let Some(series) = self.library.remove(id) else {
