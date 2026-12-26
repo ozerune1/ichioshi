@@ -28,6 +28,13 @@ pub(super) fn page(ui: &mut Ui) -> Value {
                 .entries
                 .iter()
                 .map(|e| {
+                    let d = &e.doing;
+                    let play =
+                        (d.play.as_ref()).map(|(label, a)| ui.button(label, Some(a.clone())));
+                    let get = (d.get.as_ref())
+                        .map(|g| ui.button_why(&g.label, g.action.clone(), g.why.clone()));
+                    // How it's going; pressed, why it went wrong.
+                    let state = (d.state.as_ref()).map(|s| json!({"text": s, "why": d.failed}));
                     json!({
                         "time": e.time,
                         "title": e.title,
@@ -40,6 +47,10 @@ pub(super) fn page(ui: &mut Ui) -> Value {
                             json!({"name": name, "key": format!("{s:?}").to_lowercase()})
                         }),
                         "open": ui.act(e.open.clone()),
+                        // Once it's out: played or read, and downloaded.
+                        "play": play,
+                        "get": get,
+                        "state": state,
                     })
                 })
                 .collect();

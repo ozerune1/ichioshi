@@ -4,7 +4,9 @@
   // yet, or still to come.
   import Poster from "../lib/Poster.svelte";
   import LibrarySwitch from "../lib/LibrarySwitch.svelte";
+  import Button from "../lib/Button.svelte";
   import { press } from "../lib/api";
+  import { say } from "../lib/store.svelte";
 
   let { page }: { page: any } = $props();
 
@@ -68,18 +70,31 @@
     <h2>{day.long}</h2>
     {#if day.items.length === 0}<p class="muted">{page.empty_day}</p>{/if}
     {#each day.items as a}
-      <button class="entry {a.mark}" onclick={() => press(a.open)}>
-        <span class="thumb"><Poster src={a.cover} radius={6} /></span>
-        <span class="info">
-          {#if a.time}<span class="time">{a.time}</span>{/if}
-          <b>{a.title}</b>
-          <span class="what">
-            {a.what}{#if a.status} · <span style="color: var(--{a.status.key})">{a.status.name}</span>{/if}
+      <div class="entry {a.mark}">
+        <button class="open" onclick={() => press(a.open)}>
+          <span class="thumb"><Poster src={a.cover} radius={6} /></span>
+          <span class="info">
+            {#if a.time}<span class="time">{a.time}</span>{/if}
+            <b>{a.title}</b>
+            <span class="what">
+              {a.what}{#if a.status}{" · "}<span style="color: var(--{a.status.key})">{a.status.name}</span>{/if}
+            </span>
+            {#if a.detail}<span class="detail">{a.detail}</span>{/if}
+            {#if a.badge}<span class="badge">{a.badge}</span>{/if}
           </span>
-          {#if a.detail}<span class="detail">{a.detail}</span>{/if}
-          {#if a.badge}<span class="badge">{a.badge}</span>{/if}
-        </span>
-      </button>
+        </button>
+        {#if a.play || a.get || a.state}
+          <div class="do">
+            {#if a.play}<Button b={a.play} small />{/if}
+            {#if a.get}<Button b={a.get} small />{/if}
+            {#if a.state?.why}
+              <button class="went wrong" onclick={() => say(a.state.why)}>{a.state.text}</button>
+            {:else if a.state}
+              <span class="went">{a.state.text}</span>
+            {/if}
+          </div>
+        {/if}
+      </div>
     {/each}
   {/if}
 </div>
@@ -118,7 +133,12 @@
   .key.coming .swatch { background: var(--accent); }
   .key.out .swatch { background: var(--faint); }
   h2 { margin: 8px 0 0; font-size: 16px; }
-  .entry { display: flex; gap: 10px; align-items: center; padding: 8px; border-radius: var(--r10, 10px); border: 1px solid transparent; background: var(--surface); color: inherit; font: inherit; text-align: left; }
+  .entry { display: flex; flex-direction: column; gap: 8px; padding: 8px; border-radius: var(--r10, 10px); border: 1px solid transparent; background: var(--surface); }
+  .open { display: flex; gap: 10px; align-items: center; padding: 0; border: none; border-radius: var(--r8, 8px); background: none; color: inherit; font: inherit; text-align: left; }
+  /* Under the words, beside the cover. */
+  .do { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-left: 54px; }
+  .went { font-size: 12px; color: var(--muted); }
+  .went.wrong { background: none; border: none; padding: 4px 0; font: inherit; font-size: 12px; color: var(--red); }
   .entry.new { border-color: color-mix(in srgb, var(--gold) 45%, transparent); }
   .entry.seen, .entry.out { background: none; }
   .thumb { width: 44px; flex: none; }

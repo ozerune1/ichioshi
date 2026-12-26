@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use super::discover_ui::Loaded;
 use super::library_ui::SeriesStats;
-use super::{App, Msg, Page};
+use super::{AnimePage, App, Msg, Page};
 use crate::fallback::ReleaseKind;
 use crate::library::{ArrRef, Library};
 use crate::servers::arr::{About, Arr, Kind, Queued};
@@ -109,6 +109,10 @@ pub(super) enum ServersMsg {
     /// Something taken out of a queue.
     Removed(Result<String, String>),
 }
+
+/// A release as Sonarr and Radarr take one: its title, its .torrent's
+/// address, its magnet link and its size.
+pub(super) type Pushed = (String, String, String, u64);
 
 impl ServersState {
     pub(super) fn load(state_dir: &Path) -> Self {
@@ -706,10 +710,7 @@ impl App {
 
     /// The release chosen on the page, as Sonarr and Radarr take them:
     /// a title and a .torrent link (and magnet) each.
-    fn chosen_for_servers(&self) -> Result<Vec<(String, String, String, u64)>, String> {
-        let Page::Anime(ap) = &self.page else {
-            return Err("No release chosen".into());
-        };
+    pub(super) fn chosen_for_servers(&self, ap: &AnimePage) -> Result<Vec<Pushed>, String> {
         if let Some(search) = &ap.nyaa {
             let Some(r) = search.chosen.and_then(|i| search.releases.get(i)) else {
                 return Err("Choose a release first".into());
@@ -769,13 +770,15 @@ impl App {
     fn push_release(&mut self) {
         let Page::Anime(ap) = &self.page else { return };
         let id = ap.anime.anilist_id;
-        let releases = match self.chosen_for_servers() {
-            Ok(r) => r,
-            Err(e) => {
-                self.set_error(e);
-                return;
-            }
-        };
+        match self.chosen_for_servers(ap) {
+            Ok(releases) => self.push_releases(id, releases),
+            Err(e) => self.set_error(e),
+        }
+    }
+
+    /// Hand an anime's releases to Sonarr or Radarr (adding it there
+    /// first, if it isn't).
+    pub(super) fn push_releases(&mut self, id: u64, releases: Vec<Pushed>) {
         // There already (maybe as a later part of a series there), or to be
         // added first.
         let (kind, add) = match self.server_owner(id) {

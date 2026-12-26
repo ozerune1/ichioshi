@@ -239,6 +239,11 @@ pub(super) enum MangaAction {
         id: u64,
         key: String,
     },
+    /// These, from the site each is on (the calendar's).
+    SaveChapters {
+        id: u64,
+        chapters: Vec<crate::mangadex::Chapter>,
+    },
     /// Every chapter not read or saved yet.
     SaveUnread(u64),
     /// Every chapter not saved yet, read or not.
@@ -431,6 +436,7 @@ impl App {
                 self.set_info(format!("{title} is in your manga library"));
             }
             MangaAction::Save { id, key } => self.save(id, SaveWhat::One(key)),
+            MangaAction::SaveChapters { id, chapters } => self.save_chapters(id, chapters),
             MangaAction::SaveUnread(id) => self.save(id, SaveWhat::Unread),
             MangaAction::SaveAll(id) => self.save(id, SaveWhat::All),
             MangaAction::MarkRead { id, key, read } => self.mark_chapter(id, &key, read),

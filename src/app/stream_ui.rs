@@ -32,11 +32,10 @@ impl App {
 
     /// What the sites know a show by: its names, year, kind and episodes.
     fn stream_wanted(&self, id: u64) -> Option<crate::ddl::anizone::Wanted> {
-        let page = match &self.page {
-            Page::Anime(ap) if ap.anime.anilist_id == id => Some(&ap.anime),
-            _ => None,
-        };
         let series = self.library.find(id);
+        // (Its page's, or the calendar's.)
+        let page = self.shown_anime(id);
+        let page = page.as_ref();
         let details = self.details(id);
         let mut names: Vec<String> = [
             series.and_then(|s| s.english.clone()),
@@ -94,19 +93,25 @@ impl App {
         })
     }
 
-    /// A show streamed from its page: into the library first (its watch
+    /// An anime on screen: its page's, or one on the calendar.
+    fn shown_anime(&self, id: u64) -> Option<crate::seadex::Anime> {
+        match &self.page {
+            Page::Anime(ap) if ap.anime.anilist_id == id => Some(ap.anime.clone()),
+            Page::Calendar => self.calendar_anime(id),
+            _ => None,
+        }
+    }
+
+    /// A show streamed from its page (or the calendar): into the library first (its watch
     /// progress is kept there), as a download puts it. Whether it's there.
     pub(super) fn add_to_library_to_watch(&mut self, id: u64) -> bool {
         if self.library.find(id).is_some() {
             return true;
         }
-        let Page::Anime(ap) = &self.page else {
+        let Some(anime) = self.shown_anime(id) else {
             return false;
         };
-        if ap.anime.anilist_id != id {
-            return false;
-        }
-        let new = super::new_series(&ap.anime);
+        let new = super::new_series(&anime);
         let root = self.library_dir();
         self.library.add(&new, &root);
         self.library.find(id).is_some()

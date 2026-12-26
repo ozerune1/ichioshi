@@ -599,6 +599,19 @@ pub(super) fn small<'a>(
     outlined(label, on_press, [5, 10], 12.0, ink())
 }
 
+/// A smaller one still, for a week's narrow columns (as tall on a phone
+/// as a small one).
+pub(super) fn tiny<'a>(
+    label: impl text::IntoFragment<'a>,
+    on_press: Option<Message>,
+    color: Color,
+) -> Element<'a, Message> {
+    if compact() {
+        return outlined(label, on_press, [5, 10], 12.0, color);
+    }
+    outlined(label, on_press, [3, 7], 11.0, color)
+}
+
 /// A small button for things that delete.
 pub(super) fn danger<'a>(
     label: impl text::IntoFragment<'a>,

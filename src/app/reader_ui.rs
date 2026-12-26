@@ -166,6 +166,12 @@ pub(super) enum ReaderAction {
         id: u64,
         key: String,
     },
+    /// A chapter the calendar has (the manga's own list may not be read
+    /// yet).
+    OpenChapter {
+        id: u64,
+        chapter: Box<Chapter>,
+    },
     /// Pages on (or back), as many as are shown at once each.
     Turn(i32),
     /// To a page (from 0).
@@ -188,6 +194,11 @@ impl App {
     pub(super) fn reader_action(&mut self, action: ReaderAction) {
         match action {
             ReaderAction::Open { id, key } => self.open_chapter(id, &key),
+            ReaderAction::OpenChapter { id, chapter } => {
+                let key = chapter.key();
+                let known = self.chapters_of(id).into_iter().find(|c| c.key() == key);
+                self.open_found(id, known.unwrap_or(*chapter));
+            }
             ReaderAction::Turn(by) => {
                 let Some(r) = &mut self.reader.reading else {
                     return;
@@ -279,9 +290,15 @@ impl App {
     /// pages asked for. Reading a manga adds it to the library, as
     /// downloading an anime does. One only another site has opens there.
     fn open_chapter(&mut self, id: u64, key: &str) {
-        let Some(chapter) = self.chapters_of(id).into_iter().find(|c| c.key() == key) else {
-            return;
-        };
+        if let Some(chapter) = self.chapters_of(id).into_iter().find(|c| c.key() == key) {
+            self.open_found(id, chapter);
+        }
+    }
+
+    /// Open a chapter: in the volume saved here that holds it, else by
+    /// itself.
+    fn open_found(&mut self, id: u64, chapter: Chapter) {
+        let key = &chapter.key();
         if self
             .reader
             .awaiting
@@ -802,8 +819,22 @@ impl App {
     }
 
     fn request_chapters(&mut self) {
-        let Page::Manga(mp) = &self.page else { return };
-        let id = mp.media.id;
+        // The page's manga's; else those of the one being read (opened from
+        // elsewhere: the calendar, Storage), to go on to its next chapter.
+        let (id, names) = match (&self.page, &self.reader.reading) {
+            (Page::Manga(mp), _) => {
+                let m = &mp.media;
+                (
+                    m.id,
+                    vec![m.english.clone(), m.romaji.clone(), m.native.clone()],
+                )
+            }
+            (_, Some(r)) if self.manga.library.find(r.id).is_some() => {
+                let names = self.manga_names(r.id);
+                (r.id, names.into_iter().map(Some).collect())
+            }
+            _ => return,
+        };
         // An nhentai gallery's not on MangaDex, nor's a novel.
         if crate::manga::online::nhentai_gallery_of(id).is_some()
             || self.book_kind(id) == MediaKind::Novel
@@ -830,18 +861,11 @@ impl App {
             return;
         }
         let details = self.details(id);
-        let mut titles: Vec<String> = [
-            mp.media.english.clone(),
-            mp.media.romaji.clone(),
-            mp.media
-                .native
-                .clone()
-                .or(details.and_then(|d| d.native.clone())),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let mut titles: Vec<String> = names.into_iter().flatten().collect();
+        titles.extend(details.and_then(|d| d.native.clone()));
         titles.extend(details.map(|d| d.synonyms.clone()).unwrap_or_default());
+        let mut once = std::collections::HashSet::new();
+        titles.retain(|t| once.insert(t.clone()));
         let known = self.manga.library.find(id).and_then(|s| s.mangadex.clone());
         let lang =
             crate::mangadex::language(self.settings.prefs.subtitles.as_deref().unwrap_or("eng"));

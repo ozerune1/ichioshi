@@ -49,8 +49,8 @@ Discover and Search; Downloads, Settings and the watch party are shared.
   episode, remembers where you stopped, changes speed and does picture in
   picture.
 - **Discovers.** Trending and seasonal anime, narrowed by type, genre, tag
-  and your lists; an airing calendar; each episode's discussion threads;
-  and what AniList's users recommend.
+  and your lists; an airing calendar to play, stream and download from; each
+  episode's discussion threads; and what AniList's users recommend.
 
 ### Manga
 

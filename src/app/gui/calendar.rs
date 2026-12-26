@@ -9,9 +9,11 @@ use iced::{Alignment, Color, Element, Fill, Length};
 
 use super::{Gui, Message, act, edit, nav};
 use crate::app::Action;
+use crate::app::calendar_do::Doing;
 use crate::app::calendar_ui::{CalendarView, Entry, Mark, monday_of};
 
 use super::paint::dressed;
+use super::series::with_tip;
 use super::skin::{self, Part};
 use super::style::*;
 
@@ -407,6 +409,36 @@ impl Gui {
             .into()
     }
 
+    /// What's out: played or read, and downloaded, from here; how what's
+    /// been started is going.
+    fn entry_buttons<'a>(d: Doing) -> Element<'a, Message> {
+        let mut c = Column::new().spacing(6).width(Fill);
+        if let Some(said) = d.state {
+            let color = if d.failed.is_some() { red() } else { muted() };
+            let line = text(said).size(11).color(color);
+            c = c.push(match d.failed {
+                Some(why) => with_tip(line.into(), why),
+                None => line.into(),
+            });
+        }
+        let mut buttons = Row::new().spacing(6);
+        let any = d.play.is_some() || d.get.is_some();
+        if let Some((label, action)) = d.play {
+            buttons = buttons.push(tiny(label, Some(act(action)), accent()));
+        }
+        if let Some(get) = d.get {
+            let b = tiny(get.label, get.action.map(act), ink());
+            buttons = buttons.push(match get.why {
+                Some(why) => with_tip(b, why),
+                None => b,
+            });
+        }
+        if any {
+            c = c.push(buttons.wrap().vertical_spacing(6));
+        }
+        c.into()
+    }
+
     /// Something coming out: when, what, of which series, and whether
     /// you've seen it (seen ones dimmed and ticked; out and unseen ones
     /// edged in gold; those to come with their time in the accent).
@@ -460,7 +492,22 @@ impl Gui {
         if let Some(b) = under {
             body = body.push(b);
         }
-        let card = container(body)
+        // Its buttons under it (pressed by themselves; the rest opens its
+        // page).
+        let open = act(e.open);
+        let buttons = (!e.doing.is_empty()).then(|| {
+            // (On a phone, under the words: past the cover.)
+            let left = if compact() { 44.0 } else { 0.0 };
+            container(Self::entry_buttons(e.doing)).padding(iced::Padding::ZERO.left(left))
+        });
+        let (inside, whole): (Element<'a, Message>, _) = match buttons {
+            Some(buttons) => {
+                let body = nav::tap(body.width(Fill), open).radius(6.0);
+                (column![body, buttons].spacing(8).into(), None)
+            }
+            None => (body.into(), Some(open)),
+        };
+        let card = container(inside)
             .padding(6)
             .width(Fill)
             .style(move |_| container::Style {
@@ -480,6 +527,9 @@ impl Gui {
                 },
                 ..Default::default()
             });
-        nav::tap(card, act(e.open)).radius(8.0).into()
+        match whole {
+            Some(open) => nav::tap(card, open).radius(8.0).into(),
+            None => card.into(),
+        }
     }
 }

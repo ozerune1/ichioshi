@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 
+use super::calendar_do::{Doing, Quick};
 use super::discover_ui::Loaded;
 use super::vn_ui::VnAction;
 use super::{Action, App, Msg, Origin, Page};
@@ -50,6 +51,8 @@ pub(super) struct CalendarState {
     pub(super) vn_full: bool,
     /// Visual novels: each week's releases (yours, or all of them).
     pub(super) vn: HashMap<(NaiveDate, bool), VnWeek>,
+    /// Episodes being downloaded from it (by anime and number).
+    pub(super) getting: HashMap<(u64, u32), Quick>,
 }
 
 /// A manga's MangaDex ID (once found), and its latest chapters there.
@@ -75,6 +78,7 @@ impl Default for CalendarState {
             manga: HashMap::new(),
             vn_full: false,
             vn: HashMap::new(),
+            getting: HashMap::new(),
         }
     }
 }
@@ -215,6 +219,8 @@ pub(super) struct Entry {
     /// Your list's status for it (its color), named for its kind.
     pub(super) status: Option<(Status, &'static str)>,
     pub(super) open: Action,
+    /// Once it's out: played or read, and downloaded, from here.
+    pub(super) doing: Doing,
 }
 
 /// A day of the week shown.
@@ -343,7 +349,10 @@ impl App {
         }
         match self.kind() {
             MediaKind::Anime => self.request_schedule(),
-            MediaKind::Manga => self.request_manga_chapters(),
+            MediaKind::Manga => {
+                self.request_manga_chapters();
+                self.look_for_saved_chapters();
+            }
             MediaKind::VisualNovel => self.request_vn_releases(),
             MediaKind::Novel => {}
         }
@@ -456,6 +465,17 @@ impl App {
         })
     }
 
+    /// An anime on the calendar (whether or not it's in the library).
+    pub(super) fn calendar_anime(&self, id: u64) -> Option<crate::seadex::Anime> {
+        let loaded = self.calendar.weeks.values().filter_map(|(l, _)| match l {
+            Loaded::Ready(airing) => Some(airing),
+            _ => None,
+        });
+        (loaded.flatten())
+            .find(|a| a.media.id == id)
+            .map(|a| a.media.to_anime())
+    }
+
     fn anime_view(&self, v: &mut CalendarView, now: i64) {
         let full = self.calendar.full;
         let week = self.calendar.week;
@@ -529,6 +549,10 @@ impl App {
                     }),
                     status,
                     open: Action::OpenMedia(Box::new(m.clone()), Origin::Calendar),
+                    doing: match mark {
+                        Mark::Coming => Doing::default(),
+                        _ => self.episode_doing(m, a.episode),
+                    },
                 },
             );
         }
@@ -645,6 +669,20 @@ impl App {
         out
     }
 
+    /// Which of the week's chapters are saved here: their manga's folders
+    /// looked in now and then.
+    fn look_for_saved_chapters(&mut self) {
+        let week = self.calendar.week;
+        let (from, to) = (midnight(week), midnight(week + Days::new(7)));
+        let shown: Vec<u64> = (self.calendar_manga().into_iter())
+            .map(|s| s.anilist_id)
+            .filter(|id| (self.dated_chapters(*id).iter()).any(|(_, at)| (from..to).contains(at)))
+            .collect();
+        for id in shown {
+            self.manga.rescan(id, false);
+        }
+    }
+
     fn manga_view(&self, v: &mut CalendarView) {
         let week = self.calendar.week;
         let (from, to) = (midnight(week), midnight(week + Days::new(7)));
@@ -703,6 +741,7 @@ impl App {
                 names.join(", ")
             ));
         }
+        let jobs = self.chapter_jobs();
         for s in manga {
             let id = s.anilist_id;
             let dated = self.dated_chapters(id);
@@ -726,10 +765,10 @@ impl App {
                 list.sort_by(|a, b| a.0.order().total_cmp(&b.0.order()));
                 let at = list.iter().map(|(_, at)| *at).min().unwrap_or(from);
                 let chapters: Vec<&Chapter> = list.iter().map(|(c, _)| c).collect();
-                let read = chapters
-                    .iter()
-                    .filter(|c| self.chapter_read(id, c, &all))
-                    .count();
+                let unread: Vec<&Chapter> = (chapters.iter().copied())
+                    .filter(|c| !self.chapter_read(id, c, &all))
+                    .collect();
+                let read = chapters.len() - unread.len();
                 let mark = Mark::of(Some(read == chapters.len()), true);
                 let badge = match (read, chapters.len()) {
                     (r, n) if r == n => "✓ Read".to_owned(),
@@ -750,6 +789,7 @@ impl App {
                         badge: Some(badge),
                         status,
                         open: Action::OpenMedia(Box::new(media.clone()), Origin::Calendar),
+                        doing: self.chapters_doing(id, &chapters, unread.first().copied(), &jobs),
                     },
                 );
             }
@@ -942,6 +982,10 @@ impl App {
                     }),
                     status: label.map(label_status),
                     open: Action::Vn(VnAction::Open(Box::new(vn), Origin::Calendar)),
+                    doing: match mark {
+                        Mark::Coming => Doing::default(),
+                        _ => self.vn_doing(of.id),
+                    },
                 },
             );
         }

@@ -18,7 +18,7 @@ pub(super) struct UsenetState {
     /// Each release's NZBs, by info hash; `None` while being looked up.
     pub(super) lookups: HashMap<String, Option<Vec<NzbLink>>>,
     /// Lookups at once.
-    limit: Arc<tokio::sync::Semaphore>,
+    pub(super) limit: Arc<tokio::sync::Semaphore>,
     pub(super) dialog: Option<Dialog>,
 }
 

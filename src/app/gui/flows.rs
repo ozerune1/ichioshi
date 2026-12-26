@@ -9763,3 +9763,378 @@ fn deletes_what_you_have_finished_once_asked_to() {
     h.app.duties();
     assert!(here(3));
 }
+
+/// The sites direct downloads come from, pointed nowhere while it's kept.
+struct NoDirectDownloads;
+
+impl NoDirectDownloads {
+    fn new() -> Self {
+        let nowhere = || "http://127.0.0.1:9".to_owned();
+        *crate::reanime::BASE.lock().unwrap() = Some(nowhere());
+        *crate::ddl::anipm::BASES.lock().unwrap() = Some((nowhere(), nowhere()));
+        *crate::ddl::anizone::BASE.lock().unwrap() = Some(nowhere());
+        NoDirectDownloads
+    }
+}
+
+impl Drop for NoDirectDownloads {
+    fn drop(&mut self) {
+        *crate::reanime::BASE.lock().unwrap() = None;
+        *crate::ddl::anipm::BASES.lock().unwrap() = None;
+        *crate::ddl::anizone::BASE.lock().unwrap() = None;
+    }
+}
+
+/// SeaDex's answer for "Night Tide" (AniList 2): a release on Nyaa (777).
+fn night_tide_on_seadex(req: &crate::mock_http::Req) -> crate::mock_http::Resp {
+    use serde_json::json;
+    let filter = req.query().get("filter").cloned().unwrap_or_default();
+    let items = match filter.contains("alID=2") || filter.contains("alID = 2") {
+        true => json!([{"alID": 2, "notes": "", "expand": {"trs": [{
+            "releaseGroup": "Lamps", "isBest": true, "dualAudio": false, "tracker": "Nyaa",
+            "url": "https://nyaa.si/view/777", "infoHash": "a".repeat(40),
+            "files": [{"length": 3000}]}]}}]),
+        false => json!([]),
+    };
+    crate::mock_http::reply(200, json!({"items": items}))
+}
+
+/// Episodes downloaded from the calendar, their shows' pages never opened:
+/// one from SeaDex's release (that episode alone), one from Nyaa's (not on
+/// SeaDex); then played from there. One nobody has yet says so, and can be
+/// tried again. A show on neither list streams from there too.
+#[test]
+fn plays_and_downloads_episodes_from_the_calendar() {
+    let _nowhere = Nowhere::new();
+    use crate::debrid::jobs::tests::make_torrent;
+    use crate::mock_http::{Resp, mock, reply};
+    use crate::usenet::fake::{FakeProvider, Options, upload};
+    use crate::usenet::indexers::Indexers;
+    use serde_json::json;
+
+    let _direct = NoDirectDownloads::new();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (base, out) = dir("calendar-plays");
+    let base = base.path();
+    let video = |by: usize| -> Vec<u8> { (0..60_000).map(|n| ((n * by) % 251) as u8).collect() };
+    let tide: Vec<(String, Vec<u8>)> = (1..=3)
+        .map(|n| (format!("Night Tide - 0{n}.mkv"), video(n + 4)))
+        .collect();
+    let lamp = "[Lamps] Lamp Street - 05 [1080p].mkv";
+    let posted: Vec<(&str, &[u8])> =
+        (tide.iter().map(|(n, d)| (n.as_str(), d.as_slice()))).collect();
+    let (first, second) = (video(9), video(11));
+    let ups = [
+        upload("tide", &posted, 40_000, 8192, 6),
+        upload("lamp", &[(lamp, &first)], 40_000, 8192, 6),
+    ];
+    assert_ne!(first, second);
+    let sizes: Vec<(&str, u64)> = tide.iter().map(|(n, _)| (n.as_str(), 60_000)).collect();
+    let torrents = [
+        make_torrent("[Lamps] Night Tide S01", &sizes),
+        make_torrent(lamp, &[(lamp, 60_000)]),
+    ];
+    let hashes = torrents
+        .each_ref()
+        .map(|t| crate::engine::info_hash_of(t).unwrap());
+    let mut articles = ups[0].articles.clone();
+    articles.extend(ups[1].articles.clone());
+    let fake = rt.block_on(FakeProvider::start(articles, Options::default()));
+    let nzbs = ups.each_ref().map(|u| u.nzb().into_bytes());
+    let at = Arc::new(std::sync::Mutex::new(String::new()));
+    let server = {
+        let (hashes, at) = (hashes.clone(), at.clone());
+        rt.block_on(mock(move |req| {
+            let path = req.target.split('?').next().unwrap().to_owned();
+            let url = at.lock().unwrap().clone();
+            match path.as_str() {
+                p if p.starts_with("/seadex") => night_tide_on_seadex(req),
+                p if p.starts_with("/nyaa") => Resp::html(
+                    200,
+                    &format!(
+                        r#"<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel>
+                        <item><title>{}</title><guid>https://nyaa.si/view/905</guid>
+                        <nyaa:seeders>40</nyaa:seeders><nyaa:infoHash>{}</nyaa:infoHash>
+                        <nyaa:size>60 KiB</nyaa:size><nyaa:trusted>Yes</nyaa:trusted>
+                        <nyaa:remake>No</nyaa:remake></item></channel></rss>"#,
+                        lamp.replace(".mkv", ""),
+                        hashes[1]
+                    ),
+                ),
+                "/download/777.torrent" => Resp::binary(200, torrents[0].clone()),
+                "/download/905.torrent" => Resp::binary(200, torrents[1].clone()),
+                "/at/json" => match hashes.iter().position(|h| *h == req.query()["btih"]) {
+                    Some(i) => reply(
+                        200,
+                        json!({"info_hash": hashes[i], "status": "complete",
+                            "nzb_url": format!("{url}/at/nzb/{i}")}),
+                    ),
+                    None => reply(200, json!({})),
+                },
+                p if p.starts_with("/at/nzb/") => {
+                    Resp::binary(200, nzbs[p[8..].parse::<usize>().unwrap()].clone())
+                }
+                _ => reply(404, json!({})),
+            }
+        }))
+    };
+    *at.lock().unwrap() = server.clone();
+    *crate::seadex::SEADEX_BASE.lock().unwrap() = Some(format!("{server}/seadex"));
+    *crate::nyaa::SEARCH_BASE.lock().unwrap() = Some(format!("{server}/nyaa"));
+    *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = Some(server.clone());
+    let mut usenet = crate::usenet::Config::default();
+    usenet.add(fake.provider("Fake News"));
+    let state = base.join("state");
+    usenet.save(&state.join("usenet.json")).unwrap();
+
+    let mut h = app_harness(base);
+    h.app.usenet.use_indexers_for_test(Indexers::with_bases(
+        reqwest::Client::new(),
+        &format!("{server}/at"),
+        &format!("{server}/tk"),
+        &format!("{server}/tks"),
+    ));
+    set_size(1440.0, 1200.0);
+    let (past, ahead) = crate::app::calendar_ui::pretend_calendars(&mut h.app, base);
+    let street = h.app.library_dir().join("Lamp Street");
+    h.app.library.find_mut(1).unwrap().folder = street.clone();
+    h.app.calendar.week = past;
+    click(&mut h, "Calendar");
+    assert_eq!(count(&h, "▶ Stream"), 4);
+    assert_eq!(count(&h, "↓ Download"), 4);
+    save(&h, &out, "1-episodes");
+
+    // Lamp Street's fifth: not on SeaDex, so from Nyaa. (Its third nobody
+    // has.)
+    click_nth(&mut h, "↓ Download", 2);
+    assert!(shows(&h, "Finding a release…"));
+    assert_eq!(count(&h, "↓ Download"), 3);
+    wait_until(&mut h, "Lamp Street's fifth, here", |g| {
+        g.app.on_disk(1).contains(&5) && shows(g, "▶ Play")
+    });
+    assert!(std::fs::read(street.join(lamp)).unwrap() == first);
+    assert!(matches!(h.app.page, Page::Calendar), "still there");
+
+    // Night Tide's third: SeaDex's release, just that episode; into the
+    // library, as from its page.
+    assert!(h.app.library.find(2).is_none());
+    click_nth(&mut h, "↓ Download", 2);
+    wait_until(&mut h, "Night Tide's third, here", |g| {
+        g.app.on_disk(2).contains(&3) && count(g, "▶ Play") == 2
+    });
+    let s = h.app.library.find(2).expect("in the library");
+    assert!(std::fs::read(s.folder.join(&tide[2].0)).unwrap() == tide[2].1);
+    assert!(
+        !s.folder.join(&tide[0].0).exists(),
+        "only the one asked for"
+    );
+    save(&h, &out, "2-downloaded");
+
+    // One nobody has yet.
+    click_nth(&mut h, "↓ Download", 0);
+    wait_until(&mut h, "nobody has it", |g| shows(g, "Couldn't download"));
+    assert_eq!(
+        status_of(&h).as_deref(),
+        Some("Couldn't download episode 3 of Lamp Street: no release has it yet. Try again later")
+    );
+    assert!(shows(&h, "↻ Try again") && count(&h, "↓ Download") == 1);
+    save(&h, &out, "3-not-out-there");
+
+    // Streamed from there: a show on no list goes into the library, for its
+    // progress.
+    assert!(h.app.library.find(3).is_none());
+    assert!(h.app.playable_task(3, 1).is_some(), "the sites are asked");
+    assert!(h.app.add_to_library_to_watch(3));
+    assert_eq!(h.app.library.find(3).unwrap().title(), "Paper Moon");
+
+    // What's still to air has neither.
+    h.app.calendar.week = ahead;
+    redraw(&mut h);
+    assert!(shows(&h, "Still to air"));
+    assert!(!shows(&h, "▶ Stream") && !shows(&h, "↓ Download"));
+
+    // A phone's width: the same, a day at a time.
+    h.app.calendar.week = past;
+    set_size(412.0, 900.0);
+    super::style::set_width(412.0);
+    h.cal_day = Some(past + chrono::Days::new(2));
+    redraw(&mut h);
+    let drawn = count(&h, "▶ Play") == 2;
+    save(&h, &out, "4-phone");
+    set_size(1440.0, 900.0);
+    super::style::set_width(1440.0);
+    assert!(drawn, "both episodes here play");
+}
+
+/// On your servers: what Jellyfin has plays (or is saved offline); what
+/// Sonarr knows of is searched for; and an episode it doesn't is found, its
+/// release handed to it.
+#[test]
+fn calendar_downloads_go_to_sonarr_on_your_servers() {
+    let _nowhere = Nowhere::new();
+    use crate::app::servers_ui::ServersAction;
+    use crate::library::{ArrRef, NewSeries, Remote, RemoteEpisode};
+    use crate::mock_http::{Resp, mock, reply};
+    use crate::servers::LibraryMode;
+    use serde_json::{Value, json};
+
+    let _direct = NoDirectDownloads::new();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (base, out) = dir("calendar-servers");
+    let base = base.path();
+    let torrent = crate::debrid::jobs::tests::make_torrent(
+        "[Lamps] Night Tide S01",
+        &[("Night Tide - 02.mkv", 1000), ("Night Tide - 03.mkv", 1000)],
+    );
+    let pushed: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+    let log = pushed.clone();
+    let server = rt.block_on(mock(move |req| {
+        let path = req.target.split('?').next().unwrap().to_owned();
+        match path.as_str() {
+            p if p.starts_with("/seadex") => night_tide_on_seadex(req),
+            "/download/777.torrent" => Resp::binary(200, torrent.clone()),
+            "/sonarr/api/v3/release/push" => {
+                let body = serde_json::from_slice(&req.body).unwrap();
+                log.lock().unwrap().push(body);
+                reply(200, json!([{"approved": true, "rejections": []}]))
+            }
+            _ => reply(404, json!({})),
+        }
+    }));
+    *crate::seadex::SEADEX_BASE.lock().unwrap() = Some(format!("{server}/seadex"));
+    *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = Some(server.clone());
+
+    let mut h = app_harness(base);
+    let (past, _) = crate::app::calendar_ui::pretend_calendars(&mut h.app, base);
+    let mode = ServersAction::SetMode(LibraryMode::Servers);
+    send(&mut h, [act(Action::Servers(mode))]);
+    let sonarr = &mut h.app.servers.config.sonarr;
+    sonarr.url = format!("{server}/sonarr");
+    sonarr.api_key = "key".into();
+    let known = |n: u64, jellyfin: Option<&str>| RemoteEpisode {
+        arr_id: Some(n),
+        file: jellyfin.map(|_| (format!("{n}.mkv"), 1000)),
+        jellyfin: jellyfin.map(str::to_owned),
+        ..Default::default()
+    };
+    // Lamp Street: 3 in Jellyfin, 4 and 5 known to Sonarr; Night Tide's
+    // third not known to it yet.
+    let shows_there = [
+        (
+            1,
+            "Lamp Street",
+            vec![
+                (3, known(3, Some("j3"))),
+                (4, known(4, None)),
+                (5, known(5, None)),
+            ],
+        ),
+        (2, "Night Tide", vec![]),
+    ];
+    for (id, title, episodes) in shows_there {
+        let new = NewSeries {
+            anilist_id: id,
+            english: Some(title.into()),
+            episodes: Some(12),
+            ..Default::default()
+        };
+        let root = h.app.library_dir();
+        h.app.library.add(&new, &root);
+        h.app.library.find_mut(id).unwrap().remote = Some(Remote {
+            arr: ArrRef::Sonarr {
+                id,
+                tvdb: id,
+                season: 1,
+                offset: 0,
+            },
+            path: "/tv".into(),
+            slug: "x".into(),
+            monitored: true,
+            jellyfin: None,
+            episodes: episodes.into_iter().collect(),
+        });
+    }
+    h.app.calendar.week = past;
+    send(&mut h, [act(Action::GoCalendar)]);
+    h.app.pages.last_stats = None;
+    send(&mut h, [Message::Tick]);
+    assert_eq!(count(&h, "▶ Play"), 1);
+    assert_eq!(count(&h, "↓ Save offline"), 1);
+    assert_eq!(count(&h, "⌕ Search"), 2);
+    assert!(!shows(&h, "▶ Stream"), "your servers stream it");
+    assert_eq!(count(&h, "↓ Download"), 1);
+    save(&h, &out, "1-servers");
+    click(&mut h, "↓ Download");
+    wait_until(&mut h, "handed to Sonarr", |_| {
+        !pushed.lock().unwrap().is_empty()
+    });
+    let sent = pushed.lock().unwrap()[0].clone();
+    assert_eq!(sent["title"], "[Lamps] Night Tide S01");
+    assert_eq!(
+        sent["downloadUrl"],
+        format!("{server}/download/777.torrent")
+    );
+    wait_until(&mut h, "it says so", |g| {
+        (g.app.status.as_ref()).is_some_and(|s| s.text == "Sonarr is downloading it")
+    });
+}
+
+/// Chapters read and saved from the calendar, and games played and
+/// downloaded, as their pages would.
+#[test]
+fn reads_saves_and_plays_from_the_calendar() {
+    let _nowhere = Nowhere::new();
+    use crate::app::reader_ui::ReaderAction;
+    let (base, out) = dir("calendar-reads");
+    let mut h = app_harness(base.path());
+    let (past, _) = crate::app::calendar_ui::pretend_calendars(&mut h.app, base.path());
+    h.app.calendar.week = past;
+    h.app.settings.kind = crate::media::MediaKind::Manga;
+    send(&mut h, [act(Action::GoCalendar)]);
+    // Chapter 8 by itself (read); 9 and 10 together, 10 not read.
+    assert!(shows(&h, "▶ Read") && shows(&h, "↓ Save"));
+    assert!(shows(&h, "▶ Read Ch 10") && shows(&h, "↓ Save 2"));
+    save(&h, &out, "1-manga");
+    click(&mut h, "▶ Read Ch 10");
+    let r = h.app.reader.reading.as_ref().expect("the reader's open");
+    assert_eq!((r.id, r.chapter.key()), (30, "10".to_owned()));
+    send(&mut h, [act(Action::Reader(ReaderAction::Close))]);
+    assert!(matches!(h.app.page, Page::Calendar), "back on it");
+    // Both saved; then here, one's file in its folder.
+    click(&mut h, "↓ Save 2");
+    assert_eq!(h.app.manga.jobs.views().len(), 2);
+    assert!(!shows(&h, "↓ Save 2"));
+    for j in h.app.manga.jobs.views() {
+        h.app.manga.jobs.remove(j.job.id, true);
+    }
+    let folder = h.app.manga.library.find(30).unwrap().folder.clone();
+    std::fs::create_dir_all(&folder).unwrap();
+    crate::manga::files::write_cbz(
+        &folder.join("Ink Road - Ch. 008.cbz"),
+        &[(b"page".to_vec(), "png")],
+        &crate::manga::files::ComicInfo {
+            number: Some("8".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    h.app.manga.rescan(30, true);
+    redraw(&mut h);
+    assert!(shows(&h, "Saved") && !shows(&h, "↓ Save"));
+
+    // Lamp Street, owned on Steam here: installed with it; once it's in
+    // its folder, played.
+    h.app.settings.kind = crate::media::MediaKind::VisualNovel;
+    redraw(&mut h);
+    assert!(!shows(&h, "▶ Play"), "nothing to play");
+    let game = base.path().join("Lamp Street");
+    let e = h.app.vn.library.find_mut(17).unwrap();
+    e.installed = Some(crate::vn::library::Installed {
+        dir: game.clone(),
+        exe: "lamp.exe".into(),
+        ..Default::default()
+    });
+    redraw(&mut h);
+    assert_eq!(count(&h, "▶ Play"), 1);
+    save(&h, &out, "2-vns");
+}

@@ -698,6 +698,32 @@ pub(super) enum ReleaseFiles {
     Failed(String),
 }
 
+/// What's to be downloaded: a torrent's files, a torrent an episode, or a
+/// site's episodes.
+pub(super) enum DownloadPlan {
+    Files(Listing, Vec<usize>),
+    Items(Vec<(u32, NyaaItem)>),
+    Stream(Vec<crate::streams::StreamEpisode>),
+}
+
+/// Each episode's file in a torrent (`one`: the anime's one episode, a
+/// film).
+pub(super) fn episodes_in(listing: &Listing, one: bool) -> BTreeMap<u32, usize> {
+    let mut files = BTreeMap::new();
+    let named: Vec<(&str, u64)> = (listing.files.iter())
+        .map(|f| (f.path.as_str(), f.len))
+        .collect();
+    let eps = crate::title::episodes_of_files(&named, one);
+    for (f, ep) in listing.files.iter().zip(eps) {
+        if crate::remux::is_video(Path::new(&f.path))
+            && let Some(ep) = ep
+        {
+            files.entry(ep).or_insert(f.index);
+        }
+    }
+    files
+}
+
 /// What the chosen release has, episode by episode.
 pub(super) enum Coverage<'a> {
     /// No release to download from; the text says why.
@@ -1333,16 +1359,15 @@ impl App {
         self.pages.release_files.insert(id, files);
     }
 
-    /// Whether the anime on a page is one episode (a film).
-    pub(super) fn one_episode(&self, ap: &AnimePage) -> bool {
-        let id = ap.anime.anilist_id;
+    /// Whether an anime is one episode (a film).
+    pub(super) fn one_episode(&self, anime: &Anime) -> bool {
+        let id = anime.anilist_id;
         if let Some(s) = self.library.find(id) {
             return s.one_episode();
         }
         let d = self.details(id);
-        ap.anime.episodes.or(d.and_then(|d| d.episodes)) == Some(1)
-            || ap
-                .anime
+        anime.episodes.or(d.and_then(|d| d.episodes)) == Some(1)
+            || anime
                 .format
                 .as_deref()
                 .or(d.and_then(|d| d.format.as_deref()))
@@ -1376,20 +1401,7 @@ impl App {
             None | Some(ReleaseFiles::Loading) => Coverage::Loading,
             Some(ReleaseFiles::Failed(e)) => Coverage::Failed(e),
             Some(ReleaseFiles::Ready(listing)) => {
-                let mut files = BTreeMap::new();
-                let named: Vec<(&str, u64)> = listing
-                    .files
-                    .iter()
-                    .map(|f| (f.path.as_str(), f.len))
-                    .collect();
-                let eps = crate::title::episodes_of_files(&named, self.one_episode(ap));
-                for (f, ep) in listing.files.iter().zip(eps) {
-                    if crate::remux::is_video(Path::new(&f.path))
-                        && let Some(ep) = ep
-                    {
-                        files.entry(ep).or_insert(f.index);
-                    }
-                }
+                let files = episodes_in(listing, self.one_episode(&ap.anime));
                 Coverage::Batch { listing, files }
             }
         }
@@ -1399,17 +1411,24 @@ impl App {
     /// its folder (adding it to the library).
     pub(super) fn download_episodes(&mut self, episodes: Vec<u32>) {
         let Page::Anime(ap) = &self.page else { return };
-        let new = super::new_series(&ap.anime);
-        let root = self.library_dir();
-        let folder = self.library.folder_for(&new, &root);
-        let title = ap.anime.title.clone();
-        enum Plan {
-            Files(Listing, Vec<usize>),
-            Items(Vec<(u32, NyaaItem)>),
-            Stream(Vec<crate::streams::StreamEpisode>),
+        match self.plan_download(ap, &episodes) {
+            Ok(plan) => {
+                let anime = ap.anime.clone();
+                self.begin_download(&anime, plan);
+            }
+            Err(why) => self.set_error(why),
         }
-        let plan = match self.coverage(ap) {
-            Coverage::Batch { listing, files } => Plan::Files(
+    }
+
+    /// What downloading some episodes from the release chosen for an anime
+    /// takes; why it can't be, else.
+    pub(super) fn plan_download(
+        &self,
+        ap: &AnimePage,
+        episodes: &[u32],
+    ) -> Result<DownloadPlan, String> {
+        Ok(match self.coverage(ap) {
+            Coverage::Batch { listing, files } => DownloadPlan::Files(
                 listing.clone(),
                 episodes
                     .iter()
@@ -1417,26 +1436,31 @@ impl App {
                     .copied()
                     .collect(),
             ),
-            Coverage::PerEpisode(items) => Plan::Items(
+            Coverage::PerEpisode(items) => DownloadPlan::Items(
                 episodes
                     .iter()
                     .filter_map(|e| items.get(e).map(|i| (*e, (*i).clone())))
                     .collect(),
             ),
-            Coverage::Stream(eps) => Plan::Stream(
+            Coverage::Stream(eps) => DownloadPlan::Stream(
                 episodes
                     .iter()
                     .filter_map(|e| eps.get(e).map(|ep| (*ep).clone()))
                     .collect(),
             ),
-            other => {
-                let why = other.why_not();
-                self.set_error(why);
-                return;
-            }
-        };
+            other => return Err(other.why_not()),
+        })
+    }
+
+    /// Start downloading an anime's episodes into its folder (adding it to
+    /// the library).
+    pub(super) fn begin_download(&mut self, anime: &Anime, plan: DownloadPlan) {
+        let new = super::new_series(anime);
+        let root = self.library_dir();
+        let folder = self.library.folder_for(&new, &root);
+        let title = anime.title.clone();
         match plan {
-            Plan::Files(listing, mut files) => {
+            DownloadPlan::Files(listing, mut files) => {
                 let hash = crate::engine::info_hash_of(&listing.torrent_bytes).unwrap_or_default();
                 if self.usenet.active() && self.usenet.links(&hash).is_none() {
                     self.set_info("Still checking Usenet. Try again in a moment");
@@ -1465,13 +1489,13 @@ impl App {
                 self.library.record([hash], &new, &root);
                 self.download_files(&listing, files, nzbs, folder);
             }
-            Plan::Items(items) => {
+            DownloadPlan::Items(items) => {
                 self.library
                     .record(items.iter().map(|(_, i)| i.info_hash.clone()), &new, &root);
                 self.download_episode_torrents(items, title, folder);
             }
             // Straight into its folder, one job per episode.
-            Plan::Stream(eps) => {
+            DownloadPlan::Stream(eps) => {
                 let folder = self.library.add(&new, &root).folder.clone();
                 let n = eps.len();
                 let site = eps.first().map(|e| e.site.name()).unwrap_or_default();

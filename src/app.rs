@@ -28,6 +28,7 @@ use crate::usenet::indexers::NzbLink;
 
 pub(crate) mod bridge;
 pub(crate) mod browser_ui;
+mod calendar_do;
 mod calendar_ui;
 mod debrid_ui;
 mod deleting;
@@ -468,6 +469,12 @@ enum Msg {
     },
     /// AniList's tags, for Discover's filter.
     DiscoverTags(Result<Vec<crate::browse::Tag>, String>),
+    /// The release that has an episode asked for from the calendar.
+    EpisodeFound {
+        anime: Box<Anime>,
+        episode: u32,
+        result: Result<Box<calendar_do::Found>, String>,
+    },
     Schedule {
         week: chrono::NaiveDate,
         result: Result<Vec<crate::browse::Airing>, String>,
@@ -665,6 +672,12 @@ enum Action {
         files: Vec<PathBuf>,
     },
     DownloadEpisodes(Vec<u32>),
+    /// An episode downloaded without its anime's page (from the calendar):
+    /// from the best release that has it.
+    GetEpisode {
+        media: Box<crate::browse::Media>,
+        episode: u32,
+    },
     /// Library episodes of a series, to the end of the playlist.
     AddToPlaylist {
         id: u64,
@@ -1587,7 +1600,10 @@ impl App {
                                 };
                             }
                         }
-                        Err(e) => self.set_error(e),
+                        Err(e) => {
+                            self.quick_not_started();
+                            self.set_error(e);
+                        }
                     }
                 }
                 // "Change…" on the files page: this download only.
@@ -1671,6 +1687,11 @@ impl App {
                 Msg::NhDiscovered { ask, page, result } => {
                     self.handle_nh_discovered(ask, page, result)
                 }
+                Msg::EpisodeFound {
+                    anime,
+                    episode,
+                    result,
+                } => self.quick_found(&anime, episode, result),
                 Msg::Schedule { week, result } => self.handle_schedule(week, result),
                 Msg::CalendarChapters { id, result } => self.handle_calendar_chapters(id, result),
                 Msg::CalendarReleases {
@@ -1945,6 +1966,7 @@ impl App {
                 self.servers_action(servers_ui::ServersAction::Push)
             }
             Action::DownloadEpisodes(episodes) => self.download_episodes(episodes),
+            Action::GetEpisode { media, episode } => self.get_episode(&media, episode),
             Action::AddToPlaylist { id, files } => self.add_episodes_to_playlist(id, files),
             // The GUI plays (it has the player).
             Action::Player(_) => {}

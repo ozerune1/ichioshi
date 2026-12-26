@@ -1398,6 +1398,99 @@ mod tests {
         assert!(matches!(app.page, Page::Home));
     }
 
+    /// The calendar's entries, once out, play, stream, download, read and
+    /// save from the phone's calendar: an episode here played by its file.
+    #[test]
+    fn the_calendar_plays_and_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        app.settings.library_dir = dir.path().join("Anime");
+        app.settings.manga_dir = dir.path().join("Manga");
+        let (past, ahead) = crate::app::calendar_ui::pretend_calendars(&mut app, dir.path());
+        // Its third episode's here.
+        let street = dir.path().join("Anime/Lamp Street");
+        std::fs::create_dir_all(&street).unwrap();
+        let third = street.join("Lamp Street - 03.mkv");
+        std::fs::write(&third, b"episode").unwrap();
+        app.library.find_mut(1).unwrap().folder = street;
+        app.refresh_library_stats();
+        app.calendar.week = past;
+        app.page = Page::Calendar;
+
+        let (tx, rx) = std::sync::mpsc::channel::<Value>();
+        let mut core = Core {
+            handles: Handles::default(),
+            emit: Arc::new(move |what, v| {
+                if what == "play" {
+                    let _ = tx.send(v);
+                }
+            }),
+            rt: rt.handle().clone(),
+        };
+        let items = |app: &App, core: &mut Core| -> Vec<Value> {
+            let page = view(app, &mut core.handles)["page"].clone();
+            (page["days"].as_array().unwrap().iter())
+                .flat_map(|d| d["items"].as_array().unwrap().clone())
+                .collect()
+        };
+        let label = |e: &Value, b: &str| e[b]["label"].as_str().map(str::to_owned);
+        let labels = |app: &App, core: &mut Core| -> Vec<(Option<String>, Option<String>)> {
+            (items(app, core).iter())
+                .map(|e| (label(e, "play"), label(e, "get")))
+                .collect()
+        };
+        let said = |p: Option<&str>, g: Option<&str>| (p.map(str::to_owned), g.map(str::to_owned));
+        let stream = said(Some("▶ Stream"), Some("↓ Download"));
+        assert_eq!(
+            labels(&app, &mut core),
+            [
+                said(Some("▶ Play"), None),
+                stream.clone(),
+                stream.clone(),
+                stream.clone()
+            ]
+        );
+        let play = items(&app, &mut core)[0]["play"]["id"].clone();
+        command(
+            &mut app,
+            &mut core,
+            serde_json::from_value(json!({"do": "press", "id": play})).unwrap(),
+        );
+        let p = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!((&p["url"], &p["episode"]), (&json!(third), &json!(3)));
+
+        // One downloading, and one that couldn't be: said, and why.
+        use crate::app::calendar_do::Quick;
+        let getting = &mut app.calendar.getting;
+        getting.insert((1, 4), Quick::Finding { servers: false });
+        getting.insert((2, 3), Quick::Failed("no release has it yet".into()));
+        let list = items(&app, &mut core);
+        assert_eq!(list[1]["state"]["text"], "Finding a release…");
+        assert!(list[1]["get"].is_null());
+        assert_eq!(list[3]["state"]["why"], "no release has it yet");
+        assert_eq!(label(&list[3], "get").as_deref(), Some("↻ Try again"));
+
+        // Still to air: neither.
+        app.calendar.week = ahead;
+        assert_eq!(labels(&app, &mut core), [said(None, None)]);
+
+        // Manga: read from the first not read, and saved.
+        app.calendar.week = past;
+        app.settings.kind = crate::media::MediaKind::Manga;
+        assert_eq!(
+            labels(&app, &mut core),
+            [
+                said(Some("▶ Read"), Some("↓ Save")),
+                said(Some("▶ Read Ch 10"), Some("↓ Save 2"))
+            ]
+        );
+    }
+
     /// Played straight from the Storage page, whichever library it's from:
     /// an episode saved from the servers with the phone's library shown (in
     /// which it is too), from where it was left, the next one ready, and
