@@ -18,6 +18,7 @@
 //! The folders are measured away from the UI thread (a phone's shared
 //! storage is slow to walk): when the page opens, and after a deletion.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -71,6 +72,10 @@ pub(super) struct Kept {
     pub(super) added: i64,
     /// Its folders (the first is the one shown).
     pub(super) dirs: Vec<PathBuf>,
+    /// The episodes here, to play (an anime's).
+    pub(super) episodes: Vec<u32>,
+    /// The chapters and volumes here, to read (a manga's, a novel's).
+    pub(super) books: Vec<crate::manga::files::LocalBook>,
 }
 
 /// What the page says it's for, on `here` ("this computer", "this
@@ -155,7 +160,7 @@ pub(super) struct StoragePage {
     /// What's free on the library's disk, when it can be told.
     pub(super) free: Option<u64>,
     /// The library that isn't shown now, as it was when this was measured.
-    other: Option<Library>,
+    pub(super) other: Option<Library>,
     seq: u64,
 }
 
@@ -241,7 +246,7 @@ enum Count {
     /// A series' episodes in its folder (as the library counts them).
     Episodes(Box<Series>),
     /// Offline copies of a series on your servers.
-    Copies(Vec<PathBuf>),
+    Copies(BTreeMap<u32, PathBuf>),
     /// Chapters and volumes.
     Books,
     /// A visual novel's game (if it's downloaded) and extras.
@@ -312,6 +317,7 @@ fn measure(p: Plan) -> Option<Kept> {
         return None;
     }
     let first = p.dirs.first().cloned().unwrap_or_default();
+    let (mut here, mut books) = (Vec::new(), Vec::new());
     let what = match &p.count {
         Count::Episodes(s) => {
             let named: Vec<(String, u64)> = (s.video_files().iter())
@@ -327,14 +333,19 @@ fn measure(p: Plan) -> Option<Kept> {
             .collect();
             episodes.sort_unstable();
             episodes.dedup();
-            match (episodes.len(), named.len()) {
+            here = episodes;
+            match (here.len(), named.len()) {
                 (0, 0) => count(files, "file", "files"),
                 (0, n) => count(n, "video", "videos"),
                 (n, _) => count(n, "episode", "episodes"),
             }
         }
-        Count::Copies(paths) => {
-            let n = paths.iter().filter(|p| p.is_file()).count();
+        Count::Copies(copies) => {
+            here = (copies.iter())
+                .filter(|(_, p)| p.is_file())
+                .map(|(n, _)| *n)
+                .collect();
+            let n = here.len();
             if n == 0 {
                 count(files, "file", "files")
             } else {
@@ -342,7 +353,7 @@ fn measure(p: Plan) -> Option<Kept> {
             }
         }
         Count::Books => {
-            let books = crate::manga::files::scan(&first);
+            books = crate::manga::files::scan(&first);
             let volumes = books.iter().filter(|b| b.key.starts_with('v')).count();
             let chapters = books.len() - volumes;
             match (chapters, volumes) {
@@ -368,6 +379,7 @@ fn measure(p: Plan) -> Option<Kept> {
             }
         }
         Count::Videos(one, many) => {
+            here = super::kept_play::numbered(&first).into_keys().collect();
             let n = (std::fs::read_dir(&first).into_iter().flatten().flatten())
                 .filter(|e| crate::remux::is_video(&e.path()))
                 .count();
@@ -391,6 +403,8 @@ fn measure(p: Plan) -> Option<Kept> {
         what,
         added: p.added,
         dirs: p.dirs,
+        episodes: here,
+        books,
     })
 }
 
@@ -531,6 +545,12 @@ impl App {
         if let Page::Storage(sp) = &mut self.page
             && sp.seq == seq
         {
+            // (What there is to read, known without looking again.)
+            for k in &kept {
+                if let Held::Book(id) = k.held {
+                    self.manga.know_local(id, k.books.clone());
+                }
+            }
             sp.kept = Some(kept);
             sp.free = free;
             sp.measuring = false;
@@ -609,7 +629,7 @@ impl App {
                 added: s.added,
                 dirs,
                 count: if s.remote.is_some() {
-                    Count::Copies(s.offline.values().cloned().collect())
+                    Count::Copies(s.offline.clone())
                 } else {
                     Count::Episodes(Box::new(s.clone()))
                 },
@@ -713,11 +733,11 @@ impl App {
     pub(super) fn storage_why_not(&self, held: &Held) -> Option<String> {
         const DOWNLOADING: &str = "This is still downloading. Let it finish, or remove it on the \
                                    Downloads page first";
+        if self.playing_kept(held) {
+            return Some("This is playing. Close the player first".into());
+        }
         match held {
             Held::Anime(id) | Held::Elsewhere(id) => {
-                if self.playing.is_some_and(|(p, _)| p == *id) {
-                    return Some("This is playing. Close the player first".into());
-                }
                 let s = self.stored_series(held)?;
                 // (Offline copies are your servers' library's.)
                 let coming = if s.remote.is_some() {

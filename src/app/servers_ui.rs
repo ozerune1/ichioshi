@@ -901,8 +901,7 @@ impl App {
     pub(super) fn report_watched(&self, id: u64, episode: u32, position: f64, done: bool) {
         let Some(j) = self.jellyfin() else { return };
         let Some(item) = self
-            .library
-            .find(id)
+            .played_series(id)
             .and_then(|s| s.remote.as_ref()?.episodes.get(&episode)?.jellyfin.clone())
         else {
             return;

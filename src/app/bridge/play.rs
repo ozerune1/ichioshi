@@ -46,11 +46,20 @@ fn open(
     party: Option<(Option<f64>, bool, Option<f64>)>,
     deliver: Deliver,
 ) {
+    // From the Storage page: its file here, whichever library it's from.
+    let kept = if app.played_aside(id) {
+        match app.aside_file(id, episode) {
+            Some(path) => Some(path),
+            None => return,
+        }
+    } else {
+        None
+    };
     // (Streamed from its page: into the library to keep its progress.)
-    if !app.on_servers(id) && app.playable_task(id, episode).is_some() {
+    if kept.is_none() && !app.on_servers(id) && app.playable_task(id, episode).is_some() {
         app.add_to_library_to_watch(id);
     }
-    let Some(series) = app.library.find(id) else {
+    let Some(series) = app.played_series(id) else {
         return;
     };
     let title = series.title().to_owned();
@@ -153,6 +162,15 @@ fn open(
             deliver(request);
         });
     };
+    if let Some(path) = kept {
+        send(
+            path.display().to_string(),
+            "file",
+            String::new(),
+            Styles::File(path),
+        );
+        return;
+    }
     // On the servers: its offline copy, else Jellyfin's stream.
     if app.on_servers(id) {
         if let Some(path) = app.offline_copy(id, episode) {
@@ -369,6 +387,14 @@ pub(super) fn played(
 /// The next (or previous) episode there is to play: on disk, or on
 /// Jellyfin (or saved from it).
 fn neighbour(app: &App, id: u64, episode: u32, forward: bool) -> Option<u32> {
+    // (From the Storage page: of the episodes here.)
+    if let Some(files) = app.aside_files(id) {
+        return if forward {
+            files.range(episode + 1..).next().map(|(e, _)| *e)
+        } else {
+            files.range(..episode).next_back().map(|(e, _)| *e)
+        };
+    }
     let series = app.library.find(id)?;
     let there: std::collections::BTreeSet<u32> = match &series.remote {
         Some(r) => r

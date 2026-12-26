@@ -258,6 +258,7 @@ pub(super) fn storage(ui: &mut Ui, sp: &StoragePage) -> Value {
                     Some(Action::Storage(StorageAction::Show(k.held.clone()))),
                 )
             });
+            let start = (app.kept_start(k)).map(|(label, a)| ui.button(label, Some(a)));
             json!({
                 "key": format!("{:?}", k.held),
                 "title": k.title,
@@ -267,6 +268,7 @@ pub(super) fn storage(ui: &mut Ui, sp: &StoragePage) -> Value {
                 "what": k.what,
                 "when": k.when(now),
                 "why": why,
+                "start": start,
                 "open": open,
                 "delete": delete,
             })

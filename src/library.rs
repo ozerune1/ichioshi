@@ -552,6 +552,33 @@ impl Series {
                 == Some("MOVIE")
     }
 
+    /// A folder of videos as a series no library has: named after its
+    /// folder, with no ID.
+    pub fn of_folder(folder: &Path, episodes: Option<u32>) -> Self {
+        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+        Self {
+            anilist_id: 0,
+            english: Some(name.into_owned()),
+            romaji: None,
+            folder: folder.to_owned(),
+            added: 0,
+            cover: None,
+            format: None,
+            year: None,
+            episodes,
+            prefs: None,
+            downloads: BTreeSet::new(),
+            details: None,
+            applied: BTreeMap::new(),
+            watched: BTreeMap::new(),
+            marks: BTreeMap::new(),
+            remote: None,
+            releases: BTreeMap::new(),
+            offline: BTreeMap::new(),
+            adult: false,
+        }
+    }
+
     /// The video files in its folder (and folders inside it), sorted.
     pub fn video_files(&self) -> Vec<PathBuf> {
         let mut files = Vec::new();

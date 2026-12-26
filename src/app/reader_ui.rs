@@ -1393,6 +1393,21 @@ impl App {
     /// as your list counts them). Chapters in a volume saved here are read
     /// as the volume.
     pub(super) fn next_to_read(&self, id: u64) -> Option<Chapter> {
+        self.next_of(id, |_| true)
+    }
+
+    /// The same, of those saved here that Ichioshi can read.
+    pub(super) fn next_saved(&self, id: u64) -> Option<Chapter> {
+        self.next_of(id, |c| {
+            self.manga.local_book(id, &c.key()).is_some_and(|b| {
+                !crate::manga::volumes::is_book_file(&b.name)
+                    || b.name.to_ascii_lowercase().ends_with(".epub")
+            })
+        })
+    }
+
+    /// The chapter (or volume) to carry on with, of those `among`.
+    fn next_of(&self, id: u64, among: impl Fn(&Chapter) -> bool) -> Option<Chapter> {
         let all = self.chapters_of(id);
         let series = self.manga.library.find(id);
         if let Some((key, _)) = series.and_then(|s| {
@@ -1400,7 +1415,7 @@ impl App {
                 .iter()
                 .filter(|(_, m)| !m.done && m.page > 0)
                 .max_by_key(|(_, m)| m.at)
-        }) && let Some(c) = all.iter().find(|c| c.key() == *key)
+        }) && let Some(c) = all.iter().find(|c| c.key() == *key && among(c))
         {
             return Some(c.clone());
         }
@@ -1410,6 +1425,7 @@ impl App {
             .collect();
         let readable =
             |c: &Chapter| c.external.is_none() || self.manga.local_book(id, &c.key()).is_some();
+        let readable = |c: &Chapter| readable(c) && among(c);
         let after = units
             .iter()
             .rposition(|c| self.chapter_done(id, c, &all))

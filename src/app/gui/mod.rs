@@ -705,7 +705,26 @@ impl Gui {
 
     fn act(&mut self, action: Action) -> Task<Message> {
         match action {
-            Action::Player(PlayerAction::Play { id, episode }) => self.play(id, episode),
+            Action::Player(PlayerAction::Play { id, episode }) => {
+                // (What played from the Storage page is done with: the
+                // library's plays from here on.)
+                let closed = if self.app.aside.is_some() {
+                    self.close_player()
+                } else {
+                    Task::none()
+                };
+                self.app.aside = None;
+                Task::batch([closed, self.play(id, episode)])
+            }
+            Action::Player(PlayerAction::Kept { held, episode }) => {
+                // (Closed first: how far it got is kept where it's from.)
+                let closed = self.close_player();
+                let play = match self.app.play_aside(&held) {
+                    Some(id) => self.play(id, episode),
+                    None => Task::none(),
+                };
+                Task::batch([closed, play])
+            }
             Action::Player(PlayerAction::Trailer { id, video }) => {
                 self.app.choose_trailer(id, &video);
                 self.play_trailer(id)
@@ -867,6 +886,22 @@ impl Gui {
         self.app.save_watch(id, episode, pos, dur, done);
     }
 
+    /// Close the player (if it's open): how far it got saved, and the
+    /// window as it was.
+    fn close_player(&mut self) -> Task<Message> {
+        self.save_progress();
+        let Some(p) = &self.player else {
+            return Task::none();
+        };
+        self.app.settings.player.volume = p.volume;
+        self.player = None;
+        let pip = self.leave_pip();
+        if std::mem::take(&mut self.fullscreen) {
+            return Task::batch([pip, self.set_fullscreen(false)]);
+        }
+        pip
+    }
+
     /// The next (or previous) episode of the one playing, on disk (or in
     /// Jellyfin).
     fn neighbour(&self, forward: bool) -> Option<u32> {
@@ -879,6 +914,14 @@ impl Gui {
     fn neighbour_of(&self, id: u64, episode: u32, forward: bool) -> Option<u32> {
         if episode == TRAILER {
             return None;
+        }
+        // (From the Storage page: of the episodes here.)
+        if let Some(files) = self.app.aside_files(id) {
+            return if forward {
+                files.range(episode + 1..).next().map(|(e, _)| *e)
+            } else {
+                files.range(..episode).next_back().map(|(e, _)| *e)
+            };
         }
         let series = self.app.library.find(id)?;
         let streamed = self.app.stream_neighbour(id, episode, forward);
@@ -918,6 +961,13 @@ impl Gui {
     fn play_now(&mut self, id: u64, episode: u32) -> Task<Message> {
         if episode == TRAILER {
             return self.play_trailer_file(id);
+        }
+        if self.app.played_aside(id) {
+            self.save_progress();
+            return match self.app.aside_file(id, episode) {
+                Some(path) => self.play_file(id, episode, path),
+                None => Task::none(),
+            };
         }
         if self.app.on_servers(id) {
             // Its offline copy, if there's one; else Jellyfin's stream.
@@ -1322,7 +1372,7 @@ impl Gui {
     /// Play an episode's file on this computer.
     #[cfg(not(target_os = "android"))]
     fn play_file(&mut self, id: u64, episode: u32, path: PathBuf) -> Task<Message> {
-        let Some(series) = self.app.library.find(id) else {
+        let Some(series) = self.app.played_series(id) else {
             return Task::none();
         };
         // Your languages choose the audio and subtitles (the series' own,
@@ -1437,7 +1487,7 @@ impl Gui {
     ) -> Task<Message> {
         // (A trailer's anime needn't be in the library.)
         let trailer = episode == TRAILER;
-        let series = self.app.library.find(id);
+        let series = self.app.played_series(id);
         if series.is_none() && !trailer {
             return Task::none();
         }
@@ -1569,18 +1619,7 @@ impl Gui {
             }
         }
         match msg {
-            Msg::Back => {
-                self.save_progress();
-                if let Some(p) = &self.player {
-                    self.app.settings.player.volume = p.volume;
-                }
-                self.player = None;
-                let pip = self.leave_pip();
-                if std::mem::take(&mut self.fullscreen) {
-                    return Task::batch([pip, self.set_fullscreen(false)]);
-                }
-                pip
-            }
+            Msg::Back => self.close_player(),
             // (From the picture-in-picture window: back to the app's.)
             Msg::Fullscreen if self.pip.is_some() => self.leave_pip(),
             Msg::Fullscreen => {

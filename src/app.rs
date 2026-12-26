@@ -40,6 +40,7 @@ mod elsewhere_ui;
 pub(crate) mod gui;
 mod handover;
 mod import_ui;
+mod kept_play;
 mod library_ui;
 mod manage_ui;
 mod manga_ui;
@@ -1094,6 +1095,9 @@ pub struct App {
     /// The episode the player has open (the GUI says): never deleted
     /// from under it.
     pub(crate) playing: Option<(u64, u32)>,
+    /// An anime played from its files kept here (the Storage page's),
+    /// until something else is played.
+    aside: Option<kept_play::Aside>,
 
     /// Your series, their folders and preferences.
     library: Library,
@@ -1224,6 +1228,7 @@ impl App {
             status: None,
             to_delete: Vec::new(),
             playing: None,
+            aside: None,
             library,
             lib: LibraryState::default(),
             pages: PagesState::default(),

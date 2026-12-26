@@ -610,6 +610,12 @@ impl App {
         if episode == super::TRAILER {
             return self.trailer_have(series);
         }
+        if self
+            .aside_files(series)
+            .is_some_and(|f| f.contains_key(&episode))
+        {
+            return Have::Ready;
+        }
         let Some(s) = self.library.find(series) else {
             return Have::Missing;
         };
@@ -766,8 +772,7 @@ impl App {
             None
         };
         let title = self
-            .library
-            .find(series)
+            .played_series(series)
             .map(|s| s.title().to_owned())
             .or_else(|| trailer.as_ref().map(|(_, t)| t.clone()))
             .unwrap_or_default();

@@ -9579,6 +9579,9 @@ fn storage_lists_what_the_other_library_has_here() {
         assert!(rows(&h).contains(&row(local, "1 episode")), "{local}");
     }
     assert!(shows(&h, "Last watched today"), "on the servers' library");
+    // Each played from here: the copies from the one after what's watched.
+    assert!(shows(&h, "▶ Play episode 2") && shows(&h, "▶ Play"));
+    assert!(shows(&h, "▶ Play episode 1"));
     save(&h, &out, "1-local");
 
     // Taken out of this computer's library: the servers' copies stay.

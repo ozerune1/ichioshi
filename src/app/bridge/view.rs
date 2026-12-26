@@ -180,7 +180,16 @@ pub(super) fn command(app: &mut App, core: &mut Core, command: Command) -> Value
 /// An action, as the desktop GUI does it (playing is the phone app's).
 fn act(app: &mut App, core: &mut Core, action: Action) {
     match action {
-        Action::Player(PlayerAction::Play { id, episode }) => play::play(app, core, id, episode),
+        Action::Player(PlayerAction::Play { id, episode }) => {
+            // (What played from the Storage page is done with.)
+            app.aside = None;
+            play::play(app, core, id, episode)
+        }
+        Action::Player(PlayerAction::Kept { held, episode }) => {
+            if let Some(id) = app.play_aside(&held) {
+                play::play(app, core, id, episode);
+            }
+        }
         Action::Player(PlayerAction::Trailer { id, video }) => {
             app.choose_trailer(id, &video);
             play::trailer(app, core, id)
@@ -1387,6 +1396,262 @@ mod tests {
         assert!(v["page"].get("to_calendar").is_none());
         app.perform(Action::GoCalendar);
         assert!(matches!(app.page, Page::Home));
+    }
+
+    /// Played straight from the Storage page, whichever library it's from:
+    /// an episode saved from the servers with the phone's library shown (in
+    /// which it is too), from where it was left, the next one ready, and
+    /// how far it got kept in the servers' library alone; a remuxed copy;
+    /// one no library knows; and a manga's chapter here.
+    #[test]
+    fn storage_plays_and_reads_whats_kept() {
+        use crate::app::servers_ui::ServersAction;
+        use crate::app::storage_ui::{Held, StorageAction};
+        use crate::library::{ArrRef, NewSeries, Remote};
+        use crate::servers::LibraryMode;
+        const LAMP: u64 = 990_311;
+        const TIDE: u64 = 990_312;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        app.settings.library_dir = dir.path().join("Anime");
+        app.settings.manga_dir = dir.path().join("Manga");
+        let root = app.library_dir();
+        let add = |app: &mut App, id: u64, title: &str, files: &[&str]| {
+            let new = NewSeries {
+                anilist_id: id,
+                english: Some(title.into()),
+                episodes: Some(12),
+                ..Default::default()
+            };
+            let folder = app.library.add(&new, &root).folder.clone();
+            std::fs::create_dir_all(&folder).unwrap();
+            for f in files {
+                std::fs::write(folder.join(f), vec![0u8; 100]).unwrap();
+            }
+            app.library.save_or_warn();
+        };
+        let mode = |app: &mut App, m| app.perform(Action::Servers(ServersAction::SetMode(m)));
+
+        // Saved from the servers: episodes 1 to 3, the first watched.
+        mode(&mut app, LibraryMode::Servers);
+        add(&mut app, LAMP, "Lamp Street", &[]);
+        let copies = app.offline_dir("Lamp Street");
+        std::fs::create_dir_all(&copies).unwrap();
+        let s = app.library.find_mut(LAMP).unwrap();
+        s.folder = Default::default();
+        s.remote = Some(Remote {
+            arr: ArrRef::Radarr { id: 1, tmdb: 1 },
+            path: "/tv/lamp".into(),
+            slug: "lamp".into(),
+            monitored: true,
+            jellyfin: None,
+            episodes: Default::default(),
+        });
+        for n in 1..=3 {
+            let copy = copies.join(format!("Lamp Street - 0{n}.mkv"));
+            std::fs::write(&copy, vec![0u8; 5000]).unwrap();
+            s.offline.insert(n, copy);
+        }
+        app.save_watch(LAMP, 1, 1400.0, 1420.0, true);
+        // On the phone: Lamp Street's fifth, Night Tide and its remux.
+        mode(&mut app, LibraryMode::Local);
+        add(&mut app, LAMP, "Lamp Street", &["Lamp Street - 05.mkv"]);
+        add(&mut app, TIDE, "Night Tide", &["Night Tide - 01.mkv"]);
+        app.save_watch(TIDE, 1, 1400.0, 1420.0, true);
+        for (series, file) in [
+            ("Night Tide", "Night Tide - 01.mkv"),
+            ("Night Tide", "Night Tide - 02.mkv"),
+            ("Wisteria Gate", "Wisteria Gate.mkv"),
+        ] {
+            let to = app.remux_root().join(series);
+            std::fs::create_dir_all(&to).unwrap();
+            std::fs::write(to.join(file), vec![0u8; 200]).unwrap();
+        }
+        // A manga, its first chapter read.
+        let ink = crate::browse::Media {
+            id: 990_313,
+            kind: crate::media::MediaKind::Manga,
+            english: Some("Ink Road".into()),
+            ..Default::default()
+        };
+        let folder = app.manga.library.add(&ink, &app.settings.manga_dir.clone());
+        let folder = folder.folder.clone();
+        std::fs::create_dir_all(&folder).unwrap();
+        for n in [1, 2] {
+            crate::manga::files::write_cbz(
+                &folder.join(format!("Ink Road - Ch. 00{n}.cbz")),
+                &[(b"page".to_vec(), "png"), (b"page".to_vec(), "png")],
+                &crate::manga::files::ComicInfo {
+                    number: Some(n.to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let read = crate::manga::ReadMark {
+            done: true,
+            ..Default::default()
+        };
+        let s = app.manga.library.find_mut(ink.id).unwrap();
+        s.read.insert("1".into(), read);
+
+        let played = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let sent = played.clone();
+        let mut core = Core {
+            handles: Handles::default(),
+            emit: Arc::new(move |what, v| {
+                if what == "play" {
+                    sent.lock().unwrap().push(v);
+                }
+            }),
+            rt: rt.handle().clone(),
+        };
+        let measured = |app: &mut App| {
+            app.measure_storage();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                app.duties();
+                if matches!(&app.page, Page::Storage(sp) if sp.kept.is_some() && !sp.measuring) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < deadline, "never measured");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        // A row's button (by its key), as the phone shows it.
+        let start = |app: &App, core: &mut Core, key: &str| -> Value {
+            let page = view(app, &mut core.handles)["page"].clone();
+            (page["rows"].as_array().unwrap().iter())
+                .find(|r| r["key"].as_str().unwrap().contains(key))
+                .unwrap_or_else(|| panic!("no {key} in {page}"))["start"]
+                .clone()
+        };
+        let press = |app: &mut App, core: &mut Core, b: &Value| -> Value {
+            let id = b["id"].as_str().expect("it can be pressed").to_owned();
+            played.lock().unwrap().clear();
+            command(
+                app,
+                core,
+                serde_json::from_value(json!({"do": "press", "id": id})).unwrap(),
+            );
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                if let Some(v) = played.lock().unwrap().pop() {
+                    return v;
+                }
+                assert!(std::time::Instant::now() < deadline, "nothing played");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        app.perform(Action::Storage(StorageAction::Open));
+        measured(&mut app);
+
+        // The servers' copies: the one after what's watched there.
+        let elsewhere = format!("Elsewhere({LAMP})");
+        let b = start(&app, &mut core, &elsewhere);
+        assert_eq!(b["label"], "▶ Play episode 2");
+        let p = press(&mut app, &mut core, &b);
+        assert_eq!(p["url"], json!(copies.join("Lamp Street - 02.mkv")));
+        assert_eq!(
+            (&p["id"], &p["episode"], &p["title"], &p["kind"]),
+            (
+                &json!(LAMP),
+                &json!(2),
+                &json!("Lamp Street"),
+                &json!("file")
+            )
+        );
+        assert_eq!((&p["hasPrev"], &p["hasNext"]), (&json!(true), &json!(true)));
+        let went = |app: &mut App, core: &mut Core, id: u64, n: u32, at: f64, then: Value| {
+            command(
+                app,
+                core,
+                serde_json::from_value(json!({
+                    "do": "played", "id": id, "episode": n,
+                    "position": at, "duration": 1420.0, "then": then,
+                }))
+                .unwrap(),
+            );
+        };
+        // Left part way: kept with the servers', not the phone's library.
+        went(&mut app, &mut core, LAMP, 2, 600.0, Value::Null);
+        let b = start(&app, &mut core, &elsewhere);
+        assert_eq!(b["label"], "▶ Resume episode 2");
+        let p = press(&mut app, &mut core, &b);
+        assert!(p["start"].as_f64().unwrap() > 500.0, "{p}");
+        // To its end, and on to the next: the servers' third, though the
+        // phone's library has a fifth.
+        played.lock().unwrap().clear();
+        went(&mut app, &mut core, LAMP, 2, 1410.0, json!("next"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while played.lock().unwrap().is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the next never played"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let p = played.lock().unwrap().pop().unwrap();
+        assert_eq!(p["url"], json!(copies.join("Lamp Street - 03.mkv")));
+        assert_eq!(p["hasNext"], false);
+        let servers = app.other_library();
+        let watched = &servers.find(LAMP).unwrap().watched;
+        assert!(watched[&1].done && watched[&2].done);
+        assert!(app.library.find(LAMP).unwrap().watched.is_empty());
+
+        // The phone's Lamp Street: its own file, and its own progress.
+        let b = start(&app, &mut core, &format!("Anime({LAMP})"));
+        assert_eq!(b["label"], "▶ Play episode 5");
+        let p = press(&mut app, &mut core, &b);
+        assert!(p["url"].as_str().unwrap().ends_with("Lamp Street - 05.mkv"));
+        went(&mut app, &mut core, LAMP, 5, 1410.0, Value::Null);
+        assert!(app.library.find(LAMP).unwrap().watched[&5].done);
+        let servers = app.other_library();
+        assert!(!servers.find(LAMP).unwrap().watched.contains_key(&5));
+
+        // A remuxed copy: the episode after what's been watched of it.
+        let b = start(&app, &mut core, "Night Tide\")");
+        assert_eq!(b["label"], "▶ Play episode 2");
+        let p = press(&mut app, &mut core, &b);
+        let remuxed = app.remux_root().join("Night Tide/Night Tide - 02.mkv");
+        assert_eq!((&p["url"], &p["id"]), (&json!(remuxed), &json!(TIDE)));
+        // It's playing: not deleted meanwhile (its episodes can be).
+        app.playing = Some((TIDE, 2));
+        let held = Held::Remuxed(app.remux_root().join("Night Tide"));
+        assert!(app.storage_why_not(&held).unwrap().contains("playing"));
+        assert_eq!(app.storage_why_not(&Held::Anime(TIDE)), None);
+        app.playing = None;
+
+        // One no library knows: played all the same, and resumed.
+        let b = start(&app, &mut core, "Wisteria Gate\")");
+        assert_eq!(b["label"], "▶ Play");
+        let p = press(&mut app, &mut core, &b);
+        assert_eq!(
+            (&p["title"], &p["id"]),
+            (&json!("Wisteria Gate"), &json!(0))
+        );
+        went(&mut app, &mut core, 0, 1, 600.0, Value::Null);
+        let b = start(&app, &mut core, "Wisteria Gate\")");
+        assert_eq!(b["label"], "▶ Resume");
+        let p = press(&mut app, &mut core, &b);
+        assert!(p["start"].as_f64().unwrap() > 500.0, "{p}");
+
+        // The manga: its next chapter here, opened in the reader.
+        let b = start(&app, &mut core, &format!("Book({})", ink.id));
+        assert_eq!(b["label"], "▶ Read Chapter 2");
+        let id = b["id"].as_str().unwrap().to_owned();
+        command(
+            &mut app,
+            &mut core,
+            serde_json::from_value(json!({"do": "press", "id": id})).unwrap(),
+        );
+        let r = app.reader.reading.as_ref().expect("the reader's open");
+        assert_eq!((r.id, r.chapter.key()), (ink.id, "2".to_owned()));
     }
 
     /// Storage, from More: what's kept on the phone, a card each with its

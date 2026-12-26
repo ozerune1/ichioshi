@@ -107,11 +107,15 @@ impl App {
         series: u64,
         episode: u32,
     ) -> Option<(PathBuf, Option<crate::mkv::Replaced>)> {
-        if self.on_servers(series) {
+        let aside = self.aside_files(series);
+        if aside.is_none() && self.on_servers(series) {
             return Some((self.offline_copy(series, episode)?.clone(), None));
         }
-        let s = self.library.find(series)?;
-        let path = episode_files(s, &self.busy_files()).remove(&episode)?;
+        let s = self.played_series(series)?;
+        let path = match aside {
+            Some(files) => files.get(&episode)?.clone(),
+            None => episode_files(s, &self.busy_files()).remove(&episode)?,
+        };
         let original = path
             .strip_prefix(&s.folder)
             .ok()

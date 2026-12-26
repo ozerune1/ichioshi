@@ -1,6 +1,6 @@
 //! Storage: what's kept here to watch, read or play offline, a row each
-//! (biggest first, or untouched longest), to open, find in its folder, or
-//! delete.
+//! (biggest first, or untouched longest), to play or read, open, find in its
+//! folder, or delete.
 
 use iced::widget::{Column, Row, column, container, row};
 use iced::{Alignment, Color, Element, Fill};
@@ -104,8 +104,11 @@ impl Gui {
         let folder = k.dirs.first().cloned();
         let open = (k.held.has_page())
             .then(|| small("Open", Some(storage(StorageAction::Show(k.held.clone())))));
+        // The next of what's here, started.
+        let start = (self.app.kept_start(k)).map(|(label, a)| small(label, Some(act(a))));
         info = info.push(
             row![
+                start,
                 open,
                 desktop_only(small(
                     "Show folder",
@@ -118,7 +121,9 @@ impl Gui {
                 ),
             ]
             .spacing(6)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .wrap()
+            .vertical_spacing(6),
         );
         container(
             row![picture(cover, 40.0, 56.0, 6.0), info]

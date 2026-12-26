@@ -1,6 +1,6 @@
 <script lang="ts">
   // Storage: what's kept on the phone to watch, read or play offline, a
-  // card each (biggest first, or untouched longest), to open or delete.
+  // card each (biggest first, or untouched longest), to play or read, open or delete.
   import Button from "../lib/Button.svelte";
   import Poster from "../lib/Poster.svelte";
   import { press } from "../lib/api";
@@ -38,6 +38,7 @@
         {#if r.when}<span class="muted small">{r.when}</span>{/if}
         {#if r.why}<span class="small warn">{r.why}</span>{/if}
         <span class="buttons">
+          {#if r.start}<Button b={r.start} small />{/if}
           {#if r.open}<Button b={r.open} small />{/if}
           <Button b={r.delete} kind="danger" small />
         </span>

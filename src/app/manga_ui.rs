@@ -116,6 +116,12 @@ impl MangaState {
         self.local(id).iter().find(|b| b.key == key)
     }
 
+    /// What's in a manga's folder, looked at elsewhere (the Storage page
+    /// measures it).
+    pub(super) fn know_local(&mut self, id: u64, books: Vec<LocalBook>) {
+        self.local.insert(id, (books, Instant::now()));
+    }
+
     /// Look in a manga's folder (now, or if it's a while since).
     pub(super) fn rescan(&mut self, id: u64, now: bool) {
         if !now

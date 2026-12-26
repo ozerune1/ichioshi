@@ -12,6 +12,12 @@ pub(super) enum PlayerAction {
         id: u64,
         episode: u32,
     },
+    /// One from what's kept here (a row of the Storage page): its file,
+    /// whichever library it's from.
+    Kept {
+        held: super::storage_ui::Held,
+        episode: u32,
+    },
     /// One of an anime's trailers (by its video), from its page.
     Trailer {
         id: u64,
@@ -117,33 +123,35 @@ impl super::App {
         if episode == super::TRAILER {
             return;
         }
-        let Some(series) = self.library.find_mut(id) else {
-            return;
+        let before = (self.played_series(id))
+            .and_then(|s| s.watched.get(&episode))
+            .is_some_and(|w| w.done);
+        let watch = crate::library::Watch {
+            position,
+            duration,
+            done: done || before,
+            at: chrono::Utc::now().timestamp(),
         };
-        let before = series.watched.get(&episode).is_some_and(|w| w.done);
-        series.watched.insert(
-            episode,
-            crate::library::Watch {
-                position,
-                duration,
-                done: done || before,
-                at: chrono::Utc::now().timestamp(),
-            },
-        );
-        // Watched to the end after all: no longer marked not watched.
-        if done && series.marks.get(&episode) == Some(&false) {
-            series.marks.remove(&episode);
+        let there = self.change_played(id, |series| {
+            series.watched.insert(episode, watch.clone());
+            // Watched to the end after all: no longer marked not watched.
+            if done && series.marks.get(&episode) == Some(&false) {
+                series.marks.remove(&episode);
+            }
+        });
+        if !there {
+            return;
         }
-        self.library.save_or_warn();
-        if self.on_servers(id) {
+        if self.on_servers(id) || self.played_aside(id) {
             self.report_watched(id, episode, position, done || before);
         }
         if done && !before {
             self.sync_watched(id, episode);
         }
         // Watched to its end (this time): deleted once the player's done
-        // with it, if you've said so.
-        if done {
+        // with it, if you've said so. (Not one played from the Storage
+        // page: that's not the library shown's to delete.)
+        if done && !self.played_aside(id) {
             self.finished(super::deleting::Finished::Episode(id, episode));
         }
     }
