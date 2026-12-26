@@ -9,6 +9,11 @@
 //!
 //! The desktop player draws the header so changed (`with_bigger_dialogue`);
 //! the phone's player (mpv) is told by style overrides (`mpv_overrides`).
+//!
+//! Subtitles that are only text (SRT, WebVTT) have no size of their own.
+//! They're drawn as big as Aniyomi draws them, 55 on a picture 720 high
+//! (7.6%), by all three that give them a style: `subs.rs`, `hls/vtt.rs`
+//! and the phone's player (PlayerActivity.kt).
 
 use std::collections::HashMap;
 
@@ -287,6 +292,23 @@ fn number(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Text alone is as big whatever draws it: Aniyomi's size.
+    #[test]
+    fn plain_text_is_as_big_everywhere() {
+        let aniyomi = 55.0 / 720.0;
+        for text in [crate::subs::PLAIN_HEADER, &crate::hls::vtt::ass(&[])] {
+            let h = Header::read(text);
+            let size = h.field("fontsize").unwrap();
+            let size: f64 = h.styles[0].1[size].parse().unwrap();
+            assert!((size / h.height - aniyomi).abs() < 1e-9, "{size}");
+            assert!(bigger_dialogue(text.as_bytes()).is_empty(), "as it is");
+        }
+        let phone = include_str!(
+            "../mobile/src-tauri/gen/android/app/src/main/java/app/ichioshi/PlayerActivity.kt"
+        );
+        assert!(phone.contains(r#"setOptionString("sub-font-size", "55")"#));
+    }
 
     const FORMAT: &str = "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, \
         OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, \

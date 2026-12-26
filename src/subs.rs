@@ -138,10 +138,11 @@ pub fn available() -> bool {
 }
 
 /// The style plain-text subtitles (SRT, WebVTT) get: white, bold, a soft
-/// outline and shadow, near the bottom.
-const PLAIN_HEADER: &str = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nScaledBorderAndShadow: yes\nWrapStyle: 0\n\n\
+/// outline and shadow, near the bottom; as big as on the phone
+/// (see `sub_size`).
+pub(crate) const PLAIN_HEADER: &str = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nScaledBorderAndShadow: yes\nWrapStyle: 0\n\n\
 [V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
-Style: Default,Inter,62,&H00FFFFFF,&H000000FF,&H00141414,&H8C000000,-1,0,0,0,100,100,0,0,1,3.4,1.4,2,160,160,66,1\n\n\
+Style: Default,Inter,82.5,&H00FFFFFF,&H000000FF,&H00141414,&H8C000000,-1,0,0,0,100,100,0,0,1,4.5,1.8,2,96,96,66,1\n\n\
 [Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
 
 /// SRT/WebVTT text as an ASS line: line breaks, italic, bold, underline.

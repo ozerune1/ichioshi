@@ -111,7 +111,8 @@ fn ass_text(line: &str) -> String {
     out
 }
 
-/// The cues as an ASS file, in order, with a plain style.
+/// The cues as an ASS file, in order, with a plain style (its size:
+/// see `sub_size`).
 pub fn ass(cues: &[Cue]) -> String {
     let mut cues = cues.to_vec();
     cues.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -119,7 +120,7 @@ pub fn ass(cues: &[Cue]) -> String {
     let mut out = String::from(
         "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nScaledBorderAndShadow: yes\n\n\
          [V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
-         Style: Default,Arial,72,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,3.5,1.5,2,96,96,60,1\n\n\
+         Style: Default,Arial,82.5,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,4.5,1.5,2,96,96,60,1\n\n\
          [Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
     );
     for c in cues {

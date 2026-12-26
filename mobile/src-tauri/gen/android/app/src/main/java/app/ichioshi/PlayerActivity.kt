@@ -376,6 +376,11 @@ class PlayerActivity : AppCompatActivity(), MPVLib.EventObserver, SurfaceHolder.
     mpv.setOptionString("panscan", if (fill) "1.0" else "0.0")
     mpv.setOptionString("sub-ass-force-margins", if (fill) "yes" else "no")
     mpv.setOptionString("sub-scale", (subScale / 100.0).toString())
+    // Plain-text subtitles (SRT, WebVTT) have no size of their own, and mpv
+    // draws them small since 0.40 (38, on a picture 720 high). Aniyomi's
+    // size and outline; the core draws them the same (sub_size.rs).
+    mpv.setOptionString("sub-font-size", "55")
+    mpv.setOptionString("sub-outline-size", "3")
     // Small dialogue made bigger (its own font and colours kept): by the
     // option's name since mpv 0.37, by its old one before.
     intent.getStringExtra("subStyles")?.takeIf { it.isNotEmpty() }?.let { styles ->
