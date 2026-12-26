@@ -1809,7 +1809,7 @@ fn library_on_your_servers() {
     // and dual-audio releases).
     assert!(shows_containing(
         &h,
-        "On your servers, they choose the audio"
+        "For anime on your servers, these set the audio"
     ));
     click(&mut h, "Use different languages for this series");
     let id = match &h.app.page {
@@ -7018,6 +7018,8 @@ fn updates_from_github() {
     });
 
     let mut h = app_harness(base);
+    // (Settings is long; the updates are near its end.)
+    set_size(1440.0, 7000.0);
     h.app.update_api = api;
     click(&mut h, "Settings");
     assert!(shows_containing(&h, "This is Ichioshi "));
