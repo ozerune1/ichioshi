@@ -487,7 +487,7 @@ impl App {
             "anime in your library (sign in to AniList or MyAnimeList to use your lists)"
         }
         .into();
-        v.full = Some((full, "Show full schedule", "Everything airing"));
+        v.full = Some((full, "Show full schedule", "Full schedule"));
         (v.empty_week, v.empty_day) = if full {
             ("Nothing airing this week.", "Nothing airs that day.")
         } else {

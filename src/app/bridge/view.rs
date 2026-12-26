@@ -1385,7 +1385,7 @@ mod tests {
         );
         assert_eq!(page["legend"].as_array().unwrap().len(), 3);
         assert!(page["this_week"].is_string());
-        assert_eq!(page["full"]["label"], "Everything airing");
+        assert_eq!(page["full"]["label"], "Full schedule");
         assert!(page["days"][1]["items"][0]["open"].is_string());
 
         // Back: to the library.

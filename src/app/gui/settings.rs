@@ -75,8 +75,8 @@ impl Gui {
         let mut c = column![
             page_title(
                 "Settings",
-                "Nothing is seeded, except to watch party members until they have the episode. \
-                 Each download stops once your files are complete."
+                "Torrents aren't seeded, except to watch party members until they have the \
+                 episode. Each download stops when your files are complete."
                     .into()
             ),
             gap(10.0),
@@ -260,9 +260,10 @@ impl Gui {
         .spacing(14);
         if !enabled {
             c = c.push(weak(
-                "Uploading is off. Nothing is seeded, and each torrent stops as soon as the files \
-                 you picked are complete. The one exception is a watch party, where the episode is \
-                 shared with members who can only download with BitTorrent, until they have it.",
+                "Uploading is off: torrents aren't seeded, and each one stops as soon as the \
+                 files you chose are complete. The one exception is a watch party, where the \
+                 episode is shared with members who can only download with BitTorrent, until \
+                 they have it.",
             ));
             return group("Downloading", "Where releases are downloaded from.", c);
         }

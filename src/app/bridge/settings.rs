@@ -531,9 +531,9 @@ fn downloading(ui: &mut Ui) -> Vec<Value> {
     ];
     if !enabled {
         items.push(said(
-            "Uploading is off. Nothing is seeded, and each torrent stops as soon as the files you \
-             picked are complete. The one exception is a watch party, where the episode is shared \
-             with members who can only download with BitTorrent, until they have it.",
+            "Uploading is off: torrents aren't seeded, and each one stops as soon as the files \
+             you chose are complete. The one exception is a watch party, where the episode is \
+             shared with members who can only download with BitTorrent, until they have it.",
             "muted",
         ));
         return items;

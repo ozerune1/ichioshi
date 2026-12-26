@@ -673,13 +673,7 @@ impl Gui {
         let f = self.family();
         let focus = self.pad.focus.clone().unwrap_or_default();
         let mut list: Vec<(Button, String)> = Vec::new();
-        let select = if focus.field {
-            "Type"
-        } else if focus.choice {
-            "Choose"
-        } else {
-            "Select"
-        };
+        let select = if focus.field { "Type" } else { "Select" };
         if self.pad.choosing.is_some() {
             list.push((Button::South, "Select".into()));
             list.push((Button::East, "Cancel".into()));
