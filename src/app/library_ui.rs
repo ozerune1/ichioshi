@@ -457,6 +457,12 @@ impl App {
         });
     }
 
+    /// Is a finished download being moved into the library (not said yet)?
+    #[cfg(test)]
+    pub(crate) fn filing_downloads(&self) -> bool {
+        !self.lib.moving.is_empty()
+    }
+
     fn move_finished_torrents(&mut self) {
         let Some(engine) = self.engine() else { return };
         for (id, handle) in engine.torrents() {

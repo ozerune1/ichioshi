@@ -10002,8 +10002,11 @@ fn plays_and_downloads_episodes_from_the_calendar() {
     click_nth(&mut h, "↓ Download", 2);
     assert!(shows(&h, "Finding a release…"));
     assert_eq!(count(&h, "↓ Download"), 3);
+    // (Until it's off the list of downloads and filed, not only on disk: what
+    // it says then would come late, in place of what's asked about next.)
+    let filed = |g: &Gui| g.app.usenet.manager.views().is_empty() && !g.app.filing_downloads();
     wait_until(&mut h, "Lamp Street's fifth, here", |g| {
-        g.app.on_disk(1).contains(&5) && shows(g, "▶ Play")
+        g.app.on_disk(1).contains(&5) && shows(g, "▶ Play") && filed(g)
     });
     assert!(std::fs::read(street.join(lamp)).unwrap() == first);
     assert!(matches!(h.app.page, Page::Calendar), "still there");
@@ -10013,7 +10016,7 @@ fn plays_and_downloads_episodes_from_the_calendar() {
     assert!(h.app.library.find(2).is_none());
     click_nth(&mut h, "↓ Download", 2);
     wait_until(&mut h, "Night Tide's third, here", |g| {
-        g.app.on_disk(2).contains(&3) && count(g, "▶ Play") == 2
+        g.app.on_disk(2).contains(&3) && count(g, "▶ Play") == 2 && filed(g)
     });
     let s = h.app.library.find(2).expect("in the library");
     assert!(std::fs::read(s.folder.join(&tide[2].0)).unwrap() == tide[2].1);
