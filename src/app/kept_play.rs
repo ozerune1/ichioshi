@@ -204,6 +204,13 @@ impl App {
             return None;
         }
         let id = series.anilist_id;
+        // (A party knows what it's watching by its AniList ID.)
+        if id == 0 && matches!(self.party.role, Some(super::party_ui::Role::Host(_))) {
+            self.set_error(
+                "Ichioshi doesn't know which anime this is, so it can't be played in a watch party",
+            );
+            return None;
+        }
         self.aside = Some(Aside {
             of: held.clone(),
             series,

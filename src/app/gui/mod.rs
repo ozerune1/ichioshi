@@ -1633,9 +1633,15 @@ impl Gui {
                 // library's default tracks follow, as remuxes do).
                 let id = self.player.as_ref().map(|p| p.series);
                 let own = id
-                    .and_then(|id| self.app.library.find(id))
+                    .and_then(|id| self.app.played_series(id))
                     .is_some_and(|s| s.prefs.is_some());
                 match id {
+                    // (Played from the Storage page: kept in the library
+                    // it's from.)
+                    Some(id) if own && self.app.played_aside(id) => {
+                        let prefs = Some(prefs.clone());
+                        self.app.change_played(id, |s| s.prefs = prefs.clone());
+                    }
                     Some(id) if own => self.app.perform(Action::SetSeriesPrefs {
                         id,
                         prefs: Some(prefs.clone()),
