@@ -90,7 +90,7 @@
       {#each n.contents as c}
         <button class="entry" class:here={c.here} onclick={() => press(c.id)}>{c.name}</button>
       {:else}
-        <p class="muted">The book has no contents to go by.</p>
+        <p class="muted">This book has no table of contents.</p>
       {/each}
     </div>
   {:else}
@@ -98,7 +98,7 @@
     <div class="text" bind:this={scroller} onscroll={scrolled} onclick={() => (chrome = !chrome)} tabindex="0" data-home
       style="font-size: {n.size}px">
       <div class="measure">
-        {#if n.error}<p class="error">Couldn't read this part: {n.error}</p>{/if}
+        {#if n.error}<p class="error">Couldn't load this part: {n.error}</p>{/if}
         {#each n.blocks as b}
           {#if b.k === "p"}
             <p>{#each b.s as s}{#if s.img != null}<img class="glyph" src={src(s.img)} alt="" />{:else if s.b && s.i}<b><i>{s.t}</i></b>{:else if s.b}<b>{s.t}</b>{:else if s.i}<i>{s.t}</i>{:else}{s.t}{/if}{/each}</p>

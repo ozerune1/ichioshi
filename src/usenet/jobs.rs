@@ -677,7 +677,7 @@ impl Manager {
                     match next.flatten() {
                         Some(indexer) => {
                             let mut l = live.lock().unwrap();
-                            l.note = Some(format!("{why}; trying {indexer}'s upload"));
+                            l.note = Some(format!("{why}; trying the upload from {indexer}"));
                             l.have.iter_mut().for_each(|h| *h = 0);
                             l.missing = 0;
                             // (Another upload: its own tries.)
@@ -762,7 +762,7 @@ impl Manager {
                         .iter()
                         .find(|p| p.name.eq_ignore_ascii_case(f.base_name()))
                 })
-                .ok_or_else(|| Stop::Nzb(format!("the NZB doesn't have {}", f.base_name())))?;
+                .ok_or_else(|| Stop::Nzb(format!("the NZB doesn't include {}", f.base_name())))?;
             let done = job.done.get(&posted_file.name).cloned().unwrap_or_default();
             targets.push(Target {
                 path: staging.join(&posted_file.name),
@@ -1200,7 +1200,7 @@ impl Manager {
                 .map_err(|e| Stop::Nzb(format!("{e:#}")))?;
         match repaired {
             Check::Intact | Check::Repaired => Ok(()),
-            Check::Short { blocks } => Err(lost(&format!("repair came up {blocks} blocks short"))),
+            Check::Short { blocks } => Err(lost(&format!("the repair was {blocks} blocks short"))),
         }
     }
 
@@ -1270,7 +1270,7 @@ impl Manager {
 /// Articles are missing everywhere, and they can't be made up for.
 fn lost(missing: u32, what: &str) -> Stop {
     Stop::Nzb(format!(
-        "{missing} articles are on none of your providers, and {what}"
+        "{missing} articles are missing from all of your providers, and {what}"
     ))
 }
 

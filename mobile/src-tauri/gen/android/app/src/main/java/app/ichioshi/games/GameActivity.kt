@@ -207,8 +207,8 @@ class GameActivity : Activity() {
         setContentView(frame)
         record()
         if (retried) {
-            status.text = "Starting it again with Box64…"
-            toast("The phone's x86 emulator, FEX, couldn't run this game's code (an instruction it doesn't run in 32-bit games yet, such as AVX's): starting it again with Box64, the other one. It's kept for this game.")
+            status.text = "Restarting with Box64…"
+            toast("FEX, the x86 emulator, couldn't run this game (it uses an instruction FEX doesn't support in 32-bit games yet, such as AVX). Restarting with Box64, which this game will use from now on.")
         }
         // (GameNative's app sets up its controller manager as it starts;
         // the window handler asks it.)
@@ -272,9 +272,9 @@ class GameActivity : Activity() {
                 frame.addView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             }
             status.text = what + (e?.message?.let { "\n\n$it" } ?: "") +
-                (if (tail.isNotEmpty()) "\n\nWine said:\n$tail" else "") +
-                (logFile?.let { "\n\nAll of it: ${it.path}" } ?: "") +
-                (logcatFile?.let { "\nThe phone's log: ${it.path}" } ?: "") +
+                (if (tail.isNotEmpty()) "\n\nMessages from Wine:\n$tail" else "") +
+                (logFile?.let { "\n\nFull log: ${it.path}" } ?: "") +
+                (logcatFile?.let { "\nPhone log: ${it.path}" } ?: "") +
                 "\n\nIchioshi's runtime for Windows games is new and doesn't run every game (or phone) yet."
             status.textSize = if (tail.isNotEmpty()) 12f else 15f
             status.gravity = if (tail.isNotEmpty()) Gravity.START else Gravity.CENTER
@@ -297,8 +297,8 @@ class GameActivity : Activity() {
             val ready = RuntimeParts.ensure(this, picked) { what, p -> say(what, p) }
             Log.i(TAG, "runs with ${ready.wine}, ${ready.graphics}, desktop ${screenSize()}, full screen ${fullScreenWanted()}")
             if (closing) return
-            say("Setting up its Windows…", null)
-            val container = container(ready) ?: return fail("Couldn't set up its Windows (Wine prefix).", null)
+            say("Setting up Windows for this game…", null)
+            val container = container(ready) ?: return fail("Couldn't set up Windows for this game (Wine prefix).", null)
             gameContainer = container
             Log.i(TAG, "its 32-bit code: ${if (Emulator32.isFex(container.emulator)) "FEX" else "Box64 (WOWBox64)"}")
             driveC = File(container.rootDir, ".wine/drive_c").path
@@ -312,7 +312,7 @@ class GameActivity : Activity() {
                 } catch (e: Exception) {
                     return fail(e.message ?: "Couldn't get Steam ready.", e)
                 }
-                if (!SteamWindows.installed(container)) say("Installing Steam (the first time: it then updates itself, which takes a while)…", null)
+                if (!SteamWindows.installed(container)) say("Installing Steam. It'll then update itself, which takes a while the first time…", null)
             }
             // Its Wine (Proton), its prefix as the user's home, and what this
             // launch needs (graphics, Direct3D, sound): before the display.
@@ -401,7 +401,7 @@ class GameActivity : Activity() {
             }
             manager.activateContainer(container)
             if (home.canonicalPath != container.rootDir.canonicalPath) {
-                throw java.io.IOException("its Windows (Wine prefix) couldn't be made the user's home")
+                throw java.io.IOException("the game's Wine prefix couldn't be used as the home folder")
             }
         }
     }
@@ -560,7 +560,7 @@ class GameActivity : Activity() {
                         // what it installed is looked for. Stopped by
                         // Wine: said, with what Wine said.
                         installing && code == 0 -> runOnUiThread { finish() }
-                        installing -> fail("Its installer stopped (code $code) after ${ran / 1000} seconds.", null)
+                        installing -> fail("The installer stopped (code $code) after ${ran / 1000} seconds.", null)
                         // Steam's client closed: after the game or when asked
                         // (back to Ichioshi), or before it started (said).
                         // (Steam restarts itself after updating: still running,
@@ -858,7 +858,7 @@ class GameActivity : Activity() {
             container.emulator = Emulator32.BOX64
             container.saveData()
         } catch (e: Exception) {
-            return fail("FEX, the phone's x86 emulator, couldn't run this game's code, and Box64 (the other one) couldn't be set for it.", e)
+            return fail("FEX, the x86 emulator, couldn't run this game, and Ichioshi couldn't switch it to Box64.", e)
         }
         runOnUiThread {
             if (closing || isFinishing) return@runOnUiThread
@@ -975,7 +975,7 @@ class GameActivity : Activity() {
         if (cloud == Cloud.NOT_SEEN && !closing && shutdownAsked == 0L) {
             val from = cloudLog?.length() ?: 0L
             if (restartSteam()) {
-                runOnUiThread { coverWith("Steam didn't upload the saves when the game closed: restarting it to upload them…", skip = true) }
+                runOnUiThread { coverWith("Steam didn't upload your saves when the game closed. Restarting Steam to upload them…", skip = true) }
                 cloud = waitForCloud(from, startWithin = 150_000, restarted = true)
             }
         }
@@ -984,9 +984,9 @@ class GameActivity : Activity() {
             Cloud.SKIPPED -> {}
             Cloud.UPLOADED -> steamShutdown("Saved to Steam Cloud. Closing Steam…")
             Cloud.UP_TO_DATE -> steamShutdown("Steam Cloud is up to date. Closing Steam…")
-            Cloud.CONFLICT -> steamShutdown("Steam Cloud has other saves for it (from another device): Steam asks which to keep next time. Closing Steam…")
-            Cloud.FAILED -> steamShutdown("Steam couldn't upload the saves (it tries again next time). Closing Steam…")
-            Cloud.NOT_SEEN -> steamShutdown("Steam didn't upload the saves (it does the next time you play). Closing Steam…")
+            Cloud.CONFLICT -> steamShutdown("Steam Cloud has different saves from another device. Steam will ask which to keep next time. Closing Steam…")
+            Cloud.FAILED -> steamShutdown("Steam couldn't upload your saves. It'll try again next time. Closing Steam…")
+            Cloud.NOT_SEEN -> steamShutdown("Steam didn't upload your saves. It'll upload them the next time you play. Closing Steam…")
         }
     }
 
@@ -1529,9 +1529,9 @@ class GameActivity : Activity() {
             val game = gameProgram()
             when {
                 shutdownAsked != 0L -> runOnUiThread { finish() }
-                savingSince != 0L -> toast("Saving your game to Steam Cloud first: Ichioshi closes when it's done.")
+                savingSince != 0L -> toast("Saving your game to Steam Cloud. Ichioshi will close when it's done.")
                 game != null -> closeGame(game)
-                steamRunning() -> steamShutdown("Closing Steam (saving what it keeps)…")
+                steamRunning() -> steamShutdown("Closing Steam…")
                 else -> runOnUiThread { finish() }
             }
         }
@@ -1546,7 +1546,7 @@ class GameActivity : Activity() {
         val force = gameCloseAsked != 0L
         gameCloseAsked = System.currentTimeMillis()
         Log.i(TAG, "Back: asking the game ($exe) to close" + if (force) ", at once" else "")
-        toast(if (force) "Closing the game…" else "Asking the game to close… (Back again closes it at once)")
+        toast(if (force) "Closing the game…" else "Closing the game… Press Back again to force it to close.")
         try {
             display?.getxServer()?.winHandler?.exec("taskkill.exe " + (if (force) "/f " else "") + "/im \"$exe\"")
         } catch (e: Exception) {

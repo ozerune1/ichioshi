@@ -149,7 +149,7 @@ async fn get(http: &reqwest::Client, url: &str, access: Option<&str>) -> Result<
         bail!("GOG signed you out (sign in again in Settings)");
     }
     if !status.is_success() {
-        bail!("GOG answered {status}");
+        bail!("GOG returned HTTP {status}");
     }
     Ok(resp)
 }
@@ -159,7 +159,7 @@ async fn json(http: &reqwest::Client, url: &str, access: Option<&str>) -> Result
         .await?
         .json()
         .await
-        .context("GOG's answer wasn't readable")
+        .context("GOG sent an unexpected response")
 }
 
 /// Your name on GOG.
@@ -408,7 +408,7 @@ fn unzlib(bytes: &[u8]) -> Result<Value> {
     } else {
         bytes.to_vec()
     };
-    serde_json::from_slice(&text).context("GOG's manifest wasn't readable")
+    serde_json::from_slice(&text).context("couldn't read GOG's manifest")
 }
 
 /// "ab/cd/abcd…": where a chunk or manifest is.
@@ -557,7 +557,7 @@ pub async fn secure_link(http: &reqwest::Client, access: &str, product: u64) -> 
         .into_iter()
         .find(|u| u["fallback_only"].as_bool() != Some(true))
         .or_else(|| v["urls"].get(0))
-        .context("GOG gave nowhere to download it from (do you own it?)")?;
+        .context("GOG didn't provide a download (do you own it?)")?;
     Ok(Link {
         format: u["url_format"]
             .as_str()
@@ -599,7 +599,7 @@ impl Progress {
         let again = crate::net::said_wait(wait);
         tracing::warn!("downloading: {why:#}; trying again {again}");
         *self.note.lock().unwrap() =
-            Some(format!("{}; trying again {again}", crate::net::brief(why)));
+            Some(format!("{}. Trying again {again}", crate::net::brief(why)));
         crate::net::wait_unless(wait, &self.cancel).await;
         *self.note.lock().unwrap() = None;
         if self.cancel.load(Ordering::Relaxed) {
@@ -623,17 +623,17 @@ async fn chunk_bytes(link: &Link, c: &Chunk, progress: &Progress) -> Result<Vec<
             let resp = http.get(&url).send().await.context("couldn't reach GOG")?;
             let status = resp.status();
             if crate::net::passing_status(status.as_u16()) {
-                return Err(crate::net::Passing(format!("GOG answered {status}")).into());
+                return Err(crate::net::Passing(format!("GOG returned HTTP {status}")).into());
             }
             if !status.is_success() {
-                bail!("GOG answered {status}");
+                bail!("GOG returned HTTP {status}");
             }
             let bytes = resp.bytes().await.context("a chunk was cut off")?;
             let mut out = Vec::with_capacity(c.size as usize);
             flate2::read::ZlibDecoder::new(&bytes[..])
                 .read_to_end(&mut out)
                 // (Most likely cut short: fetched again.)
-                .map_err(|_| crate::net::Passing("a chunk wasn't readable".into()))?;
+                .map_err(|_| crate::net::Passing("couldn't read a chunk".into()))?;
             if c.size != 0 && out.len() as u64 != c.size {
                 return Err(crate::net::Passing("a chunk was the wrong size".into()).into());
             }

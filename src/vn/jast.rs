@@ -116,12 +116,14 @@ impl File {
 async fn answer(resp: reqwest::Response, what: &str) -> Result<Value> {
     let status = resp.status();
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        bail!("JAST signed you out: sign in to JAST again (Settings › Lists)");
+        bail!("JAST signed you out; sign in to JAST again (Settings › Lists)");
     }
     if !status.is_success() {
-        bail!("JAST didn't give {what} ({status})");
+        bail!("JAST didn't provide {what} ({status})");
     }
-    resp.json().await.context("JAST's answer wasn't readable")
+    resp.json()
+        .await
+        .context("JAST sent an unexpected response")
 }
 
 /// Signs in to JAST with your email and password.
@@ -135,7 +137,7 @@ pub async fn sign_in(http: &reqwest::Client, email: &str, password: &str) -> Res
         .await
         .context("couldn't reach JAST")?;
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-        bail!("JAST says that email or password is wrong");
+        bail!("JAST rejected the email or password");
     }
     tokens_of(&answer(resp, "a sign-in").await?)
 }
@@ -155,7 +157,7 @@ pub async fn fresh(http: &reqwest::Client, t: Tokens) -> Result<(Tokens, bool)> 
         return Ok((t, false));
     }
     if t.refresh.is_empty() {
-        bail!("JAST signed you out: sign in to JAST again (Settings › Lists)");
+        bail!("JAST signed you out; sign in to JAST again (Settings › Lists)");
     }
     let resp = http
         .get(api("shop/authentication-refresh"))
@@ -282,7 +284,7 @@ pub async fn link(http: &reqwest::Client, token: &str, file: &File) -> Result<St
     v["url"]
         .as_str()
         .map(str::to_owned)
-        .context("JAST gave no download link")
+        .context("JAST didn't provide a download link")
 }
 
 #[cfg(test)]
@@ -371,10 +373,7 @@ mod tests {
         let wrong = rt
             .block_on(sign_in(&http, "me@example.com", "wrong"))
             .unwrap_err();
-        assert_eq!(
-            wrong.to_string(),
-            "JAST says that email or password is wrong"
-        );
+        assert_eq!(wrong.to_string(), "JAST rejected the email or password");
         let t = rt
             .block_on(sign_in(&http, " me@example.com ", "right"))
             .unwrap();

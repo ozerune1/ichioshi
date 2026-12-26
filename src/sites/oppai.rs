@@ -117,7 +117,7 @@ async fn search(s: &Session, query: &str, page: usize) -> Result<(Vec<Card>, Opt
                 .form(&form),
         )
         .await?
-        .context("oppai.stream's search isn't there")?;
+        .context("oppai.stream's search wasn't found")?;
     Ok((cards(&html, &site), total(&html)))
 }
 

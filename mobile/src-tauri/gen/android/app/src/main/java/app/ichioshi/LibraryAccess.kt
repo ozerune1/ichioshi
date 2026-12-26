@@ -28,11 +28,11 @@ object LibraryAccess {
     if (granted()) return
     try {
       AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-        .setTitle("Give Ichioshi its own folder")
+        .setTitle("Allow access to files?")
         .setMessage(
-          "Ichioshi keeps your library in an Ichioshi folder of its own, out of your gallery. " +
-            "Android only lets it make that folder with \"All files access\".\n\n" +
-            "Until you allow it, your library stays in Download/Ichioshi (still out of your gallery)."
+          "Ichioshi keeps your library in a folder named Ichioshi, so it stays out of your gallery. " +
+            "To create that folder, Android needs you to turn on \"All files access\".\n\n" +
+            "Until then, your library stays in Download/Ichioshi (also out of your gallery)."
         )
         .setPositiveButton("Open Settings") { _, _ -> openSettings(activity) }
         .setNegativeButton("Not now", null)
@@ -59,7 +59,7 @@ object LibraryAccess {
     }
     Toast.makeText(
       activity,
-      "This device has no All files access setting: your library stays in Download/Ichioshi",
+      "This device doesn't have the All files access setting, so your library stays in Download/Ichioshi",
       Toast.LENGTH_LONG,
     ).show()
   }
@@ -72,9 +72,9 @@ object LibraryAccess {
       AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
         .setTitle("Move your library?")
         .setMessage(
-          "Ichioshi moves your library into its own folder when it starts. " +
-            "Restart now to move it, or it moves the next time you open Ichioshi. " +
-            "Downloads in progress pick up where they were."
+          "Ichioshi will move your library to the Ichioshi folder the next time it starts. " +
+            "You can restart it now or later. " +
+            "Downloads in progress will continue where they left off."
         )
         .setPositiveButton("Restart now") { _, _ -> restart(activity) }
         .setNegativeButton("Later", null)

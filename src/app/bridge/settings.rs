@@ -55,7 +55,7 @@ pub(super) fn page(ui: &mut Ui) -> Value {
                 (Some(s), true) => format!("Usenet first, then {s}"),
                 (Some(s), false) => format!("Through {s}"),
                 (None, true) => "Usenet first, then BitTorrent".to_owned(),
-                (None, false) => "BitTorrent; never seeded, except to a watch party".to_owned(),
+                (None, false) => "BitTorrent, not seeded except to a watch party".to_owned(),
             },
             downloading(ui),
         ),
@@ -123,7 +123,7 @@ pub(super) fn page(ui: &mut Ui) -> Value {
             "⬆",
             "Updates",
             match app.update.release() {
-                Some(r) if r.is_newer() => format!("{} is out", r.name),
+                Some(r) if r.is_newer() => format!("{} is available", r.name),
                 _ => format!("Ichioshi {}", crate::update::Version::current()),
             },
             updates(ui),
@@ -142,7 +142,7 @@ pub(super) fn page(ui: &mut Ui) -> Value {
             "id": ui.act(Action::OpenPlaylist),
         },
         "storage": {
-            "note": "What's kept on this phone to watch, read or play offline",
+            "note": "What's stored on this phone to watch, read or play offline",
             "id": ui.act(Action::Storage(StorageAction::Open)),
         },
         "sections": sections,
@@ -166,7 +166,10 @@ fn themes(ui: &mut Ui) -> Vec<Value> {
         })
         .collect();
     vec![
-        said("How Ichioshi looks. Everything stays where it is.", "muted"),
+        said(
+            "Changes how Ichioshi looks. The layout stays the same.",
+            "muted",
+        ),
         json!({"t": "themes", "options": options}),
     ]
 }
@@ -226,14 +229,14 @@ fn library(ui: &mut Ui) -> Vec<Value> {
     items.push(heading("Once you've finished", None));
     items.push(check(
         ui,
-        "Delete episodes, chapters and volumes once you've finished them",
+        "Delete episodes, chapters and volumes after you finish them",
         app.settings.delete_finished,
         |app, on| app.settings.delete_finished = on,
     ));
     items.push(said(crate::app::DELETE_FINISHED_NOTE, "muted"));
     items.push(heading(
         "18+",
-        Some("Left out unless you turn them on.".into()),
+        Some("Hidden unless you turn them on.".into()),
     ));
     items.push(check(ui, "Show 18+", app.settings.adult, |app, on| {
         app.set_adult(on)
@@ -278,7 +281,7 @@ fn library_items(ui: &mut Ui) -> Vec<Value> {
     if !on_servers {
         return vec![
             said(
-                "Each series gets its own folder here; downloads go straight into it.",
+                "Each series has a separate folder here, and downloads go straight into it.",
                 "muted",
             ),
             mode,
@@ -301,9 +304,9 @@ fn library_items(ui: &mut Ui) -> Vec<Value> {
     let s = &app.servers;
     let mut items = vec![
         said(
-            "Sonarr and Radarr keep and download your anime; Jellyfin streams it and remembers \
-             what you've watched. Your library on this phone is kept as it was, for when you \
-             switch back.",
+            "Sonarr and Radarr manage and download your anime. Jellyfin streams it and remembers \
+             what you've watched. The library on this phone is kept as it was for when you switch \
+             back.",
             "muted",
         ),
         mode,
@@ -312,7 +315,7 @@ fn library_items(ui: &mut Ui) -> Vec<Value> {
     let j = &s.config.jellyfin;
     let mut jellyfin = vec![heading(
         "Jellyfin",
-        Some("Plays your library, and keeps where you are in each episode.".into()),
+        Some("Plays your library and remembers where you left off.".into()),
     )];
     if j.signed_in() {
         jellyfin.push(said(
@@ -351,7 +354,7 @@ fn library_items(ui: &mut Ui) -> Vec<Value> {
         );
         jellyfin.push(buttons(vec![sign_in], true));
         jellyfin.push(said(
-            "The password isn't kept: Jellyfin gives the app a sign-in of its own.",
+            "Your password isn't saved. Jellyfin gives Ichioshi an access token instead.",
             "faint",
         ));
     }
@@ -360,7 +363,7 @@ fn library_items(ui: &mut Ui) -> Vec<Value> {
     }
     jellyfin.push(said(
         format!(
-            "Episodes saved from Jellyfin to watch offline go in {}",
+            "Episodes saved from Jellyfin to watch offline go to {}",
             app.library_dir().join("Offline").display()
         ),
         "faint",
@@ -370,17 +373,17 @@ fn library_items(ui: &mut Ui) -> Vec<Value> {
         items.push(boxed(arr(ui, kind)));
     }
     let when = if s.refreshing {
-        "Reading your servers…".to_owned()
+        "Loading from your servers…".to_owned()
     } else if let Some(t) = s.refreshed {
-        format!("Read {}", ago(t))
+        format!("Updated {}", ago(t))
     } else if s.config.any() {
-        "Not read yet".to_owned()
+        "Not loaded yet".to_owned()
     } else {
         "Set up Sonarr or Radarr to see your library".to_owned()
     };
     items.push(said(when, "muted"));
     let again = ui.button(
-        "Read again",
+        "Refresh",
         (s.config.any() && !s.refreshing).then_some(Action::Servers(ServersAction::Refresh)),
     );
     items.push(buttons(vec![again], false));
@@ -422,7 +425,7 @@ fn arr(ui: &mut Ui, kind: Kind) -> Vec<Value> {
         field(
             ui,
             "API key",
-            "Its Settings → General",
+            "In its Settings → General",
             &account.api_key,
             true,
             move |app, v| account_of(app, kind).api_key = v,
@@ -452,7 +455,7 @@ fn arr(ui: &mut Ui, kind: Kind) -> Vec<Value> {
                     )
                 })
                 .collect();
-            items.push(select(ui, "Anime are added with", profiles));
+            items.push(select(ui, "Quality profile for new anime", profiles));
             let folders = about
                 .folders
                 .iter()
@@ -467,10 +470,10 @@ fn arr(ui: &mut Ui, kind: Kind) -> Vec<Value> {
                     )
                 })
                 .collect();
-            items.push(select(ui, "Into", folders));
+            items.push(select(ui, "Folder for new anime", folders));
         }
         _ if account.is_set() => items.push(said(
-            "Check it to choose what anime are added with.",
+            "Check the connection to choose the settings for new anime.",
             "muted",
         )),
         _ => {}
@@ -488,8 +491,8 @@ fn languages(ui: &mut Ui) -> Vec<Value> {
         })
     };
     let mut items = vec![said(
-        "What the player plays, and what the library marks default in its files (every \
-         track is kept). A series can have its own, on its page.",
+        "The default audio and subtitles for the player and your library files (every track is \
+         kept). You can set different languages on a series' page.",
         "muted",
     )];
     items.extend(lang_menus(ui, &prefs, set));
@@ -506,8 +509,8 @@ fn downloading(ui: &mut Ui) -> Vec<Value> {
     let mut items = vec![
         use_torrents,
         said(
-            "Off: episodes come from direct downloads only (original release files first), \
-             never torrents. On: torrents first, direct downloads after them.",
+            "Off: episodes only come from direct downloads (original release files first). On: \
+             torrents first, then direct downloads.",
             "muted",
         ),
         chips(
@@ -528,10 +531,9 @@ fn downloading(ui: &mut Ui) -> Vec<Value> {
     ];
     if !enabled {
         items.push(said(
-            "Uploading is turned off: nothing is seeded, and each torrent stops as soon as the \
-             files you picked are complete. The one exception is a watch party: there, the \
-             episode is shared with members who can only download with BitTorrent, and only \
-             until they have it.",
+            "Uploading is off. Nothing is seeded, and each torrent stops as soon as the files you \
+             picked are complete. The one exception is a watch party, where the episode is shared \
+             with members who can only download with BitTorrent, until they have it.",
             "muted",
         ));
         return items;
@@ -597,8 +599,8 @@ fn downloading(ui: &mut Ui) -> Vec<Value> {
     }
     items.push(said(
         format!(
-            "{} fetches each torrent on its servers; this phone then downloads just the files \
-             you pick, over HTTPS. No BitTorrent traffic comes from here.",
+            "{} downloads each torrent on its servers, then this phone downloads just the files \
+             you pick over HTTPS. No BitTorrent traffic comes from this phone.",
             provider.name()
         ),
         "faint",
@@ -609,7 +611,8 @@ fn downloading(ui: &mut Ui) -> Vec<Value> {
 fn usenet(ui: &mut Ui) -> Vec<Value> {
     let app = ui.app;
     let mut items = vec![said(
-        "Releases on Usenet (AnimeTosho, TsukiHime) download from there; the rest as torrents.",
+        "Releases on Usenet (AnimeTosho, TsukiHime) download from there. The rest download as \
+         torrents.",
         "muted",
     )];
     let providers: Vec<_> = app
@@ -640,8 +643,7 @@ fn usenet(ui: &mut Ui) -> Vec<Value> {
 
 fn list_settings(ui: &mut Ui) -> Vec<Value> {
     let mut items = vec![said(
-        "Sign in to change your lists from the library. Changes go to every list you're \
-         signed in to.",
+        "Sign in to update your lists from Ichioshi. Changes go to every list you're signed in to.",
         "muted",
     )];
     items.push(boxed(account(ui, Service::AniList)));
@@ -649,7 +651,7 @@ fn list_settings(ui: &mut Ui) -> Vec<Value> {
     let on = ui.app.tracking.config.sync_watched;
     items.push(check(
         ui,
-        "Update episodes watched when I finish one in the player",
+        "Update my progress when I finish an episode in the player",
         on,
         |app, on| {
             app.tracking.config.sync_watched = on;
@@ -685,7 +687,7 @@ fn account(ui: &mut Ui, service: Service) -> Vec<Value> {
         return items;
     }
     if let Some(job) = t.signing_in.as_ref().filter(|j| j.service == service) {
-        items.push(said("Finish signing in in your browser…", "muted"));
+        items.push(said("Finish signing in using your browser…", "muted"));
         let cancel = ui.button(
             "Cancel",
             Some(Action::Tracking(TrackingAction::CancelSignIn)),
@@ -709,7 +711,7 @@ fn account(ui: &mut Ui, service: Service) -> Vec<Value> {
             app.tracking.own_client.insert(service);
         });
         items.push(buttons(
-            vec![json!({"label": "Use your own API client", "id": own})],
+            vec![json!({"label": "Use a custom API client", "id": own})],
             false,
         ));
         return items;
@@ -727,9 +729,9 @@ fn account(ui: &mut Ui, service: Service) -> Vec<Value> {
             "App Type \"other\", any name and description",
         ),
     };
-    items.push(text(format!("1. Make an API client ({kind}):")));
+    items.push(text(format!("1. Create an API client ({kind}):")));
     items.push(link(ui, &format!("{site} ↗"), site_url.to_owned()));
-    items.push(text("2. Give it the redirect URL"));
+    items.push(text("2. Set its redirect URL"));
     items.push(copy("Redirect URL", crate::tracking::redirect_url(service)));
     let (id, secret) = match service {
         Service::AniList => (&t.config.anilist.client_id, &t.config.anilist.client_secret),
@@ -737,7 +739,7 @@ fn account(ui: &mut Ui, service: Service) -> Vec<Value> {
     };
     items.push(field(
         ui,
-        "3. Its client ID",
+        "3. Enter the client ID",
         "Client ID",
         id,
         false,
@@ -752,8 +754,8 @@ fn account(ui: &mut Ui, service: Service) -> Vec<Value> {
     items.push(field(
         ui,
         match service {
-            Service::AniList => "and its client secret",
-            Service::Mal => "and its client secret, if it shows one",
+            Service::AniList => "and the client secret",
+            Service::Mal => "and the client secret, if it shows one",
         },
         "Client secret",
         secret,
@@ -805,9 +807,9 @@ fn updates(ui: &mut Ui) -> Vec<Value> {
             vec![ui.button("Check for updates", Some(Action::Update(A::Check)))],
             false,
         )),
-        U::Checking => items.push(said("Asking GitHub…", "muted")),
+        U::Checking => items.push(said("Checking GitHub…", "muted")),
         U::UpToDate => {
-            items.push(said(format!("✓ It's the latest{checked}"), "good"));
+            items.push(said(format!("✓ Up to date{checked}"), "good"));
             items.push(buttons(
                 vec![ui.button("Check again", Some(Action::Update(A::Check)))],
                 false,
@@ -825,7 +827,7 @@ fn updates(ui: &mut Ui) -> Vec<Value> {
                     true,
                 ),
                 None => said(
-                    "It has no download for this phone: get it from its page.",
+                    "There's no download for this phone. Get it from the release page.",
                     "muted",
                 ),
             });
@@ -848,8 +850,8 @@ fn updates(ui: &mut Ui) -> Vec<Value> {
             let r = release.clone();
             items.extend(whats_new(ui, &r));
             items.push(said(
-                "Downloaded and checked. Android asks before installing it (the first \
-                 time, it asks you to allow Ichioshi to install apps).",
+                "Downloaded and verified. Android will ask before installing it. The first time, \
+                 it'll also ask you to let Ichioshi install apps.",
                 "muted",
             ));
             items.push(buttons(
@@ -877,8 +879,8 @@ fn updates(ui: &mut Ui) -> Vec<Value> {
         |app, on| app.settings.check_updates = on,
     ));
     items.push(said(
-        "New versions come from Ichioshi's releases on GitHub. Each download is checked \
-         against the SHA-256 GitHub gives for it.",
+        "New versions come from Ichioshi's releases on GitHub. Each download is checked against \
+         GitHub's SHA-256 checksum.",
         "faint",
     ));
     items
@@ -903,7 +905,8 @@ fn player(ui: &mut Ui) -> Vec<Value> {
         ),
         check(
             ui,
-            "Stream from official services first (Pluto TV, Tubi, TVer, Niconico, Bilibili TV, YouTube: free)",
+            "Stream from official services first (Pluto TV, Tubi, TVer, Niconico, Bilibili TV and \
+             YouTube, all free)",
             official_first,
             |app, on| app.settings.player.official_first = on,
         ),
@@ -911,7 +914,7 @@ fn player(ui: &mut Ui) -> Vec<Value> {
     // Visual novels' Windows games, in the phone's runtime.
     items.push(heading(
         "Windows games",
-        Some("How Ichioshi's runtime runs them (a game's page can pick its own)".into()),
+        Some("How Ichioshi's runtime runs them. You can change this on a game's page.".into()),
     ));
     items.extend(super::vn::runtime_options(ui, None));
     items
@@ -964,10 +967,10 @@ fn party(ui: &mut Ui) -> Vec<Value> {
         let Some(e) = app.party_episode().cloned() else {
             box_items.push(said(
                 if host {
-                    "Nothing yet: play an episode from your library, and it starts for \
-                     everyone once they all have it."
+                    "Nothing yet. Play an episode from your library, and it starts once everyone \
+                     has it."
                 } else {
-                    "Nothing yet: the host chooses."
+                    "Nothing yet. The host chooses what to watch."
                 },
                 "muted",
             ));
@@ -1008,29 +1011,27 @@ fn party(ui: &mut Ui) -> Vec<Value> {
             Some(Role::Member(m)) => match m.me {
                 Have::Ready => box_items.push(said(
                     if m.host_playing() {
-                        "You have it: it's playing."
+                        "You have it, and it's playing."
                     } else {
-                        "You have it: it starts when the host starts it."
+                        "You have it. It starts when the host starts it."
                     },
                     "good",
                 )),
-                Have::Downloading(_) => box_items.push(said(
-                    format!("You're getting it: {}", have_text(m.me).to_lowercase()),
-                    "warn",
-                )),
+                Have::Downloading(_) => box_items.push(said(have_text(m.me), "warn")),
                 // (A phone can't get a trailer: there's no yt-dlp here.)
                 Have::Missing if e.episode == crate::app::TRAILER => box_items.push(said(
-                    "Trailers play in a party only on computers: watch it from its page.",
+                    "Trailers can only be played in a watch party on a computer. You can watch \
+                     this one from its page.",
                     "warn",
                 )),
                 Have::Missing => {
                     box_items.push(said(
-                        "You don't have it yet: download it from its page.",
+                        "You don't have it yet. Download it from its page.",
                         "warn",
                     ));
                     if app.library.find(e.series).is_some() {
                         box_items.push(buttons(
-                            vec![ui.button("Open its page", Some(Action::OpenSeries(e.series)))],
+                            vec![ui.button("Open page", Some(Action::OpenSeries(e.series)))],
                             false,
                         ));
                     }
@@ -1051,10 +1052,10 @@ fn party(ui: &mut Ui) -> Vec<Value> {
         match app.party_reading_label() {
             None => box_items.push(said(
                 if host {
-                    "Nothing yet: open a manga's chapter or a novel, and everyone's reader goes \
-                     where you are as you read."
+                    "Nothing yet. Open a manga chapter or a novel, and everyone's reader follows \
+                     yours."
                 } else {
-                    "Nothing yet: when the host reads, your reader goes where they are."
+                    "Nothing yet. When the host reads, your reader follows theirs."
                 },
                 "muted",
             )),
@@ -1064,8 +1065,8 @@ fn party(ui: &mut Ui) -> Vec<Value> {
                 if !without.is_empty() {
                     box_items.push(said(
                         format!(
-                            "Not here for {}: it's a saved chapter or a volume, and each needs \
-                             their own copy",
+                            "Not available for {}. This is a saved chapter or volume, so everyone \
+                             needs a copy",
                             without.join(", ")
                         ),
                         "warn",
@@ -1079,8 +1080,8 @@ fn party(ui: &mut Ui) -> Vec<Value> {
     match &app.party.role {
         None => {
             items.push(said(
-                "Watch an episode together, each from your own copy, or read a manga or novel \
-                 together. The host leads: their player, or their place in what they're reading.",
+                "Watch an episode together (everyone needs a copy), or read a manga or novel \
+                 together. The host controls playback, and everyone's reader follows the host's.",
                 "muted",
             ));
             items.push(field(
@@ -1094,8 +1095,8 @@ fn party(ui: &mut Ui) -> Vec<Value> {
             items.push(boxed(vec![
                 heading("Host a party", None),
                 said(
-                    "You get a code to send your friends. Then play an episode: it starts for \
-                     everyone once they all have it.",
+                    "You'll get a code to send your friends. Then play an episode. It starts once \
+                     everyone has it.",
                     "muted",
                 ),
                 buttons(
@@ -1140,8 +1141,8 @@ fn party(ui: &mut Ui) -> Vec<Value> {
                 heading("Your party's code", None),
                 super::form::big_code(code),
                 said(
-                    "Tell your friends (anyone with it can join): they enter it under More › \
-                     Watch party.",
+                    "Share this code with your friends. Anyone with it can join under More › Watch \
+                     party.",
                     "muted",
                 ),
             ]));
@@ -1158,9 +1159,8 @@ fn party(ui: &mut Ui) -> Vec<Value> {
             let follow = !m.following && m.host_playing();
             items.push(said(
                 format!(
-                    "You're in {host}'s party. {host} leads: your player opens, pauses and \
-                     moves with theirs (pausing asks {host} to pause), and your reader goes \
-                     where they're reading."
+                    "You're in {host}'s party. Your player opens, pauses and seeks with theirs \
+                     (pausing asks {host} to pause), and your reader follows theirs."
                 ),
                 "muted",
             ));

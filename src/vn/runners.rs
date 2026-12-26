@@ -418,7 +418,7 @@ pub fn command(
     match runner.kind {
         Kind::Wine => {
             if !runner.path.is_file() {
-                bail!("{} isn't there any more", runner.name);
+                bail!("{} no longer exists", runner.name);
             }
             ready_for_wine(prefix);
             let mut c = std::process::Command::new(&runner.path);
@@ -432,7 +432,7 @@ pub fn command(
         }
         Kind::Proton => {
             if !runner.path.join("proton").is_file() {
-                bail!("{} isn't there any more", runner.name);
+                bail!("{} no longer exists", runner.name);
             }
             ready_for_proton(prefix)?;
             // In Steam's runtime when umu-launcher's here (as Heroic and
@@ -717,13 +717,13 @@ fn unpack(file: &Path, own: &Path, name: &str) -> Result<Runner> {
     found
         .into_iter()
         .find(|r| r.path.starts_with(&dest))
-        .with_context(|| format!("{name} has neither Proton's script nor Wine in it"))
+        .with_context(|| format!("{name} contains neither Proton nor Wine"))
 }
 
 /// A downloaded runner deleted (only Ichioshi's own).
 pub fn remove(runner: &Runner, own: &Path) -> Result<()> {
     if runner.source != Source::Ichioshi {
-        bail!("only versions Ichioshi downloaded can be deleted here");
+        bail!("only versions downloaded by Ichioshi can be deleted here");
     }
     let folder = match runner.kind {
         Kind::Proton => runner.path.clone(),

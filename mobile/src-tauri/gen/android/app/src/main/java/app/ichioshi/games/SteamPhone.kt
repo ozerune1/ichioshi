@@ -222,7 +222,7 @@ object SteamPhone {
     /** A download under way: cancelled with its job. */
     class Download(val job: Job) {
         @Volatile var fraction = 0f
-        @Volatile var status = "Asking Steam…"
+        @Volatile var status = "Contacting Steam…"
         /** Pieces of the game downloaded (whether a try got anywhere). */
         val chunks = java.util.concurrent.atomic.AtomicLong()
     }
@@ -291,7 +291,7 @@ object SteamPhone {
     fun playtimes(ctx: Context): org.json.JSONObject {
         val c = ensureSignedIn(ctx)
         val unified = c.getHandler(`in`.dragonbra.javasteam.steam.handlers.steamunifiedmessages.SteamUnifiedMessages::class.java)
-            ?: throw IOException("Steam's services aren't there")
+            ?: throw IOException("Steam's services aren't available")
         val player = unified.createService(`in`.dragonbra.javasteam.rpc.service.Player::class.java)
         val request = `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPlayerSteamclient.CPlayer_GetOwnedGames_Request.newBuilder()
             .setSteamid(c.steamID!!.convertToUInt64())
@@ -299,7 +299,7 @@ object SteamPhone {
             .setIncludeAppinfo(false)
             .build()
         val response = player.getOwnedGames(request).toFuture().get(60, TimeUnit.SECONDS)
-        if (response.result != EResult.OK) throw IOException("Steam didn't say your playtime (${response.result})")
+        if (response.result != EResult.OK) throw IOException("Steam didn't report your playtime (${response.result})")
         val games = org.json.JSONArray()
         for (g in response.body.gamesList) {
             if (g.playtimeForever == 0 && g.rtimeLastPlayed == 0) continue

@@ -93,7 +93,7 @@ impl WebPlayer {
         }
         let mut child = command
             .spawn()
-            .map_err(|e| format!("its window didn't open: {e}"))?;
+            .map_err(|e| format!("the window didn't open: {e}"))?;
         let heard = Arc::new(Mutex::new(Heard::default()));
         let err = child.stderr.take();
         let h = heard.clone();
@@ -185,12 +185,14 @@ impl WebPlayer {
             && !status.success()
         {
             let mut e = if why.is_empty() {
-                "YouTube's window stopped".to_owned()
+                "The YouTube window closed unexpectedly".to_owned()
             } else {
-                format!("YouTube's window couldn't open: {why}")
+                format!("The YouTube window couldn't open: {why}")
             };
             if cfg!(target_os = "linux") {
-                e.push_str(" (it needs WebKitGTK 4.1: webkit2gtk-4.1 from your system's packages)");
+                e.push_str(
+                    " (it needs WebKitGTK 4.1; install webkit2gtk-4.1 with your package manager)",
+                );
             }
             news.error = Some(e);
         }
@@ -283,7 +285,7 @@ mod tests {
         let errors: Vec<String> = all.iter().filter_map(|n| n.error.clone()).collect();
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(
-            errors[0].starts_with("YouTube's window couldn't open: no display to show it on"),
+            errors[0].starts_with("The YouTube window couldn't open: no display to show it on"),
             "{errors:?}"
         );
         assert!(all.iter().all(|n| n.progress.is_none()));

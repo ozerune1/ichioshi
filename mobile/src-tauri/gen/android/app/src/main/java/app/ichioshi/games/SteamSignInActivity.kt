@@ -58,7 +58,7 @@ class SteamSignInActivity : Activity() {
             textSize = 24f
         })
         box.addView(TextView(this).apply {
-            text = "To download and play the games you own on Steam on this phone. Ichioshi keeps " +
+            text = "Sign in to download and play your Steam games on this phone. Ichioshi keeps " +
                 "Steam's sign-in token, not your password."
             setTextColor(Color.LTGRAY)
             textSize = 14f
@@ -105,15 +105,15 @@ class SteamSignInActivity : Activity() {
     /** Steam Guard's questions, asked on this screen. */
     private val guard = object : IAuthenticator {
         override fun getDeviceCode(previousCodeWasIncorrect: Boolean): CompletableFuture<String> =
-            ask((if (previousCodeWasIncorrect) "That code wasn't right. " else "") +
-                "Enter the code from Steam's app (Steam Guard).")
+            ask((if (previousCodeWasIncorrect) "That code isn't correct. " else "") +
+                "Enter the Steam Guard code from the Steam app.")
 
         override fun getEmailCode(email: String?, previousCodeWasIncorrect: Boolean): CompletableFuture<String> =
-            ask((if (previousCodeWasIncorrect) "That code wasn't right. " else "") +
+            ask((if (previousCodeWasIncorrect) "That code isn't correct. " else "") +
                 "Enter the code Steam emailed to ${email ?: "you"}.")
 
         override fun acceptDeviceConfirmation(): CompletableFuture<Boolean> {
-            runOnUiThread { status.text = "Approve the sign-in in Steam's app on your phone…" }
+            runOnUiThread { status.text = "Approve the sign-in in the Steam app…" }
             return CompletableFuture.completedFuture(true)
         }
     }
@@ -167,15 +167,15 @@ class SteamSignInActivity : Activity() {
         val text = chain.mapNotNull { it.message }.joinToString(" ")
         val result = Regex("result: (\\w+)").find(text)?.groupValues?.get(1)
         return when {
-            result == "InvalidPassword" -> "Steam says that account name or password is wrong."
+            result == "InvalidPassword" -> "The account name or password is incorrect."
             result == "RateLimitExceeded" || result == "AccountLoginDeniedThrottle" ->
-                "Steam is refusing sign-ins from here for a while (too many tries): try again later."
+                "Too many sign-in attempts. Steam has blocked new ones for a while. Try again later."
             result == "InvalidLoginAuthCode" || result == "TwoFactorCodeMismatch" ->
-                "That Steam Guard code wasn't right: sign in again for a new one."
-            result == "Expired" || result == "Timeout" -> "Steam Guard wasn't answered in time: sign in again."
+                "That Steam Guard code isn't correct. Sign in again to get a new one."
+            result == "Expired" || result == "Timeout" -> "The Steam Guard request timed out. Sign in again."
             result != null -> "Steam didn't sign you in ($result)."
             chain.any { it is java.io.IOException || it is java.util.concurrent.TimeoutException } ->
-                "Couldn't reach Steam: check your connection and try again."
+                "Couldn't reach Steam. Check your connection and try again."
             else -> "Couldn't sign in: " + (chain.mapNotNull { it.message }.lastOrNull() ?: e.toString())
         }
     }

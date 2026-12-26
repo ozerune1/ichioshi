@@ -106,9 +106,9 @@ pub fn pages(base: &str, chapter_path: &str, last: u32) -> Vec<String> {
 /// members only).
 pub fn picture_address(body: &str) -> Result<String> {
     let v: serde_json::Value =
-        serde_json::from_str(body).context("VIZ's answer wasn't readable")?;
+        serde_json::from_str(body).context("VIZ sent an unexpected response")?;
     if v["ok"].as_i64() == Some(0) || v["data"].as_str() == Some("no_auth") {
-        bail!("VIZ shows this chapter to its members only");
+        bail!("VIZ only shows this chapter to members");
     }
     v["data"]
         .as_object()
@@ -206,7 +206,7 @@ pub fn unscramble(jpeg: &[u8]) -> Result<Vec<u8>> {
         image::DynamicImage::ImageLuma8(g) => rearrange(&g, &order)?.write_with_encoder(encoder),
         other => rearrange(&other.to_rgb8(), &order)?.write_with_encoder(encoder),
     }
-    .context("couldn't make the page's picture")?;
+    .context("couldn't put the page's picture together")?;
     Ok(bytes)
 }
 

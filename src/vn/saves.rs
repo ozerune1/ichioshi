@@ -76,7 +76,7 @@ pub async fn client(http: &reqwest::Client, urls: &Urls, product: u64) -> Result
         .context("GOG's list of its builds")?;
     let link = builds["items"][0]["link"]
         .as_str()
-        .context("GOG has no Windows build of it")?;
+        .context("GOG has no Windows build of this")?;
     let bytes = http
         .get(link)
         .send()
@@ -88,7 +88,7 @@ pub async fn client(http: &reqwest::Client, urls: &Urls, product: u64) -> Result
     let id = meta["clientId"].as_str().unwrap_or_default();
     let secret = meta["clientSecret"].as_str().unwrap_or_default();
     if id.is_empty() || secret.is_empty() {
-        bail!("its build names no Galaxy client (GOG can't store its saves)");
+        bail!("this game's build doesn't support GOG cloud saves");
     }
     Ok(Client {
         id: id.into(),
@@ -171,7 +171,7 @@ pub async fn token(
         .await?;
     if !reply.status().is_success() {
         bail!(
-            "GOG wouldn't sign in for the game (HTTP {}); sign in to GOG again",
+            "GOG refused the game's sign-in (HTTP {}); sign in to GOG again",
             reply.status().as_u16()
         );
     }
@@ -530,7 +530,7 @@ async fn cloud_files(store: &Store<'_>) -> Result<HashMap<String, Cloud>> {
     }
     if !reply.status().is_success() {
         bail!(
-            "GOG's storage wouldn't list its saves (HTTP {})",
+            "GOG's storage couldn't list the saves (HTTP {})",
             reply.status().as_u16()
         );
     }
@@ -574,7 +574,7 @@ async fn upload(store: &Store<'_>, name: &str, local: &Local) -> Result<String> 
         .await?;
     if !reply.status().is_success() {
         let status = reply.status().as_u16();
-        bail!("GOG's storage didn't take {name} (HTTP {status})");
+        bail!("GOG's storage rejected {name} (HTTP {status})");
     }
     Ok(hash)
 }
@@ -590,7 +590,7 @@ async fn download(store: &Store<'_>, name: &str, path: &Path, time: i64) -> Resu
         .await?;
     if !reply.status().is_success() {
         bail!(
-            "GOG's storage didn't give {name} (HTTP {})",
+            "couldn't download {name} from GOG's storage (HTTP {})",
             reply.status().as_u16()
         );
     }

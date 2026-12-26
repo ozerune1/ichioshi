@@ -200,7 +200,7 @@ pub async fn stream(http: &reqwest::Client, ep: &StreamEpisode) -> Result<Stream
         StreamSite::TVer => tver::stream(http, &ep.url).await,
         StreamSite::Niconico => niconico::stream(http, &ep.url).await,
         StreamSite::BilibiliTv => bilibili::stream(http, &ep.url).await,
-        StreamSite::YouTube => bail!("YouTube's videos play only in its own player"),
+        StreamSite::YouTube => bail!("YouTube videos only play in YouTube's player"),
         other => bail!("{} isn't a direct-download site", other.name()),
     }
 }
@@ -219,7 +219,7 @@ pub async fn download(
     }
     let s = stream(http, ep).await?;
     let session = Session::new(http, ep.site.name());
-    let master = url::Url::parse(&s.master).context("the stream's address isn't one")?;
+    let master = url::Url::parse(&s.master).context("the stream's address isn't valid")?;
     let file = crate::hls::download_with(
         &session,
         &master,
@@ -333,17 +333,14 @@ pub struct Playable {
 
 impl Playable {
     /// What the app says as it starts: where it's from ("Streaming from
-    /// Pluto TV, free with its ads (English audio)").
+    /// Pluto TV, free with ads (English audio)").
     pub fn note(&self) -> String {
         if self.site.embedded() {
-            return format!(
-                "Playing in {}'s own player, free with its ads",
-                self.site.name()
-            );
+            return format!("Playing in {}'s player, free with ads", self.site.name());
         }
         let mut note = format!("Streaming from {}", self.site.name());
         if self.site.ads_in_stream() {
-            note.push_str(", free with its ads");
+            note.push_str(", free with ads");
         } else if self.site.official() {
             note.push_str(", free");
         }
@@ -450,7 +447,7 @@ pub async fn playable(
         if ep.site.embedded() {
             if !embedded {
                 failed.push(format!(
-                    "{}: its own player can't be part of a watch party",
+                    "{}'s player can't be used in a watch party",
                     ep.site.name()
                 ));
                 continue;
@@ -801,7 +798,7 @@ mod tests {
         assert_eq!(p.audio, "eng");
         assert_eq!(
             p.note(),
-            "Streaming from Pluto TV, free with its ads (English audio)"
+            "Streaming from Pluto TV, free with ads (English audio)"
         );
         let p = play(false);
         assert_eq!(p.site, StreamSite::AniZone);
@@ -925,10 +922,7 @@ mod tests {
             Some("https://www.youtube.com/watch?v=ccccccccc01")
         );
         assert!(p.subs.is_empty());
-        assert_eq!(
-            p.note(),
-            "Playing in YouTube's own player, free with its ads"
-        );
+        assert_eq!(p.note(), "Playing in YouTube's player, free with ads");
         let page = rt.block_on(async {
             reqwest::get(format!("{}?start=60", p.url))
                 .await

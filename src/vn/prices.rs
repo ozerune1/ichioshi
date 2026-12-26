@@ -470,7 +470,7 @@ pub async fn woocommerce_sales(http: &reqwest::Client, site: &str) -> Result<Vec
             Err(_) => in_browser(&url, "page", &[]).await?,
         };
         let (sales, listed) =
-            store_api_sales(&text).context("its store didn't list what's on sale")?;
+            store_api_sales(&text).context("the store didn't list what's on sale")?;
         out.extend(sales);
         if listed < 100 {
             break;
@@ -1721,7 +1721,7 @@ async fn in_browser(url: &str, mode: &str, jar: &[String]) -> Result<String> {
     })
     .await?;
     if !got.error.is_empty() {
-        bail!("its page wasn't readable ({})", got.error);
+        bail!("couldn't read its page ({})", got.error);
     }
     Ok(got.html)
 }

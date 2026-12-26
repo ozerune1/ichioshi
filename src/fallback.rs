@@ -298,8 +298,8 @@ pub async fn find_releases(
         streams.extend(direct);
         if streams.is_empty() {
             match why {
-                Some(why) => bail!("No direct downloads of it can be had: {why}"),
-                None => bail!("No direct downloads of it found (torrents are off)"),
+                Some(why) => bail!("No direct downloads available: {why}"),
+                None => bail!("No direct downloads found (torrents are off)"),
             }
         }
         return Ok(rank_with(Vec::new(), streams, plan, prefer_dual_audio));

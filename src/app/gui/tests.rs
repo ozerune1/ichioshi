@@ -1306,7 +1306,7 @@ fn windows_games_for_real() {
     eprintln!("found: {found:#?}");
     assert!(!found.is_empty(), "no Wine or Proton listed");
     // (A dropdown's text isn't a widget the simulator finds: its label.)
-    assert!(shows(&h, "Run them with"), "the dropdown");
+    assert!(shows(&h, "Run Windows games with"), "the dropdown");
 
     // The newest Wine, found on GitHub, downloaded and picked.
     click(&mut h, "Find versions");
@@ -1371,7 +1371,7 @@ fn windows_games_for_real() {
     });
     set_size(1280.0, 1400.0);
     tick(&mut h);
-    assert!(shows(&h, "Runs with"));
+    assert!(shows(&h, "Run with"));
     let proton = (h.app.vn.runners.iter())
         .find(|r| r.to_string().contains(&own_proton))
         .unwrap_or_else(|| panic!("no {own_proton} here"))

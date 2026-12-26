@@ -251,7 +251,7 @@ impl App {
     /// Get the trailer of `id` (`play`: it plays once it's here).
     pub(crate) fn fetch_trailer(&mut self, id: u64, play: bool) {
         let Some(trailer) = self.trailer_to_get(id) else {
-            self.set_error("Neither AniList nor MyAnimeList has a trailer for it");
+            self.set_error("Neither AniList nor MyAnimeList has a trailer for this");
             return;
         };
         // (Another of its trailers being got: this one instead.)
@@ -273,7 +273,7 @@ impl App {
             },
         );
         if play {
-            self.set_info("Getting its trailer…");
+            self.set_info("Loading the trailer…");
         }
         let http = self.http.clone();
         let tools = self.tools_dir();
@@ -382,7 +382,7 @@ impl App {
                         if f.play && self.party.role.is_none() {
                             self.trailers.instead = Some((id, e));
                         } else {
-                            self.set_error(format!("Couldn't get its trailer: {e}"));
+                            self.set_error(format!("Couldn't load the trailer: {e}"));
                         }
                     }
                 }
@@ -461,7 +461,7 @@ fn one_file(files: &[PathBuf], out: &Path) -> anyhow::Result<()> {
             let p = std::fs::read(picture)?;
             let s = std::fs::read(sound)?;
             let joined = crate::fmp4::join_files(&[&p, &s])
-                .context("couldn't join its picture and sound")?;
+                .context("couldn't combine the video and audio")?;
             std::fs::write(out, joined)?;
             let _ = std::fs::remove_file(picture);
             let _ = std::fs::remove_file(sound);

@@ -675,7 +675,7 @@ async fn mangadot_find(
             looked.push(s.path.clone());
             let page: serde_json::Value =
                 serde_json::from_str(&get(http, site, &format!("/api/manga/{}", s.path)).await?)
-                    .context("Mangadot's answer wasn't readable")?;
+                    .context("Mangadot sent an unexpected response")?;
             let on = page["manga"]["anilist_id"].as_u64();
             let fits = match (anilist, on) {
                 (Some(a), Some(o)) => a == o,
@@ -693,7 +693,7 @@ async fn mangadot_find(
 /// check is said, not gone around.
 async fn get(http: &reqwest::Client, site: Site, path_and_query: &str) -> Result<String> {
     let body = get_bytes(http, site, path_and_query).await?;
-    String::from_utf8(body).with_context(|| format!("{}'s answer wasn't text", site.name()))
+    String::from_utf8(body).with_context(|| format!("{} sent an unexpected response", site.name()))
 }
 
 /// What a site answers, as it is (MANGA Plus's isn't text), asked as
@@ -712,7 +712,7 @@ async fn post(
     body: Vec<u8>,
 ) -> Result<String> {
     let body = ask(http, site, path_and_query, Some((kind, body))).await?;
-    String::from_utf8(body).with_context(|| format!("{}'s answer wasn't text", site.name()))
+    String::from_utf8(body).with_context(|| format!("{} sent an unexpected response", site.name()))
 }
 
 /// A site asked, as a browser asks it: with what's sent (a POST), or not.
@@ -782,14 +782,14 @@ async fn ask(
     let body = resp
         .bytes()
         .await
-        .with_context(|| format!("{}'s answer didn't come", site.name()))?
+        .with_context(|| format!("{} didn't respond", site.name()))?
         .to_vec();
     let has = |s: &str| body.windows(s.len()).any(|w| w == s.as_bytes());
     if has("Just a moment...") || has("cf-chl") {
         bail!("{} asks for a browser check", site.name());
     }
     if !status.is_success() {
-        bail!("{} answered {status}", site.name());
+        bail!("{} returned HTTP {status}", site.name());
     }
     Ok(body)
 }
@@ -975,7 +975,7 @@ fn refused_here(site: Site, e: anyhow::Error) -> anyhow::Error {
     let text = format!("{e:#}");
     if text.contains(" 403") || text.contains(" 451") {
         anyhow::anyhow!(
-            "{} refused it (some of what it shows is for Japan only)",
+            "{} refused the request (some of its content is only available in Japan)",
             site.name()
         )
     } else {
@@ -1124,7 +1124,7 @@ pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<(Vec<Stri
                 .map_err(|e| {
                     let text = format!("{e:#}");
                     if text.contains(" 401") || text.contains(" 403") {
-                        anyhow::anyhow!("Manga UP! doesn't let this chapter be read free now")
+                        anyhow::anyhow!("this chapter isn't free on Manga UP! right now")
                     } else {
                         e
                     }
@@ -1172,7 +1172,8 @@ pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<(Vec<Stri
             let html = get(http, site, &format!("{rest}?action=read")).await?;
             let Some(last) = viz::last_page(&html) else {
                 bail!(
-                    "VIZ doesn't show this chapter here (not in your country, or its members' only)"
+                    "VIZ doesn't show this chapter here (not available in your country, or only \
+                     for members)"
                 );
             };
             viz::pages(&site.base(), rest, last)
@@ -1182,12 +1183,9 @@ pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<(Vec<Stri
             let body = get(http, site, &path).await.map_err(|e| {
                 let e = format!("{e:#}");
                 if e.contains(" 401") || e.contains(" 403") {
-                    anyhow::anyhow!(
-                        "{} sells this chapter; it isn't free to read now",
-                        site.name()
-                    )
+                    anyhow::anyhow!("this chapter isn't free on {} right now", site.name())
                 } else if e.contains(" 404") {
-                    anyhow::anyhow!("{} doesn't have this chapter any more", site.name())
+                    anyhow::anyhow!("{} no longer has this chapter", site.name())
                 } else {
                     anyhow::anyhow!(e)
                 }
@@ -1210,7 +1208,7 @@ pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<(Vec<Stri
                     Err(e) => {
                         let e = format!("{e:#}");
                         if [" 401", " 402", " 403"].iter().any(|s| e.contains(s)) {
-                            bail!("Tappytoon sells this episode; it isn't free to read now");
+                            bail!("this episode isn't free on Tappytoon right now");
                         }
                         bail!(e);
                     }
@@ -1233,13 +1231,13 @@ pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<(Vec<Stri
         Site::NHentai => {
             let gallery: serde_json::Value =
                 serde_json::from_str(&get(http, site, &format!("/api/v2/galleries/{rest}")).await?)
-                    .context("nhentai's answer wasn't readable")?;
+                    .context("nhentai sent an unexpected response")?;
             let servers = nhentai_servers(http).await?;
             nhentai_pages(&gallery, &servers)
         }
     };
     if urls.is_empty() {
-        bail!("{} shows no pages for it", site.name());
+        bail!("{} shows no pages for this", site.name());
     }
     Ok((urls, site.referer()))
 }
@@ -1281,7 +1279,7 @@ fn unxor(bytes: &mut [u8], key: &str) -> Result<()> {
         .map(|i| u8::from_str_radix(key.get(i * 2..i * 2 + 2)?, 16).ok())
         .collect::<Option<Vec<u8>>>()
         .filter(|k| !k.is_empty() && key.len().is_multiple_of(2))
-        .context("the page's key isn't readable")?;
+        .context("couldn't read the page's key")?;
     for (b, k) in bytes.iter_mut().zip(key.iter().cycle()) {
         *b ^= k;
     }
@@ -1316,9 +1314,9 @@ pub async fn picture(http: &reqwest::Client, url: &str, referer: &str) -> Result
         .context("couldn't reach the page's server")?;
     let status = resp.status();
     if !status.is_success() {
-        bail!("the page's server answered {status}");
+        bail!("the page's server returned HTTP {status}");
     }
-    let mut bytes = resp.bytes().await.context("the page didn't come")?.to_vec();
+    let mut bytes = resp.bytes().await.context("the page didn't load")?.to_vec();
     if let Some(key) = said("xor") {
         unxor(&mut bytes, key)?;
     }
@@ -1385,7 +1383,7 @@ async fn nhentai_cdn(http: &reqwest::Client) -> Result<(Vec<String>, Vec<String>
     }
     let cdn: serde_json::Value =
         serde_json::from_str(&get(http, Site::NHentai, "/api/v2/cdn").await?)
-            .context("nhentai's answer wasn't readable")?;
+            .context("nhentai sent an unexpected response")?;
     let list = |k: &str| -> Vec<String> {
         cdn[k]
             .as_array()
@@ -1396,7 +1394,7 @@ async fn nhentai_cdn(http: &reqwest::Client) -> Result<(Vec<String>, Vec<String>
     };
     let (images, thumbs) = (list("image_servers"), list("thumb_servers"));
     if images.is_empty() {
-        bail!("nhentai names no picture servers");
+        bail!("nhentai listed no picture servers");
     }
     let thumbs = if thumbs.is_empty() {
         images.clone()
@@ -1539,7 +1537,7 @@ pub async fn nhentai_browse(
         )
         .await?,
     )
-    .context("nhentai's answer wasn't readable")?;
+    .context("nhentai sent an unexpected response")?;
     let items = body["result"]
         .as_array()
         .into_iter()
@@ -1562,8 +1560,8 @@ pub async fn nhentai_details(
     let g: serde_json::Value = serde_json::from_str(
         &get(http, Site::NHentai, &format!("/api/v2/galleries/{gallery}")).await?,
     )
-    .context("nhentai's answer wasn't readable")?;
-    let media = nhentai_media(&g, &thumbs).context("nhentai's gallery wasn't readable")?;
+    .context("nhentai sent an unexpected response")?;
+    let media = nhentai_media(&g, &thumbs).context("couldn't read nhentai's gallery")?;
     let tags = |kind: &str| -> Vec<String> {
         g["tags"]
             .as_array()
@@ -1589,7 +1587,7 @@ pub async fn nhentai_details(
         .as_i64()
         .and_then(|t| chrono::DateTime::from_timestamp(t, 0));
     about.push(match when {
-        Some(t) => format!("{pages} pages · up since {}", t.format("%Y-%m-%d")),
+        Some(t) => format!("{pages} pages · uploaded {}", t.format("%Y-%m-%d")),
         None => format!("{pages} pages"),
     });
     let mut staff: Vec<(String, String)> = tags("artist")
@@ -1759,7 +1757,7 @@ pub async fn nhentai_galleries(
                 )
                 .await?,
             )
-            .context("nhentai's answer wasn't readable")?;
+            .context("nhentai sent an unexpected response")?;
             let items = body["result"].as_array().cloned().unwrap_or_default();
             for g in &items {
                 let titles: Vec<String> = ["english_title", "japanese_title"]
@@ -2194,7 +2192,7 @@ mod tests {
         let err = rt.block_on(pages(&http, &list[1].id)).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "Kodansha sells this chapter; it isn't free to read now"
+            "this chapter isn't free on Kodansha right now"
         );
 
         let series = rt
@@ -2338,7 +2336,7 @@ mod tests {
         let err = rt.block_on(pages(&http, &list[3].id)).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "Shonen Jump+ refused it (some of what it shows is for Japan only)"
+            "Shonen Jump+ refused the request (some of its content is only available in Japan)"
         );
         let (urls, referer) = rt.block_on(pages(&http, &list[0].id)).unwrap();
         assert_eq!(urls, [format!("{server}/img/1.png#gv=1")]);
@@ -2659,7 +2657,7 @@ mod tests {
         let err = rt.block_on(pages(&http, "mup:7/72")).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "Manga UP! doesn't let this chapter be read free now"
+            "this chapter isn't free on Manga UP! right now"
         );
         let (urls, referer) = rt.block_on(pages(&http, &list[0].id)).unwrap();
         assert_eq!(urls, [format!("{server}/p/1.png#aes={key}&iv={iv}")]);
@@ -2795,7 +2793,7 @@ mod tests {
         let err = rt.block_on(pages(&http, "manta:103")).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "Manta sells this episode; it isn't free to read now"
+            "this episode isn't free on Manta right now"
         );
     }
 
@@ -2960,7 +2958,7 @@ mod tests {
         let err = rt.block_on(pages(&http, "tt:63")).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "Tappytoon sells this episode; it isn't free to read now"
+            "this episode isn't free on Tappytoon right now"
         );
         assert_eq!(guests.load(Ordering::SeqCst), 1);
     }

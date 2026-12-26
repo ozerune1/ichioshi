@@ -51,8 +51,9 @@ fn api_host() -> String {
 const SITE: &str = "Bilibili TV";
 const REFERER: &str = "https://www.bilibili.tv/";
 const ORIGIN: &str = "https://www.bilibili.tv";
-const NOT_HERE: &str = "Bilibili TV doesn't show this one where you are";
-const MEMBERS: &str = "Bilibili TV shows this one only to signed-in or Premium viewers, and Ichioshi doesn't sign in there";
+const NOT_HERE: &str = "Bilibili TV doesn't offer this in your region";
+const MEMBERS: &str = "Bilibili TV only shows this to signed-in or Premium viewers, and Ichioshi \
+                       doesn't sign in there";
 /// How much of a file is asked for at first to read its index (more if
 /// it's further in).
 const HEAD: u64 = 64 * 1024;
@@ -87,12 +88,12 @@ async fn api(http: &reqwest::Client, path: &str, query: &[(&str, String)]) -> Re
     let status = resp.status();
     let text = resp.text().await.map_err(plain_error)?;
     let v: Value =
-        serde_json::from_str(&text).with_context(|| format!("{SITE} answered {status}"))?;
+        serde_json::from_str(&text).with_context(|| format!("{SITE} returned HTTP {status}"))?;
     match v["code"].as_i64().unwrap_or(0) {
         0 => Ok(v["data"].clone()),
         10004001 | 10015001 => bail!(NOT_HERE),
         10004004 | 10004005 | 10023006 => bail!(MEMBERS),
-        code => bail!("{SITE} answered {status} (code {code})"),
+        code => bail!("{SITE} returned HTTP {status} (code {code})"),
     }
 }
 
@@ -309,7 +310,7 @@ async fn bytes(http: &reqwest::Client, url: &str, range: Range<u64>) -> Result<V
     if !status.is_success() {
         match status.as_u16() {
             403 | 451 => bail!(NOT_HERE),
-            _ => bail!("{SITE}'s file answered {status}"),
+            _ => bail!("{SITE}'s file returned HTTP {status}"),
         }
     }
     let partial = status == reqwest::StatusCode::PARTIAL_CONTENT;
@@ -349,7 +350,7 @@ fn read_index(b: &[u8]) -> Result<Result<Index, u64>> {
             s => (u64::from(s), 8),
         };
         if size < header {
-            bail!("{SITE}'s file isn't one that can be read");
+            bail!("{SITE}'s file can't be read");
         }
         let end = at + size;
         match kind {
@@ -540,7 +541,7 @@ async fn subtitles(http: &reqwest::Client, ep: &str) -> Vec<Sub> {
 pub async fn stream(http: &reqwest::Client, ep: &str) -> Result<Stream> {
     let (video, audio) = files(http, ep).await?;
     if !fits(&video.url) || !fits(&audio.url) {
-        bail!("{SITE} gave no stream for it");
+        bail!("{SITE} gave no stream for this");
     }
     let (vi, ai, subtitles) = tokio::join!(
         index(http, &video.url),
@@ -549,7 +550,7 @@ pub async fn stream(http: &reqwest::Client, ep: &str) -> Result<Stream> {
     );
     let (vi, ai) = (vi?, ai?);
     if vi.encrypted || ai.encrypted {
-        bail!("{SITE} offers this one only with DRM, which Ichioshi doesn't play");
+        bail!("{SITE} only offers this with DRM, which Ichioshi doesn't support");
     }
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -893,7 +894,7 @@ mod tests {
         );
 
         let e = rt.block_on(stream(&http, "3003")).unwrap_err();
-        assert!(format!("{e:#}").contains("only with DRM"), "{e:#}");
+        assert!(format!("{e:#}").contains("with DRM"), "{e:#}");
         let e = rt.block_on(stream(&http, "3002")).unwrap_err();
         assert_eq!(e.to_string(), MEMBERS);
         assert!(rt.block_on(stream(&http, "../x")).is_err());

@@ -424,12 +424,12 @@ async fn ask(
         }
         let text = resp.text().await.unwrap_or_default();
         if status == reqwest::StatusCode::UNAUTHORIZED {
-            bail!("VNDB didn't take your token (make a new one on VNDB, with list access)");
+            bail!("VNDB rejected your token (create a new one on VNDB, with list access)");
         }
         if !status.is_success() {
             let why = text.trim();
             bail!(
-                "VNDB answered {status}{}",
+                "VNDB returned HTTP {status}{}",
                 if why.is_empty() {
                     String::new()
                 } else {
@@ -440,7 +440,7 @@ async fn ask(
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
-        return serde_json::from_str(&text).context("VNDB's answer wasn't readable");
+        return serde_json::from_str(&text).context("VNDB sent an unexpected response");
     }
 }
 
@@ -646,7 +646,7 @@ pub async fn details(http: &reqwest::Client, id: u32) -> Result<(Vn, Vec<Release
     let v = ask(http, reqwest::Method::POST, "/vn", Some(body), None).await?;
     let vn = (v["results"].as_array().into_iter().flatten())
         .find_map(vn_of)
-        .with_context(|| format!("VNDB has no v{id}"))?;
+        .with_context(|| format!("VNDB has no entry v{id}"))?;
     let body = json!({
         "filters": ["vn", "=", ["id", "=", format!("v{id}")]],
         "fields": "id, title, released, platforms, languages.lang, minage, official, patch, \
@@ -947,7 +947,7 @@ pub async fn account(http: &reqwest::Client, token: &str) -> Result<Account> {
         .filter_map(|p| p.as_str())
         .collect();
     if !perms.contains(&"listread") {
-        bail!("this token can't read your list (make one with list access on VNDB)");
+        bail!("this token can't read your list (create one with list access on VNDB)");
     }
     Ok(Account {
         user: v["id"]

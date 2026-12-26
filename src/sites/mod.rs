@@ -390,7 +390,7 @@ async fn fetch_stream(
                         Ok(_) => Challenge(s.site).into(),
                         Err(e) => e,
                     })?;
-            let len = len.with_context(|| format!("{} didn't say how big the video is", s.site))?;
+            let len = len.with_context(|| format!("{} didn't report the file size", s.site))?;
             let ext = Path::new(file.path())
                 .extension()
                 .and_then(|e| e.to_str())

@@ -661,7 +661,7 @@ pub fn remux(item: &PlannedFile, cancel: &AtomicBool, mut progress: impl FnMut(f
         written.sort_unstable();
         wanted.sort_unstable();
         if written != wanted {
-            bail!("the remuxed file came out with the wrong tracks");
+            bail!("the remuxed file has the wrong tracks");
         }
         Ok(())
     });

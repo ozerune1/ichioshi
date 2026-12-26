@@ -351,7 +351,7 @@ impl Manager {
                         let again = crate::net::said_wait(wait);
                         tracing::warn!("saving chapter {id}: {e:#}; trying again {again}");
                         lock(&live).note =
-                            Some(format!("{}; trying again {again}", crate::net::brief(&e)));
+                            Some(format!("{}. Trying again {again}", crate::net::brief(&e)));
                         (me.notify)();
                         crate::net::wait_unless(wait, &cancel).await;
                         lock(&live).note = None;
@@ -392,7 +392,7 @@ impl Manager {
         };
         set(Phase::Starting, 0, 0);
         if job.chapter.external.is_some() {
-            bail!("only its publisher's site has this chapter");
+            bail!("this chapter is only on the publisher's site");
         }
         // A web novel's chapter: its text, as an EPUB.
         if super::webnovel::is_chapter(&job.chapter.id) {
@@ -479,7 +479,7 @@ impl Manager {
         let out = path.clone();
         tokio::task::spawn_blocking(move || super::files::write_cbz(&out, &pages, &info))
             .await
-            .context("saving stopped")??;
+            .context("saving was stopped")??;
         Ok(path)
     }
 
@@ -492,9 +492,9 @@ impl Manager {
             .context("couldn't reach MangaDex's page server")?;
         let status = resp.status();
         if !status.is_success() {
-            bail!("MangaDex's page server answered {status}");
+            bail!("MangaDex's page server returned HTTP {status}");
         }
-        let bytes = resp.bytes().await.context("the page didn't come")?;
+        let bytes = resp.bytes().await.context("the page didn't load")?;
         if super::pages::mime(&bytes).is_none() {
             bail!("a page wasn't a picture");
         }
@@ -529,9 +529,9 @@ pub fn detail(v: &View, dot: &str) -> String {
         return with(note.clone());
     }
     match &v.live.phase {
-        Phase::Queued => "Waiting for the chapters before it".to_owned(),
-        Phase::Starting if text => format!("Asking {site} for its text…"),
-        Phase::Starting => format!("Asking {site} where its pages are…"),
+        Phase::Queued => "Waiting for earlier chapters".to_owned(),
+        Phase::Starting if text => format!("Loading the text from {site}…"),
+        Phase::Starting => format!("Loading the page list from {site}…"),
         Phase::Downloading => with(format!("Saving from {site}")),
         Phase::Done => format!("Saved · from {site}"),
         Phase::Paused => with("Paused".to_owned()),

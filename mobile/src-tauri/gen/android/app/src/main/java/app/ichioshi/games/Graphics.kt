@@ -143,7 +143,7 @@ object Graphics {
         RuntimeParts.download("$GN/dxwrapper/dxvk-$version.tzst", file) { say.say("Downloading DXVK…", it) }
         say.say("Installing DXVK…", null)
         if (!TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, file, windows)) {
-            throw java.io.IOException("DXVK $version didn't unpack")
+            throw java.io.IOException("couldn't unpack DXVK $version")
         }
     }
 }

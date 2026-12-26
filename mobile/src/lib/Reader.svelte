@@ -129,7 +129,7 @@
   {#if chrome}
     <div class="top">
       <button class="close" onclick={() => press(r.close)} aria-label="Close">←</button>
-      <span class="what"><b>{r.title}</b><span>{r.chapter}{r.saved ? " · saved here" : ""}</span></span>
+      <span class="what"><b>{r.title}</b><span>{r.chapter}{r.saved ? " · saved" : ""}</span></span>
       {#if r.count != null}<span class="count">{Math.min(r.at + 1, r.count)} / {r.count}</span>{/if}
     </div>
   {/if}
@@ -145,7 +145,7 @@
       {#if r.next}
         <button class="btn primary" onclick={() => press(r.next_chapter)}>{r.next} →</button>
       {:else}
-        <p class="muted">That's the last chapter there is.</p>
+        <p class="muted">There are no more chapters.</p>
       {/if}
       <button class="link" onclick={() => press(r.close)}>Back to the manga</button>
     </div>

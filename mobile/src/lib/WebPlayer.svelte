@@ -49,7 +49,7 @@
     const m = e.data?.ichioshi;
     if (!m || typeof m !== "object") return;
     if (typeof m.error === "number") {
-      error = w.errors?.[String(m.error)] ?? w.error ?? "Its player couldn't play it";
+      error = w.errors?.[String(m.error)] ?? w.error ?? "The site's player couldn't play this";
     }
     if (typeof m.duration === "number" && m.duration > 0) {
       position = Math.max(0, Number(m.position) || 0);

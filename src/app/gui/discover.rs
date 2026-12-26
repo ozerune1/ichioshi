@@ -127,9 +127,9 @@ impl Gui {
         .spacing(10)
         .align_y(Alignment::Center);
         let body: Element<'_, Message> = match nh.cache.get(&nh.ask).map(|(l, _)| l) {
-            None | Some(Loaded::Loading) => weak("Asking nhentai…").into(),
+            None | Some(Loaded::Loading) => weak("Searching nhentai…").into(),
             Some(Loaded::Failed(e)) => column![
-                error_text(format!("Couldn't read nhentai: {e}")),
+                error_text(format!("Couldn't load nhentai: {e}")),
                 secondary(
                     "Try again",
                     Some(edit(|g| {
@@ -141,7 +141,7 @@ impl Gui {
             .spacing(10)
             .into(),
             Some(Loaded::Ready(shelf)) if shelf.items.is_empty() => {
-                weak("Nothing on nhentai for that.").into()
+                weak("No results on nhentai.").into()
             }
             Some(Loaded::Ready(shelf)) => {
                 let grid = Row::with_children(
@@ -172,8 +172,8 @@ impl Gui {
         page(column![
             page_title(
                 "Discover",
-                "nhentai's galleries: open one to read it, save it or keep it (never on your \
-                 lists)."
+                "nhentai galleries. Open one to read it, save it or add it to your library (never \
+                 to your lists)."
                     .into()
             ),
             gap(14.0),
@@ -333,10 +333,10 @@ impl Gui {
         }
         let tag_note: Option<Element<'_, Message>> = match &d.tags {
             Some((Loaded::Failed(e), _)) => {
-                Some(error_text(format!("Couldn't read AniList's tags: {e}")).into())
+                Some(error_text(format!("Couldn't load AniList's tags: {e}")).into())
             }
             _ if !d.tag_query.trim().is_empty() && matches.is_empty() => {
-                Some(weak("No tag by that name.").into())
+                Some(weak("No tags with that name.").into())
             }
             _ => None,
         };
@@ -348,8 +348,9 @@ impl Gui {
                 edit(move |g| g.app.discover.cycle_list(status)),
             ));
         }
-        let lists_note = (!self.app.tracking.any())
-            .then(|| weak("Sign in to AniList or MyAnimeList (Settings) to choose by your lists."));
+        let lists_note = (!self.app.tracking.any()).then(|| {
+            weak("Sign in to AniList or MyAnimeList in Settings to filter by your lists.")
+        });
 
         let mut choices = column![
             label("Types"),
@@ -376,7 +377,7 @@ impl Gui {
             choices = choices.push(note);
         }
         choices = choices.push(weak(format!(
-            "Tap a choice to want it, again for {} without it, again to let it go.",
+            "Tap to include, tap again for {} without it, and once more to clear.",
             f.kind.name().to_lowercase()
         )));
         if d.narrowed() {
@@ -387,9 +388,9 @@ impl Gui {
         }
 
         let body: Element<'_, Message> = match d.cache.get(f).map(|(l, _)| l) {
-            None | Some(Loaded::Loading) => weak("Asking AniList…").into(),
+            None | Some(Loaded::Loading) => weak("Loading from AniList…").into(),
             Some(Loaded::Failed(e)) => column![
-                error_text(format!("Couldn't read AniList's list: {e}")),
+                error_text(format!("Couldn't load results from AniList: {e}")),
                 secondary(
                     "Try again",
                     Some(edit(|g| {
@@ -401,7 +402,7 @@ impl Gui {
             .spacing(10)
             .into(),
             Some(Loaded::Ready(shelf)) if shelf.items.is_empty() => {
-                weak("Nothing on AniList for that.").into()
+                weak("No results on AniList.").into()
             }
             Some(Loaded::Ready(shelf)) => {
                 let grid = Row::with_children(
@@ -434,13 +435,13 @@ impl Gui {
                 "Discover",
                 match f.kind {
                     crate::media::MediaKind::Anime => {
-                        "Anime on AniList: open one to see its releases, add it or download it."
+                        "Anime on AniList. Open one to see its releases, add it or download it."
                     }
                     crate::media::MediaKind::Manga => {
-                        "Manga, manhwa and manhua on AniList: open one for its page there."
+                        "Manga, manhwa and manhua on AniList. Open one to see its page."
                     }
                     crate::media::MediaKind::Novel => {
-                        "Light novels and web novels on AniList: open one for its page."
+                        "Light novels and web novels on AniList. Open one to see its page."
                     }
                     // (Visual novels' Discover is VNDB's.)
                     crate::media::MediaKind::VisualNovel => "",

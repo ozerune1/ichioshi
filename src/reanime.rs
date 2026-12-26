@@ -74,14 +74,14 @@ async fn get(http: &reqwest::Client, method: reqwest::Method, path: &str) -> Res
         .await
         .context("couldn't reach ReAnime")?;
     let status = resp.status();
-    let text = resp.text().await.context("ReAnime's answer didn't come")?;
+    let text = resp.text().await.context("ReAnime didn't respond")?;
     if text.contains("Just a moment...") {
         bail!("ReAnime asks for a browser check");
     }
     let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if !status.is_success() {
         let why = body["error"].as_str().unwrap_or("no reason given");
-        bail!("ReAnime said no ({status}): {why}");
+        bail!("ReAnime refused the request ({status}): {why}");
     }
     Ok(body)
 }
@@ -218,7 +218,7 @@ pub async fn link(
                 })
                 .await;
             }
-            Some(other) => bail!("ReAnime couldn't ready it ({other})"),
+            Some(other) => bail!("ReAnime couldn't prepare it ({other})"),
             None => break,
         }
     }
@@ -231,7 +231,7 @@ pub async fn link(
     body["download_url"]
         .as_str()
         .map(str::to_owned)
-        .context("ReAnime gave no link")
+        .context("ReAnime gave no download link")
 }
 
 /// How big a file is: as its server says, else as ReAnime's list does.
@@ -263,7 +263,7 @@ pub async fn size_of(http: &reqwest::Client, url: &str, id: &str) -> Result<u64>
         .find(|f| f.id == id)
         .map(|f| f.size)
         .filter(|n| *n > 0)
-        .context("ReAnime didn't say how big the file is")
+        .context("ReAnime didn't report the file size")
 }
 
 #[cfg(test)]

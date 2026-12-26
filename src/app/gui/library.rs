@@ -733,7 +733,7 @@ impl Gui {
             EngineState::Off => (muted(), "Ready · nothing seeded".into()),
             EngineState::WaitingForVpn(_) => (gold(), "Connecting to the VPN…".into()),
             EngineState::Ready(_) if local && a.vpn.waiting.is_some() => {
-                (gold(), "Torrents wait for the VPN".into())
+                (gold(), "Torrents are waiting for the VPN".into())
             }
             EngineState::Starting => (gold(), "Starting the torrent engine…".into()),
             EngineState::Ready(_) if a.vpn.config.enabled => {
@@ -814,10 +814,10 @@ impl Gui {
                     .size(22)
                     .font(bold())
                     .color(ink()),
-                weak("Search for an anime, then add it or download episodes of it."),
+                weak("Search for an anime, then add it or download episodes."),
                 weak(
-                    "Releases come from what SeaDex (releases.moe) rates best, or, for anime \
-                     SeaDex doesn't cover, from the best-ranked release group on Nyaa."
+                    "Releases come from SeaDex's top picks (releases.moe). For anime SeaDex \
+                     doesn't cover, they come from the best-ranked release group on Nyaa."
                 ),
                 gap(8.0),
                 primary(

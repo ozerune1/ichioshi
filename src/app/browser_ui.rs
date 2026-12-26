@@ -66,13 +66,15 @@ impl App {
                     return;
                 }
                 let Some(program) = web_sign_in::window_program() else {
-                    self.set_error("Ichioshi's browser (ichioshi-web) isn't beside the app");
+                    self.set_error(
+                        "Ichioshi's browser (ichioshi-web) is missing from the app's folder",
+                    );
                     return;
                 };
                 self.browser.getting = true;
                 self.browser.error = None;
                 self.set_info(format!(
-                    "Getting GNOME's runtime from Flathub for Ichioshi's browser ({}): this \
+                    "Downloading the GNOME runtime from Flathub for Ichioshi's browser ({}). This \
                      takes a few minutes",
                     web_sign_in::GNOME_RUNTIME_SIZE
                 ));
@@ -98,13 +100,13 @@ impl App {
                 self.browser.getting = false;
                 self.browser.engine = Some(engine);
                 self.set_info(
-                    "Ichioshi's browser is ready: it runs in GNOME's runtime from Flathub",
+                    "Ichioshi's browser is ready. It runs in the GNOME runtime from Flathub",
                 );
             }
             BrowserMsg::Got(Err(e)) => {
                 self.browser.getting = false;
                 self.browser.error = Some(e.clone());
-                self.set_error(format!("Couldn't get GNOME's runtime: {e}"));
+                self.set_error(format!("Couldn't download the GNOME runtime: {e}"));
             }
         }
     }

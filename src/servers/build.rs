@@ -60,7 +60,8 @@ fn unread_series(failed: &[(String, anyhow::Error)]) -> Vec<String> {
     let mut said = Vec::new();
     if let Some((_, first)) = dropped.first() {
         said.push(format!(
-            "Couldn't read {} series from Sonarr ({}): kept as they were, and read again in a minute",
+            "Couldn't load {} series from Sonarr ({}). They're unchanged, and Ichioshi will try \
+             again in a minute",
             dropped.len(),
             crate::net::brief(first)
         ));
@@ -70,7 +71,7 @@ fn unread_series(failed: &[(String, anyhow::Error)]) -> Vec<String> {
     }
     if other.len() > 3 {
         said.push(format!(
-            "…and {} more series Sonarr couldn't give (kept as they were)",
+            "…and {} more series Sonarr couldn't load (unchanged)",
             other.len() - 3
         ));
     }
@@ -152,7 +153,7 @@ pub async fn build(
         built.dropped |= dropped;
         built.problems.push(if dropped {
             format!(
-                "{what}: {}; kept as it was, and read again in a minute",
+                "{what}: {}. It's unchanged, and Ichioshi will try again in a minute",
                 crate::net::brief(&e)
             )
         } else {
@@ -1052,7 +1053,7 @@ mod tests {
             second
                 .problems
                 .iter()
-                .any(|p| p.starts_with("Sonarr (Split): Sonarr answered HTTP 500")),
+                .any(|p| p.starts_with("Sonarr (Split): Sonarr returned HTTP 500")),
             "{:?}",
             second.problems
         );
@@ -1061,7 +1062,7 @@ mod tests {
                 .problems
                 .iter()
                 .any(|p| p.starts_with("Jellyfin: couldn't reach Jellyfin")
-                    && p.ends_with("kept as it was, and read again in a minute")),
+                    && p.ends_with("It's unchanged, and Ichioshi will try again in a minute")),
             "{:?}",
             second.problems
         );
@@ -1096,11 +1097,11 @@ mod tests {
         assert_eq!(
             unread_series(&failed),
             [
-                "Couldn't read 14 series from Sonarr (the connection to Sonarr dropped): kept as they were, and read again in a minute",
+                "Couldn't load 14 series from Sonarr (the connection to Sonarr dropped). They're unchanged, and Ichioshi will try again in a minute",
                 "Sonarr (Odd 0): Sonarr answered HTTP 500",
                 "Sonarr (Odd 1): Sonarr answered HTTP 500",
                 "Sonarr (Odd 2): Sonarr answered HTTP 500",
-                "…and 2 more series Sonarr couldn't give (kept as they were)",
+                "…and 2 more series Sonarr couldn't load (unchanged)",
             ]
         );
     }

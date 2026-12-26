@@ -237,18 +237,21 @@ pub fn destinations() -> Vec<String> {
 /// (its ads' pages and windows kept away). Nothing's shown: a check that
 /// wants you fails, said. Another shortener: said as wanting you.
 async fn through_shortener(link: &str) -> Result<String> {
-    let mut u = url::Url::parse(link).context("its link isn't an address")?;
+    let mut u = url::Url::parse(link).context("its link isn't a valid address")?;
     let via = u.host_str().unwrap_or_default().to_owned();
     let ouo = OUO_NAMES.contains(&via.trim_start_matches("www."));
     if !ouo {
-        bail!("its link goes through a link shortener ({via}), which wants you on its page");
+        bail!("its link uses a link shortener ({via}) that needs you to visit its page");
     }
     // (ouo.press is ouo.io: its pages, and the cookie its check leaves, there.)
     let _ = u.set_host(Some("ouo.io"));
     let _ = u.set_scheme("https");
-    let for_it = || format!("its link goes through a link shortener ({via})");
+    let for_it = || format!("its link uses a link shortener ({via})");
     if !crate::web_sign_in::may_browse() {
-        bail!("{}, whose page can't be opened here (no browser)", for_it());
+        bail!(
+            "{}, whose page can't be opened (there's no browser)",
+            for_it()
+        );
     }
     let got = crate::web_sign_in::browse(crate::web_sign_in::Browse {
         url: u.to_string(),
@@ -266,7 +269,7 @@ async fn through_shortener(link: &str) -> Result<String> {
     .with_context(for_it)?;
     match got.error.as_str() {
         "" => {}
-        "check" => bail!("{}, whose check didn't let Ichioshi through", for_it()),
+        "check" => bail!("{}, which blocked Ichioshi with a browser check", for_it()),
         "its page had no download form" => {
             bail!(
                 "{}, whose page had no button to press ({})",
@@ -274,7 +277,7 @@ async fn through_shortener(link: &str) -> Result<String> {
                 page_said(&got)
             )
         }
-        "it took too long" => bail!("{}, whose pages didn't lead on in time", for_it()),
+        "it took too long" => bail!("{}, whose pages took too long", for_it()),
         e => bail!("{}, whose page: {e}", for_it()),
     }
     // (Sent on to the host; or its last page a link to it.)
@@ -354,7 +357,7 @@ pub async fn files(
     link: &str,
     debrid: Option<&crate::debrid::Client>,
 ) -> Result<Vec<File>> {
-    let host = host_of(link).context("it isn't on a file host Ichioshi knows")?;
+    let host = host_of(link).context("it's on a file host Ichioshi doesn't support")?;
     let own = match host {
         Host::Pixeldrain => Some(pixeldrain(http, link).await),
         Host::Buzzheavier => Some(buzzheavier(http, link).await),
@@ -368,7 +371,7 @@ pub async fn files(
                 .await
                 .map_err(|e| e.context(format!("its link led to {led_to}")));
         }
-        Host::Torrent => bail!("it's a torrent, which isn't downloaded from a site's page"),
+        Host::Torrent => bail!("it's a torrent, which can't be downloaded from the site's page"),
         _ => None,
     };
     let own = match own {
@@ -382,7 +385,7 @@ pub async fn files(
     let Some(d) = debrid.filter(|_| host.debrid_fetches()) else {
         return Err(own.unwrap_or_else(|| {
             anyhow!(
-                "{} is downloaded from through a debrid service (Settings › Downloading)",
+                "downloading from {} needs a debrid service (Settings › Downloading)",
                 host.name()
             )
         }));
@@ -445,7 +448,12 @@ async fn pixeldrain(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
     const API: &str = "https://pixeldrain.com/api";
     let u = url::Url::parse(link)?;
     let parts = segments(&u);
-    let said = |v: &Value| v["message"].as_str().unwrap_or("it isn't there").to_owned();
+    let said = |v: &Value| {
+        v["message"]
+            .as_str()
+            .unwrap_or("the file wasn't found")
+            .to_owned()
+    };
     let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
     match parts.as_slice() {
         ["u", id, ..] | ["api", "file", id, ..] => {
@@ -482,7 +490,7 @@ async fn pixeldrain(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
             }
             Ok(files)
         }
-        _ => bail!("it isn't a Pixeldrain file's or list's link"),
+        _ => bail!("this isn't a link to a Pixeldrain file or list"),
     }
 }
 
@@ -495,7 +503,7 @@ async fn buzzheavier(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
     let id = segments(&u)
         .into_iter()
         .next()
-        .context("it isn't a Buzzheavier file's link")?;
+        .context("this isn't a link to a Buzzheavier file")?;
     let asked = u.join(&format!("/{id}/download"))?;
     let resp = http
         .get(local(asked.as_str()))
@@ -521,8 +529,8 @@ async fn buzzheavier(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
         None if status.is_success() && !is_page(&resp) && resp.url().path() != asked.path() => {
             resp.url().to_string()
         }
-        None if status.as_u16() == 404 => return Err(gone("it's gone from Buzzheavier")),
-        None => bail!("Buzzheavier didn't give the file (it said {status})"),
+        None if status.as_u16() == 404 => return Err(gone("the file is no longer on Buzzheavier")),
+        None => bail!("Buzzheavier didn't provide the file ({status})"),
     };
     Ok(vec![File {
         url,
@@ -568,9 +576,9 @@ fn drive_download(u: &url::Url, id: &str) -> String {
 async fn google_drive(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
     let u = url::Url::parse(link)?;
     if u.path().contains("/folders/") {
-        bail!("it's a Google Drive folder, which Ichioshi doesn't download from");
+        bail!("this is a Google Drive folder, which Ichioshi can't download from");
     }
-    let id = drive_id(&u).context("it isn't a Google Drive file's link")?;
+    let id = drive_id(&u).context("this isn't a link to a Google Drive file")?;
     let first = drive_download(&u, &id);
     let resp = http
         .get(local(&first))
@@ -580,7 +588,9 @@ async fn google_drive(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
         .await
         .context("couldn't reach Google Drive")?;
     if resp.status().as_u16() == 404 {
-        return Err(gone("it's gone from Google Drive (or isn't shared openly)"));
+        return Err(gone(
+            "the file is no longer on Google Drive, or isn't shared publicly",
+        ));
     }
     if !is_page(&resp) {
         return Ok(vec![File::at(first)]);
@@ -588,14 +598,17 @@ async fn google_drive(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
     let page = resp.text().await.unwrap_or_default();
     drive_form(&page).ok_or_else(|| {
         if page.contains("Too many users") || page.contains("quota") {
-            anyhow!("Google Drive says it's been downloaded too much lately: try later")
+            anyhow!(
+                "Google Drive says this file has been downloaded too often lately; try again \
+                 later"
+            )
         } else if page.contains("accounts.google.com") {
             gone(
-                "Google Drive wants a sign-in for it: it isn't shared openly (any more: \
-                 its owner has limited who may have it, or taken it down)",
+                "Google Drive needs a sign-in for this file: it isn't shared publicly, or it was \
+                 removed",
             )
         } else {
-            anyhow!("Google Drive showed a page, not the file")
+            anyhow!("Google Drive showed a page instead of the file")
         }
     })
 }
@@ -635,7 +648,9 @@ async fn mediafire(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
     let u = url::Url::parse(link)?;
     let parts = segments(&u);
     if parts.first().is_some_and(|p| p == "folder") {
-        let key = parts.get(1).context("it isn't a Mediafire folder's link")?;
+        let key = parts
+            .get(1)
+            .context("this isn't a link to a Mediafire folder")?;
         return mediafire_folder(http, key).await;
     }
     Ok(vec![mediafire_file(http, link, None, None).await?])
@@ -664,7 +679,7 @@ async fn mediafire_file(
     let html = resp.text().await.unwrap_or_default();
     let url = mediafire_button(&html).ok_or_else(|| {
         if html.contains("File Removed") || html.contains("Invalid or Deleted File") {
-            gone("it's gone from Mediafire")
+            gone("the file is no longer on Mediafire")
         } else {
             anyhow!("Mediafire's page had no download button")
         }
@@ -851,13 +866,13 @@ fn mega_unwrap(enc: &[u8], key: &[u8; 16]) -> Vec<u8> {
 /// What Mega's error numbers mean.
 fn mega_error(code: i64) -> String {
     match code {
-        -2 => "Mega didn't take its link (is it whole?)".into(),
-        -9 => "it's gone from Mega".into(),
-        -11 => "Mega refused it".into(),
-        -16 => "Mega has taken it down".into(),
-        -17 => "Mega's transfer limit was reached: try another host, or later".into(),
-        -18 => "Mega can't give it now: try again later".into(),
-        other => format!("Mega said {other}"),
+        -2 => "Mega rejected the link (check that it's complete)".into(),
+        -9 => "the file is no longer on Mega".into(),
+        -11 => "Mega refused the request".into(),
+        -16 => "Mega has removed the file".into(),
+        -17 => "Mega's transfer limit was reached; try another host, or try again later".into(),
+        -18 => "Mega can't provide the file right now; try again later".into(),
+        other => format!("Mega returned an error: {other}"),
     }
 }
 
@@ -881,7 +896,7 @@ async fn mega_api(http: &reqwest::Client, cmd: Value, folder: Option<&str>) -> R
             .await
             .context("couldn't reach Mega")?;
         let text = resp.text().await.unwrap_or_default();
-        let v: Value = serde_json::from_str(&text).context("Mega's answer wasn't readable")?;
+        let v: Value = serde_json::from_str(&text).context("Mega sent an unexpected response")?;
         let first = match &v {
             Value::Array(a) => a.first().cloned().unwrap_or(Value::Null),
             other => other.clone(),
@@ -893,22 +908,22 @@ async fn mega_api(http: &reqwest::Client, cmd: Value, folder: Option<&str>) -> R
             _ => return Ok(first),
         }
     }
-    bail!("Mega is busy: try again later")
+    bail!("Mega is busy; try again later")
 }
 
 /// A Mega file's, or a folder's files' (all, or the one the link is to, or
 /// those in its subfolder), download addresses and keys.
 async fn mega(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
-    let what =
-        mega_link(link).context("it isn't a Mega link Ichioshi can read (is its key there?)")?;
+    let what = mega_link(link)
+        .context("this isn't a Mega link Ichioshi can read (its key may be missing)")?;
     match what {
         MegaLink::File { id, key } => {
-            let key = mega_b64(&key).context("its Mega key isn't whole")?;
-            let (k, iv) = mega_file_key(&key).context("its Mega key isn't whole")?;
+            let key = mega_b64(&key).context("the link's Mega key is incomplete")?;
+            let (k, iv) = mega_file_key(&key).context("the link's Mega key is incomplete")?;
             let got = mega_api(http, json!({"a": "g", "g": 1, "ssl": 2, "p": id}), None).await?;
             let url = got["g"].as_str().filter(|g| !g.is_empty());
             Ok(vec![File {
-                url: url.context("Mega gave no address for it")?.to_owned(),
+                url: url.context("Mega gave no address for the file")?.to_owned(),
                 name: got["at"].as_str().and_then(|a| mega_name(a, &k)),
                 size: got["s"].as_u64(),
                 mega: Some((k, iv)),
@@ -917,7 +932,7 @@ async fn mega(http: &reqwest::Client, link: &str) -> Result<Vec<File>> {
         }
         MegaLink::Folder { id, key, only } => {
             let key: [u8; 16] = (mega_b64(&key).and_then(|k| k.try_into().ok()))
-                .context("its Mega key isn't whole")?;
+                .context("the link's Mega key is incomplete")?;
             let listed =
                 mega_api(http, json!({"a": "f", "c": 1, "ca": 1, "r": 1}), Some(&id)).await?;
             let mut files = mega_folder(&listed, &key, only.as_deref());
@@ -1124,17 +1139,23 @@ pub async fn download(
         .context("couldn't reach the file's host")?;
     let status = resp.status();
     if status.as_u16() == 509 {
-        bail!("the host's transfer limit was reached (Mega's, most likely): try another, or later");
+        bail!(
+            "the host's transfer limit was reached (probably Mega's); try another host, or try \
+             again later"
+        );
     }
     if !status.is_success() {
         let said = resp.text().await.unwrap_or_default();
         if said.contains("captcha") {
-            bail!("the host wants a captcha for it (it's been downloaded a lot): try another");
+            bail!(
+                "the host wants a captcha because the file has been downloaded a lot; try another \
+                 host"
+            );
         }
-        bail!("the host said {status}");
+        bail!("the host returned HTTP {status}");
     }
     if is_page(&resp) {
-        bail!("the host sent a web page, not the file");
+        bail!("the host sent a web page instead of the file");
     }
     if let Some(len) = resp.content_length().or(f.size) {
         progress.total.fetch_add(len, Ordering::Relaxed);
@@ -1171,10 +1192,10 @@ pub(crate) async fn answer(
 ) -> Result<reqwest::Response> {
     let mut retries = crate::net::Retries::downloads();
     loop {
-        let req = ask().context("the request couldn't be made again")?;
+        let req = ask().context("couldn't repeat the request")?;
         let why: anyhow::Error = match req.send().await {
             Ok(r) if !crate::net::passing_status(r.status().as_u16()) => return Ok(r),
-            Ok(r) => crate::net::Passing(format!("the server said {}", r.status())).into(),
+            Ok(r) => crate::net::Passing(format!("the server returned HTTP {}", r.status())).into(),
             Err(e) => e.into(),
         };
         if progress.cancel.load(Ordering::Relaxed) || !crate::net::passing(&why) {
@@ -1218,7 +1239,7 @@ pub(crate) async fn save(
             let mut resp = match first.take() {
                 Some(r) => r,
                 None => {
-                    let req = ask().context("the download couldn't be asked for again")?;
+                    let req = ask().context("couldn't request the download again")?;
                     let r = (req.header(reqwest::header::RANGE, format!("bytes={have}-")))
                         .send()
                         .await?;
@@ -1235,11 +1256,17 @@ pub(crate) async fn save(
                         ctr = mega.map(|(k, iv)| Ctr::at(k, iv, 0));
                         r
                     } else if crate::net::passing_status(status.as_u16()) {
-                        return Err(crate::net::Passing(format!("the server said {status}")).into());
+                        return Err(crate::net::Passing(format!(
+                            "the server returned HTTP {status}"
+                        ))
+                        .into());
                     } else if status.is_success() {
-                        bail!("the server sent a web page, not the rest of the file");
+                        bail!("the server sent a web page instead of the rest of the file");
                     } else {
-                        bail!("the server said {status} when asked for the rest of the file");
+                        bail!(
+                            "the server returned HTTP {status} when asked for the rest of the \
+                             file"
+                        );
                     }
                 }
             };
@@ -1730,7 +1757,10 @@ pub(crate) mod tests {
             "https://drive.google.com/file/d/gshut/view",
         ] {
             let e = got(closed).unwrap_err();
-            assert!(format!("{e:#}").contains("wants a sign-in for it"), "{e:#}");
+            assert!(
+                format!("{e:#}").contains("needs a sign-in for this file"),
+                "{e:#}"
+            );
             // (Its link dead: no debrid service asked.)
             assert!(is_gone(&e), "{e:#}");
         }
@@ -1755,7 +1785,7 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"Rar! lamp street");
         assert_eq!(progress.done.load(Ordering::Relaxed), 16);
         let e = got(&format!("https://mega.nz/file/GONE#{key}")).unwrap_err();
-        assert!(format!("{e:#}").contains("gone from Mega"), "{e:#}");
+        assert!(format!("{e:#}").contains("no longer on Mega"), "{e:#}");
         let folder = got(&format!("https://mega.nz/folder/FOLD#{}", b64(&folder_key))).unwrap();
         assert_eq!(folder.len(), 1);
         assert_eq!(folder[0].name.as_deref(), Some("Lamp.part1.rar"));
@@ -1881,9 +1911,9 @@ pub(crate) mod tests {
         for (link, says) in [
             (
                 "https://ouo.io/Check",
-                "(ouo.io), whose check didn't let Ichioshi through",
+                "(ouo.io), which blocked Ichioshi with a browser check",
             ),
-            ("https://ouo.io/Slow", "whose pages didn't lead on in time"),
+            ("https://ouo.io/Slow", "whose pages took too long"),
             (
                 "https://ouo.io/Ad",
                 "led to https://ads.example/win, not to a file host",
@@ -1899,7 +1929,7 @@ pub(crate) mod tests {
             ),
             (
                 "https://linkvertise.com/1/x",
-                "(linkvertise.com), which wants you on its page",
+                "(linkvertise.com) that needs you to visit its page",
             ),
         ] {
             let e = got(link).unwrap_err();

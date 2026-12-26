@@ -112,7 +112,7 @@ impl App {
         let failed = dir.join(update::FAILED);
         if let Ok(why) = std::fs::read_to_string(&failed) {
             let _ = std::fs::remove_file(&failed);
-            self.set_error(format!("The update couldn't be installed: {}", why.trim()));
+            self.set_error(format!("Couldn't install the update: {}", why.trim()));
         }
         self.rt.spawn_blocking(move || update::tidy(&dir));
         if self.settings.check_updates && !cfg!(debug_assertions) && !cfg!(test) {
@@ -241,7 +241,7 @@ impl App {
                     Ok(r) if r.is_newer() => {
                         if quiet {
                             self.set_info(format!(
-                                "{} is out: {} › Updates",
+                                "{} is available: {} › Updates",
                                 r.name,
                                 if cfg!(target_os = "android") {
                                     "More"

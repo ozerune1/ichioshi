@@ -264,7 +264,7 @@ fn parse(xml: &str) -> Result<roxmltree::Document<'_>> {
             ..Default::default()
         },
     )
-    .context("the book's XML is broken")
+    .context("the book's XML is damaged")
 }
 
 /// "Text/../Images/a b.jpg" from "OEBPS/Text/ch1.xhtml": "OEBPS/Images/a b.jpg".
@@ -318,7 +318,7 @@ pub fn open(path: &Path) -> Result<Book> {
         doc.descendants()
             .find(|n| n.has_tag_name("rootfile"))
             .and_then(|n| n.attribute("full-path"))
-            .context("the book doesn't say where its package is")?
+            .context("the book doesn't say where its contents are")?
             .to_owned()
     };
     let opf = as_xml(&entry_text(&mut zip, &opf_path)?);

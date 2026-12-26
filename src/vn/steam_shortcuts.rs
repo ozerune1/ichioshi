@@ -467,7 +467,7 @@ pub fn vn_pictures(cover: Option<&[u8]>, shot: Option<&[u8]>) -> Result<Vec<(Pic
 /// Ichioshi's own pictures for Steam's library: its icon on a dark ground.
 pub fn logo_pictures(logo: &[u8]) -> Result<Vec<(Picture, Vec<u8>)>> {
     use image::imageops::FilterType;
-    let logo = image::load_from_memory(logo).context("its icon isn't readable")?;
+    let logo = image::load_from_memory(logo).context("couldn't read its icon")?;
     let on_dark = |w: u32, h: u32, size: u32| {
         let mut ground = image::RgbaImage::from_pixel(w, h, image::Rgba([24, 24, 30, 255]));
         let l = logo.resize(size, size, FilterType::Lanczos3).to_rgba8();

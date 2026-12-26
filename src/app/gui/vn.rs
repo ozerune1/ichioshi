@@ -99,7 +99,7 @@ impl Gui {
             ));
         }
         let search = row![
-            field("Search VNDB: a title, in any script", &s.typed)
+            field("Search VNDB by title, in any language", &s.typed)
                 .on_input(|q| edit(move |g| g.app.vn.typed = q.clone()))
                 .on_submit(vn(VnAction::Search))
                 .padding([10, 14]),
@@ -113,17 +113,16 @@ impl Gui {
             _ if !s.ask.on_sale => None,
             None if !s.catalogue_read() => Some(
                 weak(format!(
-                    "Reading VNDB's lists of Steam's and GOG's visual novels (the first time: a few minutes; {} so far)…",
+                    "Loading Steam and GOG visual novels from VNDB. This takes a few minutes the \
+                     first time ({} so far)…",
                     s.catalogue_count()
                 ))
                 .into(),
             ),
-            None | Some((Loaded::Loading, _)) => {
-                Some(weak(s.sales_finding()).into())
-            }
+            None | Some((Loaded::Loading, _)) => Some(weak(s.sales_finding()).into()),
             Some((Loaded::Failed(e), _)) => Some(
                 error_text(format!(
-                    "Couldn't find what's on sale: {e} (tried again in a minute)"
+                    "Couldn't find what's on sale: {e}. Trying again in a minute."
                 ))
                 .into(),
             ),
@@ -131,17 +130,17 @@ impl Gui {
         };
         let body: Element<'_, Message> = match s.cache.get(&ask).map(|(l, _)| l) {
             _ if sales.is_some() => sales.unwrap_or_else(|| weak("").into()),
-            None | Some(Loaded::Loading) => weak("Asking VNDB…").into(),
+            None | Some(Loaded::Loading) => weak("Loading from VNDB…").into(),
             Some(Loaded::Failed(e)) => column![
-                error_text(format!("Couldn't read VNDB: {e}")),
+                error_text(format!("Couldn't load VNDB: {e}")),
                 secondary("Try again", Some(vn(VnAction::Retry))),
             ]
             .spacing(10)
             .into(),
             Some(Loaded::Ready(shelf)) if shelf.items.is_empty() => if s.ask.on_sale {
-                weak("Nothing on sale for that.")
+                weak("No sales match your search.")
             } else {
-                weak("Nothing on VNDB for that.")
+                weak("No results on VNDB.")
             }
             .into(),
             Some(Loaded::Ready(shelf)) => {
@@ -182,8 +181,8 @@ impl Gui {
         page(column![
             page_title(
                 "Discover",
-                "Visual novels on VNDB: open one to see where its game is (Steam, GOG), \
-                 keep it, or play it."
+                "Visual novels on VNDB. Open one to see where to get it (Steam, GOG), add it to \
+                 your library or play it."
                     .into()
             ),
             gap(18.0),
@@ -499,7 +498,7 @@ impl Gui {
             let mut c = column![section("Where to buy", None)].spacing(10);
             if !stores.is_empty() {
                 c = c.push(weak(
-                    "From VNDB: the stores its releases for computers are sold at.",
+                    "Stores that sell it for computers, according to VNDB.",
                 ));
             }
             for store in stores {
@@ -531,8 +530,8 @@ impl Gui {
             let mut c = column![
                 section("Patches", None),
                 weak(
-                    "From VNDB. Each is made and hosted by its makers, and applied its own way: \
-                     get one from its page, then put it in the game's folder as it says.",
+                    "From VNDB. Patches are made and hosted by their creators, and each installs \
+                     differently. Download one from its page, then follow its instructions.",
                 ),
             ]
             .spacing(10);
@@ -558,7 +557,7 @@ impl Gui {
             );
         }
         if let Some((Loaded::Failed(e), _)) = s.details.get(&id) {
-            rest = rest.push(error_text(format!("Couldn't read VNDB: {e}")));
+            rest = rest.push(error_text(format!("Couldn't load VNDB: {e}")));
         }
         iced::widget::scrollable(
             column![back, gap(10.0), hero, gap(20.0), rest, gap(20.0)].padding([18.0, side]),
@@ -572,7 +571,7 @@ impl Gui {
     fn vn_list_box(&self, id: u32) -> Element<'_, Message> {
         let s = &self.app.vn;
         let Some(a) = &s.accounts.vndb else {
-            return weak("Sign in to VNDB (Settings › Lists) to keep it on your list.").into();
+            return weak("Sign in to VNDB (Settings › Lists) to add this to your list.").into();
         };
         let entry = s.list.get(&id);
         let mut labels = Row::new().spacing(6);
@@ -586,7 +585,7 @@ impl Gui {
         }
         if entry.is_some() {
             labels = labels.push(link(
-                "Take off my list",
+                "Remove from my list",
                 (a.can_write && !s.saving.contains(&id)).then(|| vn(VnAction::SetLabel(id, None))),
             ));
         }
@@ -611,7 +610,7 @@ impl Gui {
         .spacing(10);
         if !a.can_write {
             c = c.push(weak(
-                "Your token can only read your list: make one with list access to change it.",
+                "Your token can only read your list. Create one with list access to make changes.",
             ));
         }
         c.into()
@@ -649,11 +648,11 @@ impl Gui {
             let how = if !windows_here {
                 ""
             } else if cfg!(target_os = "android") {
-                " · Windows game, run by Ichioshi's runtime"
+                " · Windows game, runs in Ichioshi's Windows runtime"
             } else if cfg!(target_os = "linux") {
                 " · Windows game"
             } else {
-                " · Windows game, run with Wine"
+                " · Windows game, runs with Wine"
             };
             // (Its copy protection doesn't run under Wine: no Play, why said.)
             let unplayable = game.unplayable_here();
@@ -663,7 +662,7 @@ impl Gui {
                     row![
                         nav::start(primary("▶  Play", play)),
                         secondary("Open folder", Some(vn(VnAction::OpenFolder(id)))),
-                        link("Delete its files", Some(vn(VnAction::Uninstall(id)))),
+                        link("Delete files", Some(vn(VnAction::Uninstall(id)))),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
@@ -681,17 +680,20 @@ impl Gui {
                 )));
             if let Some(why) = unplayable {
                 c = c.push(weak(format!(
-                    "It can't be played here: {why}. Delete its files to download another."
+                    "This can't be played here: {why}. Delete the files to download a different \
+                     version."
                 )));
             }
             // What runs it (on Linux): its own pick, or Settings'.
             if windows_here && cfg!(target_os = "linux") {
                 let picked = entry.and_then(|e| e.runner.as_ref());
-                let now = s.runner().map_or("none here".into(), |r| r.to_string());
+                let now = s
+                    .runner()
+                    .map_or("none installed".into(), |r| r.to_string());
                 let (options, selected) =
-                    runner_choices(&s.runners, format!("Settings' choice ({now})"), picked);
+                    runner_choices(&s.runners, format!("Default ({now})"), picked);
                 c = c.push(line(vec![
-                    weak("Runs with").into(),
+                    weak("Run with").into(),
                     dropdown(options, selected, move |c| {
                         vn(VnAction::SetGameRunner(id, c.path()))
                     }),
@@ -700,7 +702,8 @@ impl Gui {
                     && !s.runners.iter().any(|r| &r.path == p)
                 {
                     c = c.push(weak(format!(
-                        "The one picked for it ({}) isn't here any more: Settings' choice runs it.",
+                        "The version chosen for this game ({}) is no longer installed, so the \
+                         default is used.",
                         p.display()
                     )));
                 }
@@ -737,8 +740,11 @@ impl Gui {
                 let add = vn(VnAction::AddToSteam(id));
                 c = c.push(if s.in_steam.contains_key(&id) {
                     line(vec![
-                        weak("In Steam's library, as a non-Steam game (once Steam restarts, if just added)")
-                            .into(),
+                        weak(
+                            "In your Steam library as a non-Steam game. If you just added it, \
+                             restart Steam to see it.",
+                        )
+                        .into(),
                         link("Add again", Some(add)),
                         link("Remove from Steam", Some(vn(VnAction::RemoveFromSteam(id)))),
                     ])
@@ -746,11 +752,11 @@ impl Gui {
                     line(vec![
                         secondary("Add to Steam", Some(add)),
                         weak(if s.game_mode {
-                            "To start it from Steam's library, in Game Mode too, with a \
-                             controller layout made for reading"
+                            "Start it from your Steam library (including in Game Mode), with a \
+                             controller layout designed for reading"
                         } else {
-                            "To start it from Steam's library, with a controller layout \
-                             made for reading"
+                            "Start it from your Steam library, with a controller layout designed \
+                             for reading"
                         })
                         .into(),
                     ])
@@ -799,8 +805,8 @@ impl Gui {
         }
         if apps.is_empty() && s.gog_store(id).is_none() {
             c = c.push(weak(match s.details.get(&id) {
-                Some((Loaded::Loading, _)) | None => "Looking for its releases…",
-                _ => "VNDB knows of no release on Steam or GOG.",
+                Some((Loaded::Loading, _)) | None => "Looking for releases…",
+                _ => "VNDB doesn't list a release on Steam or GOG.",
             }));
         } else if !s.stores_signed_in() {
             c = c.push(weak(
@@ -818,7 +824,7 @@ impl Gui {
                 if !d.owned {
                     c = c.push(
                         row![
-                            weak(format!("{title} · not yours")),
+                            weak(format!("{title} · not owned")),
                             link("On GOG ↗", Some(open_url(d.dlc.store_url()))),
                         ]
                         .spacing(8)
@@ -852,7 +858,7 @@ impl Gui {
         }
         if self.app.patch_target(id).is_some() {
             own = own.push(link(
-                "Put a patch in from a file…",
+                "Add a patch from a file…",
                 (!busy).then(|| vn(VnAction::FromFile(id, FileUse::Patch))),
             ));
         }
@@ -863,7 +869,7 @@ impl Gui {
             .collect();
         if !from_files.is_empty() {
             c = c.push(weak(format!(
-                "Patches put in from files: {}",
+                "Patches added from files: {}",
                 from_files.join(", ")
             )));
         }
@@ -916,7 +922,7 @@ impl Gui {
         };
         let mut notes = Column::new().spacing(6);
         if let Some(e) = &s.list_error {
-            notes = notes.push(error_text(format!("Couldn't read your VNDB list: {e}")));
+            notes = notes.push(error_text(format!("Couldn't load your VNDB list: {e}")));
         }
         if let Some(e) = &s.store_error {
             notes = notes.push(error_text(e.clone()));
@@ -929,7 +935,7 @@ impl Gui {
             page_title(
                 "Library",
                 format!(
-                    "{} visual novels kept · in {}",
+                    "{} visual novels · stored in {}",
                     s.library.items.len(),
                     self.app.vn_root().display()
                 )
@@ -943,14 +949,14 @@ impl Gui {
     /// or Proton, and versions of them to download.
     pub(super) fn runner_settings(&self) -> Element<'_, Message> {
         let s = &self.app.vn;
-        let now = runners::automatic(&s.runners).map_or("none here".into(), |r| r.to_string());
+        let now = runners::automatic(&s.runners).map_or("none installed".into(), |r| r.to_string());
         let (options, selected) = runner_choices(
             &s.runners,
             format!("Automatic ({now})"),
             s.settings.runner.as_ref(),
         );
         let mut c = column![line(vec![
-            weak("Run them with").into(),
+            weak("Run Windows games with").into(),
             dropdown(options, selected, |c| vn(VnAction::SetRunner(c.path()))),
         ])]
         .spacing(10);
@@ -961,23 +967,24 @@ impl Gui {
             && !s.runners.iter().any(|r| &r.path == p)
         {
             c = c.push(weak(format!(
-                "The one picked ({}) isn't here any more: the automatic one runs them.",
+                "The version you chose ({}) is no longer installed, so the automatic choice is \
+                 used.",
                 p.display()
             )));
         }
         if s.runners.is_empty() {
             c = c.push(weak(
-                "None found: install Wine with your system's package manager, or download a \
-                 version below.",
+                "Nothing found. Install Wine with your package manager, or download a version \
+                 below.",
             ));
         }
         if let Some(r) = s.runner() {
             if r.kind == runners::Kind::Proton {
                 c = c.push(weak(if runners::umu_here() {
-                    "Proton runs in Steam's runtime (umu-launcher's here)."
+                    "Proton runs in the Steam runtime (umu-launcher is installed)."
                 } else {
-                    "Proton runs by itself. With umu-launcher installed (umu-run), it runs in \
-                     Steam's runtime, as Heroic and Lutris run it."
+                    "Proton runs without the Steam runtime. To use the runtime, as Heroic and \
+                     Lutris do, install umu-launcher (umu-run)."
                 }));
             }
             if r.source == runners::Source::Ichioshi {
@@ -996,13 +1003,13 @@ impl Gui {
                     .color(ink()),
             )
             .push(weak(
-                "Proton-GE, Proton-CachyOS, and Wine (Kron4ek's builds: plain, Staging and \
-                 Staging-TkG), from their releases on GitHub.",
+                "Proton-GE, Proton-CachyOS and Wine (Kron4ek builds: plain, Staging and \
+                 Staging-TkG), from their GitHub releases.",
             ));
         let downloading = s.runner_download.is_some();
         match &s.runner_releases {
             None => c = c.push(secondary("Find versions", Some(vn(VnAction::FindRunners)))),
-            Some(Loaded::Loading) => c = c.push(weak("Looking on GitHub…")),
+            Some(Loaded::Loading) => c = c.push(weak("Checking GitHub…")),
             Some(Loaded::Failed(e)) => {
                 c = c
                     .push(error_text(e.clone()))
@@ -1081,7 +1088,7 @@ impl Gui {
                 settings.system.clone(),
             ),
             (
-                "Display language (Windows' own)",
+                "Display language (Windows)",
                 |l| &mut l.display,
                 own.display.clone(),
                 settings.display.clone(),
@@ -1090,14 +1097,14 @@ impl Gui {
         let mut rows: Vec<Element<'_, Message>> = Vec::new();
         for (label, field, now, settings_now) in parts {
             let own_name = if cfg!(windows) {
-                "Windows' own"
+                "the Windows setting"
             } else {
-                "your system's own"
+                "your system setting"
             };
             let first = match (game, settings_now) {
                 (None, _) => format!("Automatic ({own_name})"),
-                (Some(_), Some(s)) => format!("Settings' choice ({})", name(&s)),
-                (Some(_), None) => format!("Settings' choice ({own_name})"),
+                (Some(_), Some(s)) => format!("Default ({})", name(&s)),
+                (Some(_), None) => format!("Default ({own_name})"),
             };
             let mut options = vec![Choice {
                 id: None,
@@ -1121,13 +1128,14 @@ impl Gui {
         if game.is_none() {
             rows.push(
                 weak(if cfg!(windows) {
-                    "Picked, a game runs through Locale Remulator (downloaded the first time), with \
-                     its own code page and locale: Windows stays as it is. A game often starts in \
-                     the display language (else the system locale's); a Japanese game's text, such \
-                     as an old Kirikiri 2 one's, may need Japanese's."
+                    "If you choose one, the game runs through Locale Remulator (downloaded the \
+                     first time) with that code page and locale. Windows itself isn't changed. \
+                     Games often start in the display language (otherwise the system locale). Some \
+                     Japanese games, such as older Kirikiri 2 ones, need a Japanese locale to show \
+                     their text correctly."
                 } else {
-                    "A game often starts in the system locale's language; a Japanese game's text \
-                     may need Japanese's."
+                    "Games often start in the system locale's language. Japanese games may need a \
+                     Japanese locale to show their text correctly."
                 })
                 .into(),
             );
@@ -1149,8 +1157,9 @@ impl Gui {
         if let Some(p) = missing.first() {
             rows.push(
                 weak(format!(
-                    "{p} isn't set up on this computer, so Wine can't use it: add it in your \
-                     system's locale settings (on Arch, in /etc/locale.gen, then locale-gen)."
+                    "{p} isn't set up on this computer, so Wine can't use it. Add it in your \
+                     system's locale settings (on Arch, edit /etc/locale.gen, then run \
+                     locale-gen)."
                 ))
                 .into(),
             );
@@ -1180,7 +1189,7 @@ impl Gui {
                         weak(format!(
                             "Signed in as {}{}",
                             acc.name,
-                            if acc.can_write { "" } else { " (reading only)" }
+                            if acc.can_write { "" } else { " (read-only)" }
                         )),
                         secondary("Sign out", Some(vn(VnAction::VndbSignOut))),
                     ]
@@ -1192,8 +1201,8 @@ impl Gui {
                 let set = |t: String| edit(move |g| g.app.vn.typed_token = t.clone());
                 vndb = vndb
                     .push(weak(
-                        "Make a token on VNDB (your profile › Applications) with list access, then \
-                         paste it here.",
+                        "Create a token with list access on VNDB (your profile › Applications), \
+                         then paste it here.",
                     ))
                     .push(line(vec![
                         pasteable(
@@ -1215,7 +1224,7 @@ impl Gui {
                                     .then(|| vn(VnAction::VndbSignIn))
                             ),
                             link(
-                                "Make a token ↗",
+                                "Create a token ↗",
                                 Some(open_url("https://vndb.org/u/tokens".to_owned()))
                             ),
                         ]
@@ -1243,14 +1252,14 @@ impl Gui {
                         .align_y(Alignment::Center),
                     )
                     .push(weak(if acc.session.is_some() {
-                        "Your games are read from your session at Steam's store (private ones \
-                         too)."
+                        "Your games, including private ones, are read through your Steam store \
+                         sign-in."
                     } else if acc.key.is_some() {
                         "Your games are read with your Web API key."
                     } else {
-                        "Your games are read from your profile, which Steam now lists only with a \
-                         Web API key: sign out and in again on Steam's page (private games too), or \
-                         add a key:"
+                        "Steam only shows your profile's games with a Web API key. Sign out and \
+                         sign in again on Steam's page (this includes private games), or add a \
+                         key:"
                     }));
                 if acc.session.is_none() {
                     steam = steam.push(line(vec![
@@ -1290,8 +1299,8 @@ impl Gui {
                     row![
                         secondary("Sign in to Steam", Some(vn(VnAction::SteamSignIn))),
                         weak(
-                            "On Steam's own page, in Ichioshi's sign-in window: your games are read \
-                             from that session (private ones too); Ichioshi keeps the session, not \
+                            "Opens Steam's sign-in page in a window. Ichioshi uses that session to \
+                             read your games, including private ones. It keeps the session, not \
                              your password."
                         ),
                     ]
@@ -1317,12 +1326,13 @@ impl Gui {
                         .align_y(Alignment::Center),
                     )
                     .push(check(
-                        "Sync games' saves with GOG (before a game starts and after it closes)",
+                        "Sync game saves with GOG (before a game starts and after it closes)",
                         !acc.no_save_sync,
                         |on| vn(VnAction::SyncSaves(on)),
                     ))
                     .push(weak(
-                        "A game GOG doesn't sync can be synced by Ichioshi: on its page.",
+                        "For games GOG doesn't sync, you can turn on syncing through Ichioshi on \
+                         the game's page.",
                     ));
             }
             None => {
@@ -1331,7 +1341,10 @@ impl Gui {
                     .push(
                         row![
                             secondary("Open GOG's sign-in", Some(vn(VnAction::GogOpenSignIn))),
-                            weak("Sign in there; it ends on a blank page: copy its address here."),
+                            weak(
+                                "After you sign in, you'll land on a blank page. Copy its address \
+                                 and paste it here."
+                            ),
                         ]
                         .spacing(12)
                         .align_y(Alignment::Center),
@@ -1339,7 +1352,7 @@ impl Gui {
                     .push(line(vec![
                         pasteable(
                             field(
-                                "The address it ended on (…on_login_success…code=…)",
+                                "Address of the blank page (…on_login_success…code=…)",
                                 &s.typed_gog,
                             )
                             .on_input(set)
@@ -1386,8 +1399,8 @@ impl Gui {
                     && !s.typed_jast_password.is_empty();
                 jast_box = jast_box
                     .push(weak(
-                        "Your JAST store account (jaststore.com): its games are downloaded and set up \
-                         here, and their patches put in your games from any store. Ichioshi keeps \
+                        "Your JAST store account (jaststore.com). Games are downloaded and set up \
+                         here, and patches are added to your games from any store. Ichioshi keeps \
                          JAST's sign-in token, not your password.",
                     ))
                     .push(line(vec![
@@ -1436,8 +1449,8 @@ impl Gui {
                     .push(
                         row![
                             weak(
-                                "An API key of yours (itch.io's own way in for apps): make one for \
-                                 Ichioshi on its API keys page, and paste it here.",
+                                "Create an API key for Ichioshi on itch.io's API keys page, then \
+                                 paste it here.",
                             ),
                             link(
                                 "API keys ↗",
@@ -1493,7 +1506,7 @@ impl Gui {
                         weak(format!("Signed in · {n} games")),
                         secondary(
                             if s.signing_in_shop == Some(shop) {
-                                "Signing in, in its window…"
+                                "Waiting for you to sign in (see the window)…"
                             } else {
                                 "Sign in again"
                             },
@@ -1507,13 +1520,13 @@ impl Gui {
             } else {
                 let waiting = s.signing_in_shop == Some(shop);
                 b = b.push(weak(format!(
-                    "{} Sign in on its own page, in Ichioshi's sign-in window: Ichioshi keeps that \
-                     session, not your password.",
+                    "{} You sign in on the store's page, in a window. Ichioshi keeps that session, \
+                     not your password.",
                     shop.about()
                 )));
                 b = b.push(secondary(
                     if waiting {
-                        "Signing in, in its window…".to_owned()
+                        "Waiting for you to sign in (see the window)…".to_owned()
                     } else {
                         format!("Sign in on {}'s page", shop.name())
                     },
@@ -1524,7 +1537,7 @@ impl Gui {
         }
         if s.stores_signed_in() || a.vndb.is_some() {
             c = c.push(link(
-                "Read my lists and games again",
+                "Refresh my lists and games",
                 Some(vn(VnAction::RefreshStores)),
             ));
         }
@@ -1736,7 +1749,7 @@ impl Gui {
                 .push(labels.wrap().vertical_spacing(6));
         }
         let mut foot = row![weak(
-            "Tap a choice to want it, again for those without it, again to let it go."
+            "Tap to include, tap again to exclude, and once more to clear."
         )]
         .spacing(14)
         .align_y(Alignment::Center);

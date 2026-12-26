@@ -251,7 +251,7 @@ impl App {
                 match to.map(Chapter::key) {
                     Some(k) => self.open_chapter(id, &k),
                     None if matches!(action, ReaderAction::Next) => {
-                        self.set_info("That's the last chapter there is");
+                        self.set_info("There are no more chapters");
                     }
                     None => {}
                 }
@@ -343,7 +343,7 @@ impl App {
             } else {
                 let folder = b.path.parent().map(|p| p.display().to_string());
                 self.set_info(format!(
-                    "Ichioshi reads EPUBs: open {} in another app (it's in {})",
+                    "Ichioshi reads EPUBs. Open {} in another app (it's in {})",
                     b.name,
                     folder.unwrap_or_default()
                 ));
@@ -433,7 +433,7 @@ impl App {
         }
         let token = chapter.id.clone();
         let note = crate::manga::online::Site::of(&token)
-            .map(|s| format!("Finding the pages on {}…", s.name()));
+            .map(|s| format!("Loading pages from {}…", s.name()));
         self.reader.reading = Some(Reading {
             id,
             title,
@@ -496,7 +496,7 @@ impl App {
             .map(|s| s.title().to_owned())
             .unwrap_or_default();
         self.set_info(format!(
-            "Getting chapter {key} from {}…",
+            "Loading chapter {key} from {}…",
             crate::manga::webnovel::site_of(&chapter.id)
         ));
         let http = self.http.clone();
@@ -539,7 +539,7 @@ impl App {
                 self.status = None;
                 self.open_novel(id, &key, &path);
             }
-            Err(e) => self.set_error(format!("Couldn't get chapter {key}: {e}")),
+            Err(e) => self.set_error(format!("Couldn't load chapter {key}: {e}")),
         }
     }
 
@@ -774,7 +774,7 @@ impl App {
             for (site, task) in sites.iter().copied().zip(asked) {
                 let found = task
                     .await
-                    .unwrap_or_else(|e| Err(anyhow::anyhow!("asking it stopped: {e}")));
+                    .unwrap_or_else(|e| Err(anyhow::anyhow!("the search stopped: {e}")));
                 match found {
                     Ok(list) => all.extend(list),
                     Err(e) => {
@@ -933,7 +933,7 @@ impl App {
         if self.book_kind(id) == MediaKind::Novel {
             let coming = !self.coming_wants(id).is_empty();
             return (
-                coming.then(|| "its volumes are on their way (see Downloads)".to_owned()),
+                coming.then(|| "the volumes are downloading (see Downloads)".to_owned()),
                 None,
             );
         }
@@ -957,7 +957,7 @@ impl App {
         let from = (!from.is_empty()).then(|| from.join(" · "));
         let nowhere = (!missing.is_empty()).then(|| {
             format!(
-                "Not on any site or in any torrent found: {}",
+                "Not found on any site or in any torrent: {}",
                 chapter_ranges(&missing)
             )
         });
@@ -1319,7 +1319,7 @@ impl App {
         let title = series.map(|s| s.title().to_owned()).unwrap_or_default();
         let coming = self.coming_wants(id).iter().any(|w| w.covers(&chapter));
         let count = match self.download_ready() {
-            Err(why) if !coming => Loaded::Failed(format!("It's only in a torrent, and {why}")),
+            Err(why) if !coming => Loaded::Failed(format!("This is only in a torrent, and {why}")),
             _ => Loaded::Loading,
         };
         let waiting = matches!(count, Loaded::Loading);
@@ -1334,7 +1334,7 @@ impl App {
             at: 0,
             mode,
             rtl,
-            note: Some("Getting it from a torrent: it opens once it's here…".into()),
+            note: Some("Downloading from a torrent. It'll open when it's ready…".into()),
             seq: self.reader.seq,
             moves: 0,
         });

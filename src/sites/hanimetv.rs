@@ -152,7 +152,7 @@ async fn database(s: &Session) -> Result<Arc<Vec<Doc>>> {
                 .header(REFERER, "https://hanime.tv/"),
         )
         .await?
-        .context("hanime.tv's search database isn't there")?;
+        .context("hanime.tv's search database wasn't found")?;
     let db = Arc::new(parse_database(&body)?);
     *KEPT.lock().unwrap() = Some(Kept {
         at: Instant::now(),
@@ -392,7 +392,7 @@ pub(super) async fn resolve(s: &Session, url: &str) -> Result<Resolved> {
     let status = resp.status();
     ensure!(
         status.is_success(),
-        "hanime.tv's player handshake answered {status}"
+        "hanime.tv's player handshake returned HTTP {status}"
     );
     let token = resp
         .headers()

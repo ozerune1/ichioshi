@@ -17,7 +17,7 @@ pub fn install(
     mut progress: impl FnMut(f32),
 ) -> Result<()> {
     if files::running(dir) {
-        bail!("Ichioshi is open: close it, then try again");
+        bail!("Ichioshi is open. Close it, then try again");
     }
     // An earlier install's files go first: this version's may differ.
     files::clear(dir)?;
@@ -34,7 +34,7 @@ pub fn install(
 /// touched.
 pub fn uninstall(dir: &Path, remove_data: bool, mut progress: impl FnMut(f32)) -> Result<()> {
     if files::running(dir) {
-        bail!("Ichioshi is open: close it, then try again");
+        bail!("Ichioshi is open. Close it, then try again");
     }
     progress(0.0);
     if let Ok((start_menu, desktop)) = system::shortcut_paths() {

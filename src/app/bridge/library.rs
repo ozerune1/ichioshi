@@ -40,14 +40,14 @@ pub(super) fn page(ui: &mut Ui) -> Value {
             names.push("Jellyfin");
         }
         let when = if s.refreshing {
-            "reading…".to_owned()
+            "updating…".to_owned()
         } else {
             s.refreshed
                 .map(crate::app::servers_ui::ago)
                 .unwrap_or_default()
         };
         let refresh = ui.button(
-            "Read again",
+            "Refresh",
             (s.config.any() && !s.refreshing)
                 .then(|| Action::Servers(crate::app::servers_ui::ServersAction::Refresh)),
         );

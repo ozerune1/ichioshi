@@ -110,10 +110,10 @@ pub async fn times(http: &reqwest::Client, mal: u64, episode: u32) -> Result<Vec
     } else {
         let body: Value = resp
             .error_for_status()
-            .context("AniSkip said no")?
+            .context("AniSkip refused the request")?
             .json()
             .await
-            .context("AniSkip's answer isn't JSON")?;
+            .context("AniSkip sent an unexpected response")?;
         read(&body)
     };
     KEPT.lock()

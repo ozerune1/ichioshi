@@ -71,7 +71,7 @@
   {/if}
 
   {#if page.staff.length}
-    <h2>Made by</h2>
+    <h2>Staff</h2>
     <div class="staff">
       {#each page.staff as p}<p><b>{p.name}</b> <span class="muted">{p.role}</span></p>{/each}
     </div>
@@ -91,8 +91,8 @@
       {#each page.chapters.list as c}
         <div class="chapter" class:read={c.read} class:child={c.child}>
           <button class="seen" class:on={c.read} onclick={() => press(c.mark)}
-            aria-label={c.read ? "Read: tap to mark it not read" : "Mark it read"}>✓</button>
-          {#if c.toggle}<button class="toggle" onclick={() => press(c.toggle)} aria-label={c.expanded ? "Hide its chapters" : "Show its chapters"}>{c.expanded ? "▾" : "▸"}</button>{/if}
+            aria-label={c.read ? "Mark as unread" : "Mark as read"}>✓</button>
+          {#if c.toggle}<button class="toggle" onclick={() => press(c.toggle)} aria-label={c.expanded ? "Hide chapters" : "Show chapters"}>{c.expanded ? "▾" : "▸"}</button>{/if}
           <button class="copen" onclick={() => press(c.open)}>
             <span class="cw"><span class="cl">{c.label}</span>{#if c.by}<span class="cb">{c.by}</span>{/if}</span>
             {#if c.state}<span class="cs" class:ext={c.external} class:done={c.read}>{c.state}</span>{/if}
@@ -110,7 +110,7 @@
   {#if page.volumes}
   <h2>Volumes <span class="muted small">{page.volumes.note}</span></h2>
   <form class="vsearch" onsubmit={(e) => { e.preventDefault(); if (page.volumes.search.id) press(page.volumes.search.id); }}>
-    <div class="grow"><Field f={page.volumes.query} hint="Search for its volumes" /></div>
+    <div class="grow"><Field f={page.volumes.query} hint="Search for volumes" /></div>
     <Button b={page.volumes.search} kind="secondary" />
   </form>
   {#if page.volumes.text}<p class="small" class:error={page.volumes.error} class:muted={!page.volumes.error}>{page.volumes.text}</p>{/if}
@@ -127,7 +127,7 @@
   {/if}
 
   {#if page.recommended?.length}
-    <h2>Recommended <span class="muted small">by AniList's users</span></h2>
+    <h2>Recommended <span class="muted small">by AniList users</span></h2>
     <div class="recs">
       {#each page.recommended as m (m.id)}
         <button class="rec" onclick={() => press(m.open)}>

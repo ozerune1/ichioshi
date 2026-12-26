@@ -107,7 +107,7 @@ async fn api(http: &reqwest::Client, what: &str, query: &[(&str, &str)]) -> Resu
                 bail!("{SITE}'s daily allowance for Ichioshi is used up; try again tomorrow")
             }
             "playlistNotFound" | "channelNotFound" => return Ok(Value::Null),
-            _ => bail!("{SITE} answered {status} {reason}"),
+            _ => bail!("{SITE} returned HTTP {status} {reason}"),
         }
     }
     Ok(v)
@@ -432,10 +432,10 @@ pub fn player_page(video: &str, title: &str) -> Result<String> {
 /// What YouTube's player's error means, said (`error` from its page).
 pub fn error_text(code: i64) -> &'static str {
     match code {
-        100 => "YouTube says this video is gone or private",
+        100 => "YouTube says this video was removed or is private",
         101 | 150 => {
-            "YouTube won't play this video here (its uploader's choice, or where you are); \
-             YouTube's own site might"
+            "YouTube won't play this video here (blocked by the uploader or in your region); it \
+             may still play on YouTube's site"
         }
         153 => "YouTube's player wasn't told where it's shown (no Referer); it can't play",
         5 => "This web view can't play YouTube's video",

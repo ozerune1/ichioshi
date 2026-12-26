@@ -157,7 +157,9 @@ impl App {
                     });
                 }
                 match wanted.len() {
-                    0 => self.set_info("Nothing to save: it's all here, or not on Jellyfin"),
+                    0 => self.set_info(
+                        "Nothing to save. Everything is already saved, or isn't on Jellyfin",
+                    ),
                     1 => self.set_info(format!("Saving episode {} offline", wanted[0])),
                     n => self.set_info(format!("Saving {n} episodes offline")),
                 }
@@ -181,7 +183,7 @@ impl App {
             OfflineAction::Remove { id, episode } => {
                 if self.remove_offline_copy(id, episode) {
                     self.set_info(format!(
-                        "Removed episode {episode}'s offline copy (Jellyfin still has it)"
+                        "Removed the offline copy of episode {episode} (it's still on Jellyfin)"
                     ));
                 }
             }
@@ -338,7 +340,7 @@ async fn save(
         let tried = async {
             let p = j.playable(item).await?;
             if p.size == 0 {
-                anyhow::bail!("Jellyfin doesn't say how big the file is");
+                anyhow::bail!("Jellyfin didn't report the file size");
             }
             live.len.store(p.size, Ordering::Relaxed);
             let name = p
@@ -361,7 +363,7 @@ async fn save(
                     Err(e) => return Err(e),
                 }
             }
-            Err(last.unwrap_or_else(|| anyhow::anyhow!("Jellyfin wouldn't send it")))
+            Err(last.unwrap_or_else(|| anyhow::anyhow!("Jellyfin refused the download")))
         }
         .await;
         let e = match tried {
@@ -380,7 +382,7 @@ async fn save(
         tracing::warn!("saving episode {episode} offline: {e:#}; trying again {again}");
         *live.speed.lock().unwrap() = 0.0;
         *live.note.lock().unwrap() =
-            Some(format!("{}; trying again {again}", crate::net::brief(&e)));
+            Some(format!("{}. Trying again {again}", crate::net::brief(&e)));
         repaint();
         crate::net::wait_unless(wait, &live.cancel).await;
         *live.note.lock().unwrap() = None;

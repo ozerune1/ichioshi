@@ -34,7 +34,7 @@ object GameSetup {
         RuntimeParts.download(DRIVER_PARTS.getValue(id), file) { say.say("Downloading the graphics driver ($id)…", it) }
         say.say("Unpacking the graphics driver ($id)…", null)
         if (!TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, file, into)) {
-            throw java.io.IOException("the graphics driver ($id) didn't unpack")
+            throw java.io.IOException("couldn't unpack the graphics driver ($id)")
         }
     }
 
@@ -68,7 +68,7 @@ object GameSetup {
 
         // Direct3D through DXVK (its DLLs into the prefix): the one that
         // works with the GPU's driver.
-        say.say("Setting up its graphics…", null)
+        say.say("Setting up graphics…", null)
         if (container.getExtra("ichioshiDxvk") != graphics.dxvk) {
             Graphics.dxvk(context, File(root, ImageFs.WINEPREFIX + "/drive_c/windows"), graphics.dxvk, say)
             container.putExtra("ichioshiDxvk", graphics.dxvk)

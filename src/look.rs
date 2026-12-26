@@ -90,7 +90,7 @@ macro_rules! looks {
 }
 
 looks! {
-    Studio "studio" "Studio" "Ichioshi's own: quiet, violet on ink"
+    Studio "studio" "Studio" "The original look: quiet, violet on ink"
         [0x0d0f_14ff 0x1114_1bff 0x171b_24ff 0x1f24_30ff 0x171b_24ff
          0x272d_3bff 0xe9ec_f3ff 0x8b94_a8ff 0x5a62_74ff
          0x8b7c_ffff 0x5b8c_ffff 0xffff_ffff

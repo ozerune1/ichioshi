@@ -20,11 +20,7 @@ pub struct Challenge(pub &'static str);
 
 impl std::fmt::Display for Challenge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} is showing a bot check (a browser challenge); try again later",
-            self.0
-        )
+        write!(f, "{} requires a browser check; try again later", self.0)
     }
 }
 
@@ -228,7 +224,7 @@ impl Session {
         }
         ensure!(
             status.is_success(),
-            "{} answered {status} for {url}",
+            "{} returned HTTP {status} for {url}",
             self.site
         );
         Ok(Some(body))

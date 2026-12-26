@@ -126,11 +126,14 @@ pub fn unpack(archive: &Path, into: &Path, passwords: &[String]) -> Result<()> {
         }
     }
     if let Some(e) = opened {
-        return Err(e.context("its password opened it, but it couldn't be unpacked"));
+        return Err(e.context("the password worked, but the archive couldn't be unpacked"));
     }
     Err(plain.context(format!(
-        "it has a password, and none of the {} Ichioshi tried opened it",
-        passwords.len()
+        "the archive needs a password, and {}",
+        match passwords.len() {
+            1 => "the one Ichioshi tried didn't work".to_owned(),
+            n => format!("none of the {n} Ichioshi tried worked"),
+        }
     )))
 }
 
@@ -161,7 +164,7 @@ fn unpack_here(archive: &Path, into: &Path, form: Form, password: Option<&str>) 
     match form {
         Form::Zip => {
             let mut zip = zip::ZipArchive::new(std::fs::File::open(archive)?)
-                .context("its zip isn't readable")?;
+                .context("couldn't read the zip")?;
             for i in 0..zip.len() {
                 let mut entry = match password {
                     Some(p) => zip.by_index_decrypt(i, p.as_bytes())?,
@@ -211,12 +214,12 @@ fn unpack_here(archive: &Path, into: &Path, form: Form, password: Option<&str>) 
                     Ok(true)
                 },
             )
-            .context("its 7z isn't readable")
+            .context("couldn't read the 7z")
         }
         Form::Rar => unrar(archive, into, password),
         Form::Disc => with_tools(archive, into, None)
-            .context("its disc image couldn't be opened (that needs 7-Zip or bsdtar)"),
-        _ => bail!("it isn't an archive"),
+            .context("couldn't open the disc image (this needs 7-Zip or bsdtar)"),
+        _ => bail!("this isn't an archive"),
     }
 }
 
@@ -229,7 +232,7 @@ fn unrar(archive: &Path, into: &Path, password: Option<&str>) -> Result<()> {
         Err(e) => e,
     };
     if cfg!(target_os = "android") {
-        return Err(own.context("its RAR archive couldn't be unpacked"));
+        return Err(own.context("couldn't unpack the RAR archive"));
     }
     tracing::warn!("unpacking a RAR here: {own:#}; trying this computer's tools");
     with_tools(archive, into, password).map_err(|e| e.context(format!("{own:#}")))
@@ -244,12 +247,15 @@ fn rar_options(password: Option<&str>) -> rars::ArchiveReadOptions<'_> {
 /// beside it, named either way RAR names them (".part2.rar", or ".r00").
 fn rar_volumes(archive: &Path, password: Option<&str>) -> Result<Vec<rars::Archive>> {
     let read = |p: &Path| rars::ArchiveReader::read_path_with_options(p, rar_options(password));
-    let first = read(archive).context("its RAR isn't readable")?;
+    let first = read(archive).context("couldn't read the RAR archive")?;
     if !first.is_volume() {
         return Ok(vec![first]);
     }
     if let Some(i) = first.volume_index().filter(|i| *i > 0) {
-        bail!("it's part {} of a game in parts, not its first", i + 1);
+        bail!(
+            "this is part {} of a multi-part archive; choose the first part instead",
+            i + 1
+        );
     }
     let width = rars::volume_name::part_width(archive);
     let mut all = vec![first];
@@ -261,7 +267,9 @@ fn rar_volumes(archive: &Path, password: Option<&str>) -> Result<Vec<rars::Archi
         let Some(next) = next.filter(|p| p.is_file()) else {
             break;
         };
-        all.push(read(&next).with_context(|| format!("its part {} isn't readable", i + 1))?);
+        all.push(
+            read(&next).with_context(|| format!("couldn't read part {} of the archive", i + 1))?,
+        );
     }
     Ok(all)
 }
@@ -420,11 +428,12 @@ fn unrar_here(archive: &Path, into: &Path, password: Option<&str>) -> Result<()>
             Ok(())
         },
     )
-    .context("its RAR couldn't be unpacked")
+    .context("couldn't unpack the RAR archive")
     .map_err(|e| {
         if alone {
             e.context(
-                "it's the first part of a game in parts, and its other parts weren't beside it",
+                "this is the first part of a multi-part archive, and the other parts weren't next \
+                 to it",
             )
         } else {
             e
@@ -520,8 +529,8 @@ fn with_tools(archive: &Path, into: &Path, password: Option<&str>) -> Result<()>
         }
     }
     match (tried, rar) {
-        (true, true) => bail!("this computer's tools couldn't unpack its RAR archive"),
-        (true, false) => bail!("this computer's tools couldn't unpack it"),
+        (true, true) => bail!("the tools on this computer couldn't unpack the RAR archive"),
+        (true, false) => bail!("the tools on this computer couldn't unpack it"),
         (false, true) => bail!("unpacking RAR archives needs unrar or 7-Zip on this computer"),
         (false, false) => bail!("unpacking it needs 7-Zip on this computer"),
     }
@@ -577,7 +586,8 @@ pub fn silent_args(form: Form, dir: &str) -> Vec<String> {
 pub fn run_installer(installer: &Path, dir: &Path, starts: &Starts) -> Result<()> {
     if cfg!(target_os = "android") {
         bail!(
-            "installers can't be run on the phone yet: install it on a computer, or use its archive"
+            "installers can't be run on the phone yet; install it on a computer, or use an archive \
+             instead"
         );
     }
     let form = form_of(installer)?;
@@ -588,9 +598,9 @@ pub fn run_installer(installer: &Path, dir: &Path, starts: &Starts) -> Result<()
         Starts::Under(make) => make(installer)?,
     };
     c.args(&args);
-    let status = c.status().context("its installer didn't start")?;
+    let status = c.status().context("the installer didn't start")?;
     if !status.success() {
-        bail!("its installer stopped ({status})");
+        bail!("the installer stopped ({status})");
     }
     Ok(())
 }
@@ -604,7 +614,7 @@ pub fn set_up(file: &Path, dir: &Path, starts: &Starts, passwords: &[String]) ->
         return run_installer(file, dir, starts);
     }
     if form == Form::Other {
-        bail!("its file isn't an archive or an installer Ichioshi knows");
+        bail!("the file isn't an archive or installer Ichioshi supports");
     }
     let unpacked = dir.with_extension("unpacking");
     let _ = std::fs::remove_dir_all(&unpacked);
@@ -636,7 +646,7 @@ pub fn patch(file: &Path, game: &Path, starts: &Starts, passwords: &[String]) ->
         return run_installer(file, game, starts);
     }
     if form == Form::Other {
-        bail!("the patch's file isn't an archive or an installer Ichioshi knows");
+        bail!("the patch's file isn't an archive or installer Ichioshi supports");
     }
     let unpacked = game.with_extension("patching");
     let _ = std::fs::remove_dir_all(&unpacked);
@@ -1229,8 +1239,8 @@ pub fn take_installed(
         }
     }
     let (found, program) = installed_since(&roots, since, title).context(
-        "its installer closed, and nothing it installed has a program to start the game \
-         (installed where Ichioshi looks: the game's folder, drive D: on the phone, or Program Files)",
+        "the installer closed, but no program to start the game was found (Ichioshi checks the \
+         game's folder, drive D: on the phone, and Program Files)",
     )?;
     tracing::info!("its installer put the game in {}", found.display());
     if let Ok(rel) = found.strip_prefix(game) {
@@ -1456,7 +1466,7 @@ pub fn what_is_in(dir: &Path) -> String {
         .collect();
     top.sort();
     if top.is_empty() {
-        return "its folder is empty".into();
+        return "the folder is empty".into();
     }
     let programs: Vec<String> = (files_in(dir).iter())
         .filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
@@ -1466,7 +1476,7 @@ pub fn what_is_in(dir: &Path) -> String {
             None => rel.display().to_string(),
         })
         .collect();
-    let mut said = format!("its folder has {}", list(top));
+    let mut said = format!("the folder has {}", list(top));
     if programs.is_empty() {
         said.push_str("; no Windows program in it");
     } else {
@@ -1837,7 +1847,7 @@ mod tests {
         assert_eq!(guess_exe(&game, "Lamp"), None);
         assert_eq!(
             what_is_in(&game),
-            "its folder has Site/, Visit the site.url; its programs: \
+            "the folder has Site/, Visit the site.url; its programs: \
              Site/Lamp Street/a/b/c/d/Lamp.exe (too far down), \
              Site/setup.exe (a setup's or a helper's name)"
         );
@@ -1845,11 +1855,11 @@ mod tests {
         put("readme.txt");
         assert_eq!(
             what_is_in(&game),
-            "its folder has readme.txt; no Windows program in it"
+            "the folder has readme.txt; no Windows program in it"
         );
         std::fs::remove_dir_all(&game).unwrap();
         std::fs::create_dir_all(&game).unwrap();
-        assert_eq!(what_is_in(&game), "its folder is empty");
+        assert_eq!(what_is_in(&game), "the folder is empty");
     }
 
     /// A release of a game's installer (its setup at the top, its data
@@ -2042,7 +2052,7 @@ mod tests {
         put(&empty.join("setup.exe"), b"MZ");
         let e = take_installed_or_own(&empty, Some(&drive_c), SystemTime::now(), "Lamp Street")
             .unwrap_err();
-        assert!(format!("{e:#}").contains("its installer closed"), "{e:#}");
+        assert!(format!("{e:#}").contains("the installer closed"), "{e:#}");
         let tool = dir.path().join("Tool");
         put(&tool.join("Install Fonts.exe"), b"MZ fonts");
         put(&tool.join("Lamp Street/lamp.exe"), b"MZ the game");
@@ -2659,18 +2669,15 @@ mod tests {
         );
         assert!(
             e.starts_with(
-                "its password opened it, but it couldn't be unpacked: it's the first part"
-            ) && e.contains("other parts weren't beside it"),
+                "the password worked, but the archive couldn't be unpacked: this is the first part"
+            ) && e.contains("other parts weren't next to it"),
             "{e}"
         );
         let e = format!(
             "{:#}",
             unpack(&files[1], &dir.path().join("o2"), &pw).unwrap_err()
         );
-        assert!(
-            e.contains("it's part 2 of a game in parts, not its first"),
-            "{e}"
-        );
+        assert!(e.contains("this is part 2 of a multi-part archive"), "{e}");
     }
 
     /// An archive with a password (as download sites post games): opened
@@ -2713,7 +2720,7 @@ mod tests {
             let none = dir.path().join(format!("none{i}"));
             let e = unpack(a, &none, &tried[..1]).unwrap_err();
             assert!(
-                format!("{e:#}").contains("none of the 1 Ichioshi tried"),
+                format!("{e:#}").contains("the one Ichioshi tried didn't work"),
                 "{a:?}: {e:#}"
             );
             assert!(unpack(a, &none, &[]).is_err(), "{a:?}");

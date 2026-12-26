@@ -357,7 +357,7 @@ impl App {
 
     fn drive_sign_in_expired(&mut self) {
         self.drive.sign_out_locally();
-        self.set_error("Google no longer accepts the saved sign-in; sign in to Google Drive again");
+        self.set_error("Google no longer accepts the saved sign-in. Sign in to Google Drive again");
     }
 
     pub(super) fn drive_load_client(&mut self) {
@@ -537,7 +537,9 @@ impl App {
             return;
         };
         if self.drive.upload.as_ref().is_some_and(UploadRun::running) {
-            self.set_error("An upload is already running; wait for it or cancel it first");
+            self.set_error(
+                "An upload is already running. Wait for it to finish or cancel it first",
+            );
             return;
         }
         let items = self.playlist.items.clone();
@@ -698,8 +700,8 @@ pub(super) const SETUP_STEPS: [&str; 7] = [
      Without publishing, Google signs you out every 7 days.",
     "5. Google Auth Platform → Clients → Create client: choose “Desktop app”, create it, and download its JSON file.",
     "6. Click “Load client file…” above, choose that JSON file, then sign in.",
-    "7. Google will say it hasn't verified the app. That's expected for an app you set up yourself: \
-     click Advanced, then “Go to (your app name) (unsafe)”, and allow access to Drive.",
+    "7. Google will say it hasn't verified the app. That's expected for an app you set up \
+     yourself. Click Advanced, then “Go to (your app name) (unsafe)”, and allow access to Drive.",
 ];
 
 /// "1234…apps.googleusercontent.com" → "1234…".

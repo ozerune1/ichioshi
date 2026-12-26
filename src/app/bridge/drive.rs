@@ -55,7 +55,7 @@ pub(super) fn items(ui: &mut Ui, playlist: bool) -> Vec<Value> {
         let cancel = ui.button("Cancel", Some(Action::DriveCancelSignIn));
         let mut items = vec![
             said(
-                "Finish signing in in your browser, then come back to Ichioshi…",
+                "Finish signing in using your browser, then come back to Ichioshi…",
                 "muted",
             ),
             buttons(vec![cancel], false),
@@ -114,14 +114,14 @@ pub(super) fn items(ui: &mut Ui, playlist: bool) -> Vec<Value> {
     let already = upload.is_some_and(|r| matches!(r.result, Some(Ok(_))) && r.items == *list);
     if playlist && !list.is_empty() && !already {
         items.push(said(
-            "Each episode goes up as a file of its own, numbered “1) title” in playlist \
-             order, in a new folder named after the date and time. Nothing is zipped.",
+            "Each episode is uploaded as a separate file, numbered “1) title” in playlist order, \
+             in a new folder named after the date and time. Nothing is zipped.",
             "faint",
         ));
         let why = if d.account.folder.is_none() {
             Some("Choose the folder to upload to first")
         } else if list.iter().any(|i| !i.path.is_file()) {
-            Some("A file is missing: remove or re-add it")
+            Some("A file is missing. Remove it or add it again.")
         } else {
             None
         };
@@ -168,8 +168,8 @@ fn setup(ui: &mut Ui) -> Vec<Value> {
     let use_typed = can.then(|| ui.edit(use_typed_client));
     vec![
         text(
-            "To upload, Ichioshi needs an OAuth client from your own Google Cloud project \
-             (a one-time setup).",
+            "To upload, Ichioshi needs an OAuth client from your Google Cloud project (a one-time \
+             setup).",
         ),
         link(
             ui,
@@ -178,12 +178,12 @@ fn setup(ui: &mut Ui) -> Vec<Value> {
         ),
         boxed(steps),
         said(
-            "Steps 1–5 are easier on a computer: then put the JSON file on the phone, or \
-             type its ID and secret below.",
+            "Steps 1–5 are easier on a computer. Afterwards, copy the JSON file to your phone, or \
+             type the client ID and secret below.",
             "faint",
         ),
         buttons(vec![choose], true),
-        said("Or type the client's ID and secret:", "faint"),
+        said("Or enter the client ID and secret:", "faint"),
         field(
             ui,
             "Client ID",
@@ -221,7 +221,9 @@ fn use_typed_client(app: &mut App) {
     let id = app.drive.typed.id.trim().to_owned();
     let secret = app.drive.typed.secret.trim().to_owned();
     if !id.ends_with(".apps.googleusercontent.com") {
-        app.set_error("That isn't a Google client ID: it ends in “.apps.googleusercontent.com”");
+        app.set_error(
+            "That isn't a Google client ID. It should end in “.apps.googleusercontent.com”",
+        );
         return;
     }
     app.drive.typed = OAuthClient::default();
@@ -264,7 +266,7 @@ pub(super) fn client_picked(app: &mut App, failed: Vec<String>, other: Vec<Strin
             .and_then(|t| OAuthClient::from_json(&t).map_err(|e| format!("{e:#}"))),
         None if !failed.is_empty() => Err(failed.join("; ")),
         None if !other.is_empty() => Err(format!(
-            "“{}” isn't a JSON file; choose the client's .json file",
+            "“{}” isn't a JSON file. Choose the client's .json file",
             other.join("”, “")
         )),
         None => Err("no file chosen".to_owned()),
@@ -294,7 +296,7 @@ pub(super) fn browser(ui: &mut Ui) -> Value {
     match &b.entries {
         None => items.push(said("Loading…", "muted")),
         Some(Err(e)) => items.push(said(e.clone(), "error")),
-        Some(Ok(list)) if list.is_empty() => items.push(said("No folders in here.", "muted")),
+        Some(Ok(list)) if list.is_empty() => items.push(said("No folders here.", "muted")),
         Some(Ok(list)) => {
             for entry in list {
                 let id = ui.act(Action::DriveBrowseInto(entry.clone()));
@@ -303,7 +305,7 @@ pub(super) fn browser(ui: &mut Ui) -> Value {
         }
     }
     items.push(said(
-        "Or paste a folder's link (e.g. one shared with you):",
+        "Or paste a folder link (such as one shared with you):",
         "faint",
     ));
     items.push(field(
@@ -572,7 +574,7 @@ mod tests {
         ];
         browser_for_test(&mut app.drive, &in_anime, Vec::new());
         let v = view(&app, &mut core.handles);
-        assert!(v["dialog"].to_string().contains("No folders in here."));
+        assert!(v["dialog"].to_string().contains("No folders here."));
         press(&mut app, &mut core, "Upload to “Anime”");
         assert!(app.drive.browser.is_none());
         assert_eq!(

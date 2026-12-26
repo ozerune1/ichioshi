@@ -81,7 +81,7 @@ object SteamWindows {
         val ours = File(driveC(container), "ichioshi").apply { mkdirs() }
         File(ours, "SteamSetup.exe").delete()
         client(ctx, container, say)
-        say("Putting the game in Steam's library…", null)
+        say("Adding the game to Steam's library…", null)
         link(ctx, container, appId, gameDir)
         passSignIn(ctx, container)
         serviceOff(container)
@@ -131,7 +131,7 @@ object SteamWindows {
             JSONObject()
         }
         val listText = try {
-            say("Checking Steam's client…", null)
+            say("Checking the Steam client…", null)
             fetchText(CLIENT_HOST + CLIENT_LIST)
         } catch (e: Exception) {
             if (installed(container)) {
@@ -139,17 +139,17 @@ object SteamWindows {
                 browserStack(steam)
                 return
             }
-            throw java.io.IOException("Couldn't get Steam's client from Valve: ${e.message}", e)
+            throw java.io.IOException("Couldn't download the Steam client from Valve: ${e.message}", e)
         }
         val list = clientPackages(listText)
-        if (list.isEmpty()) throw java.io.IOException("Valve's list of Steam's packages was empty")
+        if (list.isEmpty()) throw java.io.IOException("Valve's list of Steam packages was empty")
         // (Those not put in, or changed since; all of them over a 32-bit
         // client from before.)
         val wanted = list.filter { (name, p) -> !installed(container) || had.optString(name) != p.sha2 }
         val total = wanted.sumOf { it.second.size }.coerceAtLeast(1)
         var done = 0L
         val first = !installed(container)
-        val what = if (first) "Getting Steam (the first time)" else "Updating Steam"
+        val what = if (first) "Downloading Steam" else "Updating Steam"
         val cache = File(ctx.cacheDir, "steam-client").apply { mkdirs() }
         for ((name, p) in wanted) {
             val zip = File(cache, p.file)
@@ -168,12 +168,12 @@ object SteamWindows {
             }
             if (sha != p.sha2) {
                 zip.delete()
-                throw java.io.IOException("Steam's package $name didn't download right (its checksum)")
+                throw java.io.IOException("the Steam package $name is damaged (wrong checksum)")
             }
             say("$what: unpacking…", done.toFloat() / total)
             if (unzip(zip, steam) == 0) {
                 zip.delete()
-                throw java.io.IOException("Steam's package $name had nothing in it Ichioshi could unpack")
+                throw java.io.IOException("couldn't unpack the Steam package $name")
             }
             zip.delete()
             had.put(name, p.sha2)
@@ -317,7 +317,7 @@ object SteamWindows {
         c.connectTimeout = 30_000
         c.readTimeout = 60_000
         try {
-            if (c.responseCode !in 200..299) throw java.io.IOException("Valve's server answered ${c.responseCode}")
+            if (c.responseCode !in 200..299) throw java.io.IOException("Valve's server returned HTTP ${c.responseCode}")
             return c.inputStream.bufferedReader().readText()
         } finally {
             c.disconnect()
@@ -350,7 +350,7 @@ object SteamWindows {
             Log.w(TAG, "app $appId's details from Steam", e)
             null
         } ?: saved.takeIf { it.isFile }?.let { fromJson(JSONObject(it.readText())) }
-            ?: throw java.io.IOException("Couldn't ask Steam about the game: connect to the internet and try again")
+            ?: throw java.io.IOException("Couldn't load the game's details from Steam. Check your connection and try again")
         val common = File(steamapps, "common").apply { mkdirs() }
         val linkFile = File(common, info.installDir)
         val path = linkFile.toPath()

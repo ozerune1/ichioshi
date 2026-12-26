@@ -739,8 +739,8 @@ impl Coverage<'_> {
         match self {
             Coverage::Nothing(why) => (*why).to_owned(),
             Coverage::Loading => "Reading the release's files…".to_owned(),
-            Coverage::Failed(e) => format!("Couldn't read the release: {e}"),
-            _ => "The release doesn't have this episode; pick another one below".to_owned(),
+            Coverage::Failed(e) => format!("Couldn't load the release: {e}"),
+            _ => "This release doesn't have this episode. Choose another one below".to_owned(),
         }
     }
 }
@@ -1191,7 +1191,8 @@ impl App {
         });
         match (server, &result) {
             (Some(server), Ok(())) if stopped == 0 => self.set_info(format!(
-                "Removed {title} from your library (it's still in {server}, and won't come back here from it)"
+                "Removed {title} from your library. It's still in {server}, but won't be added \
+                 back here"
             )),
             _ => self.say_removed(&title, "your library", stopped, result),
         }
@@ -1438,7 +1439,7 @@ impl App {
             Plan::Files(listing, mut files) => {
                 let hash = crate::engine::info_hash_of(&listing.torrent_bytes).unwrap_or_default();
                 if self.usenet.active() && self.usenet.links(&hash).is_none() {
-                    self.set_info("Still checking whether it's on Usenet; try again in a moment");
+                    self.set_info("Still checking Usenet. Try again in a moment");
                     return;
                 }
                 // Keep what's already downloading from this torrent.

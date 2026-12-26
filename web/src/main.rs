@@ -350,7 +350,7 @@ fn main() {
                 if let Some(mode) = &read {
                     // (The store's check wanting you: shown.)
                     if checking && !shown && !quiet && began.elapsed() > Duration::from_secs(8) {
-                        window.set_title(&format!("{title}: the store's check"));
+                        window.set_title(&format!("{title}: browser check"));
                         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                         if offscreen.is_some() {
                             use tao::platform::unix::WindowExtUnix;
@@ -397,13 +397,15 @@ fn main() {
                         }
                         // (A page, not a file, a while after and nothing
                         // downloading: said.)
-                        if !saving.get() && loaded.get() && !checking && !url.starts_with("about:") {
+                        if !saving.get() && loaded.get() && !checking && !url.starts_with("about:")
+                        {
                             let since = *page_since.get_or_insert_with(Instant::now);
                             if since.elapsed() > Duration::from_secs(15) {
                                 let t = page_title.borrow().clone();
                                 println!(
                                     "{}",
-                                    json!({"url": url, "error": format!("it showed a page, not a file ({t})")})
+                                    json!({"url": url, "error": format!("it showed a page instead \
+                                                                         of a file ({t})")})
                                 );
                                 *flow = ControlFlow::Exit;
                             }
@@ -493,11 +495,7 @@ fn main() {
                     if mode == "download" {
                         if let Ok(file) = file_rx.try_recv() {
                             ask(&[("userAgent", "navigator.userAgent")]);
-                            said = Some((
-                                json!({"url": url, "download": file}),
-                                Instant::now(),
-                                1,
-                            ));
+                            said = Some((json!({"url": url, "download": file}), Instant::now(), 1));
                             return;
                         }
                         // (A page, not a file, a while after: said.)
@@ -507,7 +505,8 @@ fn main() {
                                 let t = page_title.borrow().clone();
                                 println!(
                                     "{}",
-                                    json!({"url": url, "error": format!("it showed a page, not a file ({t})")})
+                                    json!({"url": url, "error": format!("it showed a page instead \
+                                                                         of a file ({t})")})
                                 );
                                 *flow = ControlFlow::Exit;
                             }
@@ -538,7 +537,9 @@ fn main() {
                 } else if leave {
                     seen && !has
                         && !url.starts_with("about:")
-                        && back_on.as_ref().is_none_or(|h| host_of(&url).as_ref() == Some(h))
+                        && back_on
+                            .as_ref()
+                            .is_none_or(|h| host_of(&url).as_ref() == Some(h))
                 } else {
                     has
                 };

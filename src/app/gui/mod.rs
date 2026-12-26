@@ -447,7 +447,9 @@ impl Gui {
                         Some(text) if !text.trim().is_empty() => {
                             return self.update(f(text.trim().to_owned()));
                         }
-                        _ => self.app.set_error("Nothing to paste: copy something first"),
+                        _ => self
+                            .app
+                            .set_error("Nothing to paste. Copy something first."),
                     }
                     Task::none()
                 }
@@ -1040,7 +1042,9 @@ impl Gui {
         };
         self.close_web_player();
         let opened = crate::web_sign_in::window_program()
-            .ok_or_else(|| "Ichioshi's web window (ichioshi-web) isn't beside the app".to_owned())
+            .ok_or_else(|| {
+                "Ichioshi's web window (ichioshi-web) is missing from the app's folder".to_owned()
+            })
             .and_then(|program| {
                 web_player::WebPlayer::open(&program, &p.url, &title, start, id, Some(episode))
             });
@@ -1119,7 +1123,7 @@ impl Gui {
     fn play_trailer(&mut self, id: u64) -> Task<Message> {
         if self.app.trailer(id).is_none() {
             self.app
-                .set_error("Neither AniList nor MyAnimeList has a trailer for it");
+                .set_error("Neither AniList nor MyAnimeList has a trailer for this");
             return Task::none();
         }
         if !crate::app::trailer_ui::in_app() {
@@ -1174,7 +1178,7 @@ impl Gui {
         let Some(trailer) = self.app.trailer_to_get(id) else {
             if let Some(why) = why {
                 self.app
-                    .set_error(format!("Couldn't get its trailer: {why}"));
+                    .set_error(format!("Couldn't load the trailer: {why}"));
             }
             return Task::none();
         };
@@ -1185,12 +1189,12 @@ impl Gui {
                 self.app.ctx.open_url(&trailer.page());
                 match why {
                     Some(why) => self.app.set_error(format!(
-                        "Couldn't get its trailer ({why}): it's open on {} instead",
+                        "Couldn't load the trailer ({why}), so it's open on {} instead",
                         trailer.site_name()
                     )),
                     None => self
                         .app
-                        .set_info(format!("Its trailer is open on {}", trailer.site_name())),
+                        .set_info(format!("The trailer is open on {}", trailer.site_name())),
                 }
                 Task::none()
             }
@@ -1208,7 +1212,7 @@ impl Gui {
     ) -> Task<Message> {
         if let Err(e) = crate::android::view(&page, None) {
             self.app
-                .set_error(format!("Couldn't open its trailer: {e}"));
+                .set_error(format!("Couldn't open the trailer: {e}"));
         }
         Task::none()
     }
@@ -1222,7 +1226,7 @@ impl Gui {
         page: String,
         why: Option<String>,
     ) -> Task<Message> {
-        self.app.set_info("Opening its trailer…");
+        self.app.set_info("Opening the trailer…");
         let title = title.to_owned();
         Task::perform(self.app.youtube_player_task(video, &title), move |result| {
             Message::Trailer {
@@ -1254,7 +1258,7 @@ impl Gui {
         self.close_web_player();
         let opened = served.and_then(|url| {
             let program = crate::web_sign_in::window_program().ok_or_else(|| {
-                "Ichioshi's web window (ichioshi-web) isn't beside the app".to_owned()
+                "Ichioshi's web window (ichioshi-web) is missing from the app's folder".to_owned()
             })?;
             web_player::WebPlayer::open(&program, &url, title, 0.0, 0, None)
         });
@@ -1271,9 +1275,9 @@ impl Gui {
         };
         match why {
             Some(why) => self.app.set_error(format!(
-                "Couldn't get its trailer ({why}): it {place} instead"
+                "Couldn't load the trailer ({why}), so it {place} instead"
             )),
-            None => self.app.set_info(format!("Its trailer {place}")),
+            None => self.app.set_info(format!("The trailer {place}")),
         }
         Task::none()
     }
@@ -1309,7 +1313,7 @@ impl Gui {
                 .app
                 .set_info(format!("Episode {episode} is open in your player app")),
             Err(e) => self.app.set_error(format!(
-                "Couldn't open it: {e} (install a player app, like VLC or mpv)"
+                "Couldn't open it: {e}. Install a player app such as VLC or mpv."
             )),
         }
         let _ = id;
@@ -1376,12 +1380,12 @@ impl Gui {
             .and_then(|s| s.remote.as_ref()?.episodes.get(&episode)?.jellyfin.clone());
         let Some(item) = item else {
             self.app.set_error(format!(
-                "Jellyfin doesn't have episode {episode} (yet: it shows up once Jellyfin has \
-                 scanned it)"
+                "Jellyfin doesn't have episode {episode} yet. It'll appear after Jellyfin's next \
+                 library scan"
             ));
             return Task::none();
         };
-        self.app.set_info("Opening it from Jellyfin…");
+        self.app.set_info("Opening from Jellyfin…");
         Task::perform(
             async move {
                 j.playable(&item)
@@ -1551,7 +1555,7 @@ impl Gui {
                     return Task::none();
                 }
                 Msg::Speed(_) => {
-                    self.app.set_info("The host sets the speed");
+                    self.app.set_info("The host controls the speed");
                     return Task::none();
                 }
                 Msg::Ended => {

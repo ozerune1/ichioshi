@@ -318,7 +318,7 @@ impl Gui {
             row![
                 column![
                     title_or(text("Theme").size(22).font(bold()).color(ink()).into()),
-                    weak("How Ichioshi looks. Everything stays where it is."),
+                    weak("Changes how Ichioshi looks. The layout stays the same."),
                 ]
                 .spacing(4)
                 .width(Fill),

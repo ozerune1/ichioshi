@@ -58,20 +58,20 @@ impl Gui {
         .spacing(14);
         let body: Element<'_, Message> = match d.threads.get(&d.site) {
             None | Some(Loaded::Loading) => weak(format!(
-                "Finding episode {}'s thread on {}…",
+                "Finding the episode {} thread on {}…",
                 d.episode,
                 d.site.name()
             ))
             .into(),
-            Some(Loaded::Failed(e)) => error_text(format!("Couldn't read it: {e}")).into(),
+            Some(Loaded::Failed(e)) => error_text(format!("Couldn't load it: {e}")).into(),
             Some(Loaded::Ready(None)) => column![
                 body(format!(
-                    "{} has no thread for episode {} (none titled with it).",
+                    "{} doesn't have a thread for episode {}.",
                     d.site.name(),
                     d.episode
                 )),
                 link(
-                    format!("Look on {} ↗", d.site.name()),
+                    format!("Search on {} ↗", d.site.name()),
                     Some(open_url(match d.site {
                         Site::AniList => format!("https://anilist.co/anime/{}", d.anilist_id),
                         Site::Mal => match self.app.mal_id(d.anilist_id) {
@@ -121,9 +121,9 @@ impl Gui {
             row![
                 field(
                     if d.reply_to.is_some() {
-                        "Your reply (Markdown works; ~!spoilers!~ hide spoilers)"
+                        "Your reply (supports Markdown; ~!spoiler!~ hides spoilers)"
                     } else {
-                        "Add a comment (Markdown works; ~!spoilers!~ hide spoilers)"
+                        "Add a comment (supports Markdown; ~!spoiler!~ hides spoilers)"
                     },
                     &d.draft
                 )

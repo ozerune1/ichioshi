@@ -125,7 +125,7 @@ async fn fetch_page(
 }
 
 fn decode(bytes: &[u8]) -> Result<Arc<Decoded>, String> {
-    let img = image::load_from_memory(bytes).map_err(|e| format!("couldn't read the page: {e}"))?;
+    let img = image::load_from_memory(bytes).map_err(|e| format!("couldn't load the page: {e}"))?;
     let img = if img.width() > MAX_WIDTH {
         img.resize(MAX_WIDTH, u32::MAX, image::imageops::FilterType::Triangle)
     } else {
@@ -301,7 +301,7 @@ impl Gui {
         }
         bar = bar.push(text(clip(&label, 48)).size(14).font(semi()).color(ink()));
         if r.saved {
-            bar = bar.push(text("saved here").size(12).color(green()));
+            bar = bar.push(text("saved").size(12).color(green()));
         }
         bar = bar.push(space::horizontal());
         if let Some(n) = n {
@@ -333,7 +333,7 @@ impl Gui {
             .push(small("Chapter ›", Some(reader(ReaderAction::Next))))
             .push(small(
                 if self.fullscreen {
-                    "Leave full screen"
+                    "Exit full screen"
                 } else {
                     "Full screen"
                 },
@@ -351,13 +351,13 @@ impl Gui {
                 weak(
                     r.note
                         .clone()
-                        .unwrap_or_else(|| "Finding the pages on MangaDex…".into()),
+                        .unwrap_or_else(|| "Loading pages from MangaDex…".into()),
                 )
                 .into(),
             ),
             Loaded::Failed(e) => center(
                 column![
-                    error_text(format!("Couldn't get the pages: {e}")),
+                    error_text(format!("Couldn't load the pages: {e}")),
                     secondary("Try again", Some(reader(ReaderAction::Retry))),
                 ]
                 .spacing(10)
@@ -515,7 +515,7 @@ impl Gui {
                     Some(reader(ReaderAction::Next)),
                 ))
             }
-            None => c = c.push(weak("That's the last chapter there is.")),
+            None => c = c.push(weak("There are no more chapters.")),
         }
         c = c.push(link("Back to the manga", Some(reader(ReaderAction::Close))));
         container(c).center_x(Fill).padding([80, 20]).into()

@@ -324,7 +324,7 @@ impl App {
                 self.manage_do(move |arr, _| async move {
                     arr.save_owner(&record, false).await?;
                     Ok(format!(
-                        "{} {} watching for it",
+                        "{} {} monitoring it",
                         kind.name(),
                         if on { "is" } else { "stopped" }
                     ))
@@ -374,10 +374,10 @@ impl App {
                         }
                     }
                     Ok(match (n, on) {
-                        (1, true) => "Watching for the episode".to_owned(),
-                        (1, false) => "Not watching for the episode".to_owned(),
-                        (n, true) => format!("Watching for {n} episodes"),
-                        (n, false) => format!("Not watching for {n} episodes"),
+                        (1, true) => "Monitoring the episode".to_owned(),
+                        (1, false) => "No longer monitoring the episode".to_owned(),
+                        (n, true) => format!("Monitoring {n} episodes"),
+                        (n, false) => format!("No longer monitoring {n} episodes"),
                     })
                 });
             }
@@ -506,7 +506,7 @@ impl App {
                 self.manage_do(move |arr, _| async move {
                     arr.save_owner(&r, move_files).await?;
                     Ok(if move_files {
-                        "Saved; its files are moving".to_owned()
+                        "Saved. The files are being moved".to_owned()
                     } else {
                         "Saved".to_owned()
                     })
@@ -540,7 +540,7 @@ impl App {
                     None => Vec::new(),
                 };
                 if ids.is_empty() {
-                    self.set_info("Nothing missing to search for");
+                    self.set_info("No missing episodes to search for");
                     return;
                 }
                 let marks = Monitored {
@@ -586,7 +586,7 @@ impl App {
                     })
                     .await?;
                     Ok(format!(
-                        "{} is refreshing it and scanning its files",
+                        "{} is refreshing it and scanning files",
                         kind.name()
                     ))
                 });

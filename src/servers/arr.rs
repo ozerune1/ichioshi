@@ -271,9 +271,9 @@ impl Arr {
                 .or_else(|| body["message"].as_str())
                 .map(str::to_owned);
             match (status.as_u16(), why) {
-                (401, _) => bail!("{name} refused the API key (HTTP 401)"),
+                (401, _) => bail!("{name} rejected the API key (HTTP 401)"),
                 (_, Some(why)) => bail!("{name}: {why}"),
-                _ => bail!("{name} answered HTTP {status}"),
+                _ => bail!("{name} returned HTTP {status}"),
             }
         }
         let text = resp.text().await.map_err(|e| super::failed(e, name))?;
@@ -281,14 +281,14 @@ impl Arr {
             return Ok(Value::Null);
         }
         serde_json::from_str(&text).with_context(|| {
-            format!("{name} answered with something else (is the address {name}'s?)")
+            format!("{name} sent an unexpected response (check that the address is right)")
         })
     }
 
     async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
         let v = self.send(self.client.get(self.url(path))).await?;
         serde_json::from_value(v)
-            .with_context(|| format!("unexpected answer from {}", self.kind.name()))
+            .with_context(|| format!("unexpected response from {}", self.kind.name()))
     }
 
     async fn post(&self, path: &str, body: &Value) -> Result<Value> {
@@ -302,7 +302,7 @@ impl Arr {
         let app = status["appName"].as_str().unwrap_or_default();
         if !app.eq_ignore_ascii_case(self.kind.name()) {
             bail!(
-                "that's {} not {}",
+                "that's {}, not {}",
                 if app.is_empty() {
                     "something else"
                 } else {
@@ -468,7 +468,7 @@ impl Arr {
         let added = self.post("series", &show).await?;
         added["id"]
             .as_u64()
-            .context("Sonarr didn't say what it added")
+            .context("Sonarr didn't confirm what it added")
     }
 
     /// Add a film (by TheMovieDB ID). Its ID in Radarr.
@@ -494,7 +494,7 @@ impl Arr {
         let added = self.post("movie", &movie).await?;
         added["id"]
             .as_u64()
-            .context("Radarr didn't say what it added")
+            .context("Radarr didn't confirm what it added")
     }
 
     /// Hand over a release (a .torrent link or a magnet): it decides
@@ -1096,7 +1096,7 @@ mod tests {
         // Radarr's address given as Sonarr's.
         let radarr = Arr::new(Kind::Radarr, &account(&base), &reqwest::Client::new());
         let e = rt.block_on(radarr.about()).unwrap_err().to_string();
-        assert!(e.contains("that's Sonarr not Radarr"), "{e}");
+        assert!(e.contains("that's Sonarr, not Radarr"), "{e}");
     }
 
     #[test]
@@ -1114,11 +1114,11 @@ mod tests {
         let e = rt
             .block_on(Arr::new(Kind::Sonarr, &bad, &client).about())
             .unwrap_err();
-        assert!(e.to_string().contains("refused the API key"), "{e}");
+        assert!(e.to_string().contains("rejected the API key"), "{e}");
         let e = rt
             .block_on(Arr::new(Kind::Sonarr, &account(&base), &client).about())
             .unwrap_err();
-        assert!(format!("{e:#}").contains("something else"), "{e:#}");
+        assert!(format!("{e:#}").contains("unexpected response"), "{e:#}");
         let e = rt
             .block_on(Arr::new(Kind::Sonarr, &account("127.0.0.1:9"), &client).about())
             .unwrap_err();

@@ -90,10 +90,10 @@ impl Fetcher {
             };
             let status = resp.status();
             if matches!(status.as_u16(), 404 | 410 | 403) {
-                bail!("{url} isn't there ({status})");
+                bail!("{url} wasn't found ({status})");
             }
             if !status.is_success() {
-                last = Some(anyhow!("{url} answered {status}"));
+                last = Some(anyhow!("{url} returned HTTP {status}"));
                 continue;
             }
             match resp.bytes().await {

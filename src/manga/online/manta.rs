@@ -157,7 +157,7 @@ pub fn episode_path(id: &str) -> String {
 /// locked one's preview is said so.
 pub fn pages(body: &str) -> Result<Vec<String>> {
     let v: serde_json::Value =
-        serde_json::from_str(body).context("Manta's answer wasn't readable")?;
+        serde_json::from_str(body).context("Manta sent an unexpected response")?;
     let data = &v["data"];
     let cuts: Vec<&serde_json::Value> = (data["cutImages"].as_array().into_iter())
         .flatten()
@@ -167,7 +167,7 @@ pub fn pages(body: &str) -> Result<Vec<String>> {
             .iter()
             .any(|c| c["downloadUrl"].as_str().is_some_and(|u| u.contains(BLACK)));
     if locked {
-        bail!("Manta sells this episode; it isn't free to read now");
+        bail!("this episode isn't free on Manta right now");
     }
     Ok(cuts
         .into_iter()

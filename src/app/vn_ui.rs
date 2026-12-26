@@ -249,9 +249,9 @@ pub(super) const RATINGS: [(&str, Option<u8>); 6] = [
     ("Rated 90+", Some(90)),
 ];
 pub(super) const DEVSTATUS: [(&str, Option<u8>); 3] = [
-    ("Finished or not", None),
+    ("Any development status", None),
     ("Finished", Some(0)),
-    ("Still being made", Some(1)),
+    ("In development", Some(1)),
 ];
 
 pub(super) fn vn_years() -> Vec<u16> {
@@ -369,7 +369,7 @@ pub(super) fn set_up_got(s: SetUp, files: &[PathBuf], how: Use) -> anyhow::Resul
     let first = files.first().context("no file to set up")?;
     let make = |exe: &Path| -> anyhow::Result<std::process::Command> {
         let Some(r) = &s.runner else {
-            anyhow::bail!("pick what runs Windows games (Settings › Player › Windows games)");
+            anyhow::bail!("choose what runs Windows games (Settings › Player › Windows games)");
         };
         runners::command(r, &runners::Places::here(&s.runners_dir), exe, &s.prefix)
     };
@@ -453,7 +453,7 @@ pub(super) fn set_up_got(s: SetUp, files: &[PathBuf], how: Use) -> anyhow::Resul
             }
             let exe = install::guess_exe(&dir, &s.title).with_context(|| {
                 format!(
-                    "couldn't find the game's program in what it set up ({})",
+                    "couldn't find the game's program in the installed files ({})",
                     install::what_is_in(&dir)
                 )
             })?;
@@ -1044,8 +1044,8 @@ impl VnState {
     /// stores not yet answered).
     pub(super) fn sales_finding(&self) -> String {
         match self.sales_coming.waiting.as_slice() {
-            [] => "Finding what's on sale…".into(),
-            waiting => format!("Finding what's on sale (asking {})…", waiting.join(", ")),
+            [] => "Finding sales…".into(),
+            waiting => format!("Finding sales (checking {})…", waiting.join(", ")),
         }
     }
 
@@ -1490,17 +1490,17 @@ impl VnState {
     pub(super) fn library_empty(&self, settings: &str) -> String {
         match self.filter {
             VnFilter::Library => {
-                "Nothing in your library yet: add visual novels from Discover, or from All (the \
+                "Nothing in your library yet. Add visual novels from Discover, or from All (the \
                  games you own)."
                     .into()
             }
-            VnFilter::Label(_) => "None on your VNDB list with this label.".into(),
+            VnFilter::Label(_) => "No visual novels on your VNDB list with this label.".into(),
             _ if !self.stores_signed_in() => {
                 format!("Sign in to your stores ({settings}) to see every game you own here.")
             }
-            _ if self.stores_loading > 0 => "Reading what you own…".into(),
-            VnFilter::All => "None of the games you own is a visual novel VNDB knows.".into(),
-            _ => "None of the games you own there is a visual novel VNDB knows.".into(),
+            _ if self.stores_loading > 0 => "Loading your games…".into(),
+            VnFilter::All => "None of the games you own are visual novels listed on VNDB.".into(),
+            _ => "None of the games you own there are visual novels listed on VNDB.".into(),
         }
     }
 }
@@ -1880,10 +1880,10 @@ impl App {
         match self.vn_patches_18(id) {
             0 => None,
             1 => Some(format!(
-                "1 patch is 18+: turn on Show 18+ ({settings}) to see it."
+                "1 patch is 18+. Turn on Show 18+ ({settings}) to see it."
             )),
             n => Some(format!(
-                "{n} patches are 18+: turn on Show 18+ ({settings}) to see them."
+                "{n} patches are 18+. Turn on Show 18+ ({settings}) to see them."
             )),
         }
     }
@@ -1950,10 +1950,10 @@ impl App {
         match self.vn_stores(id).1 {
             0 => None,
             1 => Some(format!(
-                "1 store sells an 18+ version: turn on Show 18+ ({settings}) to see it."
+                "1 store sells an 18+ version. Turn on Show 18+ ({settings}) to see it."
             )),
             n => Some(format!(
-                "{n} stores sell 18+ versions: turn on Show 18+ ({settings}) to see them."
+                "{n} stores sell 18+ versions. Turn on Show 18+ ({settings}) to see them."
             )),
         }
     }
@@ -2149,7 +2149,10 @@ impl App {
             return;
         }
         let now = if c.found.is_empty() && all_in && c.failed.len() == SALE_STORES.len() {
-            Loaded::Failed(format!("couldn't ask the stores ({})", c.failed.join("; ")))
+            Loaded::Failed(format!(
+                "couldn't check the stores ({})",
+                c.failed.join("; ")
+            ))
         } else {
             Loaded::Ready(c.found.clone())
         };
@@ -2697,7 +2700,7 @@ impl App {
                             self.vn.list.remove(&id);
                         }
                     },
-                    Err(e) => self.set_error(format!("VNDB didn't take the change: {e}")),
+                    Err(e) => self.set_error(format!("VNDB rejected the change: {e}")),
                 }
             }
             VnMsg::SteamSignedIn(result) => {
@@ -2838,7 +2841,7 @@ impl App {
                         }
                         self.vn.save_library();
                         self.vn.errors.remove(&id);
-                        self.set_info(format!("The patch is in {title}"));
+                        self.set_info(format!("Added the patch to {title}"));
                     }
                     Ok(Got::Extra(dir)) => {
                         self.set_info(format!("Saved in {}", dir.display()));
@@ -3124,9 +3127,9 @@ impl App {
                         }
                         self.vn.save_library();
                         self.set_info(if on {
-                            "The DLC's in the game"
+                            "Added the DLC to the game"
                         } else {
-                            "The DLC's out of the game"
+                            "Removed the DLC from the game"
                         });
                     }
                     Err(e) if e.contains("cancelled") => {}
@@ -3141,7 +3144,7 @@ impl App {
                 Ok(()) => self.start_game(id),
                 Err(e) => {
                     self.vn.errors.insert(id, e.clone());
-                    self.set_error(format!("Couldn't get Locale Remulator: {e}"));
+                    self.set_error(format!("Couldn't download Locale Remulator: {e}"));
                 }
             },
             VnMsg::RunnerReleases(result) => {
@@ -3159,7 +3162,10 @@ impl App {
                 self.vn.runner_download = None;
                 match result {
                     Ok(r) => {
-                        self.set_info(format!("{} downloaded: Windows games run with it", r.name));
+                        self.set_info(format!(
+                            "{} downloaded. Windows games will run with it",
+                            r.name
+                        ));
                         self.vn.settings.runner = Some(r.path);
                         self.vn.save_settings();
                         self.vn.runner_error = None;
@@ -3372,7 +3378,8 @@ impl App {
             VnAction::GogSignIn => {
                 let Some(code) = gog::code_of(&self.vn.typed_gog) else {
                     self.set_error(
-                        "Paste the address GOG's sign-in ended on (it has \"code=\" in it)",
+                        "Paste the address of the page GOG's sign-in ended on (it contains \
+                         \"code=\")",
                     );
                     return;
                 };
@@ -3683,7 +3690,7 @@ impl App {
             return;
         };
         if !a.can_write {
-            self.set_error("Your VNDB token can't change your list: make one with list access");
+            self.set_error("Your VNDB token can't change your list. Create one with list access");
             return;
         }
         if self.vn.saving.contains(&id) {
@@ -3730,7 +3737,7 @@ impl App {
             return;
         };
         let Some(product) = self.vn.gog_owned_product(id) else {
-            self.set_error("You don't own it on GOG");
+            self.set_error("You don't own this on GOG");
             return;
         };
         if self.vn.library.find(id).is_none() {
@@ -3756,7 +3763,7 @@ impl App {
             id,
             Download {
                 progress: progress.clone(),
-                what: "Asking GOG…".into(),
+                what: "Contacting GOG…".into(),
                 from: "GOG",
             },
         );
@@ -3861,7 +3868,7 @@ impl App {
             jast::Kind::Patch => match self.patch_target(id) {
                 Some(t) => Some(t),
                 None => {
-                    self.set_error("Download its game first: the patch goes in its folder");
+                    self.set_error("Download the game first. The patch goes in its folder");
                     return;
                 }
             },
@@ -3889,7 +3896,7 @@ impl App {
             (jast::Kind::Patch, None) => return,
             (jast::Kind::Extra, _) => Use::Extra(file.label.clone()),
         };
-        let progress = self.vn_download_started(id, "JAST", "Asking JAST…");
+        let progress = self.vn_download_started(id, "JAST", "Contacting JAST…");
         let http = self.http.clone();
         self.spawn(async move {
             let mut renewed = None;
@@ -4078,7 +4085,7 @@ impl App {
             match self.patch_target(id) {
                 Some(t) => Some(t),
                 None => {
-                    self.set_error("Download its game first: the patch goes in its folder");
+                    self.set_error("Download the game first. The patch goes in its folder");
                     return;
                 }
             }
@@ -4106,7 +4113,7 @@ impl App {
             (itch::Kind::Patch, None) => return,
             (itch::Kind::Extra, _) => Use::Extra(u.name.clone()),
         };
-        let progress = self.vn_download_started(id, "itch.io", "Asking itch.io…");
+        let progress = self.vn_download_started(id, "itch.io", "Contacting itch.io…");
         let http = self.http.clone();
         self.spawn(async move {
             let result = async {
@@ -4143,9 +4150,10 @@ impl App {
     ) {
         self.vn.signing_in_shop = None;
         match result {
-            Ok(s) if s.is_empty() => {
-                self.set_error(format!("{} gave no session: sign in again", shop.name()))
-            }
+            Ok(s) if s.is_empty() => self.set_error(format!(
+                "{} didn't keep you signed in. Sign in again",
+                shop.name()
+            )),
             Ok(s) => {
                 self.set_info(format!("Signed in to {}", shop.name()));
                 self.vn.accounts.shops.insert(shop, s);
@@ -4179,7 +4187,7 @@ impl App {
             match self.patch_target(id) {
                 Some(t) => Some(t),
                 None => {
-                    self.set_error("Download its game first: the patch goes in its folder");
+                    self.set_error("Download the game first. The patch goes in its folder");
                     return;
                 }
             }
@@ -4201,7 +4209,7 @@ impl App {
                 ..Default::default()
             })),
         };
-        let progress = self.vn_download_started(id, s.name(), &format!("Asking {}…", s.name()));
+        let progress = self.vn_download_started(id, s.name(), &format!("Contacting {}…", s.name()));
         let http = self.http.clone();
         self.spawn(async move {
             let result = async {
@@ -4216,7 +4224,7 @@ impl App {
                     Shop::Dlsite => shop::dlsite_files(&http, &session, &item).await?,
                 };
                 if files.is_empty() {
-                    anyhow::bail!("{} lists no download for it", s.name());
+                    anyhow::bail!("{} doesn't list a download for this", s.name());
                 }
                 let store = set_up.folder.join(".downloads");
                 let mut paths = Vec::new();
@@ -4352,7 +4360,7 @@ impl App {
             }
             FileUse::Patch => {
                 let Some((game, prefix)) = self.patch_target(id) else {
-                    self.set_error("Download its game first: the patch goes in its folder");
+                    self.set_error("Download the game first. The patch goes in its folder");
                     return;
                 };
                 let Some(set_up) = self.set_up_for(id, "windows".into(), &prefix) else {
@@ -4401,7 +4409,7 @@ impl App {
     }
 
     fn spawn_file_set_up(&mut self, id: u32, set_up: SetUp, path: PathBuf, how: Use, remove: bool) {
-        let _ = self.vn_download_started(id, "a file", "Setting it up…");
+        let _ = self.vn_download_started(id, "a file", "Setting up…");
         self.spawn(async move {
             let files = vec![path.clone()];
             let result = tokio::task::spawn_blocking(move || set_up_got(set_up, &files, how))
@@ -4437,7 +4445,7 @@ impl App {
             return;
         }
         let Some(app) = self.vn.phone_steam_app(id) else {
-            self.set_error("Your Steam account on this phone doesn't own it");
+            self.set_error("The Steam account on this phone doesn't own this");
             return;
         };
         if self.vn.library.find(id).is_none() {
@@ -4459,7 +4467,7 @@ impl App {
             id,
             Download {
                 progress: Arc::new(gog::Progress::default()),
-                what: "Asking Steam…".into(),
+                what: "Contacting Steam…".into(),
                 from: "Steam",
             },
         );
@@ -4645,7 +4653,7 @@ impl App {
         let Some(game) = e.installed.clone() else {
             return;
         };
-        // (Its copy protection doesn't run under Wine, as it would run here.)
+        // (Its copy protection doesn't work in Wine, as it would run here.)
         if let Some(why) = game.unplayable_here() {
             self.vn.errors.insert(id, why.clone());
             self.set_error(format!("Couldn't start it: {why}"));
@@ -4681,7 +4689,8 @@ impl App {
         // (Its release's installer not yet run, as the phone leaves it: a
         // computer runs it as it sets the game up.)
         if game.installer {
-            let err = "its installer hasn't been run: download it again here, and it's run as it's set up";
+            let err = "the installer hasn't been run. Download the game again, and it'll run \
+                       during setup";
             self.vn.errors.insert(id, err.into());
             self.set_error(format!("Couldn't start it: {err}"));
             return;
@@ -4706,7 +4715,7 @@ impl App {
             && (locale.system.is_some() || locale.display.is_some())
             && !locale_remulator::installed(&remulator)
         {
-            self.set_info("Getting Locale Remulator (for the locale picked)…");
+            self.set_info("Downloading Locale Remulator (for the locale you chose)…");
             let http = self.http.clone();
             self.spawn(async move {
                 let result = locale_remulator::install(&http, &remulator)
@@ -4793,8 +4802,8 @@ impl App {
         let files = steam_shortcuts::files_under(&self.vn.steam_roots);
         if files.is_empty() {
             self.set_error(
-                "Couldn't add it to Steam: no Steam account was found here (start Steam and \
-                 sign in once first)",
+                "Couldn't add it to Steam: no Steam account was found on this device. Start Steam \
+                 and sign in once first",
             );
             return None;
         }
@@ -4831,7 +4840,9 @@ impl App {
         let exe = match ichioshi_program() {
             Ok(p) => p,
             Err(err) => {
-                self.set_error(format!("Couldn't add it to Steam: where's Ichioshi? {err}"));
+                self.set_error(format!(
+                    "Couldn't add it to Steam: Ichioshi's program wasn't found ({err})"
+                ));
                 return;
             }
         };
@@ -4852,7 +4863,7 @@ impl App {
             }
         }
         self.set_info(format!(
-            "{} is in Steam's library once Steam restarts: {}",
+            "Added {} to your Steam library. To see it, {}",
             vn.title,
             self.steam_restart_said()
         ));
@@ -4906,7 +4917,7 @@ impl App {
         let options = steam_shortcuts::play_options(id);
         for f in steam_shortcuts::files_under(&self.vn.steam_roots) {
             if let Err(err) = steam_shortcuts::remove(&f, &options) {
-                self.set_error(format!("Couldn't take it out of Steam: {err:#}"));
+                self.set_error(format!("Couldn't remove it from Steam: {err:#}"));
                 return;
             }
         }
@@ -4914,7 +4925,7 @@ impl App {
         if said {
             let title = (self.vn.library.find(id)).map_or("It".to_owned(), |e| e.vn.title.clone());
             self.set_info(format!(
-                "{title} is out of Steam's library once Steam restarts: {}",
+                "Removed {title} from your Steam library. To update the library, {}",
                 self.steam_restart_said()
             ));
         }
@@ -4928,7 +4939,7 @@ impl App {
             Ok(p) => p,
             Err(err) => {
                 self.set_error(format!(
-                    "Couldn't add Ichioshi to Steam: where is it? {err}"
+                    "Couldn't add Ichioshi to Steam: its program wasn't found ({err})"
                 ));
                 return;
             }
@@ -4943,7 +4954,7 @@ impl App {
             return;
         };
         self.set_info(format!(
-            "Ichioshi is in Steam's library once Steam restarts: {}",
+            "Added Ichioshi to your Steam library. To see it, {}",
             self.steam_restart_said()
         ));
         let pictures = steam_shortcuts::logo_pictures(ICHIOSHI_ICON);
@@ -4967,7 +4978,7 @@ impl App {
         self.set_kind(MediaKind::VisualNovel);
         let Some(e) = self.vn.library.find(id) else {
             self.page = Page::Home;
-            self.set_error("That visual novel isn't in Ichioshi's library any more");
+            self.set_error("That visual novel is no longer in your library");
             return;
         };
         self.page = Page::Vn(VnPage {
@@ -4977,7 +4988,7 @@ impl App {
         if e.installed.is_none() {
             let title = e.vn.title.clone();
             self.set_error(format!(
-                "{title}'s game isn't downloaded any more: download it again here"
+                "{title}'s game is no longer downloaded. Download it again"
             ));
             return;
         }
@@ -5072,7 +5083,7 @@ impl App {
                     name: site.name().into(),
                     url: site.site().into(),
                     rows: Vec::new(),
-                    note: Some(format!("Couldn't look there: {e}")),
+                    note: Some(format!("Couldn't check there: {e}")),
                 }),
                 Some((Loaded::Ready(posts), _)) => {
                     for post in posts {
@@ -5203,7 +5214,7 @@ impl App {
         let progress = self.vn_download_started(
             id,
             site.name(),
-            &format!("Reading its page on {}…", site.name()),
+            &format!("Loading the page on {}…", site.name()),
         );
         let http = self.http.clone();
         let debrid = self.debrid_client();
@@ -5227,7 +5238,7 @@ impl App {
                     let files = crate::vn::install::name_rar_parts(got.files, &got.passwords);
                     let mut files = free_sites::arrange(files)?.into_iter();
                     let first =
-                        (files.next()).ok_or_else(|| anyhow::anyhow!("nothing came to set up"))?;
+                        (files.next()).ok_or_else(|| anyhow::anyhow!("nothing was downloaded"))?;
                     let set_up = SetUp {
                         passwords: got.passwords,
                         also: files.collect(),
@@ -5331,7 +5342,7 @@ impl App {
             return;
         };
         let Some((dir, prefix_name)) = self.patch_target(id) else {
-            self.set_error("Download its game first: the patch goes in its folder");
+            self.set_error("Download the game first. The patch goes in its folder");
             return;
         };
         let Some(set_up) = self.set_up_for(id, "windows".into(), &prefix_name) else {
@@ -5414,9 +5425,9 @@ impl App {
                 note: None,
             };
             match self.vn.jast_files.get(&p.code) {
-                None | Some((Loaded::Loading, _)) => b.note = Some("Reading its files…".into()),
+                None | Some((Loaded::Loading, _)) => b.note = Some("Loading files…".into()),
                 Some((Loaded::Failed(e), _)) => {
-                    b.note = Some(format!("Couldn't read its files: {e}"))
+                    b.note = Some(format!("Couldn't load the files: {e}"))
                 }
                 Some((Loaded::Ready(files), _)) => {
                     let files = (files.iter())
@@ -5444,7 +5455,7 @@ impl App {
                     b.rows =
                         self.store_rows(id, "JAST", |g| g.jast.as_deref() == Some(&p.code), files);
                     if b.rows.is_empty() {
-                        b.note = Some("JAST has no files of it for this computer.".into());
+                        b.note = Some("JAST has no files for this computer.".into());
                     }
                 }
             }
@@ -5464,9 +5475,9 @@ impl App {
                 note: None,
             };
             match self.vn.itch_files.get(&g.id) {
-                None | Some((Loaded::Loading, _)) => b.note = Some("Reading its files…".into()),
+                None | Some((Loaded::Loading, _)) => b.note = Some("Loading files…".into()),
                 Some((Loaded::Failed(e), _)) => {
-                    b.note = Some(format!("Couldn't read its files: {e}"))
+                    b.note = Some(format!("Couldn't load the files: {e}"))
                 }
                 Some((Loaded::Ready(uploads), _)) => {
                     // (Its demos only when it has nothing else.)
@@ -5508,7 +5519,7 @@ impl App {
                         files,
                     );
                     if b.rows.is_empty() {
-                        b.note = Some("It has no files for this computer.".into());
+                        b.note = Some("There are no files for this computer.".into());
                     }
                 }
             }
@@ -5556,11 +5567,11 @@ impl App {
                         // (Its demo is downloaded: the game goes where it is.)
                         (
                             (None, None),
-                            "game · the demo is downloaded: delete its files first",
+                            "game · the demo is downloaded; delete its files first",
                         )
                     } else if theirs {
                         // (Another store's game is downloaded: not over it.)
-                        ((None, None), "game · another store's is downloaded")
+                        ((None, None), "game · another store's version is downloaded")
                     } else if installed.is_some() {
                         (get("Download again".into()), "game")
                     } else {
@@ -5577,10 +5588,10 @@ impl App {
                     }
                 }
                 FileKind::Patch if put_in.contains(&f.key) => {
-                    (get("Put in again".into()), "patch · in the game")
+                    (get("Add again".into()), "patch · added to the game")
                 }
-                FileKind::Patch if target => (get("Put in the game".into()), "patch"),
-                FileKind::Patch => ((None, None), "patch · download its game first"),
+                FileKind::Patch if target => (get("Add to the game".into()), "patch"),
+                FileKind::Patch => ((None, None), "patch · download the game first"),
                 FileKind::Extra => (get("Save".into()), "extra"),
             };
             rows.push(StoreRow {
@@ -5655,7 +5666,7 @@ impl App {
                 what: if on {
                     "Adding the DLC…".into()
                 } else {
-                    "Taking the DLC out…".into()
+                    "Removing the DLC…".into()
                 },
                 from: "GOG",
             },
@@ -5732,7 +5743,7 @@ impl App {
         };
         let title = e.vn.title.clone();
         let drive_c = (!drive_c.is_empty()).then(|| PathBuf::from(drive_c));
-        self.set_info(format!("Looking for what {title}'s installer installed…"));
+        self.set_info(format!("Looking for {title}'s installed game…"));
         self.spawn(async move {
             let result =
                 tokio::task::spawn_blocking(move || -> anyhow::Result<(PathBuf, PathBuf)> {
@@ -5785,10 +5796,10 @@ impl App {
                 }
                 self.vn.save_library();
                 self.vn.errors.remove(&id);
-                self.set_info(format!("{title} is installed: Play starts it"));
+                self.set_info(format!("{title} is installed. Press Play to start it"));
             }
             Err(e) => {
-                let err = format!("Couldn't find the game its installer installed: {e}");
+                let err = format!("Couldn't find the installed game: {e}");
                 self.vn.errors.insert(id, err.clone());
                 self.set_error(err);
             }
@@ -6020,7 +6031,7 @@ async fn get_game(
         };
         let (exe, args, working_dir) = gog::play_task(&dir, base)
             .or_else(|| linux_start(&dir))
-            .context("the game doesn't say how it starts (no goggame-….info)")?;
+            .context("the game doesn't say how to start (no goggame-….info)")?;
         return Ok(Installed {
             gog: product,
             steam: None,
@@ -6041,7 +6052,9 @@ async fn get_game(
         });
     }
     if cfg!(target_os = "android") {
-        anyhow::bail!("GOG has only installers for this game, which the phone can't set up yet");
+        anyhow::bail!(
+            "GOG only has installers for this game, which can't be set up on the phone yet"
+        );
     }
     install_from_installer(http, access, product, folder, progress).await
 }
@@ -6061,12 +6074,12 @@ async fn change_dlc(
     let builds = gog::builds(http, Some(access), game.gog, &game.os).await?;
     let build = builds
         .first()
-        .context("GOG has no build of it to take the DLC from")?;
+        .context("GOG has no build to take the DLC from")?;
     let mut contents = gog::contents(http, build, "en").await?;
     if on {
         contents.only(|p| p == dlc);
         if contents.files.is_empty() {
-            anyhow::bail!("GOG's build of it has none of the DLC's files");
+            anyhow::bail!("GOG's build doesn't include the DLC's files");
         }
         gog::download(http, access, &contents, &game.dir, progress).await?;
     } else {
@@ -6113,9 +6126,9 @@ async fn install_from_installer(
                 .find(|i| os_of(i) == here && i.language == *l)
         })
         .or_else(|| installers.iter().find(|i| os_of(i) == here))
-        .context("GOG has no installer of it for this computer")?;
+        .context("GOG has no installer for this computer")?;
     if !matches!(here, "windows" | "linux") {
-        bail!("installing GOG's installers isn't done on this computer yet");
+        bail!("GOG's installers can't be run on this computer yet");
     }
     let total: u64 = pick.files.iter().map(|f| f.0).sum();
     progress.total.store(total, Ordering::Relaxed);
@@ -6162,12 +6175,12 @@ async fn install_from_installer(
                 .arg(format!("/DIR={}", dir2.display()))
                 .status()?;
             if !status.success() {
-                bail!("its installer stopped ({status})");
+                bail!("the installer stopped ({status})");
             }
         } else {
             // A Linux installer: a script with a zip after it.
             let file = std::fs::File::open(&first)?;
-            let mut zip = zip::ZipArchive::new(file).context("its installer wasn't readable")?;
+            let mut zip = zip::ZipArchive::new(file).context("couldn't read the installer")?;
             for i in 0..zip.len() {
                 let mut entry = zip.by_index(i)?;
                 let Some(name) = entry.enclosed_name() else {
@@ -6202,7 +6215,7 @@ async fn install_from_installer(
     let _ = std::fs::remove_dir_all(&store);
     let (exe, args, working_dir) = gog::play_task(&dir, product)
         .or_else(|| linux_start(&dir))
-        .context("the game doesn't say how it starts")?;
+        .context("the game doesn't say how to start")?;
     Ok(Installed {
         gog: product,
         steam: None,
@@ -6247,7 +6260,7 @@ async fn fetch_to(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|t| t.starts_with("text/html"))
     {
-        bail!("the store sent a web page, not the file (are you still signed in?)");
+        bail!("the store sent a web page instead of the file (are you still signed in?)");
     }
     if let Some(len) = resp.content_length() {
         progress.total.fetch_add(len, Ordering::Relaxed);
@@ -6448,7 +6461,7 @@ mod store_filters {
     }
 
     /// A release of its installer whose game is protected by SoftDenchi,
-    /// which doesn't run under Wine: set up by an earlier Ichioshi with its
+    /// which doesn't work in Wine: set up by an earlier Ichioshi with its
     /// crack's program, it's its installer now, its protection seen; under
     /// Wine, Play says it can't be played, and nothing's started (its
     /// installer isn't run, nor is its crack).
@@ -6497,8 +6510,7 @@ mod store_filters {
         );
         let said = app.vn.errors.get(&17).cloned().unwrap_or_default();
         assert!(
-            said.starts_with("its game is protected by SoftDenchi")
-                && said.contains("doesn't run under Wine"),
+            said.starts_with("this game uses SoftDenchi") && said.contains("doesn't work in Wine"),
             "{said}"
         );
         assert!(app.vn.launch.is_none() && app.vn.playing.is_none());
@@ -6732,7 +6744,7 @@ mod store_filters {
         assert_eq!(
             rows(&app),
             [(
-                "Lamp Street · 2026/12/10 (patch · download its game first)".to_owned(),
+                "Lamp Street · 2026/12/10 (patch · download the game first)".to_owned(),
                 None
             )]
         );
@@ -6747,7 +6759,7 @@ mod store_filters {
             rows(&app),
             [(
                 "Lamp Street · 2026/12/10 (patch)".to_owned(),
-                Some("Put in the game".to_owned())
+                Some("Add to the game".to_owned())
             )]
         );
         assert_eq!(
@@ -6946,7 +6958,7 @@ mod store_filters {
         let now = rows(&app, 18);
         assert!(
             now.contains(&(
-                "Lamp Street · 1 file (game · the demo is downloaded: delete its files first)"
+                "Lamp Street · 1 file (game · the demo is downloaded; delete its files first)"
                     .to_owned(),
                 None
             )),
@@ -7405,7 +7417,7 @@ mod store_filters {
         assert_eq!(ryuugames.heading(), "From Ryuugames");
         assert!(ryuugames.rows.is_empty());
         assert!(
-            (ryuugames.note.as_deref()).is_some_and(|n| n.starts_with("Couldn't look there")),
+            (ryuugames.note.as_deref()).is_some_and(|n| n.starts_with("Couldn't check there")),
             "{:?}",
             ryuugames.note
         );

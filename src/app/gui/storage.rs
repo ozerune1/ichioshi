@@ -61,10 +61,10 @@ impl Gui {
         c = c.push(line(choices));
 
         match &sp.kept {
-            None => c = c.push(weak("Measuring…")),
+            None => c = c.push(weak("Calculating…")),
             Some(kept) if kept.is_empty() => {
                 c = c.push(weak(format!(
-                    "Nothing's kept on {HERE} yet: what you download shows here."
+                    "Nothing is stored on {HERE} yet. Your downloads will show up here."
                 )));
             }
             Some(_) => {}

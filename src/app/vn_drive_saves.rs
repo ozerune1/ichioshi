@@ -224,7 +224,7 @@ impl App {
                     .filter_map(|p| saves::own_spot(p, &places))
                     .collect();
                 if spots.is_empty() {
-                    anyhow::bail!("Ichioshi doesn't know where this game keeps its saves");
+                    anyhow::bail!("Ichioshi doesn't know where this game stores its saves");
                 }
                 let store = DriveStore {
                     drive,
@@ -271,8 +271,8 @@ impl App {
                 }
                 if done.replaced > 0 {
                     self.set_info(format!(
-                        "{} of this device's saves were replaced by newer ones from your other \
-                         device (this device's are kept: on the game's page)",
+                        "{} saves on this device were replaced by newer ones from your other \
+                         device. The old ones are kept (see the game's page)",
                         done.replaced
                     ));
                 } else if done.up + done.down > 0 {
@@ -286,14 +286,14 @@ impl App {
             }
             Ok(Outcome::Ask(n)) => {
                 self.set_info(format!(
-                    "This device and Google Drive have different saves for this game ({n} {}): \
-                     choose which to keep on its page. Nothing was changed.",
+                    "This device and Google Drive have different saves for this game ({n} {}). \
+                     Choose which to keep on the game's page. Nothing was changed.",
                     if *n == 1 { "file" } else { "files" }
                 ));
             }
             Err(e) => {
                 state.error = e.clone();
-                self.set_error(format!("Couldn't sync its saves through Google Drive: {e}"));
+                self.set_error(format!("Couldn't sync saves through Google Drive: {e}"));
             }
         }
         // Played next: synced after it closes (or when Ichioshi next can).
@@ -359,8 +359,8 @@ impl App {
             // (A GOG game has GOG's line already.)
             return (game.gog == 0).then(|| {
                 (
-                    "Saves stay on this device: sign in to Google in Settings › Other devices \
-                     to sync them between your devices"
+                    "Saves stay on this device. To sync them between your devices, sign in to \
+                     Google in Settings › Other devices"
                         .to_owned(),
                     Vec::new(),
                 )
@@ -368,9 +368,7 @@ impl App {
         }
         if sync.config.saves_off {
             return Some((
-                "Saves aren't synced through Google Drive (turned off in Settings › Other \
-                 devices)"
-                    .to_owned(),
+                "Google Drive save syncing is off (Settings › Other devices)".to_owned(),
                 Vec::new(),
             ));
         }
@@ -380,8 +378,8 @@ impl App {
         let st = &s.state;
         if st.off {
             return Some((
-                "Saves aren't synced through Google Drive for this game".to_owned(),
-                vec![("Sync its saves", d(DriveDo::On))],
+                "Google Drive save syncing is off for this game".to_owned(),
+                vec![("Sync saves", d(DriveDo::On))],
             ));
         }
         if s.busy {
@@ -391,7 +389,8 @@ impl App {
             return Some((
                 format!(
                     "This device and Google Drive have different saves for this game ({n} {}). \
-                     Which to keep? This device's are set aside first if you keep Drive's.",
+                     Which do you want to keep? If you keep Drive's, this device's saves are \
+                     backed up first.",
                     if n == 1 { "file" } else { "files" }
                 ),
                 vec![
@@ -405,7 +404,7 @@ impl App {
                 format!("Saves not synced through Google Drive: {}", st.error),
                 vec![
                     ("Sync anyway", d(DriveDo::Big)),
-                    ("Stop syncing its saves", d(DriveDo::Off)),
+                    ("Stop syncing saves", d(DriveDo::Off)),
                 ],
             ));
         }
@@ -422,16 +421,16 @@ impl App {
         }
         let mut buttons = vec![
             ("Sync now", d(DriveDo::Now)),
-            ("Stop syncing its saves", d(DriveDo::Off)),
+            ("Stop syncing saves", d(DriveDo::Off)),
         ];
         if st.replaced > 0 && st.kept.is_some() {
             said.push_str(&format!(
-                " · {} of this device's saves were replaced by newer ones from another device \
-                 (kept in Ichioshi's folder)",
+                " · {} saves on this device were replaced by newer ones from another device (the \
+                 old ones are kept in Ichioshi's folder)",
                 st.replaced
             ));
             if !cfg!(target_os = "android") {
-                buttons.push(("Show kept saves", d(DriveDo::ShowKept)));
+                buttons.push(("Show backed-up saves", d(DriveDo::ShowKept)));
             }
         }
         Some((said, buttons))

@@ -55,14 +55,14 @@ impl Gui {
             desktop_layout(link("← Back", (!locked).then(|| act(Action::Back)))),
             page_title("Remux", format!("{} · {summary}", rp.series.name)),
             weak(
-                "Copies keep only the audio and subtitles you pick; video and chapters are kept. \
-                 The downloads stay as they are."
+                "Copies keep only the audio and subtitles you pick, along with the video and \
+                 chapters. The downloads don't change."
             ),
         ]
         .spacing(10);
         if ready == 0 {
             return page(c.push(body(
-                "Nothing to remux yet: wait for an episode to finish downloading.",
+                "Nothing to remux yet. Wait for an episode to finish downloading.",
             )));
         }
         let note = rp.title_note.trim_end_matches('.').to_owned();
@@ -371,7 +371,7 @@ fn remux_controls<'a>(rp: &'a RemuxPage, plan: &[PlannedFile]) -> Element<'a, Me
                     format!("Remux {runnable} episode{}", plural(runnable)),
                     (runnable > 0).then(|| act(Action::StartRemux))
                 ),
-                "Writes new files; the downloads are left as they are. Earlier remuxes with the \
+                "Writes new files and leaves the downloads unchanged. Earlier remuxes with the \
                  same names are replaced."
                     .into()
             )]

@@ -147,19 +147,19 @@
   {#if page.episodes.tools.length}
     <div class="actions">{#each page.episodes.tools as b}<Button {b} small />{/each}</div>
   {/if}
-  {#if page.episodes.empty}<p class="muted">AniList doesn't list its episodes yet.</p>{/if}
+  {#if page.episodes.empty}<p class="muted">AniList doesn't list any episodes yet.</p>{/if}
   <div class="episodes">
     {#each page.episodes.rows as e (e.n)}
       <div class="ep" class:here={e.present}>
         <div class="top">
           {#if e.monitor}
-            <button class="monitor" class:on={e.monitor.on} onclick={() => press(e.monitor.id)} aria-label="Watched for by Sonarr">
+            <button class="monitor" class:on={e.monitor.on} onclick={() => press(e.monitor.id)} aria-label="Monitored by Sonarr">
               {e.monitor.on ? "✓" : ""}
             </button>
           {/if}
           {#if e.mark}
             <button class="num" class:done={e.done} onclick={() => press(e.mark)}
-              aria-label={e.done ? "Watched: tap to mark it not watched" : "Mark it watched"}>{String(e.n).padStart(2, "0")}</button>
+              aria-label={e.done ? "Mark as not watched" : "Mark as watched"}>{String(e.n).padStart(2, "0")}</button>
           {:else}
             <span class="num" class:done={e.done}>{String(e.n).padStart(2, "0")}</span>
           {/if}
@@ -236,7 +236,7 @@
   </div>
 
   {#if page.recommended?.length}
-    <h2>Recommended <span class="muted small">by AniList's users</span></h2>
+    <h2>Recommended <span class="muted small">by AniList users</span></h2>
     <div class="recs">
       {#each page.recommended as m (m.id)}
         <button class="rec" onclick={() => press(m.open)}>

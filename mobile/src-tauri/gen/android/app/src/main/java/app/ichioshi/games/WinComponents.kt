@@ -11,7 +11,7 @@ import java.io.File
  * Windows components that games use and Wine's own stand-ins don't do as
  * well: Microsoft's, from GameNative's download server, in each game's
  * Windows, as GameNative puts them in all of its games' by default (its
- * Container.DEFAULT_WINCOMPONENTS): Direct3D's helpers (D3DX, the shader
+ * Container.DEFAULT_WINCOMPONENTS): Direct3D helper libraries (D3DX, the shader
  * compiler), DirectSound, the Visual C++ 2010 runtime and the Windows Media
  * decoders (a game's opening movie).
  */
@@ -25,7 +25,7 @@ object WinComponents {
 
     private val COMPONENTS = listOf(
         Component(
-            "direct3d", "Direct3D's helpers",
+            "direct3d", "Direct3D helper libraries",
             (33..43).map { "d3dcompiler_$it" } +
                 listOf("d3dcompiler_46", "d3dcompiler_47", "d3dcsx_42", "d3dcsx_43", "d3dx10") +
                 (33..43).map { "d3dx10_$it" } + listOf("d3dx11_42", "d3dx11_43") +
@@ -50,7 +50,7 @@ object WinComponents {
                 RuntimeParts.download("$GN/${c.id}.tzst", file) { say.say("Downloading ${c.what}…", it) }
                 say.say("Installing ${c.what}…", null)
                 if (!TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, file, windows)) {
-                    throw java.io.IOException("${c.id} didn't unpack")
+                    throw java.io.IOException("couldn't unpack ${c.id}")
                 }
                 done += c.id
                 container.putExtra("ichioshiComponents", done.joinToString(","))

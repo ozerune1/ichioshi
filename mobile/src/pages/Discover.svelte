@@ -34,7 +34,7 @@
       <Select options={page.languages} label="Language" />
     </div>
     <form class="bar" onsubmit={(e) => { e.preventDefault(); press(page.nh_go.id); }}>
-      <div class="grow"><Field f={page.nh_query} hint={page.hint ?? "Search: words, tags, artist:name, -word"} /></div>
+      <div class="grow"><Field f={page.nh_query} hint={page.hint ?? "Search nhentai: words, tags, artist:name, -word"} /></div>
       <Button b={page.nh_go} kind="secondary" />
     </form>
     {#if page.vn}
@@ -70,7 +70,7 @@
             <p class="label">Your VNDB list</p>
             <TriChips options={page.vn.labels} />
           {/if}
-          <p class="faint small">Tap a choice to want it, again for those without it, again to let it go.</p>
+          <p class="faint small">Tap to include, tap again to exclude, and once more to clear.</p>
           {#if page.vn.clear}<button class="link" onclick={() => press(page.vn.clear)}>Clear choices</button>{/if}
         </div>
       {/if}
@@ -106,7 +106,7 @@
         <TriChips options={page.lists} />
         {#if page.lists_note}<p class="faint small">{page.lists_note}</p>{/if}
       {/if}
-      <p class="faint small">Tap a choice to want it, again for {page.unit} without it, again to let it go.</p>
+      <p class="faint small">Tap to include, tap again for {page.unit} without it, and once more to clear.</p>
       {#if page.clear}<button class="link" onclick={() => press(page.clear)}>Clear choices</button>{/if}
     </div>
   {/if}

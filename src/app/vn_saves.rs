@@ -233,7 +233,7 @@ impl App {
                         state.looked = at;
                     }
                     if state.paths.is_empty() {
-                        anyhow::bail!("Ichioshi doesn't know where this game keeps its saves");
+                        anyhow::bail!("Ichioshi doesn't know where this game stores its saves");
                     }
                     state
                         .paths
@@ -302,7 +302,7 @@ impl App {
             Err(e) => {
                 state.error = e.clone();
                 if job != Job::Check {
-                    self.set_error(format!("Couldn't sync its saves with GOG: {e}"));
+                    self.set_error(format!("Couldn't sync saves with GOG: {e}"));
                 }
             }
         }
@@ -324,10 +324,7 @@ impl App {
     pub(super) fn saves_line(&self, id: u32) -> Option<(String, Option<(&'static str, VnAction)>)> {
         let (game, account) = self.syncable(id)?;
         if account.no_save_sync {
-            return Some((
-                "Saves aren't synced with GOG (turned off in GOG's settings)".into(),
-                None,
-            ));
+            return Some(("GOG save syncing is off (in GOG's settings)".into(), None));
         }
         let empty = SaveSync::default();
         let sync = self.vn.saves.get(&id).unwrap_or(&empty);
@@ -353,13 +350,13 @@ impl App {
         }
         if !game.sync_anyway {
             return Some((
-                "GOG doesn't sync this game's saves: Ichioshi can, with GOG".into(),
-                Some(("Sync its saves", VnAction::SyncAnyway(id, true))),
+                "GOG doesn't sync this game's saves, but Ichioshi can, using GOG's storage".into(),
+                Some(("Sync saves", VnAction::SyncAnyway(id, true))),
             ));
         }
         Some((
             format!("Saves synced with GOG by Ichioshi{when}{error}"),
-            Some(("Stop syncing its saves", VnAction::SyncAnyway(id, false))),
+            Some(("Stop syncing saves", VnAction::SyncAnyway(id, false))),
         ))
     }
 

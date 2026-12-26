@@ -279,7 +279,7 @@ impl App {
         self.manga.rescan(id, true);
         if removed > 0 {
             self.set_info(format!(
-                "The volumes here replace {removed} chapter{} saved from {}: removed",
+                "Removed {removed} chapter{} saved from {}, now replaced by volumes",
                 if removed == 1 { "" } else { "s" },
                 site
             ));
@@ -367,16 +367,16 @@ impl App {
             .collect();
         let mut said = Vec::new();
         if v.pending > 0 {
-            said.push(format!("Checking what {} more of them hold…", v.pending));
+            said.push(format!("Checking the contents of {} more…", v.pending));
         } else if rows.is_empty() && mp.volumes.searched && !mp.volumes.loading {
             said.push(format!(
-                "None of the novel's on Nyaa for “{}”.",
+                "No torrents of the novel on Nyaa for “{}”.",
                 mp.volumes.query
             ));
         }
         let mut out = Vec::new();
         if v.manga > 0 {
-            out.push(format!("{} of the manga", v.manga));
+            out.push(format!("{} for the manga", v.manga));
         }
         if v.audio > 0 {
             out.push(format!(
@@ -435,9 +435,9 @@ impl App {
             self.novel_public_domain(id),
         );
         match self.reader.online.get(&id).map(|(l, _)| l) {
-            Some(Loaded::Loading) => Some((format!("Looking on {}…", sites.join(" and ")), false)),
+            Some(Loaded::Loading) => Some((format!("Checking {}…", sites.join(" and ")), false)),
             Some(Loaded::Failed(e)) => {
-                Some((format!("Couldn't read {}: {e}", sites.join(" or ")), true))
+                Some((format!("Couldn't load {}: {e}", sites.join(" or ")), true))
             }
             Some(Loaded::Ready(l)) if !l.is_empty() => {
                 let site = webnovel::site_of(&l[0].id);
@@ -502,7 +502,7 @@ impl App {
     pub(super) fn folder_hint(&self, id: u64, folder: &std::path::Path) -> String {
         if self.book_kind(id) == MediaKind::Novel {
             format!(
-                "Saved {} go in {}; Add files… puts your own e-books there too.",
+                "Saved {} go to {}. Use “Add files…” to add e-books you already have.",
                 if self.reader.online_list(id).is_some_and(|l| !l.is_empty()) {
                     "volumes and chapters"
                 } else {
@@ -512,7 +512,8 @@ impl App {
             )
         } else {
             format!(
-                "Saved chapters go in {}; Add files… puts your own .cbz or .zip files there too.",
+                "Saved chapters go to {}. Use “Add files…” to add .cbz or .zip files you already \
+                 have.",
                 folder.display()
             )
         }

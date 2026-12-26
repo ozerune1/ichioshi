@@ -19,8 +19,8 @@ impl Gui {
         let p = &self.app.party;
         let mut c = column![page_title(
             "Watch party",
-            "Watch an episode together, each from your own copy, or read a manga or novel \
-             together. The host leads: their player, or their place in what they're reading."
+            "Watch an episode together (everyone needs a copy), or read a manga or novel together. \
+             The host controls playback, and everyone's reader follows the host's."
                 .into()
         )]
         .spacing(18)
@@ -37,8 +37,8 @@ impl Gui {
                 let host = column![
                     box_title("Host a party"),
                     weak(
-                        "You get a code to send your friends. Then play an episode: it starts for \
-                         everyone once they all have it, and your player controls theirs."
+                        "You'll get a code to send your friends. Then play an episode. It starts \
+                         once everyone has it, and your player controls theirs."
                     ),
                     primary(
                         if p.busy {
@@ -78,7 +78,7 @@ impl Gui {
                             .font(bold())
                             .color(ink()),
                         weak(
-                            "Tell your friends (anyone with it can join): they enter it on their \
+                            "Share this code with your friends. Anyone with it can join from their \
                              Watch party page."
                         ),
                         row![
@@ -101,8 +101,8 @@ impl Gui {
                 let mut top = column![
                     box_title(format!("You're in {host}'s party")),
                     weak(format!(
-                        "{host} leads: your player opens, pauses and moves with theirs (pausing \
-                         asks {host} to pause), and your reader goes where they're reading."
+                        "{host} is hosting. Your player opens, pauses and seeks with theirs \
+                         (pausing asks {host} to pause), and your reader follows theirs."
                     )),
                 ]
                 .spacing(10);
@@ -132,10 +132,10 @@ impl Gui {
         let mut c = column![box_title("Reading")].spacing(10);
         let Some(label) = app.party_reading_label() else {
             c = c.push(weak(if host {
-                "Nothing yet: open a manga's chapter or a novel, and everyone's reader goes \
-                 where you are as you read."
+                "Nothing yet. Open a manga chapter or a novel, and everyone's reader follows \
+                 yours."
             } else {
-                "Nothing yet: when the host reads, your reader goes where they are."
+                "Nothing yet. When the host reads, your reader follows theirs."
             }));
             return card(c);
         };
@@ -143,8 +143,7 @@ impl Gui {
         let without = app.party_reading_without();
         if !without.is_empty() {
             c = c.push(weak(format!(
-                "Not here for {}: it's a saved chapter or a volume, and each needs their own \
-                 copy",
+                "Not available for {}. This is a saved chapter or volume, so everyone needs a copy",
                 without.join(", ")
             )));
         }
@@ -158,10 +157,10 @@ impl Gui {
         let mut c = column![box_title("Watching")].spacing(10);
         let Some(e) = app.party_episode() else {
             c = c.push(weak(if host {
-                "Nothing yet: play an episode from your library, and it starts for everyone \
-                 once they all have it."
+                "Nothing yet. Play an episode from your library, and it starts once everyone has \
+                 it."
             } else {
-                "Nothing yet: the host chooses."
+                "Nothing yet. The host chooses what to watch."
             }));
             return card(c);
         };
@@ -202,27 +201,22 @@ impl Gui {
             Some(Role::Member(m)) => match m.me {
                 Have::Ready => {
                     c = c.push(weak(if m.host_playing() {
-                        "You have it: it's playing."
+                        "You have it, and it's playing."
                     } else {
-                        "You have it: it starts when the host starts it."
+                        "You have it. It starts when the host starts it."
                     }))
                 }
-                Have::Downloading(_) => {
-                    c = c.push(weak(format!(
-                        "You're getting it: {}",
-                        have_text(m.me).to_lowercase()
-                    )))
-                }
+                Have::Downloading(_) => c = c.push(weak(have_text(m.me))),
                 // (A trailer: got by yt-dlp, on a computer.)
                 Have::Missing if e.episode == crate::app::TRAILER => {
                     let id = e.series;
                     c = c.push(if crate::app::trailer_ui::in_app() {
                         Element::from(
                             row![
-                                weak("You don't have its trailer yet."),
+                                weak("You don't have the trailer yet."),
                                 space::horizontal(),
                                 small(
-                                    "Get it",
+                                    "Download it",
                                     Some(act(Action::Trailer(
                                         crate::app::trailer_ui::TrailerAction::Get(id)
                                     )))
@@ -232,7 +226,7 @@ impl Gui {
                             .align_y(Alignment::Center),
                         )
                     } else {
-                        weak("Trailers play in a party only on computers.").into()
+                        weak("Trailers can only be played in a watch party on a computer.").into()
                     });
                 }
                 Have::Missing => {
@@ -240,12 +234,9 @@ impl Gui {
                     let id = e.series;
                     c = c.push(
                         row![
-                            weak("You don't have it yet: download it from its page."),
+                            weak("You don't have it yet. Download it from its page."),
                             space::horizontal(),
-                            small(
-                                "Open its page",
-                                in_library.then(|| act(Action::OpenSeries(id)))
-                            ),
+                            small("Open page", in_library.then(|| act(Action::OpenSeries(id)))),
                         ]
                         .spacing(12)
                         .align_y(Alignment::Center),

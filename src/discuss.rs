@@ -656,7 +656,7 @@ async fn page_text(client: &reqwest::Client, url: &str) -> Result<String> {
         bail!("MyAnimeList is busy; try again in a minute");
     }
     if !status.is_success() {
-        bail!("MyAnimeList answered HTTP {status}");
+        bail!("MyAnimeList returned HTTP {status}");
     }
     resp.text()
         .await

@@ -755,7 +755,8 @@ impl Manager {
                     Err(e) => {
                         tracing::warn!("{}: file-host links failed: {e:#}", job.name);
                         live.lock().unwrap().note = Some(format!(
-                            "Its file-host links didn't work ({e:#}); getting the torrent"
+                            "Its file host links didn't work ({e:#}); downloading the torrent \
+                             instead"
                         ));
                         (self.notify)();
                     }
@@ -913,7 +914,7 @@ impl Manager {
             1 => Err(failed.remove(0)),
             n => {
                 let first = failed.remove(0);
-                Err(first.context(format!("{n} files didn't come; the first")))
+                Err(first.context(format!("{n} files failed; the first")))
             }
         }
     }
@@ -1054,7 +1055,7 @@ impl Manager {
         // One file per link, of the same size (else it's another file).
         let Some(remote_file) = remote.files.iter().find(|f| f.size == file.len) else {
             let _ = client.web_delete(&web).await;
-            bail!("the file host has another file than {}", file.path);
+            bail!("the file host has a different file than {}", file.path);
         };
         let url = client.web_link(&web, remote_file).await?;
         self.set_phase(live, cancel, Phase::Downloading);

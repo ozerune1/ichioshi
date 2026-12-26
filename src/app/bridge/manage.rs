@@ -64,7 +64,7 @@ pub(super) fn panel(ui: &mut Ui, m: &Manage) -> Value {
         .to_owned();
     let place = match (m.season, m.follows) {
         (_, Some(prev)) => format!(
-            "after {} (its episodes show here once {name} lists them)",
+            "after {} (episodes appear here once {name} lists them)",
             app.library
                 .find(prev)
                 .map(|s| s.title().to_owned())
@@ -72,7 +72,7 @@ pub(super) fn panel(ui: &mut Ui, m: &Manage) -> Value {
         ),
         (Some(s), None) => match remote.map(|r| r.arr) {
             Some(crate::library::ArrRef::Sonarr { offset, .. }) if offset > 0 => {
-                format!("season {s}, from its episode {}", offset + 1)
+                format!("season {s}, starting at episode {}", offset + 1)
             }
             _ => format!("season {s}"),
         },
@@ -121,9 +121,9 @@ fn overview(ui: &mut Ui, m: &Manage, remote: Option<&Remote>) -> Vec<Value> {
     let app = ui.app;
     let name = m.kind.name();
     let record = match &m.record {
-        Loaded::Loading => return vec![said(format!("Reading it from {name}…"), "muted")],
+        Loaded::Loading => return vec![said(format!("Loading from {name}…"), "muted")],
         Loaded::Failed(e) => {
-            return vec![said(format!("Couldn't read it from {name}: {e}"), "error")];
+            return vec![said(format!("Couldn't load it from {name}: {e}"), "error")];
         }
         Loaded::Ready(r) => r,
     };
@@ -161,7 +161,7 @@ fn overview(ui: &mut Ui, m: &Manage, remote: Option<&Remote>) -> Vec<Value> {
                 record["seriesType"].as_str().unwrap_or("?")
             ));
             if record["monitorNewItems"] == "none" {
-                facts.push("New seasons not watched for".into());
+                facts.push("New seasons not monitored".into());
             }
         }
         Kind::Radarr => facts.push(format!(
@@ -173,8 +173,8 @@ fn overview(ui: &mut Ui, m: &Manage, remote: Option<&Remote>) -> Vec<Value> {
         check(
             ui,
             match m.kind {
-                Kind::Sonarr => "Watch for this series",
-                Kind::Radarr => "Watch for this film",
+                Kind::Sonarr => "Monitor this series",
+                Kind::Radarr => "Monitor this film",
             },
             monitored,
             |app, on| app.perform(Action::Manage(ManageAction::SetMonitored(on))),
@@ -192,33 +192,33 @@ fn overview(ui: &mut Ui, m: &Manage, remote: Option<&Remote>) -> Vec<Value> {
         let missing = r.episodes.values().filter(|e| e.file.is_none()).count();
         items.push(said(
             format!(
-                "{watched} of its {} episodes watched for · {missing} missing",
+                "{watched} of {} episodes monitored · {missing} missing",
                 r.episodes.len()
             ),
             "muted",
         ));
         row.push(
             ui.button(
-                "Watch for all its episodes",
+                "Monitor all episodes",
                 (idle && watched < r.episodes.len())
                     .then(|| Action::Manage(ManageAction::SetEpisodesMonitored(Vec::new(), true))),
             ),
         );
         row.push(
             ui.button(
-                "Watch for none",
+                "Monitor none",
                 (idle && watched > 0)
                     .then(|| Action::Manage(ManageAction::SetEpisodesMonitored(Vec::new(), false))),
             ),
         );
         row.push(ui.button(
-            format!("Search for the {missing} missing"),
+            format!("Search for {missing} missing"),
             (idle && missing > 0).then(|| Action::Manage(ManageAction::AutoSearch(Vec::new()))),
         ));
     }
     if m.kind == Kind::Radarr {
         row.push(ui.button(
-            "Search for it",
+            "Search",
             idle.then(|| Action::Manage(ManageAction::AutoSearch(Vec::new()))),
         ));
     }
@@ -267,13 +267,13 @@ fn edit(ui: &mut Ui, m: &Manage, e: &Edit) -> Vec<Value> {
         Some(Loaded::Ready(a)) => a,
         Some(Loaded::Failed(err)) => {
             return vec![said(
-                format!("Couldn't read {}'s settings: {err}", m.kind.name()),
+                format!("Couldn't load {}'s settings: {err}", m.kind.name()),
                 "error",
             )];
         }
         _ => {
             return vec![said(
-                format!("Reading {}'s profiles and folders…", m.kind.name()),
+                format!("Loading {}'s profiles and folders…", m.kind.name()),
                 "muted",
             )];
         }
@@ -317,8 +317,8 @@ fn edit(ui: &mut Ui, m: &Manage, e: &Edit) -> Vec<Value> {
             .collect();
             items.push(select(ui, "Series type", types));
             let new = [
-                ("all", "Watch for new seasons"),
-                ("none", "Don't watch for new seasons"),
+                ("all", "Monitor new seasons"),
+                ("none", "Don't monitor new seasons"),
             ]
             .into_iter()
             .map(|(v, l)| {
@@ -399,7 +399,7 @@ fn edit(ui: &mut Ui, m: &Manage, e: &Edit) -> Vec<Value> {
             }
         }
         Some(Loaded::Failed(err)) => items.push(said(err.clone(), "error")),
-        _ => items.push(said("Reading its tags…", "muted")),
+        _ => items.push(said("Loading tags…", "muted")),
     }
     let en = e.clone();
     items.push(field(
@@ -422,7 +422,7 @@ fn edit(ui: &mut Ui, m: &Manage, e: &Edit) -> Vec<Value> {
     let em = e.clone();
     items.push(check(
         ui,
-        "Move its files to a new root folder",
+        "Move files to the new root folder",
         e.move_files,
         move |app, on| {
             let mut e = em.clone();
@@ -442,12 +442,15 @@ fn edit(ui: &mut Ui, m: &Manage, e: &Edit) -> Vec<Value> {
 
 fn renames(ui: &mut Ui, renames: &Loaded<Vec<crate::servers::arr::Rename>>) -> Vec<Value> {
     match renames {
-        Loaded::Loading => vec![said("Working out the new names…", "muted")],
-        Loaded::Failed(e) => vec![said(format!("Couldn't work them out: {e}"), "error")],
+        Loaded::Loading => vec![said("Preparing the new names…", "muted")],
+        Loaded::Failed(e) => vec![said(
+            format!("Couldn't prepare the new names: {e}"),
+            "error",
+        )],
         Loaded::Ready(list) if list.is_empty() => {
             let close = ui.button("Close", manage(ManageAction::CancelRenames));
             vec![
-                said("Its files are named as its settings say already.", "muted"),
+                said("All files already match the naming settings.", "muted"),
                 buttons(vec![close], false),
             ]
         }
@@ -482,8 +485,8 @@ fn releases(ui: &mut Ui, m: &Manage) -> Vec<Value> {
     };
     let mut items = vec![said(
         format!(
-            "What {}'s indexers have for {what}, best first (as it would choose). Grabbing one \
-             sends it to its download client.",
+            "Releases from {}'s indexers for {what}, best first. Grabbing one sends it to the \
+             download client.",
             m.kind.name()
         ),
         "muted",
@@ -496,13 +499,12 @@ fn releases(ui: &mut Ui, m: &Manage) -> Vec<Value> {
         items.push(buttons(vec![season], false));
     }
     match &m.releases {
-        None | Some(Loaded::Loading) => items.push(said(
-            "Searching its indexers (this can take a while)…",
-            "muted",
-        )),
+        None | Some(Loaded::Loading) => {
+            items.push(said("Searching indexers (this can take a while)…", "muted"))
+        }
         Some(Loaded::Failed(e)) => items.push(said(format!("Couldn't search: {e}"), "error")),
         Some(Loaded::Ready(list)) if list.is_empty() => {
-            items.push(said("Its indexers have nothing for it.", "muted"))
+            items.push(said("No releases found.", "muted"))
         }
         Some(Loaded::Ready(list)) => {
             for (i, r) in list.iter().enumerate() {
@@ -558,9 +560,9 @@ fn releases(ui: &mut Ui, m: &Manage) -> Vec<Value> {
 
 fn files(ui: &mut Ui, m: &Manage, remote: Option<&Remote>) -> Vec<Value> {
     let list = match &m.files {
-        None | Some(Loaded::Loading) => return vec![said("Reading its files…", "muted")],
+        None | Some(Loaded::Loading) => return vec![said("Loading files…", "muted")],
         Some(Loaded::Failed(e)) => {
-            return vec![said(format!("Couldn't read its files: {e}"), "error")];
+            return vec![said(format!("Couldn't load the files: {e}"), "error")];
         }
         Some(Loaded::Ready(list)) => list,
     };
@@ -576,7 +578,7 @@ fn files(ui: &mut Ui, m: &Manage, remote: Option<&Remote>) -> Vec<Value> {
         None => Vec::new(),
     };
     if mine.is_empty() {
-        return vec![said("None of its episodes have files yet.", "muted")];
+        return vec![said("No episodes have files yet.", "muted")];
     }
     let all: Vec<u64> = mine.iter().map(|(_, f)| f.id).collect();
     let picked: Vec<u64> = all
@@ -646,9 +648,9 @@ fn files(ui: &mut Ui, m: &Manage, remote: Option<&Remote>) -> Vec<Value> {
 
 fn history(m: &Manage, remote: Option<&Remote>) -> Vec<Value> {
     let list = match &m.history {
-        None | Some(Loaded::Loading) => return vec![said("Reading its history…", "muted")],
+        None | Some(Loaded::Loading) => return vec![said("Loading history…", "muted")],
         Some(Loaded::Failed(e)) => {
-            return vec![said(format!("Couldn't read its history: {e}"), "error")];
+            return vec![said(format!("Couldn't load the history: {e}"), "error")];
         }
         Some(Loaded::Ready(list)) => list,
     };
@@ -665,7 +667,7 @@ fn history(m: &Manage, remote: Option<&Remote>) -> Vec<Value> {
         .filter(|e| m.kind == Kind::Radarr || e.episode.is_none_or(|id| number(id).is_some()))
         .collect();
     if mine.is_empty() {
-        return vec![said("Nothing's happened to it yet.", "muted")];
+        return vec![said("No history yet.", "muted")];
     }
     mine.into_iter()
         .take(100)
@@ -704,8 +706,8 @@ pub(super) fn episode_details(ui: &mut Ui, n: u32) -> Option<Vec<Value>> {
     let e = r.episodes.get(&n)?;
     let mut items = Vec::new();
     match record {
-        Loaded::Loading => items.push(said("Reading it from Sonarr…", "muted")),
-        Loaded::Failed(err) => items.push(said(format!("Couldn't read it: {err}"), "error")),
+        Loaded::Loading => items.push(said("Loading from Sonarr…", "muted")),
+        Loaded::Failed(err) => items.push(said(format!("Couldn't load it: {err}"), "error")),
         Loaded::Ready(v) => {
             let mut head = vec![format!(
                 "S{:02}E{:02}",
@@ -749,7 +751,7 @@ pub(super) fn episode_details(ui: &mut Ui, n: u32) -> Option<Vec<Value>> {
             let del = json!({"label": "Delete file…", "kind": "danger", "id": ui.act(Action::Manage(ManageAction::AskDeleteFiles(vec![id])))});
             items.push(json!({"t": "buttons", "buttons": [del], "primary": false, "small": true}));
         }
-        (Some(_), None) => items.push(said("Reading its file…", "muted")),
+        (Some(_), None) => items.push(said("Loading the file…", "muted")),
         (None, _) => items.push(said("No file yet.", "muted")),
     }
     if let (Some(Loaded::Ready(list)), Some(arr_id)) = (&m.history, e.arr_id) {
@@ -769,17 +771,17 @@ pub(super) fn episode_details(ui: &mut Ui, n: u32) -> Option<Vec<Value>> {
             ));
         }
         if mine.is_empty() {
-            items.push(said("Nothing's happened to it yet.", "muted"));
+            items.push(said("No history yet.", "muted"));
         }
     }
     let on = e.monitored;
-    items.push(check(ui, "Watch for it", on, move |app, v| {
+    items.push(check(ui, "Monitor", on, move |app, v| {
         app.perform(Action::Manage(ManageAction::SetEpisodesMonitored(
             vec![n],
             v,
         )))
     }));
-    let search = ui.button("⌕ Search for it", manage(ManageAction::AutoSearch(vec![n])));
+    let search = ui.button("⌕ Search", manage(ManageAction::AutoSearch(vec![n])));
     let look = ui.button("Releases…", manage(ManageAction::Look(Looking::Episode(n))));
     items.push(json!({"t": "buttons", "buttons": [search, look], "primary": false, "small": true}));
     Some(items)

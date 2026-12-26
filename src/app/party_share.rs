@@ -243,7 +243,7 @@ impl App {
             if let Some(s) = self.party.share.seeding.remove(&id) {
                 let sent = s.sent.load(Ordering::Relaxed);
                 self.set_info(format!(
-                    "{} has the episode now: stopped sharing it ({} sent)",
+                    "{} has the episode now, so sharing has stopped ({} sent)",
                     self.party_member_name(id),
                     super::fmt_bytes(sent)
                 ));
@@ -362,7 +362,7 @@ impl App {
                 tracing::warn!("couldn't get it from the party: {e:#}");
             }
         });
-        self.set_info("Getting the episode from the party too");
+        self.set_info("Also downloading the episode from the party");
     }
 
     /// What you're sharing, said: "Sharing it with Mai (12 MB sent)".
@@ -374,14 +374,14 @@ impl App {
             .iter()
             .map(|(id, s)| {
                 format!(
-                    "Sharing it with {} ({} sent); it stops once they have it.",
+                    "Sharing with {} ({} sent). This stops once they have it.",
                     self.party_member_name(*id),
                     super::fmt_bytes(s.sent.load(Ordering::Relaxed))
                 )
             })
             .collect();
         if !self.party.share.peers.is_empty() {
-            out.push("Getting it from the party, and from BitTorrent.".into());
+            out.push("Downloading from the party and from BitTorrent.".into());
         }
         out
     }

@@ -124,21 +124,22 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
     match app.reader.chapters.get(&id).map(|(l, _)| l) {
         _ if crate::manga::online::nhentai_gallery_of(id).is_some()
             || app.book_kind(id) == MediaKind::Novel => {}
-        None | Some(Loaded::Loading) => text = Some("Looking on MangaDex…".to_owned()),
+        None | Some(Loaded::Loading) => text = Some("Checking MangaDex…".to_owned()),
         Some(Loaded::Failed(e)) => {
-            text = Some(format!("Couldn't read MangaDex: {e}"));
+            text = Some(format!("Couldn't load MangaDex: {e}"));
             error = true;
         }
         Some(Loaded::Ready(l)) if l.title.is_none() => {
             text = Some(
-                "MangaDex hasn't got it (or hasn't linked it to AniList). AniList's page says \
-                 where it's published."
+                "MangaDex doesn't have this, or hasn't linked it to AniList. See its AniList page \
+                 for where it's published."
                     .to_owned(),
             )
         }
         Some(Loaded::Ready(l)) if l.chapters.is_empty() => {
             text = Some(
-                "MangaDex has no chapters of it to read (licensed manga often have none there)."
+                "MangaDex has no chapters to read for this. Licensed manga often aren't available \
+                 there."
                     .to_owned(),
             )
         }
@@ -149,7 +150,7 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
                 crate::mangadex::language_name(&l.lang)
             );
             if l.fallback {
-                note += " (none in yours)";
+                note += " (none in your language)";
             }
         }
     }
@@ -167,7 +168,7 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
         if !note.is_empty() {
             note += " · ";
         }
-        note += &format!("{saved} saved here");
+        note += &format!("{saved} saved");
     }
     let (from_torrents, nowhere) = app.torrent_notes(id);
     if let Some(t) = from_torrents {
@@ -248,7 +249,7 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
                 _ if read => Some("✓ Read".to_owned()),
                 Some(m) if m.page > 0 => Some(format!("Page {} of {}", m.page + 1, m.pages)),
                 _ if c.external.is_some() && !here && !app.in_saved_volume(id, c) => {
-                    Some("On its publisher's site ↗".to_owned())
+                    Some("On the publisher's site ↗".to_owned())
                 }
                 _ => None,
             };
@@ -262,7 +263,7 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
                     c.volume.as_deref().unwrap_or_default()
                 ))
             } else if coming.iter().any(|w| w.covers(c)) {
-                Some("Coming in a torrent".to_owned())
+                Some("Downloading in a torrent".to_owned())
             } else {
                 jobs.get(&c.id).map(|l| match &l.phase {
                     Phase::Queued => "Waiting to save".to_owned(),
@@ -325,7 +326,7 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
         "continue": carry_on.map(|(label, key)| ui.button(label, Some(Action::Reader(ReaderAction::Open { id, key })))),
         "save_all": any_saveable.then(|| ui.button("↓  Save all", Some(Action::Manga(MangaAction::SaveAll(id))))),
         "save_unread": (any_saveable && app.anything_read(id) && app.book_kind(id) != MediaKind::Novel).then(|| ui.button("↓  Save unread", Some(Action::Manga(MangaAction::SaveUnread(id))))),
-        "refresh": ui.button("Look again", Some(Action::Reader(ReaderAction::Refresh(id)))),
+        "refresh": ui.button("Check again", Some(Action::Reader(ReaderAction::Refresh(id)))),
         "add_files": in_library.is_some().then(|| ui.button("Add files…", Some(Action::Manga(MangaAction::AddFiles(id))))),
         "folder": in_library.map(|s| app.folder_hint(id, &s.folder)),
         "list": list,
@@ -341,7 +342,7 @@ fn volumes(ui: &mut Ui, mp: &MangaPage) -> Value {
         Some(e) => Some(format!("Couldn't search {site}: {e}")),
         None if v.loading => Some(format!("Searching {site}…")),
         None if v.searched && v.results.is_empty() => {
-            Some(format!("Nothing on {site} for “{}”.", v.query))
+            Some(format!("No results on {site} for “{}”.", v.query))
         }
         None => None,
     };
@@ -362,7 +363,7 @@ fn volumes(ui: &mut Ui, mp: &MangaPage) -> Value {
         })
         .collect();
     json!({
-        "note": format!("torrents on {site} · never seeded"),
+        "note": format!("torrents on {site} · not seeded"),
         "query": ui.field(&v.query, |app, q| {
             if let crate::app::Page::Manga(mp) = &mut app.page {
                 mp.volumes.query = q;
@@ -389,11 +390,11 @@ pub(super) fn reader(ui: &mut Ui) -> Value {
     let (count, state) = match &r.count {
         Loaded::Loading => (
             Value::Null,
-            json!({"text": r.note.as_deref().unwrap_or("Finding the pages on MangaDex…")}),
+            json!({"text": r.note.as_deref().unwrap_or("Loading pages from MangaDex…")}),
         ),
         Loaded::Failed(e) => (
             Value::Null,
-            json!({"text": format!("Couldn't get the pages: {e}"), "error": true,
+            json!({"text": format!("Couldn't load the pages: {e}"), "error": true,
                    "retry": ui.act(act(ReaderAction::Retry))}),
         ),
         Loaded::Ready(n) => (json!(n), Value::Null),

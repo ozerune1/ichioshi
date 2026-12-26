@@ -750,7 +750,7 @@ fn downloads_through_a_debrid_service() {
     click(&mut h, "Downloads");
     save(&h, &out, "debrid-3-service-fetching");
     assert!(shows(&h, "62%"));
-    assert!(shows_containing(&h, "TorBox is getting it"));
+    assert!(shows_containing(&h, "TorBox is downloading it"));
 
     // Episodes… reopens the picker with the job's selection.
     click(&mut h, "Episodes…");
@@ -843,7 +843,10 @@ fn torrents_wait_for_the_vpn() {
     click(&mut h, "Downloads");
     save(&h, &out, "vpn-1-waiting");
     assert!(shows(&h, "Torrents are waiting for the VPN"));
-    assert!(shows(&h, "Torrents wait for the VPN"), "in the sidebar");
+    assert!(
+        shows(&h, "Torrents are waiting for the VPN"),
+        "in the sidebar"
+    );
     assert!(
         h.app
             .download_ready()
@@ -957,7 +960,7 @@ fn torrents_wait_for_the_vpn() {
         !shows(&h, "Torrents are waiting for the VPN"),
         "no banner without local torrenting"
     );
-    assert!(!shows(&h, "Torrents wait for the VPN"));
+    assert!(!shows(&h, "Torrents are waiting for the VPN"));
     assert!(!shows_containing(&h, "VPN:"), "no VPN status either");
     assert!(
         h.app.download_ready().is_ok(),
@@ -1904,10 +1907,10 @@ fn library_on_your_servers() {
             .as_ref()
             .is_some_and(|m| matches!(m.record, crate::app::discover_ui::Loaded::Ready(_)))
     });
-    assert!(shows(&h, "Watch for this series"));
+    assert!(shows(&h, "Monitor this series"));
     assert!(shows_containing(&h, "Quality: HD-1080p"));
     // (Episode 2 too, since it was searched for.)
-    assert!(shows_containing(&h, "3 of its 3 episodes watched for"));
+    assert!(shows_containing(&h, "3 of 3 episodes monitored"));
     save(&h, &out, "6a-manage");
     // Episode 2 not watched for, from its row's box: unticked at once, not
     // once the servers are read again; and still, once they are.
@@ -1929,7 +1932,7 @@ fn library_on_your_servers() {
         g.app
             .status
             .as_ref()
-            .is_some_and(|s| s.text == "Not watching for the episode")
+            .is_some_and(|s| s.text == "No longer monitoring the episode")
     });
     assert_eq!(
         sent("PUT", "/sonarr/api/v3/episode/monitor").last(),
@@ -1945,7 +1948,7 @@ fn library_on_your_servers() {
         !g.app.servers.refreshing
     });
     assert_eq!(ticked(&h), Some(false));
-    assert!(shows_containing(&h, "2 of its 3 episodes watched for"));
+    assert!(shows_containing(&h, "2 of 3 episodes monitored"));
     // And ticked again.
     send(
         &mut h,
@@ -1957,7 +1960,7 @@ fn library_on_your_servers() {
         g.app
             .status
             .as_ref()
-            .is_some_and(|s| s.text == "Watching for the episode")
+            .is_some_and(|s| s.text == "Monitoring the episode")
     });
     assert_eq!(
         sent("PUT", "/sonarr/api/v3/episode/monitor").last(),
@@ -1965,12 +1968,12 @@ fn library_on_your_servers() {
     );
     assert_eq!(ticked(&h), Some(true));
     // The series, not watched for (its box).
-    click(&mut h, "Watch for this series");
+    click(&mut h, "Monitor this series");
     wait_until(&mut h, "saved", |g| {
         g.app
             .status
             .as_ref()
-            .is_some_and(|s| s.text == "Sonarr stopped watching for it")
+            .is_some_and(|s| s.text == "Sonarr stopped monitoring it")
     });
     assert_eq!(
         sent("PUT", "/sonarr/api/v3/series/1").last().unwrap()["monitored"],
@@ -3033,7 +3036,7 @@ fn tracks_lists_on_anilist_and_mal() {
         Status::Completed,
         "put back"
     );
-    assert!(shows(&h, "⚠ Not the same on both"));
+    assert!(shows(&h, "⚠ Your lists don't match"));
     save(&h, &out, "tracking-5-mismatch");
 }
 
@@ -3984,7 +3987,7 @@ fn reads_manga_chapters() {
     click(&mut h, "Ink Road");
     wait_for(&mut h, "Chapter 1 · Part 1");
     assert!(
-        shows(&h, "On its publisher's site ↗"),
+        shows(&h, "On the publisher's site ↗"),
         "chapter 3 is the publisher's"
     );
     assert!(shows_containing(&h, "3 on MangaDex, in English"));
@@ -4163,7 +4166,7 @@ fn saves_manga_to_read_offline() {
         Some("Ink Scans"),
     ));
     assert!(file.exists(), "{}", file.display());
-    assert!(shows(&h, "Saved") && shows_containing(&h, "1 saved here"));
+    assert!(shows(&h, "Saved") && shows_containing(&h, "1 saved"));
     save(&h, &out, "1-saved");
     // Saved: off the Downloads list (it's in the library).
     click(&mut h, "Downloads");
@@ -4209,7 +4212,7 @@ fn saves_manga_to_read_offline() {
             Some(super::reader::PageImage::Ready(_))
         )
     });
-    assert!(shows(&h, "saved here"));
+    assert!(shows(&h, "saved"));
     save(&h, &out, "2-offline-page");
     send(
         &mut h,
@@ -4476,7 +4479,7 @@ fn saves_manga_from_torrents_first() {
     assert_eq!(torrents.len(), 1, "not the scans");
     assert!(torrents[0].1.output_folder().starts_with(&folder));
     assert!(
-        shows(&h, "Coming in a torrent") && !shows(&h, "Save"),
+        shows(&h, "Downloading in a torrent") && !shows(&h, "Save"),
         "no saving twice"
     );
     save(&h, &out, "1-saving");
@@ -4675,7 +4678,7 @@ fn reads_chapters_only_torrents_have() {
     assert!(shows_containing(&h, "4 from torrents"));
     assert!(shows(
         &h,
-        "Not on any site or in any torrent found: chapters 7–8"
+        "Not found on any site or in any torrent: chapters 7–8"
     ));
     assert!(!shows_containing(&h, "publisher's site"));
     save(&h, &out, "1-chapters");
@@ -4699,7 +4702,7 @@ fn reads_chapters_only_torrents_have() {
     let r = h.app.reader.reading.as_ref().expect("reading");
     assert_eq!(r.chapter.key(), "3");
     assert!(matches!(r.count, crate::app::discover_ui::Loaded::Loading));
-    assert!(shows_containing(&h, "Getting it from a torrent"));
+    assert!(shows_containing(&h, "Downloading from a torrent"));
     save(&h, &out, "2-getting");
     wait_until(&mut h, "its torrent downloading", |g| {
         g.app.engine().is_some_and(|e| {
@@ -4925,7 +4928,7 @@ fn reads_and_saves_chapters_from_other_sites() {
     ));
     assert!(shows(
         &h,
-        "Not on any site or in any torrent found: chapters 7–8"
+        "Not found on any site or in any torrent: chapters 7–8"
     ));
     save(&h, &out, "1-chapters");
 
@@ -5634,7 +5637,7 @@ fn chapters_wait_for_volumes_nobody_knows_the_chapters_of() {
     );
     assert_eq!(
         h.app.status.as_ref().map(|s| s.text.as_str()),
-        Some("Saving volumes 1–3 from 1 torrent; the chapters past them once they're here")
+        Some("Saving volumes 1–3 from 1 torrent; any later chapters after they finish")
     );
     assert!(h.app.manga.jobs.views().is_empty(), "no chapters yet");
 }
@@ -5753,7 +5756,7 @@ fn reads_adult_manga_from_nhentai() {
     assert!(shows_containing(&h, "2 from nhentai"));
     assert!(shows(
         &h,
-        "Not on any site or in any torrent found: chapter 4"
+        "Not found on any site or in any torrent: chapter 4"
     ));
     save(&h, &out, "1-chapters");
     // Searched in your language, by its name.
@@ -6716,7 +6719,7 @@ fn discovers_schedules_and_discusses() {
     save(&h, &out, "1d-anime-trailer");
     click(&mut h, "Trailer");
     wait_until(&mut h, "yt-dlp tried, and YouTube's player instead", |g| {
-        g.app.status.as_ref().map(|s| s.text.as_str()) == Some("Opening its trailer…")
+        g.app.status.as_ref().map(|s| s.text.as_str()) == Some("Opening the trailer…")
     });
     assert!(h.app.trailer_fetching(3).is_none());
     // (The GUI's own task, run here.)
@@ -6740,8 +6743,8 @@ fn discovers_schedules_and_discusses() {
     assert_eq!(
         h.app.status.as_ref().map(|s| s.text.as_str()),
         Some(
-            "Couldn't get its trailer (couldn't get yt-dlp: couldn't reach yt-dlp's releases): \
-             it is open on YouTube instead"
+            "Couldn't load the trailer (couldn't get yt-dlp: couldn't reach yt-dlp's releases), \
+             so it is open on YouTube instead"
         )
     );
     save(&h, &out, "1e-trailer-on-youtube");
@@ -7029,7 +7032,7 @@ fn updates_from_github() {
     let download = format!("Download and install ({})", crate::app::fmt_bytes(size));
     click(&mut h, &download);
     wait(&mut h, "the damaged download refused", |g| {
-        shows_containing(g, "its SHA-256 differs")
+        shows_containing(g, "SHA-256 checksum")
     });
     let dir = base.join("state/update/99.0.0");
     assert!(!dir.join("Ichioshi-linux-x86_64.tar.gz").exists());
@@ -7071,10 +7074,10 @@ fn signs_in_with_the_built_in_client() {
     );
     click(&mut h, "Settings");
     // AniList: one button. MyAnimeList (none built in): the steps.
-    assert_eq!(count(&h, "Use your own API client"), 1);
+    assert_eq!(count(&h, "Use a custom API client"), 1);
     assert!(shows(&h, "Sign in with AniList"));
     assert!(shows(&h, "Sign in with MyAnimeList"));
-    assert!(shows(&h, "3. Its client ID"), "MyAnimeList's steps");
+    assert!(shows(&h, "3. Enter the client ID"), "MyAnimeList's steps");
     save(&h, &out, "built-in-1-settings");
 
     click(&mut h, "Sign in with AniList");
@@ -7098,12 +7101,12 @@ fn signs_in_with_the_built_in_client() {
     click(&mut h, "Cancel");
 
     // Your own client instead, then back to the build's.
-    click(&mut h, "Use your own API client");
-    assert_eq!(count(&h, "3. Its client ID"), 2);
+    click(&mut h, "Use a custom API client");
+    assert_eq!(count(&h, "3. Enter the client ID"), 2);
     assert!(shows(&h, "Use Ichioshi's client instead"));
     save(&h, &out, "built-in-2-own-client");
     click(&mut h, "Use Ichioshi's client instead");
-    assert_eq!(count(&h, "Use your own API client"), 1);
+    assert_eq!(count(&h, "Use a custom API client"), 1);
 }
 
 /// Removing a series from the library takes what it has here with it: its
@@ -7152,7 +7155,7 @@ fn removing_a_series_deletes_its_files_and_downloads() {
     assert_eq!(
         h.app.status.as_ref().map(|s| s.text.as_str()),
         Some(
-            "Removed Night Tide from your library: its files are deleted, and its download stopped"
+            "Removed Night Tide from your library and deleted its files, and stopped its download"
         )
     );
 
@@ -7678,7 +7681,7 @@ fn a_novels_volumes_are_its_ebooks() {
     wait_for(&mut h, "Lamp Street Tales");
     click(&mut h, "Lamp Street Tales");
     wait_until(&mut h, "its torrents checked", |g| {
-        shows_containing(g, "Left out: 2 of the manga, 1 audiobook.")
+        shows_containing(g, "Left out: 2 for the manga, 1 audiobook.")
     });
     assert!(shows(&h, "Lamp Street Tales [Publisher] [Ripper]"));
     assert!(shows(&h, "Lamp Street Tales (Web Novel) Vol 01-20 EPUB"));
@@ -7692,7 +7695,7 @@ fn a_novels_volumes_are_its_ebooks() {
         "Lamp Street Tales - Side Story v01 [Publisher] [Other]"
     ));
     assert!(
-        !shows_containing(&h, "Not on any site"),
+        !shows_containing(&h, "Not found on any site"),
         "no chapters to count"
     );
     assert!(!shows(&h, "↓  Save unread"));
@@ -7731,7 +7734,10 @@ fn a_novels_volumes_are_its_ebooks() {
     let torrents = engine.torrents();
     assert_eq!(torrents.len(), 1);
     assert!(torrents[0].1.output_folder().starts_with(&folder));
-    assert!(shows_containing(&h, "its volumes are on their way"));
+    assert!(shows_containing(
+        &h,
+        "the volumes are downloading (see Downloads)"
+    ));
     assert_eq!(
         torrents[0].1.only_files(),
         Some(vec![0, 1, 2]),
@@ -7751,10 +7757,7 @@ fn a_novels_volumes_are_its_ebooks() {
     wait_until(&mut h, "its volume listed", |g| {
         shows_containing(g, "Volume 1 · Lamp Street Tales Vol. 1.epub")
     });
-    assert!(shows_containing(
-        &h,
-        "Add files… puts your own e-books there too"
-    ));
+    assert!(shows_containing(&h, "to add e-books you already have"));
     assert!(shows(&h, "Add files…"));
     // Your own, added: e-books (a comic archive isn't one of its volumes).
     let mine = base.path().join("mine");
@@ -7781,7 +7784,7 @@ fn a_novels_volumes_are_its_ebooks() {
     h.app.import_manga_files(40001, picked[..1].to_vec());
     assert_eq!(
         h.app.status.as_ref().map(|s| s.text.as_str()),
-        Some("They're already there.")
+        Some("These are already in the folder.")
     );
     save(&h, &out, "2-saved");
     send(
@@ -7909,7 +7912,10 @@ fn reads_and_saves_a_web_novels_chapters() {
     wait_until(&mut h, "chapter 2 open", |g| {
         g.app.reader.novel.as_ref().is_some_and(|r| r.key == "2")
     });
-    assert!(shows(&h, "Finish the chapter"), "the last there is");
+    assert!(
+        shows(&h, "Finish the chapter"),
+        "There are no more chapters"
+    );
     assert!(shows(&h, "Finish"));
     assert!(shows(&h, "‹ Previous"));
     send(&mut h, [act(Action::Reader(ReaderAction::Close))]);
@@ -8027,7 +8033,7 @@ fn a_novels_volumes_come_before_a_sites_chapters() {
     assert!(
         h.app.status.as_ref().is_some_and(|s| s
             .text
-            .ends_with("Its chapters on Novel Phoenix can be saved one at a time.")),
+            .ends_with("Chapters on Novel Phoenix can be saved one at a time.")),
         "{:?}",
         h.app.status.as_ref().map(|s| &s.text)
     );
@@ -8630,7 +8636,7 @@ fn visual_novels_from_vndb_and_gog() {
     assert!(shows(&h, "You own it on GOG."));
     // Its DLC: yours to have with it, and the other on GOG.
     wait_for(&mut h, "Lamp Street Extra (downloaded with the game)");
-    assert!(shows(&h, "Lamp Street Other · not yours"));
+    assert!(shows(&h, "Lamp Street Other · not owned"));
     // Its patches, from VNDB: Discover's language's (English) first.
     let patches = h.app.vn_patches(17);
     assert_eq!(patches.len(), 2);
@@ -8666,7 +8672,7 @@ fn visual_novels_from_vndb_and_gog() {
     assert!(shows(&h, "Where to buy"));
     assert!(shows(
         &h,
-        "1 store sells an 18+ version: turn on Show 18+ (Settings › Library) to see it."
+        "1 store sells an 18+ version. Turn on Show 18+ (Settings › Library) to see it."
     ));
     h.app.settings.adult = true;
     let (stores, left_out) = h.app.vn_stores(17);
@@ -8743,7 +8749,7 @@ fn visual_novels_from_vndb_and_gog() {
     );
     assert!(shows(
         &h,
-        "In Steam's library, as a non-Steam game (once Steam restarts, if just added)"
+        "In your Steam library as a non-Steam game. If you just added it, restart Steam to see it."
     ));
     save(&h, &out, "3b-in-steam");
     h.app.vn.steam_here = false;
@@ -8784,12 +8790,12 @@ fn visual_novels_from_vndb_and_gog() {
     h.app.vn.typed_jast_password = "secret".into();
     h.app
         .perform(Action::Vn(crate::app::vn_ui::VnAction::JastSignIn));
-    wait_for(&mut h, "Put in the game");
+    wait_for(&mut h, "Add to the game");
     assert!(shows(&h, "From JAST"));
     assert!(shows(&h, "18+ Patch · Windows · 1.0 (patch)"));
     assert!(h.app.vn.accounts.jast.is_some() && h.app.vn.typed_jast_password.is_empty());
     save(&h, &out, "3b-jast");
-    click(&mut h, "Put in the game");
+    click(&mut h, "Add to the game");
     wait_until(&mut h, "the patch in", |g| {
         g.app
             .vn
@@ -8802,11 +8808,14 @@ fn visual_novels_from_vndb_and_gog() {
         "restored scenes"
     );
     assert!(!dir_of.join("Lamp Patch").exists());
-    wait_for(&mut h, "18+ Patch · Windows · 1.0 (patch · in the game)");
-    assert!(shows(&h, "Put in again"));
+    wait_for(
+        &mut h,
+        "18+ Patch · Windows · 1.0 (patch · added to the game)",
+    );
+    assert!(shows(&h, "Add again"));
     // A patch from a file you downloaded yourself (a store Ichioshi doesn't
     // sign in to): put in the same way, and said.
-    assert!(shows(&h, "Put a patch in from a file…"));
+    assert!(shows(&h, "Add a patch from a file…"));
     let own = base.path().join("own-patch.zip");
     {
         let mut z = zip::ZipWriter::new(std::fs::File::create(&own).unwrap());
@@ -8817,7 +8826,7 @@ fn visual_novels_from_vndb_and_gog() {
     }
     h.app
         .set_up_file(17, crate::app::vn_ui::FileUse::Patch, own.clone(), false);
-    wait_for(&mut h, "Patches put in from files: own-patch.zip");
+    wait_for(&mut h, "Patches added from files: own-patch.zip");
     assert_eq!(
         std::fs::read(dir_of.join("voices/extra.ogg")).unwrap(),
         b"voice"
@@ -8833,9 +8842,9 @@ fn visual_novels_from_vndb_and_gog() {
     wait_for(&mut h, "lamp-voices-patch.zip · Windows (patch)");
     assert!(shows(
         &h,
-        "LampStreet-win.zip · Windows (game · another store's is downloaded)"
+        "LampStreet-win.zip · Windows (game · another store's version is downloaded)"
     ));
-    click(&mut h, "Put in the game");
+    click(&mut h, "Add to the game");
     wait_until(&mut h, "the itch.io patch in", |g| {
         g.app
             .vn
@@ -8861,7 +8870,7 @@ fn visual_novels_from_vndb_and_gog() {
     // (Its button: below the page's fold here.)
     let boxes = h.app.vn_store_boxes(17);
     let mg = boxes.iter().find(|b| b.store == "MangaGamer").unwrap();
-    assert_eq!(mg.rows[0].button.as_deref(), Some("Put in the game"));
+    assert_eq!(mg.rows[0].button.as_deref(), Some("Add to the game"));
     h.app
         .perform(Action::Vn(mg.rows[0].action.clone().unwrap()));
     wait_until(&mut h, "MangaGamer's patch in", |g| {
@@ -8930,10 +8939,10 @@ fn visual_novels_from_vndb_and_gog() {
     // Ichioshi's browser: nothing said while the system runs it by itself;
     // on one without WebKitGTK (SteamOS), GNOME's runtime to get, just
     // before signing in to stores; then, that it runs there.
-    assert!(!shows(&h, "Ichioshi's browser"));
+    assert!(!shows(&h, "Built-in browser"));
     h.app.browser.engine = Some(crate::web_sign_in::Engine::Missing { flatpak: true });
     let _ = h.update(Message::Tick);
-    assert!(shows(&h, "Ichioshi's browser") && shows(&h, "Get it from Flathub"));
+    assert!(shows(&h, "Built-in browser") && shows(&h, "Download from Flathub"));
     save(&h, &out, "5b-browser");
     h.app.browser.engine = Some(crate::web_sign_in::Engine::Flatpak(
         "org.gnome.Platform/x86_64/51".into(),
@@ -8941,9 +8950,9 @@ fn visual_novels_from_vndb_and_gog() {
     let _ = h.update(Message::Tick);
     assert!(shows_containing(
         &h,
-        "It runs in GNOME's runtime from Flathub"
+        "Running in the GNOME runtime from Flathub"
     ));
-    assert!(!shows(&h, "Get it from Flathub"));
+    assert!(!shows(&h, "Download from Flathub"));
     h.app.browser.engine = None;
 
     // What you own: kept, shown at once on the next run (before the
@@ -9183,7 +9192,7 @@ fn deletes_one_episode_from_its_row() {
         "“Lamp Street - 01.mkv”",
         "“Lamp Street - 01.en.ass”",
         "“[Other] Lamp Street - 01 [1080p].mkv”",
-        "What you've watched is kept",
+        "Your watch progress is kept",
     ] {
         assert!(shows_containing(&h, name), "the question says {name}");
     }
@@ -9219,7 +9228,7 @@ fn deletes_one_episode_from_its_row() {
     assert!(folder.join("Lamp Street - 02.mkv").exists());
     assert_eq!(
         status_of(&h).as_deref(),
-        Some("It's playing: close the player first")
+        Some("This is playing. Close the player first")
     );
 }
 
@@ -9254,7 +9263,7 @@ fn deletes_a_saved_chapter_or_volume() {
     click_nth(&mut h, "Delete…", 0);
     assert!(shows(&h, "Delete chapter 1 of Ink Road?"));
     assert!(shows_containing(&h, "“Ink Road - Ch. 001.cbz”"));
-    assert!(shows_containing(&h, "What you've read is kept"));
+    assert!(shows_containing(&h, "Your reading progress is kept"));
     save(&h, &out, "1-asked");
     click(&mut h, "Delete");
     assert_eq!(
@@ -9379,7 +9388,7 @@ fn storage_lists_whats_kept_and_deletes_it() {
         "1 episode",
         "2 episodes",
         "2 chapters",
-        "its game and 1 extra",
+        "game and 1 extra",
         "Added a year ago, never watched",
         "Last played 4 weeks ago",
         "Added 6 months ago, never read",
@@ -9387,10 +9396,10 @@ fn storage_lists_whats_kept_and_deletes_it() {
     ] {
         assert!(shows(&h, said), "the page says {said}");
     }
-    assert!(shows_containing(&h, "kept here, in 4 things"));
+    assert!(shows_containing(&h, "used by 4 items"));
     save(&h, &out, "1-biggest");
 
-    click(&mut h, "Untouched longest");
+    click(&mut h, "Least recently used");
     assert_eq!(
         order(&h),
         ["Night Tide", "Ink Road", "Wisteria Gate", "Lamp Street"],
@@ -9402,19 +9411,19 @@ fn storage_lists_whats_kept_and_deletes_it() {
     send(&mut h, [kind(Some(crate::media::MediaKind::Manga))]);
     assert_eq!(order(&h), ["Ink Road"]);
     send(&mut h, [kind(None)]);
-    click(&mut h, "Biggest first");
+    click(&mut h, "Largest first");
 
     // Lamp Street's two episodes: asked first, then gone; it stays in the
     // library, watched.
     click_nth(&mut h, "Delete…", 3);
-    assert!(shows(&h, "Delete what Lamp Street has here?"));
+    assert!(shows(&h, "Delete Lamp Street's files?"));
     assert!(shows_containing(&h, "2 episodes, 14 B"));
     assert!(shows_containing(&h, "It stays in your library"));
     save(&h, &out, "2-asked");
     click(&mut h, "Delete");
     assert_eq!(
         status_of(&h).as_deref(),
-        Some("Deleted what Lamp Street had here (14 B); it's still in your library")
+        Some("Deleted Lamp Street's files (14 B). It's still in your library")
     );
     assert!(!lamp.join("Lamp Street - 01.mkv").exists());
     assert!(lamp.is_dir(), "its folder stays");
@@ -9427,7 +9436,7 @@ fn storage_lists_whats_kept_and_deletes_it() {
 
     // Something new kept meanwhile: Storage pressed again measures again
     // (its order and kind as they were).
-    click(&mut h, "Untouched longest");
+    click(&mut h, "Least recently used");
     std::fs::write(lamp.join("Lamp Street - 03.mkv"), b"episode").unwrap();
     click(&mut h, "Storage");
     wait_until(&mut h, "measured again", |g| {
@@ -9437,7 +9446,7 @@ fn storage_lists_whats_kept_and_deletes_it() {
         matches!(&h.app.page, Page::Storage(sp) if sp.sort == crate::app::storage_ui::Sort::Untouched)
     );
     assert!(shows(&h, "1 episode") && shows(&h, "Last watched today"));
-    click(&mut h, "Biggest first");
+    click(&mut h, "Largest first");
 
     // Not while it's still downloading: asked before, it's refused when
     // the time comes.
@@ -9448,7 +9457,7 @@ fn storage_lists_whats_kept_and_deletes_it() {
     );
     assert!(gate.join("Game/gate.exe").exists());
     assert!(
-        status_of(&h).is_some_and(|s| s.starts_with("It's still downloading")),
+        status_of(&h).is_some_and(|s| s.starts_with("This is still downloading")),
         "{:?}",
         status_of(&h)
     );
@@ -9461,7 +9470,7 @@ fn storage_lists_whats_kept_and_deletes_it() {
             4201,
         ))))],
     );
-    assert!(shows(&h, "Delete what Wisteria Gate has here?"));
+    assert!(shows(&h, "Delete Wisteria Gate's files?"));
     click(&mut h, "Delete");
     assert!(!gate.join("Game").exists() && !gate.join("Extras").exists());
     let e = h.app.vn.library.find(4201).expect("still in the library");
@@ -9479,7 +9488,7 @@ fn storage_lists_whats_kept_and_deletes_it() {
     assert!(h.app.confirm_delete.is_none());
     assert_eq!(
         status_of(&h).as_deref(),
-        Some("It's playing: close the player first")
+        Some("This is playing. Close the player first")
     );
     assert!(tide.join("Night Tide - 01.mkv").exists());
     h.app.playing = None;
@@ -9591,8 +9600,8 @@ fn storage_lists_what_the_other_library_has_here() {
         &mut h,
         [storage(StorageAction::AskDelete(Held::Elsewhere(LAMP)))],
     );
-    assert!(shows(&h, "Delete what Lamp Street has here?"));
-    assert!(shows_containing(&h, "Your server keeps"));
+    assert!(shows(&h, "Delete Lamp Street's files?"));
+    assert!(shows_containing(&h, "The copies on your server"));
     save(&h, &out, "2-asked");
     click(&mut h, "Delete");
     assert!(!copies.join("Lamp Street - 01.mkv").exists());
@@ -9657,7 +9666,7 @@ fn deletes_what_you_have_finished_once_asked_to() {
     h.app.page = Page::Settings;
     click(
         &mut h,
-        "Delete episodes, chapters and volumes once you've finished them",
+        "Delete episodes, chapters and volumes after you finish them",
     );
     assert!(h.app.settings.delete_finished);
     save(&h, &out, "1-settings");
@@ -9675,7 +9684,7 @@ fn deletes_what_you_have_finished_once_asked_to() {
     assert!(here(1) && here(3));
     assert_eq!(
         status_of(&h).as_deref(),
-        Some("Deleted episode 2 of Lamp Street: you've finished it")
+        Some("Deleted episode 2 of Lamp Street (finished)")
     );
 
     // A manga's chapter, read to its last page: once the reader's on to
@@ -9704,7 +9713,7 @@ fn deletes_what_you_have_finished_once_asked_to() {
     assert!(!chapter(1).exists());
     assert_eq!(
         status_of(&h).as_deref(),
-        Some("Deleted chapter 1 of Ink Road: you've finished it")
+        Some("Deleted chapter 1 of Ink Road (finished)")
     );
     // Closed on its first page: it stays.
     send(&mut h, [reader(ReaderAction::Close)]);
@@ -9736,7 +9745,7 @@ fn deletes_what_you_have_finished_once_asked_to() {
     assert!(!novel.join("Night Tide v01.epub").exists());
     assert_eq!(
         status_of(&h).as_deref(),
-        Some("Deleted volume 1 of Night Tide: you've finished it")
+        Some("Deleted volume 1 of Night Tide (finished)")
     );
 
     // Turned off again: nothing more goes.

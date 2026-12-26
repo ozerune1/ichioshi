@@ -65,7 +65,7 @@
   {#if !page.series.length}
     <div class="empty">
       <h2>Your {page.noun} library is empty</h2>
-      <p class="muted">{page.noun === "novels" ? "Find light novels and web novels" : "Find manga, manhwa and manhua"} in Discover or Search, then add them to keep them here.</p>
+      <p class="muted">{page.noun === "novels" ? "Find light novels and web novels" : "Find manga, manhwa and manhua"} in Discover or Search, then add them to your library.</p>
       <Button b={page.discover} kind="primary" />
     </div>
   {:else}

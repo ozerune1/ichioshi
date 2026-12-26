@@ -260,7 +260,7 @@ impl App {
             .collect();
         if !folders.is_empty() {
             what.push(format!(
-                "deletes {} with everything in {}",
+                "deletes {} and everything in {}",
                 folders.join(" and "),
                 if folders.len() == 1 { "it" } else { "them" }
             ));
@@ -269,7 +269,7 @@ impl App {
             0 => String::new(),
             _ => format!(", {}", what.join(" and ")),
         };
-        format!("This takes “{name}” out of {library}{what}. It can't be undone.")
+        format!("This removes “{name}” from {library}{what}. This can't be undone.")
     }
 
     /// A series' (or manga's) downloads stopped and their files deleted,
@@ -341,12 +341,12 @@ impl App {
     ) {
         let stopped = match stopped {
             0 => String::new(),
-            1 => ", and its download stopped".to_owned(),
-            n => format!(", and its {n} downloads stopped"),
+            1 => ", and stopped its download".to_owned(),
+            n => format!(", and stopped its {n} downloads"),
         };
         match result {
             Ok(()) => self.set_info(format!(
-                "Removed {title} from {library}: its files are deleted{stopped}"
+                "Removed {title} from {library} and deleted its files{stopped}"
             )),
             Err(e) => self.set_error(format!("Removed {title} from {library}, but {e}")),
         }

@@ -32,13 +32,13 @@ class RetriesTest {
         assertTrue(Retries.passing(SocketTimeoutException("Read timed out")))
         assertTrue(Retries.passing(IOException("Couldn't reach Steam", UnknownHostException("cdn.example"))))
         assertTrue(Retries.passing(RuntimeException("a chunk failed", java.net.SocketException("Connection reset"))))
-        assertTrue(Retries.passing(IOException("https://dl.example/x.tzst answered 503")))
-        assertTrue(Retries.passing(IOException("Valve's server answered 429")))
+        assertTrue(Retries.passing(IOException("https://dl.example/x.tzst returned HTTP 503")))
+        assertTrue(Retries.passing(IOException("Valve's server returned HTTP 429")))
     }
 
     @Test
     fun refusalsAndTheDiskDont() {
-        assertFalse(Retries.passing(IOException("https://dl.example/x.tzst answered 404")))
+        assertFalse(Retries.passing(IOException("https://dl.example/x.tzst returned HTTP 404")))
         assertFalse(Retries.passing(IOException("Sign in to Steam first (More › Lists)")))
         assertFalse(Retries.passing(IOException("Steam didn't sign you in (InvalidPassword)")))
         assertFalse(Retries.passing(IOException("write failed: ENOSPC (No space left on device)")))

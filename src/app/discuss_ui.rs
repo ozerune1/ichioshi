@@ -328,7 +328,7 @@ impl App {
                     thread.next = page.next;
                 }
                 (Err(e), _) => {
-                    let e = format!("Couldn't read more of it: {e}");
+                    let e = format!("Couldn't load more: {e}");
                     self.set_error(e);
                 }
                 _ => {}

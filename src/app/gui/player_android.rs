@@ -28,7 +28,7 @@ pub struct Player {
 
 impl Player {
     pub fn open(_: &Path) -> anyhow::Result<Self> {
-        anyhow::bail!("videos open in a player app on Android")
+        anyhow::bail!("on Android, videos open in a player app")
     }
     pub fn position(&self) -> f64 {
         match self.never {}

@@ -79,7 +79,7 @@ async fn get(http: &reqwest::Client, path: &str) -> Result<reqwest::Response> {
         .with_context(|| format!("couldn't reach {NAME}"))?;
     let status = resp.status();
     if !status.is_success() {
-        bail!("{NAME} answered {status}");
+        bail!("{NAME} returned HTTP {status}");
     }
     Ok(resp)
 }
@@ -147,12 +147,12 @@ fn rows(csv: &str) -> Vec<Vec<String>> {
 /// The catalogue's English books (texts only: not its audio books).
 fn catalogue(csv: &str) -> Result<Vec<Book>> {
     let mut rows = rows(csv).into_iter();
-    let header = rows.next().context("its catalogue was empty")?;
+    let header = rows.next().context("the catalogue was empty")?;
     let column = |name: &str| {
         header
             .iter()
             .position(|h| h.trim() == name)
-            .with_context(|| format!("its catalogue has no {name}"))
+            .with_context(|| format!("the catalogue has no {name}"))
     };
     let (number, kind, title, language) = (
         column("Text#")?,
@@ -192,10 +192,10 @@ async fn books(http: &reqwest::Client) -> Result<Arc<Vec<Book>>> {
         .await?
         .bytes()
         .await
-        .with_context(|| format!("{NAME}'s catalogue didn't come"))?;
+        .with_context(|| format!("couldn't load {NAME}'s catalogue"))?;
     let mut csv = String::new();
     std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&packed[..]), &mut csv)
-        .with_context(|| format!("{NAME}'s catalogue wasn't readable"))?;
+        .with_context(|| format!("couldn't read {NAME}'s catalogue"))?;
     let books = Arc::new(catalogue(&csv)?);
     *CATALOGUE.lock().unwrap() = Some((Instant::now(), books.clone()));
     Ok(books)
@@ -302,10 +302,10 @@ async fn book(http: &reqwest::Client, number: u32) -> Result<Arc<Vec<Text>>> {
     .await?
     .text()
     .await
-    .with_context(|| format!("{NAME}'s book didn't come"))?;
+    .with_context(|| format!("couldn't load the book from {NAME}"))?;
     let found = Arc::new(parts(&html));
     if found.is_empty() {
-        bail!("{NAME}'s book has no chapters to read");
+        bail!("this {NAME} book has no chapters to read");
     }
     *READ.lock().unwrap() = Some((number, found.clone()));
     Ok(found)
@@ -337,7 +337,7 @@ pub async fn chapter_text(http: &reqwest::Client, id: &str) -> Result<Text> {
     part.checked_sub(1)
         .and_then(|i| parts.get(i))
         .cloned()
-        .with_context(|| format!("{NAME}'s book has no chapter {part}"))
+        .with_context(|| format!("this {NAME} book has no chapter {part}"))
 }
 
 #[cfg(test)]

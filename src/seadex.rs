@@ -429,7 +429,7 @@ pub async fn anilist_details(client: &reqwest::Client, id: u64) -> Result<crate:
     }
     let m = &body["data"]["Media"];
     if !m.is_object() {
-        bail!("AniList has nothing numbered {id}");
+        bail!("AniList has no entry with ID {id}");
     }
     let text = |v: &serde_json::Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     let list = |v: &serde_json::Value| {

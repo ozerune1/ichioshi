@@ -234,13 +234,13 @@ async fn get(
         let body: Value = resp
             .json()
             .await
-            .with_context(|| format!("MangaDex's answer wasn't readable (HTTP {status})"))?;
+            .with_context(|| format!("MangaDex sent an unexpected response (HTTP {status})"))?;
         if body["result"] == "error" || !status.is_success() {
             let detail = body["errors"][0]["detail"]
                 .as_str()
                 .or(body["errors"][0]["title"].as_str())
                 .unwrap_or("no reason given");
-            bail!("MangaDex said no (HTTP {status}): {detail}");
+            bail!("MangaDex refused the request (HTTP {status}): {detail}");
         }
         return Ok(body);
     }
@@ -434,7 +434,7 @@ pub async fn pages(http: &reqwest::Client, chapter_id: &str) -> Result<Pages> {
         .collect();
     let (Some(base), Some(hash)) = (body["baseUrl"].as_str(), body["chapter"]["hash"].as_str())
     else {
-        bail!("MangaDex didn't say where the chapter's pages are");
+        bail!("MangaDex didn't say where to find the chapter's pages");
     };
     if files.is_empty() {
         bail!("MangaDex has no pages for this chapter");

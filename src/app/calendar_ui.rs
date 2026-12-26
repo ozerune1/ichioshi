@@ -462,9 +462,9 @@ impl App {
         v.whose = if full {
             "everything airing"
         } else if self.tracking.any() {
-            "the anime on your lists (but not dropped)"
+            "anime on your lists (except dropped)"
         } else {
-            "your library's anime (sign in to AniList or MyAnimeList for your lists)"
+            "anime in your library (sign in to AniList or MyAnimeList to use your lists)"
         }
         .into();
         v.full = Some((full, "Show full schedule", "Everything airing"));
@@ -472,8 +472,8 @@ impl App {
             ("Nothing airing this week.", "Nothing airs that day.")
         } else {
             (
-                "Nothing of yours airs this week. Show the full schedule to see everything.",
-                "Nothing of yours airs that day.",
+                "None of your anime airs this week. Show the full schedule to see everything.",
+                "None of your anime airs that day.",
             )
         };
         v.legend = vec![
@@ -483,11 +483,11 @@ impl App {
         ];
         let airing = match self.calendar.weeks.get(&week).map(|(l, _)| l) {
             None | Some(Loaded::Loading) => {
-                v.state = Some(("Reading AniList's schedule…".into(), false));
+                v.state = Some(("Loading AniList's schedule…".into(), false));
                 return;
             }
             Some(Loaded::Failed(e)) => {
-                v.state = Some((format!("Couldn't read the schedule: {e}"), true));
+                v.state = Some((format!("Couldn't load the schedule: {e}"), true));
                 return;
             }
             Some(Loaded::Ready(airing)) => airing,
@@ -648,14 +648,14 @@ impl App {
     fn manga_view(&self, v: &mut CalendarView) {
         let week = self.calendar.week;
         let (from, to) = (midnight(week), midnight(week + Days::new(7)));
-        v.whose = "new chapters of your library's manga (but not dropped), from MangaDex".into();
-        v.empty_week = "No new chapters of yours this week.";
-        v.empty_day = "No new chapters of yours that day.";
+        v.whose = "new chapters of manga in your library (except dropped), from MangaDex".into();
+        v.empty_week = "No new chapters this week.";
+        v.empty_day = "No new chapters that day.";
         v.legend = vec![(Mark::Seen, "✓ Read"), (Mark::New, "Not read yet")];
         let manga = self.calendar_manga();
         if manga.is_empty() {
             v.state = Some((
-                "No manga in your library yet: add some, and their new chapters show here.".into(),
+                "No manga in your library yet. Add some to see their new chapters here.".into(),
                 false,
             ));
             return;
@@ -672,22 +672,22 @@ impl App {
             }
         }
         if loading == manga.len() {
-            v.state = Some(("Reading MangaDex…".into(), false));
+            v.state = Some(("Loading from MangaDex…".into(), false));
             return;
         }
         if failed.len() == manga.len() {
-            v.state = Some((format!("Couldn't read MangaDex: {}", failed[0]), true));
+            v.state = Some((format!("Couldn't load from MangaDex: {}", failed[0]), true));
             return;
         }
         if loading > 0 {
             v.notes.push(format!(
-                "Still reading MangaDex for {loading} of your {} manga…",
+                "Still loading {loading} of your {} manga from MangaDex…",
                 manga.len()
             ));
         }
         if !failed.is_empty() {
             v.notes.push(format!(
-                "MangaDex couldn't be read for {} of them: {}",
+                "Couldn't load {} of them from MangaDex: {}",
                 failed.len(),
                 failed[0]
             ));
@@ -699,8 +699,7 @@ impl App {
                 names.push(format!("{} more", missing.len() - 3));
             }
             v.notes.push(format!(
-                "Not on MangaDex: {} (their chapters show once their pages have read them \
-                 from the other sites).",
+                "Not on MangaDex: {} (open their pages to load chapters from other sites).",
                 names.join(", ")
             ));
         }
@@ -852,20 +851,17 @@ impl App {
                 ))
             )
         } else {
-            "releases of the visual novels in your library and on your VNDB list (but not \
-             dropped)"
+            "releases of visual novels in your library and on your VNDB list (except dropped)"
                 .into()
         };
         v.full = Some((full, "Show every release", "Every release"));
         (v.empty_week, v.empty_day) = if full {
-            (
-                "Nothing comes out this week.",
-                "Nothing comes out that day.",
-            )
+            ("No releases this week.", "No releases that day.")
         } else {
             (
-                "Nothing of yours comes out this week. Show every release to see everything.",
-                "Nothing of yours comes out that day.",
+                "None of your visual novels come out this week. Show every release to see \
+                 everything.",
+                "None of your visual novels come out that day.",
             )
         };
         v.legend = vec![
@@ -876,8 +872,8 @@ impl App {
         let yours = self.calendar_vns();
         if !full && yours.is_empty() {
             v.state = Some((
-                "Nothing in your visual novel library or on your VNDB list yet: add some, and \
-                 their releases show here."
+                "Nothing in your visual novel library or on your VNDB list yet. Add some to see \
+                 their releases here."
                     .into(),
                 false,
             ));
@@ -885,11 +881,11 @@ impl App {
         }
         let releases = match self.calendar.vn.get(&(week, full)).map(|w| &w.loaded) {
             None | Some(Loaded::Loading) => {
-                v.state = Some(("Reading VNDB's releases…".into(), false));
+                v.state = Some(("Loading releases from VNDB…".into(), false));
                 return;
             }
             Some(Loaded::Failed(e)) => {
-                v.state = Some((format!("Couldn't read VNDB: {e}"), true));
+                v.state = Some((format!("Couldn't load VNDB: {e}"), true));
                 return;
             }
             Some(Loaded::Ready(list)) => list,

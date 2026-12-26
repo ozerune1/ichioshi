@@ -28,7 +28,7 @@ impl Gui {
         let offline = column![
             text("Offline copies").size(15).font(semi()).color(ink()),
             weak(format!(
-                "Episodes saved from Jellyfin go in {}",
+                "Episodes saved from Jellyfin go to {}",
                 self.app.library_dir().join("Offline").display()
             )),
         ]
@@ -38,7 +38,7 @@ impl Gui {
         let mut c = if compact() {
             column![
                 weak(
-                    "Sonarr and Radarr keep and download your anime; Jellyfin streams it and \
+                    "Sonarr and Radarr manage and download your anime. Jellyfin streams it and \
                      remembers what you've watched."
                 ),
                 card(
@@ -51,12 +51,11 @@ impl Gui {
         } else {
             column![
                 weak(
-                    "Sonarr (series) and Radarr (films) keep your anime and download them with \
-                     their own download client: choosing a release here hands it to them. \
-                     Jellyfin streams what's there and remembers what you've watched. Anime are \
-                     matched to AniList through the community anime-lists mapping, so each \
-                     season (or part of a split-cour season) is its own anime with its own \
-                     episode numbers."
+                    "Sonarr (series) and Radarr (films) manage your anime and download it with \
+                     their download client. Choosing a release here sends it to them. Jellyfin \
+                     streams your anime and remembers what you've watched. Titles are matched to \
+                     AniList with the community anime-lists mapping, so each season (or part of a \
+                     split-cour season) is a separate anime with separate episode numbers."
                 ),
                 self.jellyfin_settings(),
                 row![
@@ -72,18 +71,18 @@ impl Gui {
         let mut status = row![].spacing(10).align_y(Alignment::Center);
         status = status.push(
             if s.refreshing {
-                weak("Reading your servers…")
+                weak("Loading from your servers…")
             } else if let Some(t) = s.refreshed {
-                weak(format!("Read {}", ago(t)))
+                weak(format!("Updated {}", ago(t)))
             } else if s.config.any() {
-                weak("Not read yet")
+                weak("Not loaded yet")
             } else {
                 weak("Set up Sonarr or Radarr to see your library")
             }
             .width(Fill),
         );
         status = status.push(small(
-            "Read again",
+            "Refresh",
             (s.config.any() && !s.refreshing).then(|| servers(ServersAction::Refresh)),
         ));
         c = c.push(status);
@@ -98,7 +97,7 @@ impl Gui {
         let j = &s.config.jellyfin;
         let head = column![
             text("Jellyfin").size(15).font(semi()).color(ink()),
-            weak("Plays your library here, and keeps where you are in each episode."),
+            weak("Plays your library and remembers where you left off."),
         ]
         .spacing(2);
         if j.signed_in() {
@@ -162,7 +161,7 @@ impl Gui {
                     (!s.signing_in).then(|| servers(ServersAction::SignIn)),
                 ),
             ]),
-            weak("The password isn't kept: Jellyfin gives the app a sign-in of its own."),
+            weak("Your password isn't saved. Jellyfin gives Ichioshi an access token instead."),
         ]
         .spacing(10);
         if let Some(e) = &s.jellyfin_error {
@@ -200,7 +199,7 @@ impl Gui {
                     set_url,
                 ),
                 pasteable(
-                    field("API key (its Settings → General)", &account.api_key)
+                    field("API key (in its Settings → General)", &account.api_key)
                         .id(id("key"))
                         .secure(true)
                         .on_input(set_key)
@@ -251,9 +250,9 @@ impl Gui {
                     Element::from(
                         column![
                             version,
-                            weak("Anime are added with"),
+                            weak("Quality profile for new anime"),
                             profile,
-                            weak("into"),
+                            weak("in folder"),
                             folder,
                         ]
                         .spacing(6),
@@ -262,9 +261,9 @@ impl Gui {
                     row![
                         version,
                         space::horizontal(),
-                        weak("Anime are added with"),
+                        weak("Quality profile for new anime"),
                         profile,
-                        weak("into"),
+                        weak("in folder"),
                         folder,
                     ]
                     .spacing(10)
@@ -275,9 +274,9 @@ impl Gui {
             _ if account.is_set() => {
                 let chosen = account.quality_profile.is_some() && account.root_folder.is_some();
                 c = c.push(weak(if chosen {
-                    "Check it to change what anime are added with."
+                    "Check the connection to change the settings for new anime."
                 } else {
-                    "Check it to choose what anime are added with."
+                    "Check the connection to choose the settings for new anime."
                 }));
             }
             _ => {}
@@ -300,7 +299,7 @@ impl Gui {
             names.push("Jellyfin");
         }
         let when = if s.refreshing {
-            "reading…".to_owned()
+            "updating…".to_owned()
         } else {
             s.refreshed.map(ago).unwrap_or_default()
         };
@@ -316,7 +315,7 @@ impl Gui {
             .color(ink()),
             weak(when),
             link(
-                "Read again",
+                "Refresh",
                 (c.any() && !s.refreshing).then(|| servers(ServersAction::Refresh))
             ),
         ]
@@ -340,11 +339,11 @@ impl Gui {
                 "Add Sonarr and Radarr (and Jellyfin, to watch) in Settings.",
             )
         } else if s.refreshing || s.refreshed.is_none() {
-            ("Reading your servers…", "")
+            ("Loading from your servers…", "")
         } else {
             (
                 "No anime on your servers yet",
-                "Anime you add go to Sonarr or Radarr; only anime AniList knows of show here.",
+                "Anime you add go to Sonarr or Radarr. Only titles on AniList are shown here.",
             )
         };
         let mut c = column![text(title).size(22).font(bold()).color(ink()), weak(note)]
@@ -369,7 +368,7 @@ impl Gui {
             ArrRef::Sonarr { season, offset, .. } => (
                 Kind::Sonarr,
                 if offset > 0 {
-                    format!("Season {season}, from its episode {}", offset + 1)
+                    format!("Season {season}, starting at episode {}", offset + 1)
                 } else {
                     format!("Season {season}")
                 },
@@ -397,11 +396,11 @@ impl Gui {
                     .font(semi())
                     .color(green()),
                 weak(format!(
-                    "{what} · {} · {have} of {} there",
+                    "{what} · {} · {have} of {} available",
                     if r.monitored {
-                        "watched for new episodes"
+                        "monitored"
                     } else {
-                        "not watched for"
+                        "not monitored"
                     },
                     r.episodes.len()
                 )),
@@ -414,15 +413,15 @@ impl Gui {
         .spacing(8);
         if r.jellyfin.is_none() && self.app.servers.config.jellyfin.signed_in() {
             c = c.push(weak(
-                "Jellyfin doesn't have it yet (it shows up once Jellyfin has scanned it).",
+                "Not in Jellyfin yet. It'll appear after Jellyfin's next library scan.",
             ));
         }
         let missing = r.episodes.values().filter(|e| e.file.is_none()).count();
         if missing > 0 && kind == Kind::Sonarr || have == 0 && kind == Kind::Radarr {
             c = c.push(small(
                 match kind {
-                    Kind::Sonarr => format!("Have Sonarr search for the {missing} missing"),
-                    Kind::Radarr => "Have Radarr search for it".into(),
+                    Kind::Sonarr => format!("Search with Sonarr for {missing} missing"),
+                    Kind::Radarr => "Search with Radarr".into(),
                 },
                 (!s.busy.contains(&id)).then(|| {
                     servers(ServersAction::Search {

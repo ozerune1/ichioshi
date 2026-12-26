@@ -102,7 +102,7 @@ pub async fn sign_in(
     let body: Value = resp
         .json()
         .await
-        .with_context(|| format!("unexpected answer from AniList (HTTP {status})"))?;
+        .with_context(|| format!("unexpected response from AniList (HTTP {status})"))?;
     let Some(token) = body["access_token"].as_str().filter(|t| !t.is_empty()) else {
         let why = ["hint", "message", "error"]
             .iter()
@@ -203,7 +203,7 @@ impl Session {
             .await?;
         v["SaveThreadComment"]["id"]
             .as_u64()
-            .context("AniList didn't say it saved it")
+            .context("AniList didn't confirm the change")
     }
 
     pub async fn viewer(&self) -> Result<User> {
@@ -285,7 +285,7 @@ impl Session {
         let d: Data = self.graphql(MUTATION, vars).await?;
         d.saved
             .entry()
-            .ok_or_else(|| anyhow!("AniList didn't say what it saved"))
+            .ok_or_else(|| anyhow!("AniList didn't confirm what it saved"))
     }
 }
 
@@ -344,7 +344,7 @@ async fn graphql<T: DeserializeOwned>(
     let body: Value = resp
         .json()
         .await
-        .with_context(|| format!("AniList answered {status}"))?;
+        .with_context(|| format!("AniList returned HTTP {status}"))?;
     let errors: Vec<&str> = body
         .get("errors")
         .and_then(Value::as_array)
@@ -365,8 +365,8 @@ async fn graphql<T: DeserializeOwned>(
         bail!("AniList: {}", errors.join("; "));
     }
     if !status.is_success() {
-        bail!("AniList answered {status}");
+        bail!("AniList returned HTTP {status}");
     }
     serde_json::from_value(body.get("data").cloned().unwrap_or(Value::Null))
-        .context("unexpected answer from AniList")
+        .context("unexpected response from AniList")
 }

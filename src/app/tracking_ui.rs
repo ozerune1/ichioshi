@@ -578,7 +578,7 @@ impl App {
                             .retry_at
                             .insert((service, kind), Instant::now() + LIST_RETRY);
                         let message = format!(
-                            "Couldn't read your list: {}. Trying again in a minute.",
+                            "Couldn't load your list: {}. Trying again in a minute.",
                             f.cause
                         );
                         self.tracking_failed(service, Failure { message, ..f });
@@ -644,9 +644,9 @@ impl App {
             self.tracking.sign_out_locally(service);
             self.tracking
                 .errors
-                .insert(service, "Signed out: sign in again".into());
+                .insert(service, "Signed out. Sign in again".into());
             self.set_error(format!(
-                "{} signed you out; sign in again (⚙ Settings)",
+                "{} signed you out. Sign in again (⚙ Settings)",
                 service.name()
             ));
         } else {
@@ -803,9 +803,9 @@ impl App {
         Some((
             format!("✓ {}", short.join(" · ")),
             if lists.len() == 1 {
-                format!("Watched, as your {} list says", long[0])
+                format!("Watched, according to your {} list", long[0])
             } else {
-                format!("Watched, as your {} lists say", long.join(" and "))
+                format!("Watched, according to your {} lists", long.join(" and "))
             },
         ))
     }

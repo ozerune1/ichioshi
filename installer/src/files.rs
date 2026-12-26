@@ -146,7 +146,7 @@ pub fn remove_install(dir: &Path) -> Result<()> {
     }
     if !is_install(dir) {
         bail!(
-            "{} doesn't look like Ichioshi's folder, so it's left as it is",
+            "{} doesn't look like Ichioshi's folder, so it wasn't removed",
             dir.display()
         );
     }

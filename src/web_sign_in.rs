@@ -169,13 +169,13 @@ impl Engine {
     pub fn missing(&self) -> Option<String> {
         match self {
             Engine::Missing { flatpak: true } => Some(
-                "Ichioshi's browser needs WebKitGTK, which this system doesn't have: get \
-                 GNOME's runtime, which has it, in Settings › Ichioshi's browser"
+                "Ichioshi's browser needs WebKitGTK, which this system doesn't have. Download the \
+                 GNOME runtime, which includes it, in Settings › Built-in browser"
                     .into(),
             ),
             Engine::Missing { flatpak: false } => Some(
-                "Ichioshi's browser needs WebKitGTK 4.1: webkit2gtk-4.1 from your system's \
-                 packages"
+                "Ichioshi's browser needs WebKitGTK 4.1. Install webkit2gtk-4.1 with your package \
+                 manager"
                     .into(),
             ),
             _ => None,
@@ -367,10 +367,10 @@ pub async fn get_gnome_runtime(program: PathBuf) -> Result<Engine> {
     .await
     .context("Flatpak didn't start")?;
     if !out.status.success() {
-        bail!("Flatpak couldn't get it: {}", said(&out));
+        bail!("Flatpak couldn't download it: {}", said(&out));
     }
     match engine_here(&program).await {
-        Engine::Missing { .. } => bail!("it's installed, but has no WebKitGTK 4.1"),
+        Engine::Missing { .. } => bail!("it's installed, but doesn't include WebKitGTK 4.1"),
         e => Ok(e),
     }
 }
@@ -384,7 +384,7 @@ pub async fn on_a_computer(page: &Page) -> Result<Session> {
 /// The sign-in window, until it's done (or closed: "closed"): what it said.
 async fn window(page: &Page) -> Result<serde_json::Value> {
     let program = window_program()
-        .context("Ichioshi's sign-in window (ichioshi-web) isn't beside the app")?;
+        .context("Ichioshi's sign-in window (ichioshi-web) is missing from the app's folder")?;
     let engine = engine_here(&program).await;
     let out = tokio::process::Command::from(window_command(&program, &engine, &[])?)
         .env(
@@ -410,13 +410,13 @@ async fn window(page: &Page) -> Result<serde_json::Value> {
                 && (why.contains("webkit") || why.is_empty() || !out.status.success())
             {
                 why.push_str(
-                    " (it needs WebKitGTK 4.1: webkit2gtk-4.1 from your system's packages)",
+                    " (it needs WebKitGTK 4.1; install webkit2gtk-4.1 with your package manager)",
                 );
             }
             bail!("the sign-in window couldn't open: {why}");
         }
     }
-    serde_json::from_slice(&out.stdout).context("the sign-in window said nothing readable")
+    serde_json::from_slice(&out.stdout).context("the sign-in window sent an unexpected response")
 }
 
 // ── Reading in a browser ────────────────────────────────────────────────
@@ -580,7 +580,7 @@ pub async fn save_in_browser(
 /// wants you), reading the page.
 async fn browse_on_a_computer(b: &Browse) -> Result<Browsed> {
     let program = window_program()
-        .context("Ichioshi's sign-in window (ichioshi-web) isn't beside the app")?;
+        .context("Ichioshi's sign-in window (ichioshi-web) is missing from the app's folder")?;
     let engine = engine_here(&program).await;
     browse_with(&program, &engine, b).await
 }
@@ -629,7 +629,7 @@ async fn browse_with(program: &std::path::Path, engine: &Engine, b: &Browse) -> 
             said.lines().last().unwrap_or("it stopped")
         );
     }
-    serde_json::from_slice(&out.stdout).context("the browser said nothing readable")
+    serde_json::from_slice(&out.stdout).context("the browser sent an unexpected response")
 }
 
 #[cfg(test)]
@@ -683,7 +683,7 @@ mod tests {
                 assert_eq!(b.mode, "save");
                 if b.url.contains("missing") {
                     return Ok(Browsed {
-                        error: "it showed a page, not a file (404)".into(),
+                        error: "it showed a page instead of a file (404)".into(),
                         ..Default::default()
                     });
                 }
@@ -718,7 +718,7 @@ mod tests {
             ))
             .unwrap_err()
             .to_string();
-        assert!(failed.contains("not a file"), "{failed}");
+        assert!(failed.contains("a page instead of a file"), "{failed}");
         clear_browser();
     }
 
@@ -842,10 +842,7 @@ mod tests {
             ]
         );
         let e = window_command(program, &Engine::Missing { flatpak: true }, &[]).unwrap_err();
-        assert!(
-            e.to_string().contains("Settings › Ichioshi's browser"),
-            "{e}"
-        );
+        assert!(e.to_string().contains("Settings › Built-in browser"), "{e}");
         let e = window_command(program, &Engine::Missing { flatpak: false }, &[]).unwrap_err();
         assert!(e.to_string().contains("webkit2gtk-4.1"), "{e}");
     }

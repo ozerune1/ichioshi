@@ -51,9 +51,9 @@ pub fn work_path(code: &str) -> String {
 /// ID is the episode's, then its page on the site.
 pub fn chapters(body: &str, titles: &[String]) -> Result<Vec<Chapter>> {
     let v: serde_json::Value =
-        serde_json::from_str(body).context("KadoComi's series wasn't readable")?;
+        serde_json::from_str(body).context("couldn't read KadoComi's series")?;
     let Some(work) = v["work"]["code"].as_str() else {
-        bail!("KadoComi's series wasn't readable");
+        bail!("couldn't read KadoComi's series");
     };
     let lists = [
         &v["latestEpisodes"]["result"],
@@ -135,10 +135,10 @@ pub fn viewer_path(episode: &str) -> String {
 /// of its hash) noted after it; none if it isn't free to read now.
 pub fn pages(body: &str) -> Result<Vec<String>> {
     let v: serde_json::Value =
-        serde_json::from_str(body).context("KadoComi's pages weren't readable")?;
+        serde_json::from_str(body).context("couldn't read KadoComi's pages")?;
     let list = v["manuscripts"].as_array().cloned().unwrap_or_default();
     if list.is_empty() {
-        bail!("KadoComi doesn't let this episode be read free now");
+        bail!("this episode isn't free on KadoComi right now");
     }
     list.iter()
         .map(|p| {
@@ -151,11 +151,11 @@ pub fn pages(body: &str) -> Result<Vec<String>> {
                     let key = hash
                         .get(..16)
                         .filter(|k| k.chars().all(|c| c.is_ascii_hexdigit()));
-                    let key = key.context("a page's key isn't readable")?;
+                    let key = key.context("couldn't read a page's key")?;
                     Ok(with_how(url, &[("xor", key.to_ascii_lowercase())]))
                 }
                 Some(other) => {
-                    bail!("KadoComi's pages are kept in a way the app can't read ({other})")
+                    bail!("KadoComi stores its pages in a format Ichioshi can't read ({other})")
                 }
             }
         })
@@ -220,7 +220,7 @@ mod tests {
         );
         assert_eq!(
             pages(r#"{"manuscripts": []}"#).unwrap_err().to_string(),
-            "KadoComi doesn't let this episode be read free now"
+            "this episode isn't free on KadoComi right now"
         );
     }
 }

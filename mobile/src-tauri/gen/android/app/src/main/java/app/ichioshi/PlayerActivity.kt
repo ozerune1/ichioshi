@@ -1188,7 +1188,7 @@ class PlayerActivity : AppCompatActivity(), MPVLib.EventObserver, SurfaceHolder.
       val detail = when (error) {
         -13 -> if (stream) "The server didn't send the video." else "The file couldn't be opened."
         -17 -> "This kind of file isn't supported."
-        -16 -> "There's no video or audio in it."
+        -16 -> "The file has no video or audio."
         else -> "mpv error $error."
       }
       showCard("Couldn't play this episode", detail, true)

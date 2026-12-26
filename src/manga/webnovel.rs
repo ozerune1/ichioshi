@@ -111,12 +111,12 @@ pub(super) async fn page(
     let body = resp
         .text()
         .await
-        .with_context(|| format!("{site}'s answer didn't come"))?;
+        .with_context(|| format!("{site} didn't respond"))?;
     if challenged || body.contains("Just a moment...") || body.contains("cf-chl") {
         bail!("{site} asks for a browser check");
     }
     if !status.is_success() {
-        bail!("{site} answered {status}");
+        bail!("{site} returned HTTP {status}");
     }
     Ok(body)
 }
@@ -242,7 +242,7 @@ pub async fn find(
         let query: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
         let body = get(http, &format!("/ajax/searchLive?keyword={query}")).await?;
         let found: serde_json::Value = serde_json::from_str(&body)
-            .with_context(|| format!("{NAME}'s answer wasn't readable"))?;
+            .with_context(|| format!("{NAME} sent an unexpected response"))?;
         let items: Vec<&serde_json::Value> =
             found["data"].as_array().into_iter().flatten().collect();
         let title = |n: &serde_json::Value| n["title"].as_str().map(|t| plainly(&unescape(t)));
@@ -467,7 +467,7 @@ pub async fn chapter_text(http: &reqwest::Client, id: &str) -> Result<Text> {
     };
     let t = text(&get(http, path).await?);
     if t.paragraphs.is_empty() {
-        bail!("{NAME} shows no text for it");
+        bail!("{NAME} shows no text for this");
     }
     Ok(t)
 }

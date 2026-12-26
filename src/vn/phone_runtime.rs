@@ -49,7 +49,7 @@ pub const PROTONS: &[(&str, &str)] = &[
 ];
 
 pub const DRIVERS: &[(&str, &str)] = &[
-    ("system", "The phone's own"),
+    ("system", "System driver"),
     ("Turnip Gen8 V30", "Turnip Gen8 V30"),
     ("Turnip Adreno Driver T26 (@Mr_Purple_666)", "Turnip T26"),
     ("Rutabaga-26.10.10", "Turnip Rutabaga 26.10.10"),
@@ -68,7 +68,7 @@ pub const DXVKS: &[(&str, &str)] = &[
 ];
 
 pub const RESOLUTIONS: &[(&str, &str)] = &[
-    ("native", "The phone's own"),
+    ("native", "The phone's resolution"),
     ("1080", "1080p"),
     ("720", "720p"),
 ];
@@ -112,8 +112,8 @@ pub fn name_of(list: &[(&str, &str)], id: &str) -> String {
 pub fn automatic_name(what: &str) -> &'static str {
     match what {
         "proton" => "Proton 11.0-3",
-        "driver" | "dxvk" => "by the phone's GPU",
-        "resolution" => "the phone's own",
+        "driver" | "dxvk" => "based on the phone's GPU",
+        "resolution" => "the phone's resolution",
         "fullscreen" => "on",
         _ => "English",
     }

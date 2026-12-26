@@ -77,7 +77,7 @@ fn bot_check(resp: &reqwest::Response) -> bool {
 /// What to say when a store's bot check stopped Ichioshi.
 pub fn bot_check_said(shop: Shop) -> String {
     format!(
-        "{0}'s browser check (Cloudflare's) stopped Ichioshi: tap \"Sign in again\" by {0} \
+        "{0}'s browser check (Cloudflare) blocked Ichioshi. Tap \"Sign in again\" next to {0} \
          (Settings › Lists)",
         shop.name()
     )
@@ -181,30 +181,29 @@ impl Shop {
     pub fn about(self) -> &'static str {
         match self {
             Shop::MangaGamer => {
-                "Your Game Library's games and patches, downloaded and set up here."
+                "The games and patches in Your Game Library, downloaded and set up here."
             }
             Shop::Johren => {
-                "Your profile's games and patches, downloaded and set up here (those only Johren's \
-                 own launcher installs stay there)."
+                "The games and patches in your profile, downloaded and set up here (except those \
+                 that need Johren's launcher)."
             }
-            Shop::Johren18 => "Johren's 18+ side (johren.games), signed in to apart.",
+            Shop::Johren18 => "Johren's 18+ site (johren.games), with a separate sign-in.",
             Shop::Dlsite => {
-                "Your DLsite library's games (as DLsite Play lists them), downloaded and set up here."
-            }
-            Shop::Denpasoft => {
-                "Your Denpasoft account's downloads (its games and patches), downloaded and set up \
-                 here."
-            }
-            Shop::KaguraGames => {
-                "Your Kagura Games account's downloads (its games and patches), downloaded and set \
+                "The games in your DLsite library (as listed in DLsite Play), downloaded and set \
                  up here."
             }
+            Shop::Denpasoft => {
+                "The games and patches in your Denpasoft account, downloaded and set up here."
+            }
+            Shop::KaguraGames => {
+                "The games and patches in your Kagura Games account, downloaded and set up here."
+            }
             Shop::SekaiProject => {
-                "Your Sekai Project account's downloads, downloaded and set up here."
+                "The downloads in your Sekai Project account, downloaded and set up here."
             }
             Shop::Nutaku => {
-                "Your Nutaku game library's PC games, downloaded and set up here (browser and \
-                 phone-app games stay on Nutaku)."
+                "The PC games in your Nutaku library, downloaded and set up here (browser and \
+                 mobile games stay on Nutaku)."
             }
         }
     }
@@ -439,7 +438,11 @@ async fn page_with(http: &reqwest::Client, s: &Session, url: &str, shop: Shop) -
     }
     let at = resp.url().to_string();
     if !resp.status().is_success() && !signed_out_at(&at) {
-        bail!("{} didn't give its page ({})", shop.name(), resp.status());
+        bail!(
+            "{} didn't provide its page ({})",
+            shop.name(),
+            resp.status()
+        );
     }
     page_read(shop, &at, resp.text().await?)
 }
@@ -456,7 +459,7 @@ fn page_read(shop: Shop, at: &str, html: String) -> Result<String> {
     // (WooCommerce shows its sign-in form at the page's own address.)
     if signed_out_at(at) || (shop.woocommerce().is_some() && woocommerce_signed_out(&html)) {
         bail!(
-            "{} signed you out: sign in again (Settings › Lists)",
+            "{} signed you out; sign in again (Settings › Lists)",
             shop.name()
         );
     }
@@ -557,7 +560,7 @@ pub async fn woocommerce_owned(s: &Session, shop: Shop) -> Result<Vec<Item>> {
     let first = in_browser(s, shop, &start, "page").await?;
     if woocommerce_signed_out(&first.html) || first.url.contains("customer-logout") {
         bail!(
-            "{} signed you out: sign in again (Settings › Lists)",
+            "{} signed you out; sign in again (Settings › Lists)",
             shop.name()
         );
     }
@@ -804,7 +807,7 @@ async fn in_browser(
     match got.error.as_str() {
         "" => Ok(got),
         "check" => bail!("{}", bot_check_said(shop)),
-        e => bail!("{} didn't give its page: {e}", shop.name()),
+        e => bail!("{} didn't provide its page: {e}", shop.name()),
     }
 }
 
@@ -1101,8 +1104,8 @@ pub async fn nutaku_files(http: &reqwest::Client, s: &Session, item: &Item) -> R
             page_outline(&item.page, &html, false)
         );
         bail!(
-            "its Nutaku page has no download for a computer (it may be played in the browser or \
-             Nutaku's own app)"
+            "its Nutaku page has no computer download (it may only be playable in a browser or in \
+             Nutaku's app)"
         );
     }
     Ok(files)
@@ -1180,7 +1183,7 @@ pub async fn johren_files(
             item.code,
             html.matches("href=").count()
         );
-        bail!("its page has no download Ichioshi knows (it may need Johren's own launcher)");
+        bail!("its page has no download Ichioshi supports (it may need Johren's launcher)");
     }
     Ok(files)
 }
@@ -1246,7 +1249,7 @@ async fn play_get(http: &reqwest::Client, s: &Session, path: &str) -> Result<req
     }
     let resp = req.send().await.context("couldn't reach DLsite")?;
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-        bail!("DLsite signed you out: sign in again (Settings › Lists)");
+        bail!("DLsite signed you out; sign in again (Settings › Lists)");
     }
     Ok(resp)
 }
@@ -1370,9 +1373,9 @@ pub async fn dlsite_files(
     )
     .await?;
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        bail!("DLsite signed you out: sign in again (Settings › Lists)");
+        bail!("DLsite signed you out; sign in again (Settings › Lists)");
     }
-    let to = to.with_context(|| format!("DLsite gave no download for it ({status})"))?;
+    let to = to.with_context(|| format!("DLsite didn't provide a download ({status})"))?;
     if to.contains("/split/") {
         let html = page_with(http, s, &to, Shop::Dlsite).await?;
         let files = dlsite_split(&html, &item.code);
@@ -1735,7 +1738,7 @@ mod tests {
             .block_on(nutaku_files(&http, &me, &item("night-tide")))
             .unwrap_err()
             .to_string();
-        assert!(none.contains("no download for a computer"), "{none}");
+        assert!(none.contains("no computer download"), "{none}");
     }
 
     /// Each game's download ahead of its own name and "Write a review"

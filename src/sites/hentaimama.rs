@@ -174,9 +174,9 @@ async fn option_streams(s: &Session, page_url: &str, post: &str, n: u32) -> Resu
                 .form(&[("action", "get_player_contents"), ("a", post), ("i", &i)]),
         )
         .await?
-        .context("hentaimama's player isn't there")?,
+        .context("hentaimama's player wasn't found")?,
     )
-    .context("hentaimama's player answered something else")?;
+    .context("hentaimama's player returned something unexpected")?;
     // A list with mirror n's at n - 1 (the plugin's answer had it first).
     let list = answer.as_array().cloned().unwrap_or_default();
     let html = list
@@ -243,7 +243,7 @@ fn ajax_data(page: &str) -> Result<Vec<(String, String)>> {
                     .map(|(k, v)| (k.clone(), web::python_str(v)))
                     .collect());
             }
-            Err(e) => failure = Some(e.context("the player's data isn't readable")),
+            Err(e) => failure = Some(e.context("couldn't read the player's data")),
         }
     }
     Err(failure.unwrap_or_else(|| {

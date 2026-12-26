@@ -300,14 +300,14 @@ impl Client {
     pub async fn web_add(&self, link: &str, name: &str) -> Result<String> {
         match self.provider {
             Provider::TorBox => torbox::web_add(self, link, name).await,
-            p => Err(anyhow!("{} doesn't fetch from file hosts here", p.name())),
+            p => Err(anyhow!("{} can't download from file hosts", p.name())),
         }
     }
 
     pub async fn web_status(&self, id: &str) -> Result<Remote> {
         match self.provider {
             Provider::TorBox => torbox::web_status(self, id).await,
-            p => Err(anyhow!("{} doesn't fetch from file hosts here", p.name())),
+            p => Err(anyhow!("{} can't download from file hosts", p.name())),
         }
     }
 
@@ -315,7 +315,7 @@ impl Client {
     pub async fn web_link(&self, id: &str, file: &RemoteFile) -> Result<String> {
         match self.provider {
             Provider::TorBox => torbox::web_link(self, id, file).await,
-            p => Err(anyhow!("{} doesn't fetch from file hosts here", p.name())),
+            p => Err(anyhow!("{} can't download from file hosts", p.name())),
         }
     }
 
@@ -372,7 +372,7 @@ impl Client {
                 _ => tokio::time::sleep(std::time::Duration::from_secs(5)).await,
             }
         }
-        Err(self.error("took too long fetching it"))
+        Err(self.error("took too long to download it"))
     }
 
     /// Delete the torrent from the account.

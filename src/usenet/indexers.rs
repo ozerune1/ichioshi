@@ -76,7 +76,7 @@ pub async fn hosted_files(
         .timeout(Duration::from_secs(20))
         .send()
         .await
-        .context("AnimeTosho didn't answer")?;
+        .context("AnimeTosho took too long to respond")?;
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(Vec::new());
     }
@@ -86,7 +86,7 @@ pub async fn hosted_files(
     let v: Value = resp
         .json()
         .await
-        .context("AnimeTosho sent something else")?;
+        .context("AnimeTosho sent an unexpected response")?;
     Ok(hosted_from(&v, &hash))
 }
 
@@ -199,7 +199,7 @@ impl Indexers {
         if !resp.status().is_success() {
             bail!("HTTP {}", resp.status());
         }
-        Ok(Some(resp.json().await.context("unreadable answer")?))
+        Ok(Some(resp.json().await.context("unexpected response")?))
     }
 
     async fn animetosho(&self, hash: &str) -> Result<Option<String>> {
@@ -281,12 +281,12 @@ impl Indexers {
                 continue;
             }
             if !resp.status().is_success() {
-                bail!("{name} answered HTTP {} for the NZB", resp.status());
+                bail!("{name} returned HTTP {} for the NZB", resp.status());
             }
             return unpack(name, resp.bytes().await?.to_vec());
         }
         Err(anyhow::Error::new(Unusable(format!(
-            "{name} doesn't have the NZB any more"
+            "{name} no longer has the NZB"
         ))))
     }
 }
@@ -312,7 +312,7 @@ fn unpack(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
             .is_err()
         {
             return Err(anyhow::Error::new(Unusable(format!(
-                "{name}'s NZB is cut off"
+                "{name}'s NZB is incomplete"
             ))));
         }
         out
@@ -324,7 +324,7 @@ fn unpack(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
         .ends_with("</nzb>")
     {
         return Err(anyhow::Error::new(Unusable(format!(
-            "{name}'s NZB is cut off"
+            "{name}'s NZB is incomplete"
         ))));
     }
     Ok(text)
@@ -420,14 +420,14 @@ pub(crate) mod tests {
         for link in &links {
             let e = idx.fetch_nzb(link).await.unwrap_err();
             assert!(e.downcast_ref::<Unusable>().is_some(), "{e:#}");
-            assert!(e.to_string().ends_with("NZB is cut off"), "{e}");
+            assert!(e.to_string().ends_with("NZB is incomplete"), "{e}");
         }
         let gone = NzbLink {
             indexer: Indexer::AnimeTosho,
             url: links[0].url.replace("706852", "1"),
         };
         let e = idx.fetch_nzb(&gone).await.unwrap_err();
-        assert_eq!(e.to_string(), "AnimeTosho doesn't have the NZB any more");
+        assert_eq!(e.to_string(), "AnimeTosho no longer has the NZB");
         assert!(e.downcast_ref::<Unusable>().is_some());
     }
 

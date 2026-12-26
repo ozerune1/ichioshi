@@ -639,12 +639,12 @@ impl App {
     /// Why the anime on the page can't be added, if it can't.
     pub(super) fn why_not_addable(&self, id: u64) -> Option<String> {
         if self.servers.mapping.is_none() {
-            return Some("Reading which anime is which on TheTVDB and TheMovieDB…".into());
+            return Some("Loading the TheTVDB and TheMovieDB mapping…".into());
         }
         let Some((kind, _)) = self.server_place(id) else {
             return Some(
-                "The anime-lists mapping doesn't know where this is on TheTVDB or TheMovieDB; \
-                 add it in Sonarr or Radarr yourself"
+                "The anime-lists mapping doesn't include this anime. Add it in Sonarr or Radarr \
+                 yourself"
                     .into(),
             );
         };
@@ -657,7 +657,8 @@ impl App {
         }
         if account.quality_profile.is_none() || account.root_folder.is_none() {
             return Some(format!(
-                "Check {} in Settings (to choose its quality profile and folder) first",
+                "Check the {} connection in Settings first, to choose its quality profile and \
+                 folder",
                 kind.name()
             ));
         }
@@ -744,8 +745,8 @@ impl App {
         };
         let Some(nyaa) = r.nyaa_id() else {
             return Err(format!(
-                "{}'s release is on a private tracker; Sonarr and Radarr can only be handed \
-                 Nyaa's",
+                "{}'s release is on a private tracker. Only Nyaa releases can be sent to Sonarr \
+                 and Radarr",
                 r.group
             ));
         };
@@ -753,7 +754,7 @@ impl App {
         let nyaa = crate::nyaa::TorrentId::nyaa(nyaa);
         let title = match self.pages.release_files.get(&nyaa) {
             Some(super::library_ui::ReleaseFiles::Ready(listing)) => listing.name.clone(),
-            _ => return Err("Still reading the release; try again in a moment".into()),
+            _ => return Err("Still loading the release. Try again in a moment".into()),
         };
         Ok(vec![(
             title,
@@ -826,9 +827,9 @@ impl App {
                 let name = kind.name();
                 anyhow::Ok(match (sent, refused.is_empty()) {
                     (_, true) => format!("{name} is downloading it"),
-                    (0, false) => anyhow::bail!("{name} didn't take it: {}", refused.join(" · ")),
+                    (0, false) => anyhow::bail!("{name} rejected it: {}", refused.join(" · ")),
                     (n, false) => format!(
-                        "{name} is downloading {n} of {}; it didn't take {}",
+                        "{name} is downloading {n} of {}. It rejected {}",
                         releases.len(),
                         refused.join(" · ")
                     ),
@@ -1023,7 +1024,7 @@ mod tests {
         assert_eq!(
             app.status.as_ref().map(|s| s.text.as_str()),
             Some(
-                "Removed Night Tide from your library (it's still in Sonarr, and won't come back here from it)"
+                "Removed Night Tide from your library. It's still in Sonarr, but won't be added back here"
             )
         );
         read(&mut app);

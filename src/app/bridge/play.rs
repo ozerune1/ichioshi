@@ -174,12 +174,12 @@ fn open(
             .and_then(|r| r.episodes.get(&episode)?.jellyfin.clone());
         let Some(item) = item else {
             app.set_error(format!(
-                "Jellyfin doesn't have episode {episode} (yet: it shows up once Jellyfin has \
-                 scanned it)"
+                "Jellyfin doesn't have episode {episode} yet. It'll appear after Jellyfin's next \
+                 library scan"
             ));
             return;
         };
-        app.set_info("Opening it from Jellyfin…");
+        app.set_info("Opening from Jellyfin…");
         let waker = app.ctx.clone();
         core.rt.spawn(async move {
             match j.playable(&item).await {
@@ -277,12 +277,12 @@ fn youtube_errors() -> serde_json::Map<String, Value> {
 /// another site opens on its page there.
 pub(super) fn trailer(app: &mut App, core: &mut Core, id: u64) {
     let Some((trailer, title)) = app.trailer(id) else {
-        app.set_error("Neither AniList nor MyAnimeList has a trailer for it");
+        app.set_error("Neither AniList nor MyAnimeList has a trailer for this");
         return;
     };
     let Some(video) = trailer.youtube() else {
         app.ctx.open_url(&trailer.page());
-        app.set_info(format!("Its trailer is open on {}", trailer.site_name()));
+        app.set_info(format!("The trailer is open on {}", trailer.site_name()));
         return;
     };
     let name = trailer.label().to_owned();
@@ -306,7 +306,7 @@ pub(super) fn trailer(app: &mut App, core: &mut Core, id: u64) {
                     "error": youtube::error_text(0),
                 }),
             ),
-            Err(e) => emit("note", json!(format!("Couldn't play its trailer: {e}"))),
+            Err(e) => emit("note", json!(format!("Couldn't play the trailer: {e}"))),
         }
         waker.request_repaint();
     });

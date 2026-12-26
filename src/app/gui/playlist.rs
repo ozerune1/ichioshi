@@ -38,7 +38,7 @@ impl Gui {
         if !items.is_empty() {
             tools = tools.push(with_tip(
                 secondary("Clear", (!exporting).then(|| act(Action::PlaylistClear))),
-                "Removes everything from the playlist; the files themselves are kept.".into(),
+                "Removes everything from the playlist. The files are kept.".into(),
             ));
         }
         let mut c = column![
@@ -53,7 +53,7 @@ impl Gui {
             ),
             weak(
                 "Episodes in the order you want them. Exporting makes a zip named after the date \
-                 and time, holding a folder of the same name with the files numbered “1) title”."
+                 and time, containing a folder of numbered files (“1) title”)."
             ),
             tools,
         ]
@@ -134,8 +134,8 @@ impl Gui {
                     ))),
                 ),
                 weak(format!(
-                    "Creates “{name}.zip” ({}) with a “{name}” folder inside; the time is taken \
-                     when you export.",
+                    "Creates “{name}.zip” ({}) with a “{name}” folder inside. The name uses the \
+                     time you export.",
                     fmt_bytes(total)
                 )),
             ]
@@ -226,8 +226,8 @@ impl Gui {
                 column![
                     box_title("Remuxed copies"),
                     weak(format!(
-                        "{count} episode{} · {} · kept in {} until you delete them (the \
-                         episodes in your library are separate, and stay)",
+                        "{count} episode{} · {} · stored in {} until you delete them (separate \
+                         from the episodes in your library)",
                         if count == 1 { "" } else { "s" },
                         fmt_bytes(total),
                         root.display()
@@ -246,8 +246,7 @@ impl Gui {
         .spacing(12);
         if pp.remuxes.is_empty() {
             c = c.push(weak(
-                "None yet. “Remux…” on a series page makes copies with just the tracks you \
-                 choose.",
+                "None yet. “Remux…” on a series page makes copies with only the tracks you choose.",
             ));
         }
         for r in &pp.remuxes {

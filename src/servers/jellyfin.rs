@@ -123,14 +123,14 @@ impl Jellyfin {
             .map_err(|e| super::failed(e, "Jellyfin"))?;
         let status = resp.status();
         if status.as_u16() == 401 {
-            bail!("Jellyfin refused the sign-in (sign in again in Settings)");
+            bail!("Jellyfin rejected the sign-in (sign in again in Settings)");
         }
         if !status.is_success() {
             // (Busy, or restarting: what downloads from it tries again.)
             if crate::net::passing_status(status.as_u16()) {
-                return Err(crate::net::Passing(format!("Jellyfin answered HTTP {status}")).into());
+                return Err(crate::net::Passing(format!("Jellyfin returned HTTP {status}")).into());
             }
-            bail!("Jellyfin answered HTTP {status}");
+            bail!("Jellyfin returned HTTP {status}");
         }
         Ok(resp)
     }
@@ -141,7 +141,7 @@ impl Jellyfin {
             .await?;
         resp.json()
             .await
-            .context("Jellyfin answered with something else (is the address Jellyfin's?)")
+            .context("Jellyfin sent an unexpected response (check that the address is right)")
     }
 
     fn user(&self) -> Result<&str> {
@@ -169,12 +169,12 @@ impl Jellyfin {
             bail!("Jellyfin didn't accept that username and password");
         }
         if !status.is_success() {
-            bail!("Jellyfin answered HTTP {status} (is the address Jellyfin's?)");
+            bail!("Jellyfin returned HTTP {status} (check that the address is right)");
         }
         let v: Value = resp
             .json()
             .await
-            .context("Jellyfin answered with something else (is the address Jellyfin's?)")?;
+            .context("Jellyfin sent an unexpected response (check that the address is right)")?;
         let token = v["AccessToken"]
             .as_str()
             .context("no token from Jellyfin")?;
@@ -714,11 +714,11 @@ impl crate::mkv::ReadAt for Ranges<'_> {
                     }
                 }
                 Ok(resp) if resp.status().is_server_error() => {
-                    anyhow::anyhow!("Jellyfin answered HTTP {}", resp.status())
+                    anyhow::anyhow!("Jellyfin returned HTTP {}", resp.status())
                 }
                 // Never the whole file, whatever happens.
                 Ok(resp) => bail!(
-                    "Jellyfin answered HTTP {} for part of a file",
+                    "Jellyfin returned HTTP {} for part of a file",
                     resp.status()
                 ),
                 Err(e) => super::failed(e, "Jellyfin"),

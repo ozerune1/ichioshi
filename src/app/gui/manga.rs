@@ -75,7 +75,7 @@ impl Gui {
                         .spacing(10),
                     );
                 }
-                rest = rest.push(column![section("Made by", None), staff].spacing(8));
+                rest = rest.push(column![section("Staff", None), staff].spacing(8));
             }
         }
         rest = rest.push(self.chapters(id));
@@ -291,21 +291,21 @@ impl Gui {
             || a.book_kind(id) == MediaKind::Novel;
         match a.reader.chapters.get(&id).map(|(l, _)| l) {
             _ if gallery => {}
-            None | Some(Loaded::Loading) => notes.push(weak("Looking on MangaDex…").into()),
+            None | Some(Loaded::Loading) => notes.push(weak("Checking MangaDex…").into()),
             Some(Loaded::Failed(e)) => {
-                notes.push(error_text(format!("Couldn't read MangaDex: {e}")).into())
+                notes.push(error_text(format!("Couldn't load MangaDex: {e}")).into())
             }
             Some(Loaded::Ready(list)) if list.title.is_none() => notes.push(
                 weak(
-                    "MangaDex hasn't got it (or hasn't linked it to AniList). AniList's page \
-                     says where it's published.",
+                    "MangaDex doesn't have this, or hasn't linked it to AniList. See its AniList \
+                     page for where it's published.",
                 )
                 .into(),
             ),
             Some(Loaded::Ready(list)) if list.chapters.is_empty() => notes.push(
                 weak(
-                    "MangaDex has no chapters of it to read (licensed manga often have none \
-                     there).",
+                    "MangaDex has no chapters to read for this. Licensed manga often aren't \
+                     available there.",
                 )
                 .into(),
             ),
@@ -316,7 +316,7 @@ impl Gui {
                     crate::mangadex::language_name(&list.lang)
                 );
                 if list.fallback {
-                    note += " (none in yours)";
+                    note += " (none in your language)";
                 }
             }
         }
@@ -331,7 +331,7 @@ impl Gui {
             if !note.is_empty() {
                 note += " · ";
             }
-            note += &format!("{saved} saved here");
+            note += &format!("{saved} saved");
         }
         let (from_torrents, nowhere) = a.torrent_notes(id);
         if let Some(t) = from_torrents {
@@ -404,7 +404,7 @@ impl Gui {
                 Some(manga(MangaAction::AddFiles(id))),
             ));
         }
-        top = top.push(link("Look again", Some(reader(ReaderAction::Refresh(id)))));
+        top = top.push(link("Check again", Some(reader(ReaderAction::Refresh(id)))));
 
         use crate::app::reader_ui::ListedKind;
         let listed = a.listed_chapters(id);
@@ -442,7 +442,7 @@ impl Gui {
                     green(),
                 ));
             } else if coming.iter().any(|w| w.covers(c)) {
-                right = right.push(text("Coming in a torrent").size(12).color(muted()));
+                right = right.push(text("Downloading in a torrent").size(12).color(muted()));
             } else if let Some(l) = jobs.get(&c.id) {
                 right = right.push(
                     text(match &l.phase {
@@ -460,7 +460,7 @@ impl Gui {
                 );
             }
             if c.external.is_some() && !here && !a.in_saved_volume(id, c) {
-                right = right.push(text("On its publisher's site ↗").size(12).color(accent()));
+                right = right.push(text("On the publisher's site ↗").size(12).color(accent()));
             } else if saveable(c) {
                 right = right.push(small(
                     "Save",
@@ -480,7 +480,7 @@ impl Gui {
                             key: key.clone(),
                         })),
                     ),
-                    "Delete it from here (what you've read is kept)".into(),
+                    "Delete the saved copy (keeps your reading progress)".into(),
                 ));
             }
             let mut what = c.label();
@@ -508,7 +508,7 @@ impl Gui {
                     if open {
                         "Hide chapters".to_owned()
                     } else if holds == 1 {
-                        "Show its chapter".to_owned()
+                        "Show chapter".to_owned()
                     } else {
                         format!("Show {holds} chapters")
                     },
@@ -528,7 +528,7 @@ impl Gui {
                 if read {
                     "Read: tap to mark it not read"
                 } else {
-                    "Mark it read"
+                    "Mark as read"
                 },
             );
             // (With a controller: its name opens it, beside its buttons.)
@@ -594,7 +594,7 @@ impl Gui {
         let v = &mp.volumes;
         let site = if mp.media.adult { "Sukebei" } else { "Nyaa" };
         let search = row![
-            field("Search for its volumes", &v.query)
+            field("Search for volumes", &v.query)
                 .on_input(|q| edit(move |g| {
                     if let Page::Manga(mp) = &mut g.app.page {
                         mp.volumes.query = q.clone();
@@ -614,10 +614,7 @@ impl Gui {
         .spacing(10)
         .align_y(Alignment::Center);
         let mut c = column![
-            section(
-                "Volumes",
-                Some(format!("torrents on {site} · never seeded"))
-            ),
+            section("Volumes", Some(format!("torrents on {site} · not seeded"))),
             search
         ]
         .spacing(12);
@@ -625,7 +622,7 @@ impl Gui {
         if let Some(e) = &v.error {
             c = c.push(error_text(format!("Couldn't search {site}: {e}")));
         } else if v.searched && !v.loading && v.results.is_empty() {
-            c = c.push(weak(format!("Nothing on {site} for “{}”.", v.query)));
+            c = c.push(weak(format!("No results on {site} for “{}”.", v.query)));
         } else if let Some(said) = said {
             c = c.push(weak(said));
         }
@@ -676,11 +673,11 @@ impl Gui {
                     .font(bold())
                     .color(ink()),
                 weak(if kind == MediaKind::Novel {
-                    "Find light novels and web novels in Discover or Search, then add them \
-                     to keep them here."
+                    "Find light novels and web novels in Discover or Search, then add them to your \
+                     library."
                 } else {
-                    "Find manga, manhwa and manhua in Discover or Search, then add them to \
-                     keep them here."
+                    "Find manga, manhwa and manhua in Discover or Search, then add them to your \
+                     library."
                 }),
                 gap(8.0),
                 primary(format!("✦  Discover {noun}"), Some(act(Action::GoDiscover))),

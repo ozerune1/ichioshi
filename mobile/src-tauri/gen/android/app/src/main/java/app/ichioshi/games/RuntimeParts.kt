@@ -86,7 +86,7 @@ object RuntimeParts {
                 c.setRequestProperty("User-Agent", "Ichioshi")
                 if (have > 0) c.setRequestProperty("Range", "bytes=$have-")
                 val code = c.responseCode
-                if (code !in 200..299) throw java.io.IOException("$url answered $code")
+                if (code !in 200..299) throw java.io.IOException("$url returned HTTP $code")
                 val resumed = code == 206
                 val total = (if (resumed) have else 0L) + c.contentLengthLong
                 c.inputStream.use { input ->
@@ -102,7 +102,7 @@ object RuntimeParts {
                         }
                     }
                 }
-                if (!part.renameTo(dest)) throw java.io.IOException("couldn't keep $dest")
+                if (!part.renameTo(dest)) throw java.io.IOException("couldn't save $dest")
                 return
             } catch (e: Exception) {
                 if (!Retries.passing(e)) throw e
@@ -132,7 +132,7 @@ object RuntimeParts {
                 if (fits(name)) return a.getString("browser_download_url") to name
             }
         }
-        throw java.io.IOException("$repo has no release with what's needed")
+        throw java.io.IOException("$repo has no release with the files Ichioshi needs")
     }
 
     /**
@@ -247,7 +247,7 @@ object RuntimeParts {
             .map { ContentsManager.getEntryName(it) }
             .firstOrNull { it.contains("$id-arm64ec", ignoreCase = true) }
         installed()?.let { return it }
-        val url = PROTONS[id] ?: throw java.io.IOException("there's no Proton \"$id\" to have")
+        val url = PROTONS[id] ?: throw java.io.IOException("Proton \"$id\" isn't available")
         val name = "Proton " + id.removePrefix("proton-")
         val file = File(downloads(context), url.substringAfterLast('/'))
         download(url, file) { say.say("Downloading $name…", it) }
@@ -255,7 +255,7 @@ object RuntimeParts {
         say.say("Installing $name…", null)
         install(context, manager, file)
         file.delete()
-        return installed() ?: throw java.io.IOException("$name didn't install")
+        return installed() ?: throw java.io.IOException("couldn't install $name")
     }
 
     /** Room on the phone for `what`, unpacked (about `bytes`), or why not. */
@@ -263,7 +263,7 @@ object RuntimeParts {
         val free = context.filesDir.usableSpace
         if (free < bytes) {
             fun gb(b: Long) = String.format(java.util.Locale.ROOT, "%.1f GB", b / 1e9)
-            throw java.io.IOException("$what needs about ${gb(bytes)} free to install; this phone has ${gb(free)}")
+            throw java.io.IOException("$what needs about ${gb(bytes)} of free space, and this phone has ${gb(free)}")
         }
     }
 
@@ -281,7 +281,7 @@ object RuntimeParts {
             shared.deleteRecursively()
             shared.mkdirs()
             if (!TarCompressorUtils.extract(TarCompressorUtils.Type.XZ, archive, shared)) {
-                throw java.io.IOException("Proton 9.0 didn't unpack")
+                throw java.io.IOException("couldn't unpack Proton 9.0")
             }
             archive.delete()
         }
@@ -308,7 +308,7 @@ object RuntimeParts {
         }
         for ((i, path) in NATIVE_LIBS.withIndex()) {
             val dest = File(libs, path.substringAfterLast('/'))
-            say.say("Getting the runtime's libraries (${i + 1} of ${NATIVE_LIBS.size})…", null)
+            say.say("Downloading the runtime's libraries (${i + 1} of ${NATIVE_LIBS.size})…", null)
             download("$GN_RAW/$path", dest) {}
             ownPaths(dest, context.packageName)
             // (Read-only: Android 14 and later won't load it otherwise.)
@@ -324,7 +324,7 @@ object RuntimeParts {
             say.say("Unpacking the runtime's system…", null)
             imageFs.rootDir.mkdirs()
             if (!TarCompressorUtils.extract(TarCompressorUtils.Type.XZ, image, imageFs.rootDir)) {
-                throw java.io.IOException("the runtime's system didn't unpack")
+                throw java.io.IOException("couldn't unpack the runtime's system")
             }
             stamp.writeText("1")
             image.delete()

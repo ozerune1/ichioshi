@@ -628,9 +628,9 @@ mod tests {
         let text = first["text"].as_str().unwrap();
         assert!(
             text.starts_with(
-                "From Ryuugames · 7.0 GiB · it can't be played here: its game is \
-                 protected by SoftDenchi"
-            ) && text.ends_with("Delete its files to download another."),
+                "From Ryuugames · 7.0 GiB · can't be played here: this game uses \
+                 SoftDenchi"
+            ) && text.ends_with("Delete the files to download a different version."),
             "{text}"
         );
         let buttons = first["buttons"].to_string();
@@ -638,7 +638,7 @@ mod tests {
             !buttons.contains("Play") && !buttons.contains("installer"),
             "{buttons}"
         );
-        assert!(buttons.contains("Delete its files"), "{buttons}");
+        assert!(buttons.contains("Delete files"), "{buttons}");
     }
 
     /// Visual novels on the phone: Discover, the library and a page are
@@ -712,7 +712,7 @@ mod tests {
         });
         let lists = view(&app, &mut handles).to_string();
         assert!(
-            lists.contains("Signed in as reader · 0 games (what you own, from your profile)")
+            lists.contains("Signed in as reader · 0 games (from your profile)")
                 && lists.contains("Sign in to Steam"),
             "{lists}"
         );
@@ -870,7 +870,7 @@ mod tests {
             saves_text(&app, &mut handles)
                 .unwrap()
                 .0
-                .contains("turned off")
+                .contains("syncing is off")
         );
 
         // How the runtime runs it: picked on its page (Proton), and in
@@ -929,7 +929,7 @@ mod tests {
         );
         assert_eq!(
             first["options"][0]["label"],
-            "Settings' choice (automatic: Proton 11.0-3)"
+            "Default (automatic: Proton 11.0-3)"
         );
         assert_eq!(
             app.vn.library.find(17).unwrap().phone.proton.as_deref(),
@@ -945,7 +945,7 @@ mod tests {
         );
         assert_eq!(
             first["options"][0]["label"],
-            "Automatic (by the phone's GPU)"
+            "Automatic (based on the phone's GPU)"
         );
         assert_eq!(app.vn.settings.phone.dxvk.as_deref(), Some("2.7.1"));
         // Windows' locale: its system locale the visual novel's own.
@@ -955,12 +955,9 @@ mod tests {
             &mut handles,
             game_page(),
             "System locale (text encoding, region)",
-            "The visual novel's own language",
+            "Same as the visual novel",
         );
-        assert_eq!(
-            first["options"][0]["label"],
-            "Settings' choice (automatic: English)"
-        );
+        assert_eq!(first["options"][0]["label"], "Default (automatic: English)");
         assert_eq!(
             app.vn.library.find(17).unwrap().locale.system.as_deref(),
             Some("vn")
@@ -968,7 +965,7 @@ mod tests {
         app.page = game_page();
         let v = view(&app, &mut handles);
         let dxvk = select_on(&v["page"], "DXVK (Direct3D)");
-        assert_eq!(dxvk["options"][0]["label"], "Settings' choice (DXVK 2.7.1)");
+        assert_eq!(dxvk["options"][0]["label"], "Default (DXVK 2.7.1)");
         assert_eq!(dxvk["options"][0]["on"], true);
         // (Kept.)
         let saved: serde_json::Value = serde_json::from_slice(
@@ -1033,7 +1030,7 @@ mod tests {
         app.page = game_page();
         let v = view(&app, &mut handles);
         let text = v["page"].to_string();
-        assert!(text.contains("Lamp Street Other · not yours"), "{text}");
+        assert!(text.contains("Lamp Street Other · not owned"), "{text}");
         let stores = v["page"]["stores"].to_string();
         assert!(stores.contains("MangaGamer ↗ · English"), "{stores}");
         // (Its price there, on sale.)
@@ -1081,7 +1078,7 @@ mod tests {
             jast.contains("From JAST")
                 && jast.contains("Lamp Street 18+ Patch ↗")
                 && jast.contains("18+ Patch · Windows (patch)")
-                && jast.contains("Put in the game"),
+                && jast.contains("Add to the game"),
             "{jast}"
         );
         app.vn.accounts.jast = None;
@@ -1105,7 +1102,7 @@ mod tests {
         let patches = view(&app, &mut handles)["page"]["patches"].to_string();
         assert!(!patches.contains("Restoration"), "{patches}");
         assert!(
-            patches.contains("1 patch is 18+: turn on Show 18+ (More › Library) to see it."),
+            patches.contains("1 patch is 18+. Turn on Show 18+ (More › Library) to see it."),
             "{patches}"
         );
         app.settings.adult = true;
@@ -1458,7 +1455,7 @@ mod tests {
             page["summary"]
                 .as_str()
                 .unwrap()
-                .starts_with("2.0 KiB kept here, in 1 thing"),
+                .starts_with("2.0 KiB used by 1 item"),
             "{page}"
         );
         let row = &page["rows"][0];
@@ -1482,7 +1479,7 @@ mod tests {
         // Asked first.
         press(&mut app, &mut core, &row["delete"]["id"]);
         let dialog = view(&app, &mut core.handles)["dialog"].clone();
-        assert_eq!(dialog["title"], "Delete what Lamp Street has here?");
+        assert_eq!(dialog["title"], "Delete Lamp Street's files?");
         assert!(
             dialog["note"]
                 .as_str()
@@ -1501,7 +1498,7 @@ mod tests {
         assert!(s.watched.get(&1).is_some_and(|w| w.done));
         assert_eq!(
             app.status.as_ref().map(|s| s.text.as_str()),
-            Some("Deleted what Lamp Street had here (2.0 KiB); it's still in your library")
+            Some("Deleted Lamp Street's files (2.0 KiB). It's still in your library")
         );
         measured(&mut app);
         let page = view(&app, &mut core.handles)["page"].clone();

@@ -77,9 +77,9 @@ pub(super) struct Kept {
 /// phone").
 pub(super) fn about(here: &str) -> String {
     format!(
-        "Everything Ichioshi keeps on {here} to watch, read or play offline. Deleting something \
-         here takes only its files: it stays in your library, with what you've watched, read or \
-         played, and can be downloaded again."
+        "Everything Ichioshi stores on {here} to watch, read or play offline. Deleting something \
+         here only removes its files. It stays in your library with your progress, and you can \
+         download it again."
     )
 }
 
@@ -137,8 +137,8 @@ impl Sort {
 
     pub(super) fn name(self) -> &'static str {
         match self {
-            Sort::Biggest => "Biggest first",
-            Sort::Untouched => "Untouched longest",
+            Sort::Biggest => "Largest first",
+            Sort::Untouched => "Least recently used",
         }
     }
 }
@@ -191,13 +191,13 @@ impl StoragePage {
     /// "38.2 GiB kept here · 112.0 GiB free", or that it's being measured.
     pub(super) fn summary(&self) -> String {
         if self.kept.is_none() {
-            return "Measuring what's kept here…".into();
+            return "Calculating storage…".into();
         }
         let (bytes, n) = self.total();
         let mut s = match n {
-            0 => "Nothing kept here".to_owned(),
-            1 => format!("{} kept here, in 1 thing", fmt_bytes(bytes)),
-            n => format!("{} kept here, in {n} things", fmt_bytes(bytes)),
+            0 => "Nothing stored".to_owned(),
+            1 => format!("{} used by 1 item", fmt_bytes(bytes)),
+            n => format!("{} used by {n} items", fmt_bytes(bytes)),
         };
         if let Some(free) = self.free {
             s.push_str(&format!(" · {} free", fmt_bytes(free)));
@@ -361,8 +361,8 @@ fn measure(p: Plan) -> Option<Kept> {
                 .map(|d| d.flatten().count())
                 .unwrap_or(0);
             match (installed, extras) {
-                (true, 0) => "its game".to_owned(),
-                (true, n) => format!("its game and {}", count(n, "extra", "extras")),
+                (true, 0) => "game".to_owned(),
+                (true, n) => format!("game and {}", count(n, "extra", "extras")),
                 (false, 0) => count(files, "file", "files"),
                 (false, n) => count(n, "extra", "extras"),
             }
@@ -473,7 +473,7 @@ impl App {
                 }
                 match self.stored_title(&held) {
                     Some(title) => self.confirm_delete = Some((DeleteTarget::Stored(held), title)),
-                    None => self.set_info("There's nothing of it here to delete"),
+                    None => self.set_info("There are no files to delete"),
                 }
             }
             StorageAction::Delete(held) => self.delete_stored(held),
@@ -711,12 +711,12 @@ impl App {
     /// Why its files can't be deleted now: it's playing, open in the
     /// reader, or still downloading.
     pub(super) fn storage_why_not(&self, held: &Held) -> Option<String> {
-        const DOWNLOADING: &str = "It's still downloading: let it finish, or remove its \
-                                   downloads on the Downloads page first";
+        const DOWNLOADING: &str = "This is still downloading. Let it finish, or remove it on the \
+                                   Downloads page first";
         match held {
             Held::Anime(id) | Held::Elsewhere(id) => {
                 if self.playing.is_some_and(|(p, _)| p == *id) {
-                    return Some("It's playing: close the player first".into());
+                    return Some("This is playing. Close the player first".into());
                 }
                 let s = self.stored_series(held)?;
                 // (Offline copies are your servers' library's.)
@@ -734,7 +734,7 @@ impl App {
                 let open = (self.reader.reading.as_ref()).is_some_and(|r| r.id == *id)
                     || (self.reader.novel.as_ref()).is_some_and(|r| r.id == *id);
                 if open {
-                    return Some("It's open in the reader: close it first".into());
+                    return Some("This is open in the reader. Close it first".into());
                 }
                 let folder = self.book_dirs(*id).into_iter().next();
                 let downloads = self
@@ -768,36 +768,36 @@ impl App {
                 if (self.stored_series(held)).is_some_and(|s| s.remote.is_some()) =>
             {
                 format!(
-                    "This deletes its offline copies here ({what}). Your server keeps its own; \
-                     it stays in your library, with what you've watched. It can't be undone."
+                    "This deletes the offline copies on this device ({what}). The copies on your \
+                     server and your watch progress are kept. This can't be undone."
                 )
             }
             Held::Copies(_) => format!(
-                "This deletes its offline copies here ({what}). It's no longer in your library, \
-                 so they can't be saved again from here. It can't be undone."
+                "This deletes the offline copies on this device ({what}). This series is no longer \
+                 in your library, so you can't save them again from here. This can't be undone."
             ),
             Held::Anime(_) | Held::Elsewhere(_) => format!(
-                "This deletes everything in its folder ({what}). It stays in your library, with \
-                 what you've watched, and can be downloaded again. It can't be undone."
+                "This deletes everything in its folder ({what}). It stays in your library with \
+                 your watch progress, and you can download it again. This can't be undone."
             ),
             Held::Book(_) => format!(
-                "This deletes everything in its folder ({what}). It stays in your library, with \
-                 what you've read, and can be saved again. It can't be undone."
+                "This deletes everything in its folder ({what}). It stays in your library with \
+                 your reading progress, and you can save it again. This can't be undone."
             ),
             Held::Vn(_) => format!(
-                "This deletes everything in its folder ({what}). It stays in your library, with \
-                 how long you've played; saves the game keeps in its own folder go with it. It \
-                 can't be undone."
+                "This deletes everything in its folder ({what}). It stays in your library with \
+                 your play time. Any saves the game keeps in its folder are deleted too. This can't \
+                 be undone."
             ),
             Held::Remuxed(dir) => format!(
-                "This deletes the remuxed copies in {} ({what}). The episodes in your library \
-                 stay. It can't be undone.",
+                "This deletes the remuxed copies in {} ({what}). The episodes in your library are \
+                 kept. This can't be undone.",
                 dir.display()
             ),
         };
         let question = match held {
             Held::Remuxed(_) => format!("Delete the remuxed copies of {title}?"),
-            _ => format!("Delete what {title} has here?"),
+            _ => format!("Delete {title}'s files?"),
         };
         Some((question, note))
     }
@@ -810,7 +810,7 @@ impl App {
             return;
         }
         let Some(title) = self.stored_title(&held) else {
-            self.set_info("There's nothing of it here to delete");
+            self.set_info("There are no files to delete");
             return;
         };
         let freed = match &self.page {
@@ -881,14 +881,14 @@ impl App {
             .collect();
         self.playlist.forget(&lost);
         match failed {
-            Some(e) => self.set_error(format!("Deleted some of what {title} has here, but {e}")),
+            Some(e) => self.set_error(format!("Deleted some of {title}'s files, but {e}")),
             None => {
                 let freed = freed.map_or(String::new(), |b| format!(" ({})", fmt_bytes(b)));
                 let stays = match &held {
                     Held::Copies(_) => "",
-                    _ => "; it's still in your library",
+                    _ => ". It's still in your library",
                 };
-                self.set_info(format!("Deleted what {title} had here{freed}{stays}"));
+                self.set_info(format!("Deleted {title}'s files{freed}{stays}"));
             }
         }
         tracing::info!("storage: deleted {} things of {title}", gone.len());

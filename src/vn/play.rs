@@ -72,10 +72,7 @@ pub fn builds_wanted() -> &'static [&'static str] {
 pub fn command(game: &Installed, ways: &Ways) -> Result<Start> {
     let exe = game.dir.join(&game.exe);
     if !exe.is_file() {
-        bail!(
-            "its files aren't all there ({} is missing)",
-            game.exe.display()
-        );
+        bail!("some of its files are missing ({})", game.exe.display());
     }
     let working = game.dir.join(&game.working_dir);
     let working = if working.is_dir() {
@@ -96,15 +93,15 @@ pub fn command(game: &Installed, ways: &Ways) -> Result<Start> {
         .flatten();
     if let Some(profile) = remulated {
         if !locale_remulator::installed(ways.remulator) {
-            bail!("Locale Remulator (for the locale picked) isn't here yet");
+            bail!("Locale Remulator (for the locale you chose) isn't installed yet");
         }
         let windows =
             std::env::var_os("SystemRoot").map_or_else(|| "C:\\Windows".into(), PathBuf::from);
         let missing = locale_remulator::runtime_missing(&windows);
         if !missing.is_empty() {
             bail!(
-                "the locale picked needs Microsoft's Visual C++ runtime ({}), which Locale Remulator \
-                 is built with: install it ({}), then play again",
+                "the locale you chose uses Locale Remulator, which needs Microsoft's Visual C++ \
+                 runtime ({}). Install it ({}), then play again",
                 missing.join(" and "),
                 missing
                     .iter()
@@ -126,8 +123,8 @@ pub fn command(game: &Installed, ways: &Ways) -> Result<Start> {
     }
     let mut cmd = if game.os == "windows" && os_here() != "windows" {
         let runner = ways.runner.context(
-            "Windows games need Wine or Proton here: install Wine (your system's package \
-             manager has it), or download a version in Settings › Player",
+            "Windows games need Wine or Proton. Install Wine with your package manager, or \
+             download a version in Settings › Player",
         )?;
         let mut c = runners::command(
             runner,

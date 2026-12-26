@@ -124,7 +124,7 @@ async fn find_by(http: &reqwest::Client, want: &Wanted, query: &str) -> Result<O
     );
     let (status, page) = text(http, &url, Some(&format!("{}/", base())), SITE).await?;
     if !status.is_success() {
-        bail!("{SITE} answered {status}");
+        bail!("{SITE} returned HTTP {status}");
     }
     let Some(Value::Array(items)) = page_json(&page, "items: ") else {
         return Ok(None);
@@ -196,7 +196,7 @@ async fn find_by(http: &reqwest::Client, want: &Wanted, query: &str) -> Result<O
 pub async fn stream(http: &reqwest::Client, url: &str) -> Result<Stream> {
     let (status, page) = text(http, url, Some(&format!("{}/", base())), SITE).await?;
     if !status.is_success() {
-        bail!("{SITE} answered {status}");
+        bail!("{SITE} returned HTTP {status}");
     }
     let player = page_json(&page, "vidstackPlayer(").context("AniZone's page has no player")?;
     let master = player["src"]

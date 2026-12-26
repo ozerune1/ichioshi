@@ -81,11 +81,13 @@ use vpn_ui::VpnState;
 const MAX_NYAA_ROWS: usize = 40;
 
 /// What deleting what you've finished does, as Settings says it.
-const DELETE_FINISHED_NOTE: &str = "Off unless you turn it on. An episode's file goes once you've \
-     watched it to its end and the player's closed or moved on; a manga's chapter or a novel's \
-     volume once you've read it to its end and closed it. What you've watched or read is kept, \
-     and it can be downloaded again. Not during a watch party. On your servers, only the \
-     offline copies here go.";
+const DELETE_FINISHED_NOTE: &str = "Off unless you turn it on. Episodes are deleted once you've \
+                                    watched them to the end and closed the player or moved on. \
+                                    Manga chapters and novel volumes are deleted once you've \
+                                    finished and closed them. Your progress is kept, and you can \
+                                    download them again. Nothing is deleted during a watch party. \
+                                    For anime on your servers, only the offline copies on this \
+                                    device are deleted.";
 
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mkv", "mp4", "m4v", "avi", "webm", "mov", "wmv", "ts", "m2ts",
@@ -2250,13 +2252,13 @@ impl App {
         loading: bool,
     ) -> (&'static str, &'static str) {
         let note = if !self.settings.torrents {
-            "Torrents are off: only direct downloads, the best quality first."
+            "Torrents are off in Settings, so only direct downloads are shown, best quality first."
         } else if has_entry {
-            "SeaDex has no Nyaa release for this, so Nyaa's releases are ranked by TRaSH \
-             Guides release-group tiers. Direct downloads come after them."
+            "SeaDex has no Nyaa release for this, so Nyaa releases are ranked using the release \
+             group tiers from TRaSH Guides. Direct downloads come after them."
         } else {
-            "Not on SeaDex, so Nyaa's releases are ranked by TRaSH Guides release-group tiers. \
-             Direct downloads come after them."
+            "Not on SeaDex, so Nyaa releases are ranked using the release group tiers from TRaSH \
+             Guides. Direct downloads come after them."
         };
         let button = match (loading, self.settings.torrents) {
             (true, _) => "Searching…",
@@ -2338,7 +2340,7 @@ impl App {
                     // Its episodes are picked on the series page.
                     ReleaseKind::Stream { site, .. } => {
                         self.set_info(format!(
-                            "{} has no files to pick from: download its episodes from the list",
+                            "{} has no files to pick from. Download episodes from the list",
                             site.name()
                         ));
                         return;
@@ -2946,7 +2948,7 @@ fn open_folder(path: &Path) -> std::io::Result<()> {
 /// The phone app opens links itself (its `Waker`).
 #[cfg(all(not(feature = "gui"), target_os = "android"))]
 fn open_folder(_: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::other("nothing opens it here"))
+    Err(std::io::Error::other("no app can open it"))
 }
 
 #[cfg(not(target_os = "android"))]

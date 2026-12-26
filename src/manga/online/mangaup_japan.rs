@@ -155,7 +155,7 @@ pub fn pages(text: &str, base: &str) -> Result<Vec<String>> {
         })
         .collect();
     if urls.is_empty() {
-        bail!("Manga UP! (Japan) doesn't let this chapter be read free now");
+        bail!("this chapter isn't free on Manga UP! (Japan) right now");
     }
     Ok(urls)
 }

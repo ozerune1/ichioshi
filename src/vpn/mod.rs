@@ -110,8 +110,9 @@ impl Service {
     /// How to get a forwarded port with this service.
     pub fn forwarding_help(self) -> String {
         match self {
-            Service::Pia => "PIA forwards a port when “Request Port Forwarding” is on in the PIA app \
-                             (not in US regions). It's used automatically."
+            Service::Pia => "PIA forwards a port when “Request Port Forwarding” is on in the PIA \
+                             app (not available in US regions). The port is then used \
+                             automatically."
                 .to_owned(),
             Service::ProtonVpn => "Connect to a P2P server. With the Proton app, turn on port forwarding; \
                                    with a WireGuard config, turn on NAT-PMP when you create it; with OpenVPN, \
@@ -122,7 +123,8 @@ impl Service {
             Service::AirVpn => "Add a port in the Client Area on airvpn.org (Ports) and enter it here.".to_owned(),
             Service::TorGuard => "Request a port in TorGuard's client area and enter it here.".to_owned(),
             Service::Other => "If your VPN forwards a port to you, enter it here.".to_owned(),
-            s => format!("{} doesn't offer port forwarding. Downloads still work; fewer peers can connect to you.", s.name()),
+            s => format!("{} doesn't offer port forwarding. Downloads still work, but fewer peers \
+                          can connect to you.", s.name()),
         }
     }
 }
@@ -706,7 +708,7 @@ impl Watch {
         match (n.port, &n.error) {
             (Some(p), _) => Port::Open(p),
             (None, Some(e)) => Port::Unavailable(format!(
-                "No forwarded port ({e}). Use a P2P server with NAT-PMP on"
+                "No forwarded port ({e}). Use a P2P server with NAT-PMP turned on"
             )),
             (None, None) => Port::Requesting,
         }

@@ -140,7 +140,7 @@ fn unpack(zip: &[u8], dir: &Path) -> Result<()> {
         std::fs::write(dir.join(&name), data)?;
     }
     if !installed(dir) {
-        bail!("Locale Remulator's release didn't have all it needs");
+        bail!("the Locale Remulator release is missing files it needs");
     }
     Ok(())
 }

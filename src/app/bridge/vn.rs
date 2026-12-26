@@ -47,8 +47,8 @@ pub(super) fn runtime_options(ui: &mut Ui, game: Option<u32>) -> Vec<Value> {
         let auto = pr::automatic_name(what);
         match (game, settings_says) {
             (None, _) => format!("Automatic ({auto})"),
-            (Some(_), Some(s)) => format!("Settings' choice ({s})"),
-            (Some(_), None) => format!("Settings' choice (automatic: {auto})"),
+            (Some(_), Some(s)) => format!("Default ({s})"),
+            (Some(_), None) => format!("Default (automatic: {auto})"),
         }
     };
     type Field = fn(&mut Options) -> &mut Option<String>;
@@ -165,7 +165,7 @@ pub(super) fn locale_options(ui: &mut Ui, game: Option<u32>, automatic: &str) ->
             settings.system,
         ),
         (
-            "Display language (Windows' own)",
+            "Display language (Windows)",
             |l| &mut l.display,
             own.display,
             settings.display,
@@ -175,8 +175,8 @@ pub(super) fn locale_options(ui: &mut Ui, game: Option<u32>, automatic: &str) ->
     for (label, field, now, settings_now) in parts {
         let first = match (game, settings_now) {
             (None, _) => format!("Automatic ({automatic})"),
-            (Some(_), Some(s)) => format!("Settings' choice ({})", name(&s)),
-            (Some(_), None) => format!("Settings' choice (automatic: {automatic})"),
+            (Some(_), Some(s)) => format!("Default ({})", name(&s)),
+            (Some(_), None) => format!("Default (automatic: {automatic})"),
         };
         let set = move |v: Option<String>| -> Change {
             Box::new(move |app| {
@@ -198,7 +198,8 @@ pub(super) fn locale_options(ui: &mut Ui, game: Option<u32>, automatic: &str) ->
         items.push(select(ui, label, options));
     }
     items.push(said(
-        "A game often starts in the system locale's language; a Japanese game's text may need Japanese's.",
+        "Games often start in the system locale's language. Japanese games may need a Japanese \
+         locale to show their text correctly.",
         "muted",
     ));
     items
@@ -294,30 +295,33 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
     let sales = match &s.sales {
         _ if !s.ask.on_sale => None,
         None if !s.catalogue_read() => Some(json!({"text": format!(
-            "Reading VNDB's lists of Steam's and GOG's visual novels (the first time: a few minutes; {} so far)…",
+            "Loading Steam and GOG visual novels from VNDB. This takes a few minutes the first \
+             time ({} so far)…",
             s.catalogue_count()
         )})),
         None | Some((Loaded::Loading, _)) => Some(json!({"text": s.sales_finding()})),
         Some((Loaded::Failed(e), _)) => Some(json!({
-            "text": format!("Couldn't find what's on sale: {e} (tried again in a minute)"),
+            "text": format!("Couldn't find what's on sale: {e}. Trying again in a minute."),
             "error": true,
         })),
         Some((Loaded::Ready(_), _)) => None,
     };
     let (list, state) = match s.cache.get(&ask).map(|(l, _)| l) {
         _ if sales.is_some() => (Vec::new(), sales.unwrap_or_default()),
-        None | Some(Loaded::Loading) => (Vec::new(), json!({"text": "Asking VNDB…"})),
+        None | Some(Loaded::Loading) => (Vec::new(), json!({"text": "Loading from VNDB…"})),
         Some(Loaded::Failed(e)) => (
             Vec::new(),
             json!({
-                "text": format!("Couldn't read VNDB: {e}"),
+                "text": format!("Couldn't load VNDB: {e}"),
                 "error": true,
                 "retry": ui.act(vn(VnAction::Retry)),
             }),
         ),
         Some(Loaded::Ready(shelf)) if shelf.items.is_empty() => (
             Vec::new(),
-            json!({"text": if s.ask.on_sale { "Nothing on sale for that." } else { "Nothing on VNDB for that." }}),
+            json!({"text": if s.ask.on_sale { "No sales match your search." } else { "No results \
+                                                                                      on \
+                                                                                      VNDB." }}),
         ),
         Some(Loaded::Ready(shelf)) => (
             shelf
@@ -343,7 +347,7 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
     json!({
         "kind": "discover",
         "nh": true,
-        "hint": "Search VNDB: a title, in any script",
+        "hint": "Search VNDB by title, in any language",
         "sources": Value::Null,
         "sorts": sorts,
         "languages": languages,
@@ -567,7 +571,7 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
     };
     // Your VNDB list.
     let list = match &s.accounts.vndb {
-        None => json!({"note": "Sign in to VNDB (More › Lists) to keep it on your list."}),
+        None => json!({"note": "Sign in to VNDB (More › Lists) to add this to your list."}),
         Some(a) => {
             let writable = a.can_write && !s.saving.contains(&id);
             let entry = s.list.get(&id).cloned();
@@ -616,7 +620,7 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
         let windows = g.os == "windows" && play::os_here() != "windows";
         // (Its release's installer, not yet run: run first, by Play.)
         let play = if g.installer {
-            "▶  Run its installer"
+            "▶  Run installer"
         } else {
             "▶  Play"
         };
@@ -633,25 +637,24 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
                 Some(vn(VnAction::SteamSync(id))),
             ));
         }
-        buttons.push(ui.button("Delete its files", Some(vn(VnAction::Uninstall(id)))));
+        buttons.push(ui.button("Delete files", Some(vn(VnAction::Uninstall(id)))));
         game.push(json!({
             "buttons": buttons,
             "text": if let Some(why) = &unplayable {
-                format!("From {} · {} · it can't be played here: {why}. Delete its files \
-                    to download another.", g.source_said(), fmt_bytes(g.bytes))
+                format!("From {} · {} · can't be played here: {why}. Delete the files to download \
+                         a different version.", g.source_said(), fmt_bytes(g.bytes))
             } else if g.installer {
-                format!("From {} · {} · a release of its installer: it installs the game, \
-                    then Play starts it", g.source_said(), fmt_bytes(g.bytes))
+                format!("From {} · {} · an installer. Run it to install the game, then press Play", g.source_said(), fmt_bytes(g.bytes))
             } else {
                 format!("From {} · {}{}", g.source_said(), fmt_bytes(g.bytes),
-                    if windows { " · run by Ichioshi's Windows runtime" } else { "" })
+                    if windows { " · runs in Ichioshi's Windows runtime" } else { "" })
             },
         }));
         // How the runtime runs it (each not picked: Settings').
         if windows {
             let mut items = vec![heading(
-                "How it runs",
-                Some("Each one not picked here: Settings' choice".into()),
+                "Compatibility",
+                Some("Anything you don't change here uses the default from Settings".into()),
             )];
             items.extend(runtime_options(ui, Some(id)));
             game.push(json!({"items": items}));
@@ -686,14 +689,14 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
         }
         if target {
             own.push(ui.button(
-                "Put a patch in from a file",
+                "Add a patch from a file",
                 (!busy).then(|| vn(VnAction::FromFile(id, FileUse::Patch))),
             ));
         }
         let text = if from_files.is_empty() {
-            "A game or patch you downloaded from a store's site (zip, 7z or RAR).".to_owned()
+            "A game or patch you downloaded from a store (zip, 7z or RAR).".to_owned()
         } else {
-            format!("Patches put in from files: {}", from_files.join(", "))
+            format!("Patches added from files: {}", from_files.join(", "))
         };
         game.push(json!({"buttons": own, "text": text}));
     }
@@ -725,12 +728,13 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
             ""
         } else if s.accounts.steam_phone.is_none() {
             if owned {
-                "You own it on Steam: sign in to Steam (More › Lists) to download and play it here."
+                "You own this on Steam. Sign in to Steam (More › Lists) to download and play it \
+                 here."
             } else {
                 "Own it on Steam? Sign in to Steam (More › Lists) to download and play it here."
             }
         } else {
-            "Your Steam account on this phone doesn't own it."
+            "The Steam account on this phone doesn't own this."
         };
         game.push(json!({
             "buttons": [{"label": "On Steam ↗", "id": open}],
@@ -745,8 +749,8 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
     }
     if apps.is_empty() && s.gog_store(id).is_none() {
         game.push(json!({"text": match s.details.get(&id) {
-            Some((Loaded::Loading, _)) | None => "Looking for its releases…",
-            _ => "VNDB knows of no release on Steam or GOG.",
+            Some((Loaded::Loading, _)) | None => "Looking for releases…",
+            _ => "VNDB doesn't list a release on Steam or GOG.",
         }}));
     }
     // Its DLC on GOG: yours, wanted or not (put in or taken out of the game
@@ -758,7 +762,7 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
         for d in dlcs {
             let title = d.dlc.title.clone();
             if !d.owned {
-                items.push(said(format!("{title} · not yours"), "muted"));
+                items.push(said(format!("{title} · not owned"), "muted"));
                 items.push(link(ui, "On GOG ↗", d.dlc.store_url()));
                 continue;
             }
@@ -803,7 +807,7 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
     let (found, _) = ui.app.vn_stores(id);
     if !found.is_empty() {
         stores.push(said(
-            "From VNDB: the stores its releases for computers are sold at.",
+            "Stores that sell it for computers, according to VNDB.",
             "muted",
         ));
     }
@@ -835,7 +839,8 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
     let found = ui.app.vn_patches(id);
     if !found.is_empty() {
         patches.push(said(
-            "From VNDB. Each is made and hosted by its makers, and applied its own way: get one from its page, then put it in the game's folder as it says.",
+            "From VNDB. Patches are made and hosted by their creators, and each installs \
+             differently. Download one from its page, then follow its instructions.",
             "muted",
         ));
     }
@@ -915,7 +920,7 @@ pub(super) fn library(ui: &mut Ui) -> Value {
     let errors: Vec<String> = (s
         .list_error
         .iter()
-        .map(|e| format!("Couldn't read your VNDB list: {e}")))
+        .map(|e| format!("Couldn't load your VNDB list: {e}")))
     .chain(s.store_error.iter().cloned())
     .collect();
     json!({
@@ -938,7 +943,7 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
                 format!(
                     "Signed in as {}{}",
                     acc.name,
-                    if acc.can_write { "" } else { " (reading only)" }
+                    if acc.can_write { "" } else { " (read-only)" }
                 ),
                 "good",
             ));
@@ -947,7 +952,8 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
         }
         None => {
             vndb.push(said(
-                "Make a token on VNDB (your profile › Applications) with list access, then paste it here.",
+                "Create a token with list access on VNDB (your profile › Applications), then paste \
+                 it here.",
                 "muted",
             ));
             vndb.push(link(
@@ -983,8 +989,8 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
         "Steam",
         Some("Your games, downloaded and played here".into()),
     )];
-    let how = "Signs in to your Steam account itself (your password, then Steam Guard): Ichioshi \
-               keeps Steam's sign-in token, not your password.";
+    let how = "Signs in to your Steam account with your password and Steam Guard. Ichioshi keeps \
+               Steam's sign-in token, not your password.";
     match (&a.steam_phone, &a.steam) {
         (Some(p), _) => {
             steam.push(said(
@@ -997,14 +1003,14 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
         (None, Some(acc)) => {
             steam.push(said(
                 format!(
-                    "Signed in as {} · {} games (what you own, from your profile)",
+                    "Signed in as {} · {} games (from your profile)",
                     acc.name,
                     s.steam_owned.len()
                 ),
                 "good",
             ));
             steam.push(said(
-                format!("To download and play them here, sign in to Steam itself. {how}"),
+                format!("To download and play them here, sign in to your Steam account. {how}"),
                 "muted",
             ));
             let go = ui.button("Sign in to Steam", Some(vn(VnAction::SteamPhoneSignIn)));
@@ -1019,7 +1025,7 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
     }
     let mut gog_items = vec![heading(
         "GOG",
-        Some("Its games are downloaded and played in Ichioshi".into()),
+        Some("Games are downloaded and played in Ichioshi".into()),
     )];
     match &a.gog {
         Some(acc) => {
@@ -1029,13 +1035,13 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
             ));
             gog_items.push(check(
                 ui,
-                "Sync games' saves with GOG",
+                "Sync game saves with GOG",
                 !acc.no_save_sync,
                 |app, on| app.vn_action(VnAction::SyncSaves(on)),
             ));
             gog_items.push(said(
-                "Before a game starts and after it closes. A game GOG doesn't sync can be synced \
-                 by Ichioshi: on its page.",
+                "Before a game starts and after it closes. For games GOG doesn't sync, you can \
+                 turn on syncing through Ichioshi on the game's page.",
                 "muted",
             ));
             let out = ui.button("Sign out", Some(vn(VnAction::GogSignOut)));
@@ -1043,7 +1049,8 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
         }
         None => {
             gog_items.push(said(
-                "Sign in on GOG's page; it ends on a blank page: copy its address (it has \"code=\" in it) and paste it here.",
+                "Sign in on GOG's page. You'll land on a blank page. Copy its address (it contains \
+                 \"code=\") and paste it here.",
                 "muted",
             ));
             let open = ui.button("Open GOG's sign-in", Some(vn(VnAction::GogOpenSignIn)));
@@ -1051,7 +1058,7 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
             let typed = s.typed_gog.clone();
             gog_items.push(field(
                 ui,
-                "The address",
+                "Address of the blank page",
                 "…on_login_success…code=…",
                 &typed,
                 false,
@@ -1073,7 +1080,7 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
     // games from any store.
     let mut jast_items = vec![heading(
         "JAST",
-        Some("Its games and patches, downloaded and set up here".into()),
+        Some("Games and patches, downloaded and set up here".into()),
     )];
     match &a.jast {
         Some(acc) => {
@@ -1118,7 +1125,7 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
     // itch.io: an API key of yours (its official API).
     let mut itch_items = vec![heading(
         "itch.io",
-        Some("Its games and patches, downloaded and set up here".into()),
+        Some("Games and patches, downloaded and set up here".into()),
     )];
     match &a.itch {
         Some(acc) => {
@@ -1131,8 +1138,7 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
         }
         None => {
             itch_items.push(said(
-                "An API key of yours (itch.io's own way in for apps): make one for Ichioshi on its API \
-                 keys page, and paste it here.",
+                "Create an API key for Ichioshi on itch.io's API keys page, then paste it here.",
                 "muted",
             ));
             itch_items.push(link(
@@ -1172,7 +1178,7 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
             items.push(buttons(vec![again, out], false));
         } else {
             items.push(said(
-                "Signs in on its own page: Ichioshi keeps that session, not your password.",
+                "You sign in on the store's page. Ichioshi keeps that session, not your password.",
                 "muted",
             ));
             let go = ui.button(

@@ -584,7 +584,7 @@ impl App {
     fn took(&mut self, from: &str, b: Bundle) -> String {
         let new = self.take_bundle(b);
         if new.is_empty() {
-            format!("Nothing new from {from}: this device has the same accounts")
+            format!("Nothing new from {from}. Both devices have the same accounts")
         } else {
             format!("From {from}: {}", new.join(", "))
         }
@@ -715,8 +715,7 @@ impl App {
         }
         let Some(client) = client else {
             s.error = Some(
-                "Syncing signs in with your own Google client: load it under Google Drive \
-                 first"
+                "Syncing needs your Google OAuth client. Add it under Google Drive first"
                     .to_owned(),
             );
             return;
@@ -963,10 +962,11 @@ impl App {
                     (Role::Get, Ok(done)) => match done.got.map(serde_json::from_value::<Bundle>) {
                         Some(Ok(b)) => Ok(self.took(&done.peer, b)),
                         Some(Err(e)) => Err(format!(
-                            "{} sent accounts this version can't read ({e}): update both",
+                            "{} sent accounts this version can't read ({e}). Update Ichioshi on \
+                             both devices",
                             done.peer
                         )),
-                        None => Err("Nothing came".to_owned()),
+                        None => Err("No accounts were received".to_owned()),
                     },
                 };
                 match &said {
@@ -1100,7 +1100,7 @@ impl App {
                 s.config.seen = None;
                 s.found = None;
                 s.error = Some(
-                    "The sync passphrase was changed on another device: enter the new one"
+                    "The sync passphrase was changed on another device. Enter the new one"
                         .to_owned(),
                 );
                 s.save();
@@ -1108,7 +1108,7 @@ impl App {
             SyncFailure::SignedOut => {
                 s.config.refresh_token = None;
                 s.drive = None;
-                s.error = Some("Google no longer takes this sign-in: sign in again".to_owned());
+                s.error = Some("Google no longer accepts this sign-in. Sign in again".to_owned());
                 s.save();
             }
             SyncFailure::Other(e) => {

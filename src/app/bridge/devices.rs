@@ -25,8 +25,8 @@ pub(super) fn note(ui: &Ui) -> String {
 
 pub(super) fn items(ui: &mut Ui) -> Vec<Value> {
     let mut items = vec![said(
-        "Bring your linked accounts (lists, debrid, Usenet, servers, stores) to another \
-         device, so each needn't be signed in to everything again.",
+        "Copy your linked accounts (lists, debrid, Usenet, servers, stores) to another device, so \
+         you don't have to sign in to each one again.",
         "muted",
     )];
     items.extend(pairing(ui));
@@ -39,8 +39,8 @@ fn pairing(ui: &mut Ui) -> Vec<Value> {
     let mut items = vec![heading(
         "With a code",
         Some(
-            "Both devices need Ichioshi open and the internet. Show a code on one; type it \
-             in or scan it on the other. It works once."
+            "Open Ichioshi on both devices and make sure they're online. Show a code on one, then \
+             type or scan it on the other. Each code works once."
                 .to_owned(),
         ),
     )];
@@ -52,13 +52,18 @@ fn pairing(ui: &mut Ui) -> Vec<Value> {
                     items.push(big_code(code.clone()));
                     items.push(said(
                         match p.role {
-                            Role::Send => "This phone's accounts go to the device that enters it.",
-                            Role::Get => "The accounts of the device that enters it come here.",
+                            Role::Send => {
+                                "The device that enters this code gets this phone's accounts."
+                            }
+                            Role::Get => {
+                                "This phone gets the accounts of the device that enters this \
+                                 code."
+                            }
                         },
                         "",
                     ));
                     items.push(said(
-                        "Waiting for the other device (for 10 minutes)…",
+                        "Waiting for the other device… The code lasts 10 minutes.",
                         "muted",
                     ));
                 }
@@ -73,32 +78,35 @@ fn pairing(ui: &mut Ui) -> Vec<Value> {
             items.push(buttons(vec![cancel], false));
         }
         None => {
-            let send = ui.button("Show a code to copy from here", act(D::Show(Role::Send)));
+            let send = ui.button(
+                "Show a code to copy this phone's accounts",
+                act(D::Show(Role::Send)),
+            );
             let get = ui.button("Show a code to get accounts here", act(D::Show(Role::Get)));
             items.push(buttons(vec![send, get], false));
             let typed = !d.code.trim().is_empty();
             items.push(field(
                 ui,
-                "Or the other device's code",
+                "Or enter the other device's code",
                 "ABCD-1234",
                 &d.code,
                 false,
                 |app, v| app.devices.code = v,
             ));
             let get = ui.button(
-                "Get its accounts",
+                "Get accounts",
                 typed.then_some(Action::Devices(D::Enter(Role::Get))),
             );
             let send = ui.button(
-                "Copy accounts to it",
+                "Copy accounts",
                 typed.then_some(Action::Devices(D::Enter(Role::Send))),
             );
             items.push(buttons(vec![get, send], true));
             // Scanning the other device's QR code: it fills in the code,
             // then does as the button says.
             for (label, role) in [
-                ("Scan it to get its accounts", Role::Get),
-                ("Scan it to copy accounts to it", Role::Send),
+                ("Scan to get accounts", Role::Get),
+                ("Scan to copy accounts", Role::Send),
             ] {
                 let set = ui.input(|app, v| app.devices.code = v);
                 let then = ui.act(Action::Devices(D::Enter(role)));
@@ -120,16 +128,17 @@ fn sync(ui: &mut Ui) -> Vec<Value> {
     let mut items = vec![heading(
         "Through your Google Drive",
         Some(
-            "The accounts stay in step on every device signed in here, in a file in your \
-             Drive's hidden app folder, encrypted with a passphrase only you know (never sent \
-             or saved). Signing out on one device doesn't sign the others out. (Usenet providers, signed in to with a password, go only with a code.)"
+            "Your accounts stay in sync on every device signed in here. They're kept in your \
+             Drive's hidden app folder, encrypted with a passphrase only you know (it's never sent \
+             or saved). Signing out on one device doesn't sign out the others. Usenet providers use \
+             a password, so they can only be copied with a code."
                 .to_owned(),
         ),
     )];
     let error = s.error.clone();
     if let Some(job) = &s.signing_in {
         let url = job.url.clone();
-        items.push(said("Finish signing in in your browser…", "muted"));
+        items.push(said("Finish signing in using your browser…", "muted"));
         let cancel = ui.button("Cancel", act(D::SyncCancelSignIn));
         items.push(buttons(vec![cancel], false));
         if let Some(url) = url {
@@ -144,8 +153,7 @@ fn sync(ui: &mut Ui) -> Vec<Value> {
         items.push(buttons(vec![sign_in], true));
         if !client {
             items.push(said(
-                "Syncing signs in with your own Google client: load it under Google Drive \
-                 first.",
+                "Syncing needs your Google OAuth client. Add it under Google Drive first.",
                 "muted",
             ));
         }
@@ -172,12 +180,13 @@ fn sync(ui: &mut Ui) -> Vec<Value> {
         }
         items.push(check(
             ui,
-            "Sync visual novels' saves too",
+            "Sync visual novel saves too",
             saves,
             |app, on| app.devices_action(D::SyncSaves(on)),
         ));
         items.push(said(
-            "Before a game starts and after it closes. Not Steam's games, or those GOG syncs.",
+            "Before a game starts and after it closes. Not for Steam games or games GOG already \
+             syncs.",
             "muted",
         ));
     }
@@ -191,20 +200,20 @@ fn sync(ui: &mut Ui) -> Vec<Value> {
 fn passphrase(ui: &mut Ui) -> Vec<Value> {
     let s = &ui.app.devices.sync;
     let (note, label) = match s.file_found() {
-        None if s.busy => return vec![said("Looking in your Drive…", "muted")],
+        None if s.busy => return vec![said("Checking your Drive…", "muted")],
         None => {
             return vec![said(
-                "Couldn't look in your Drive yet; trying again soon.",
+                "Couldn't check your Drive. Trying again soon.",
                 "muted",
             )];
         }
         Some(true) => (
-            "Another device already syncs: enter the passphrase you chose there.",
+            "Another device is already syncing. Enter the passphrase you chose there.",
             "Unlock",
         ),
         Some(false) => (
-            "Choose a passphrase (at least 8 characters). Every device that syncs needs it; if \
-             it's lost, the file can only be started over.",
+            "Choose a passphrase (at least 8 characters). Every device that syncs needs it. If you \
+             lose it, you'll have to start over.",
             "Start syncing",
         ),
     };
@@ -220,7 +229,7 @@ fn passphrase(ui: &mut Ui) -> Vec<Value> {
     let go = ui.button(label, typed.then_some(Action::Devices(D::SyncUnlock)));
     items.push(buttons(vec![go], true));
     if busy {
-        items.push(said("Working out the key (a few seconds)…", "muted"));
+        items.push(said("Unlocking… This takes a few seconds.", "muted"));
     } else if found {
         let over = ui.button(
             "Forgot it? Start over with this passphrase",

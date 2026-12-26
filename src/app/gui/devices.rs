@@ -31,16 +31,18 @@ impl Gui {
         let mut c = column![
             text("With a code").size(15).font(semi()).color(ink()),
             weak(
-                "Both devices need Ichioshi open and the internet. On one, show a code; on the \
-                 other, type it in (or, on a phone, scan it). The code works once."
+                "Open Ichioshi on both devices and make sure they're online. Show a code on one, \
+                 then type it on the other (or scan it with a phone). Each code works once."
             ),
         ]
         .spacing(10);
         match &d.pairing {
             Some(p) if !p.typed => {
                 let what = match p.role {
-                    Role::Send => "This device's accounts go to the device that enters it.",
-                    Role::Get => "The accounts of the device that enters it come here.",
+                    Role::Send => "The device that enters this code gets this device's accounts.",
+                    Role::Get => {
+                        "This phone gets the accounts of the device that enters this code."
+                    }
                 };
                 c = c.push(match &p.shown {
                     Some((code, qr)) => row![
@@ -58,7 +60,7 @@ impl Gui {
                         column![
                             text(code.clone()).size(28).font(bold()).color(ink()),
                             body(what),
-                            weak("Waiting for the other device (for 10 minutes)…"),
+                            weak("Waiting for the other device… The code lasts 10 minutes."),
                             small("Cancel", Some(dev(DevicesAction::Cancel))),
                         ]
                         .spacing(10),
@@ -91,7 +93,7 @@ impl Gui {
                     .push(
                         row![
                             secondary(
-                                "Show a code to copy accounts from here",
+                                "Show a code to copy this device's accounts",
                                 Some(dev(DevicesAction::Show(Role::Send)))
                             ),
                             secondary(
@@ -105,16 +107,16 @@ impl Gui {
                     )
                     .push(
                         row![
-                            field("The other device's code", &d.code)
+                            field("Code from the other device", &d.code)
                                 .on_input(|t| dev(DevicesAction::SetCode(t)))
                                 .width(220.0),
                             small(
-                                "Get its accounts",
+                                "Get accounts",
                                 (!d.code.trim().is_empty())
                                     .then(|| dev(DevicesAction::Enter(Role::Get)))
                             ),
                             small(
-                                "Copy accounts to it",
+                                "Copy accounts",
                                 (!d.code.trim().is_empty())
                                     .then(|| dev(DevicesAction::Enter(Role::Send)))
                             ),
@@ -143,15 +145,16 @@ impl Gui {
                 .font(semi())
                 .color(ink()),
             weak(
-                "The accounts stay in step on every device signed in here, in a file in your \
-                 Drive's hidden app folder, encrypted with a passphrase only you know (never \
-                 sent or saved). Signing out on one device doesn't sign the others out. (Usenet providers, signed in to with a password, go only with a code.)"
+                "Your accounts stay in sync on every device signed in here. They're kept in your \
+                 Drive's hidden app folder, encrypted with a passphrase only you know (it's never \
+                 sent or saved). Signing out on one device doesn't sign out the others. Usenet \
+                 providers use a password, so they can only be copied with a code."
             ),
         ]
         .spacing(10);
         if let Some(job) = &s.signing_in {
             let mut r = row![
-                weak("Finish signing in in your browser…"),
+                weak("Finish signing in using your browser…"),
                 small("Cancel", Some(dev(DevicesAction::SyncCancelSignIn))),
             ]
             .spacing(10)
@@ -171,8 +174,8 @@ impl Gui {
             ));
             if !client {
                 c = c.push(weak(
-                    "Syncing signs in with your own Google client: load it under Google Drive \
-                     (in Settings on a computer) first.",
+                    "Syncing needs your Google OAuth client. Add it under Google Drive first (in \
+                     Settings on a computer).",
                 ));
             }
         } else {
@@ -202,8 +205,8 @@ impl Gui {
                 c = c.push(self.passphrase_box());
             }
             c = c.push(check(
-                "Sync visual novels' saves too (before a game starts and after it closes; \
-                 not Steam's or those GOG syncs)",
+                "Sync visual novel saves too (before a game starts and after it closes; not for \
+                 Steam games or games GOG already syncs)",
                 !s.config.saves_off,
                 |on| dev(DevicesAction::SyncSaves(on)),
             ));
@@ -218,15 +221,15 @@ impl Gui {
     fn passphrase_box(&self) -> Element<'_, Message> {
         let s = &self.app.devices.sync;
         let (note, button) = match s.file_found() {
-            None if s.busy => return weak("Looking in your Drive…").into(),
-            None => return weak("Couldn't look in your Drive yet; trying again soon.").into(),
+            None if s.busy => return weak("Checking your Drive…").into(),
+            None => return weak("Couldn't check your Drive. Trying again soon.").into(),
             Some(true) => (
-                "Another device already syncs: enter the passphrase you chose there.",
+                "Another device is already syncing. Enter the passphrase you chose there.",
                 "Unlock",
             ),
             Some(false) => (
-                "Choose a passphrase (at least 8 characters). Every device that syncs needs it; \
-                 if it's lost, the file can only be started over.",
+                "Choose a passphrase (at least 8 characters). Every device that syncs needs it. If \
+                 you lose it, you'll have to start over.",
                 "Start syncing",
             ),
         };
@@ -246,13 +249,13 @@ impl Gui {
         ]
         .spacing(10);
         if s.busy {
-            c = c.push(weak("Working out the key (a few seconds)…"));
+            c = c.push(weak("Unlocking… This takes a few seconds."));
         } else if s.file_found() == Some(true) {
             c = c.push(
                 row![
                     weak("Forgot it?"),
                     link(
-                        "Start over with the passphrase typed",
+                        "Start over with this passphrase",
                         (s.passphrase.chars().count() >= MIN_PASSPHRASE)
                             .then(|| dev(DevicesAction::SyncStartOver)),
                     ),

@@ -215,7 +215,7 @@ async fn proxy(http: &reqwest::Client) -> Result<Arc<Proxy>> {
 /// The address the player plays `master` (sent with `referer`) at.
 pub async fn serve(http: &reqwest::Client, master: &str, referer: Option<&str>) -> Result<String> {
     let p = proxy(http).await?;
-    let url = Url::parse(master).context("the stream's address isn't one")?;
+    let url = Url::parse(master).context("the stream's address isn't valid")?;
     let token = token();
     let mut entry = Entry {
         referer: referer.map(str::to_owned),
@@ -541,7 +541,7 @@ async fn handle(p: Arc<Proxy>, mut sock: TcpStream) -> Result<()> {
         .bytes()
         .await
         .map_err(reqwest::Error::without_url)
-        .context("the stream's part didn't come")?;
+        .context("part of the stream didn't load")?;
     if let Some(r) = &range {
         // A site that sent all of it: the part meant.
         if whole {

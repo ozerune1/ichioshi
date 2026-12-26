@@ -401,7 +401,7 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       try {
         invoke.resolve(JSObject(app.ichioshi.games.SteamPhone.playtimes(ctx).toString()))
       } catch (e: Exception) {
-        invoke.reject("Couldn't read your Steam playtime: ${e.message}")
+        invoke.reject("Couldn't load your Steam playtime: ${e.message}")
       }
     }
   }

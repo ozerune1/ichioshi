@@ -136,7 +136,7 @@ pub fn pages(chapter: &str, body: &[u8], pictures: &str) -> Result<Vec<String>> 
         })
         .collect();
     if urls.is_empty() {
-        bail!("Manga UP! doesn't let this chapter be read free now");
+        bail!("this chapter isn't free on Manga UP! right now");
     }
     Ok(urls)
 }
@@ -154,10 +154,10 @@ fn hex(s: &str) -> Option<Vec<u8>> {
 /// A page's picture decrypted with its key and IV (in hex), as its reader
 /// does: AES (its size by the key's) in CBC mode, its padding taken off.
 pub fn decrypt(data: &[u8], key: &str, iv: &str) -> Result<Vec<u8>> {
-    let key = hex(key).context("the page's key isn't readable")?;
+    let key = hex(key).context("couldn't read the page's key")?;
     let iv: [u8; 16] = hex(iv)
         .and_then(|v| v.try_into().ok())
-        .context("the page's IV isn't readable")?;
+        .context("couldn't read the page's IV")?;
     ensure!(
         !data.is_empty() && data.len().is_multiple_of(16),
         "the page isn't what its key opens"

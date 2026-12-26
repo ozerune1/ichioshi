@@ -113,7 +113,7 @@ impl Installer {
             Message::Picked(None) => {}
             Message::Go => {
                 if files::running(&self.dir) {
-                    self.notice = Some("Ichioshi is open: close it, then try again.".into());
+                    self.notice = Some("Ichioshi is open. Close it, then try again.".into());
                     return Task::none();
                 }
                 self.notice = None;
@@ -212,14 +212,16 @@ impl Installer {
                     String::new(),
                     card(
                         column![
-                        text("✓ Ichioshi, its shortcuts and its entry in Settings › Apps are gone.")
+                        text("✓ Ichioshi, its shortcuts and its entry in Settings › Apps have been \
+                              removed.")
                             .size(14)
                             .color(GREEN),
                         text(if self.remove_data {
-                            "Its settings went too. Your videos are still in your library folder."
+                            "Its settings were removed too. Your videos are still in your library \
+                             folder."
                         } else {
-                            "Your settings are kept, for if you install it again, and your \
-                             videos are still in your library folder."
+                            "Your settings are kept in case you reinstall, and your videos are \
+                             still in your library folder."
                         })
                         .size(13)
                         .color(MUTED),
@@ -313,7 +315,7 @@ impl Installer {
                     ]
                     .spacing(12)
                     .align_y(Alignment::Center),
-                    text("Just for you, so it needs no administrator.")
+                    text("Installs just for you, so it doesn't need administrator rights.")
                         .size(12)
                         .color(FAINT),
                 ]
@@ -531,7 +533,7 @@ mod tests {
             (
                 "setup-open",
                 Installer {
-                    notice: Some("Ichioshi is open: close it, then try again.".into()),
+                    notice: Some("Ichioshi is open. Close it, then try again.".into()),
                     ..fresh.clone()
                 },
             ),

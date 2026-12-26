@@ -91,9 +91,8 @@ impl Installed {
     pub fn unplayable_here(&self) -> Option<String> {
         (!self.protection.is_empty() && crate::vn::play::under_wine(&self.os)).then(|| {
             format!(
-                "its game is protected by {} (a store's copy protection), which doesn't run \
-                 under Wine, as Windows games run {}: another release of it, one not protected \
-                 so, can be played",
+                "this game uses {} (copy protection), which doesn't work in Wine, used to run \
+                 Windows games {}. A release without it can be played",
                 self.protection,
                 if cfg!(target_os = "android") {
                     "on the phone"

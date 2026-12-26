@@ -139,14 +139,14 @@ async fn token_request(http: &reqwest::Client, url: &str, form: &[(&str, &str)])
             return Err(SignedOut.into());
         }
         bail!(
-            "MyAnimeList answered {status}: {}",
+            "MyAnimeList returned HTTP {status}: {}",
             text.chars().take(200).collect::<String>()
         );
     }
     let r: TokenReply = resp
         .json()
         .await
-        .context("unexpected answer from MyAnimeList")?;
+        .context("unexpected response from MyAnimeList")?;
     Ok(Tokens {
         access: r.access_token,
         refresh: r.refresh_token,
@@ -298,13 +298,13 @@ impl Session {
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
             bail!(
-                "MyAnimeList answered {status}: {}",
+                "MyAnimeList returned HTTP {status}: {}",
                 text.chars().take(200).collect::<String>()
             );
         }
         resp.json()
             .await
-            .context("unexpected answer from MyAnimeList")
+            .context("unexpected response from MyAnimeList")
     }
 
     /// The user's name.
@@ -399,6 +399,6 @@ impl Session {
         .await?;
         saved
             .entry()
-            .ok_or_else(|| anyhow!("MyAnimeList didn't say what it saved"))
+            .ok_or_else(|| anyhow!("MyAnimeList didn't confirm what it saved"))
     }
 }

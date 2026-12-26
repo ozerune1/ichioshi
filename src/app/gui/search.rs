@@ -61,7 +61,8 @@ impl Gui {
             return self.media_search_page(search);
         }
         let note = if a.last_query.is_empty() {
-            "Anime from AniList, with the releases SeaDex (releases.moe) rates best.".to_owned()
+            "Anime from AniList, with the best releases according to SeaDex (releases.moe)."
+                .to_owned()
         } else {
             let with_entry = a.results.iter().filter(|r| r.entry.is_some()).count();
             format!(
@@ -97,7 +98,7 @@ impl Gui {
         let a = &self.app;
         let kind = a.kind().name().to_lowercase();
         let note = if a.nhentai_shown() {
-            "nhentai's galleries: what's found shows in Discover.".to_owned()
+            "Results from nhentai are shown in Discover.".to_owned()
         } else if a.last_query.is_empty() {
             a.book_search_words().1.to_owned()
         } else {
@@ -219,8 +220,8 @@ impl Gui {
         if fp.existing() {
             head = head.push(
                 text(
-                    "This torrent is already in your downloads. Saving changes which files it \
-                     fetches.",
+                    "This torrent is already in your downloads. Saving changes which files are \
+                     downloaded.",
                 )
                 .size(13)
                 .color(gold()),

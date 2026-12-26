@@ -112,7 +112,7 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
     if let Some(confirm) = one {
         let (title, note) = app
             .delete_one_question(&target)
-            .unwrap_or_else(|| (format!("Delete {name}?"), "It can't be undone.".into()));
+            .unwrap_or_else(|| (format!("Delete {name}?"), "This can't be undone.".into()));
         let buttons = vec![cancel, button(ui, "Delete", "danger", Some(confirm))];
         return sheet(ui, title, Some(note), Vec::new(), buttons, close);
     }
@@ -135,9 +135,9 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
             ui,
             format!("Remove from {n}'s queue?"),
             Some(format!(
-                "This stops downloading “{name}” and takes it out of {n}'s download client, with \
-                 what it's downloaded so far. Blocklisting the release as well keeps {n} from \
-                 grabbing it again (it looks for another)."
+                "This stops downloading “{name}” and removes it, along with anything downloaded so \
+                 far, from {n}'s download client. Blocklisting the release also stops {n} from \
+                 grabbing it again (it looks for another one)."
             )),
             Vec::new(),
             buttons,
@@ -158,7 +158,7 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
         return sheet(
             ui,
             format!("Delete {name}?"),
-            Some("They're deleted from disk on the server. It can't be undone.".into()),
+            Some("They're deleted from disk on the server. This can't be undone.".into()),
             Vec::new(),
             buttons,
             close,
@@ -189,15 +189,14 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
             }
             None => ("Sonarr", Vec::new()),
         };
-        let mut note =
-            format!("This deletes “{name}” from {kind}: it stops watching for it and forgets it.");
+        let mut note = format!("This removes “{name}” from {kind}, so it's no longer monitored.");
         if !others.is_empty() {
             note += &format!(
-                " It's the whole series there, so these go too: {}.",
+                " This is the whole series in Sonarr, so these are removed too: {}.",
                 others.join(", ")
             );
         }
-        note += " Deleting its files too can't be undone.";
+        note += " If you also delete the files, that can't be undone.";
         let exclude = app.manage.as_ref().is_some_and(|m| m.exclude);
         let delete = |delete_files| {
             Some(Action::Manage(ManageAction::Delete {
@@ -244,9 +243,9 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
                 ui,
                 format!("Remove {name} from the queue?"),
                 Some(
-                    "This stops downloading them and takes them out of the download client, with \
-                     what they've downloaded so far. Blocklisting their releases as well keeps \
-                     Sonarr and Radarr from grabbing them again."
+                    "This stops the downloads and removes them, along with anything downloaded so \
+                     far, from the download client. Blocklisting the releases also stops Sonarr and \
+                     Radarr from grabbing them again."
                         .into(),
                 ),
                 Vec::new(),
@@ -258,7 +257,9 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
         return sheet(
             ui,
             format!("Delete {name}?"),
-            Some("This removes them and deletes their files from disk. It can't be undone.".into()),
+            Some(
+                "This removes them and deletes their files from disk. This can't be undone.".into(),
+            ),
             Vec::new(),
             buttons,
             close,
@@ -266,15 +267,17 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
     }
     let note = match &target {
         DeleteTarget::Remux(path) if path.is_dir() => format!(
-            "This deletes the remuxed copies of “{name}” ({}). The episodes in your library \
-             stay. It can't be undone.",
+            "This deletes the remuxed copies of “{name}” ({}). The episodes in your library are \
+             kept. This can't be undone.",
             path.display()
         ),
         DeleteTarget::Remux(_) => format!(
-            "This deletes the remuxed copy “{name}”. The episode in your library stays. It can't \
-             be undone."
+            "This deletes the remuxed copy “{name}”. The episode in your library is kept. This \
+             can't be undone."
         ),
-        _ => format!("This removes “{name}” and deletes its files from disk. It can't be undone."),
+        _ => {
+            format!("This removes “{name}” and deletes its files from disk. This can't be undone.")
+        }
     };
     let title = if matches!(target, DeleteTarget::Remux(_)) {
         "Delete remuxed copies?"
@@ -338,7 +341,11 @@ fn languages(ui: &mut Ui, prefs: LangPrefs) -> Value {
     sheet(
         ui,
         "Languages".into(),
-        Some("Which audio and subtitles play by default, for every series without its own. Every track stays in the files.".into()),
+        Some(
+            "The default audio and subtitles for every series, unless you've chosen others on its \
+             page. Every track stays in the files."
+                .into(),
+        ),
         items,
         buttons,
         close,
@@ -370,8 +377,8 @@ fn on_providers(f: impl Fn(&mut Vec<Provider>) + 'static) -> Change {
 fn usenet(ui: &mut Ui, d: &Dialog) -> Value {
     let close = |app: &mut App| app.usenet.dialog = None;
     let note = Some(
-        "Articles come from the main providers, in this order. Backup (block) accounts are only \
-         asked for articles the main ones don't have."
+        "Articles come from your main providers, in this order. Backup (block) accounts are only \
+         used for articles the main ones don't have."
             .to_owned(),
     );
     if let Some((p, new)) = &d.editing {
@@ -438,7 +445,7 @@ fn usenet(ui: &mut Ui, d: &Dialog) -> Value {
             ),
             check(
                 ui,
-                "Backup (block) account: only for articles the others lack",
+                "Backup (block) account: only used for articles your other providers don't have",
                 p.backup,
                 |app, on| on_form(move |p| p.backup = on)(app),
             ),
@@ -579,12 +586,12 @@ fn import(ui: &mut Ui) -> Value {
     let name = i.kind.name();
     let note = match &i.download {
         Some(_) => format!(
-            "The download's files, and what {name} takes each for. Pick what to import (and, \
-             where it couldn't tell, which episode it is)."
+            "The files in this download, and what {name} matched each one to. Choose what to \
+             import, and set the episode for any it couldn't match."
         ),
         None => format!(
-            "Files in a folder on the server (as {name} sees it, like /downloads/complete/…), \
-             and what {name} takes each for."
+            "Files in a folder on the server (the path as {name} sees it, such as \
+             /downloads/complete/…), and what {name} matched each one to."
         ),
     };
     let mut items = Vec::new();
@@ -598,7 +605,7 @@ fn import(ui: &mut Ui) -> Value {
             |app, v| app.perform(Action::Import(ImportAction::Folder(v))),
         ));
         let look = ui.button(
-            "Look",
+            "Find files",
             (!i.folder.trim().is_empty()).then_some(Action::Import(ImportAction::Scan)),
         );
         items.push(json!({"t": "buttons", "buttons": [look], "primary": false}));
@@ -606,10 +613,14 @@ fn import(ui: &mut Ui) -> Value {
     let choices = app.import_choices();
     match &i.candidates {
         None => {}
-        Some(Loaded::Loading) => items.push(said(format!("Asking {name} what's there…"), "muted")),
-        Some(Loaded::Failed(e)) => items.push(said(format!("Couldn't look: {e}"), "error")),
+        Some(Loaded::Loading) => {
+            items.push(said(format!("Checking the folder with {name}…"), "muted"))
+        }
+        Some(Loaded::Failed(e)) => {
+            items.push(said(format!("Couldn't check the folder: {e}"), "error"))
+        }
         Some(Loaded::Ready(list)) if list.is_empty() => {
-            items.push(said("Nothing there to import.", "muted"))
+            items.push(said("There's nothing to import in this folder.", "muted"))
         }
         Some(Loaded::Ready(list)) => {
             for (n, cand) in list.iter().enumerate() {
@@ -631,7 +642,7 @@ fn import(ui: &mut Ui) -> Value {
                 } else if !cand.labels.is_empty() && !i.assigned.contains_key(&n) {
                     boxed.push(text(cand.labels.join(", ")));
                 } else if choices.is_empty() {
-                    boxed.push(said("Which episode isn't known", "warn"));
+                    boxed.push(said("Unknown episode", "warn"));
                 } else {
                     let mut options: Vec<(String, bool, Change)> = vec![(
                         "Which episode?".into(),
@@ -673,7 +684,7 @@ fn import(ui: &mut Ui) -> Value {
             ));
             items.push(said(
                 if i.copy {
-                    "The files stay where they are too (a copy, or a hard link)."
+                    "The originals stay where they are (files are copied or hard linked)."
                 } else {
                     "The files move into the series' folder."
                 },

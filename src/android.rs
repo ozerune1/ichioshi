@@ -266,7 +266,7 @@ pub fn view(uri: &str, mime: Option<&str>) -> Result<(), String> {
         Ok(())
     })
     // (A Java exception: no app to open it, say.)
-    .ok_or_else(|| "no app on this phone opens it".to_owned())
+    .ok_or_else(|| "no app on this phone can open it".to_owned())
 }
 
 /// Android's clipboard service.

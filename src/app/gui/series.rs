@@ -108,7 +108,7 @@ impl Gui {
         .spacing(if compact() { POSTER_GAP } else { 24.0 });
         Some(
             column![
-                section("Recommended", Some("by AniList's users".into())),
+                section("Recommended", Some("by AniList users".into())),
                 iced::widget::scrollable(container(row).padding(iced::Padding {
                     bottom: 14.0,
                     ..Default::default()
@@ -153,8 +153,8 @@ impl Gui {
         .center_y(h);
         // While yt-dlp gets it: how far along it is.
         let note = match self.app.trailer_fetching(id) {
-            Some(Some(f)) => format!("getting it… {:.0}%", f * 100.0),
-            Some(None) => "getting it…".to_owned(),
+            Some(Some(f)) => format!("loading… {:.0}%", f * 100.0),
+            Some(None) => "loading…".to_owned(),
             None => format!("on {}", trailer.site_name()),
         };
         let card = column![
@@ -282,7 +282,7 @@ impl Gui {
         let facts = match details {
             Some(d) => crate::app::library_ui::facts(d),
             None if self.app.pages.details_loading.contains(&id) => {
-                "Getting details from AniList…".to_owned()
+                "Loading details from AniList…".to_owned()
             }
             None => anime.summary(),
         };
@@ -430,8 +430,8 @@ impl Gui {
                     (ready && !busy).then(|| act(Action::DownloadEpisodes(Vec::new()))),
                 ),
                 format!(
-                    "{to} downloads the release chosen below (all of it) with its download \
-                     client, and puts it in place."
+                    "{to} downloads the whole release chosen below with its download client, then \
+                     imports it."
                 ),
             ));
             // Its episodes on Jellyfin, kept here to watch offline.
@@ -454,9 +454,7 @@ impl Gui {
                                 episodes: Vec::new(),
                             }))),
                         ),
-                        "Download its episodes from Jellyfin to this computer, to watch \
-                         without it"
-                            .into(),
+                        "Download episodes from Jellyfin to this computer to watch offline".into(),
                     ));
                 }
             }
@@ -494,8 +492,10 @@ impl Gui {
     /// says.
     pub(super) fn lists_panel(&self, id: u64) -> Element<'_, Message> {
         if !self.app.may_list(id) {
-            return weak("Kept off your lists: it's 18+ (Settings › 18+ anime puts them on).")
-                .into();
+            return weak(
+                "Kept off your lists because it's 18+ (change this in Settings › 18+ anime).",
+            )
+            .into();
         }
         let t = &self.app.tracking;
         // Anime are watched, manga read.
@@ -538,7 +538,7 @@ impl Gui {
         let mut entries = Vec::new();
         for service in t.services() {
             let line = match (t.entry_of(kind, service, id), t.key(service, id)) {
-                _ if !t.lists_of(kind).contains_key(&service) => "reading your list…".to_owned(),
+                _ if !t.lists_of(kind).contains_key(&service) => "loading your list…".to_owned(),
                 (Some(e), _) => {
                     entries.push(e);
                     let progress = match episodes {
@@ -552,7 +552,7 @@ impl Gui {
                     )
                 }
                 (None, None) if t.no_mal.contains(&id) => "not on MyAnimeList".to_owned(),
-                (None, None) => "finding it…".to_owned(),
+                (None, None) => "searching…".to_owned(),
                 (None, Some(_)) => "not on your list".to_owned(),
             };
             let saving = t
@@ -572,7 +572,12 @@ impl Gui {
         if let [a, b] = entries.as_slice()
             && !crate::app::tracking_ui::same(a, b)
         {
-            says.push(text("⚠ Not the same on both").size(12).color(gold()).into());
+            says.push(
+                text("⚠ Your lists don't match")
+                    .size(12)
+                    .color(gold())
+                    .into(),
+            );
         }
         // A phone's: wrapped, a list a line.
         let (top, says): (Element<'_, Message>, Element<'_, Message>) = if compact() {
@@ -674,7 +679,7 @@ impl Gui {
         };
         let mut list = Column::new().spacing(6);
         if episodes.is_empty() {
-            list = list.push(weak("AniList doesn't list its episodes yet."));
+            list = list.push(weak("AniList doesn't list any episodes yet."));
         }
         for e in &episodes {
             list = list.push(self.episode_row(id, e, &coverage));
@@ -730,7 +735,7 @@ impl Gui {
                 if done {
                     "Watched: tap to mark it not watched"
                 } else {
-                    "Mark it watched"
+                    "Mark as watched"
                 },
             )
         } else {
@@ -843,7 +848,8 @@ impl Gui {
             } else if !playable {
                 with_tip(
                     text("Not in Jellyfin").size(12).color(faint()).into(),
-                    "Jellyfin hasn't found the file yet (or you're not signed in to it)".into(),
+                    "Jellyfin hasn't found the file yet, or you're not signed in to Jellyfin"
+                        .into(),
                 )
             } else if watch.and_then(crate::library::Watch::resume_at).is_some() {
                 text("▶ Resume")
@@ -898,7 +904,7 @@ impl Gui {
                         "Delete…",
                         Some(act(Action::AskDeleteEpisode { id, episode: n }))
                     ),
-                    "Delete its file (what you've watched is kept)".into(),
+                    "Delete the file (keeps your watch progress)".into(),
                 ),
                 container(play).width(80).align_x(Alignment::End),
             ]
@@ -944,7 +950,7 @@ impl Gui {
                         ))
                     }),
                 ),
-                format!("Have {to} look for it with its own indexers"),
+                format!("Ask {to} to search its indexers"),
             )
         } else if self.app.page_on_servers() {
             space().width(0).into()
@@ -965,7 +971,7 @@ impl Gui {
             .color(gold())
             .width(56)
             .into(),
-            "MyAnimeList's episode rating, out of 5".into(),
+            "MyAnimeList episode rating, out of 5".into(),
         );
         let discuss: Element<'_, Message> = if e.out {
             small(
@@ -1048,8 +1054,8 @@ impl Gui {
         let open = source.is_none() || self.release_open == Some(id);
         let title = match &source {
             Some(label) => format!("Downloads come from {label}"),
-            None if ap.entry_loading => "Looking up its releases on SeaDex…".to_owned(),
-            None => "The release to download from".to_owned(),
+            None if ap.entry_loading => "Looking up releases on SeaDex…".to_owned(),
+            None => "Release to download".to_owned(),
         };
         let toggle = if source.is_none() {
             space().into()
@@ -1153,7 +1159,7 @@ impl Gui {
                             .size(12)
                             .color(faint())
                             .into(),
-                        "Private tracker: this app downloads from Nyaa only.".into(),
+                        "Private tracker. Ichioshi only downloads from Nyaa.".into(),
                     ),
                 },
             ];
@@ -1206,7 +1212,7 @@ impl Gui {
             && let Some(season) = search.default_plan.season
         {
             c = c.push(weak(format!(
-                "Showing season {season} only. Edit the search to see everything."
+                "Only showing season {season}. Edit the search to see everything."
             )));
         }
         if let Some(e) = &search.error {
@@ -1218,9 +1224,9 @@ impl Gui {
             && search.error.is_none()
         {
             c = c.push(body(if self.app.settings.torrents {
-                "Nothing found on Nyaa. Try another name for the show, e.g. its English title."
+                "Nothing found on Nyaa. Try another name, such as the English title."
             } else {
-                "No direct downloads of it found."
+                "No direct downloads found."
             }));
         }
         if search.releases.is_empty() {
@@ -1376,7 +1382,8 @@ impl Gui {
                 } else {
                     with_tip(
                         badge(format!("NZB {on}/{}", many.len()), green()),
-                        "Episodes on Usenet download from there; the rest as torrents.".into(),
+                        "Episodes on Usenet download from there. The rest download as torrents."
+                            .into(),
                     )
                 }
             }
@@ -1399,7 +1406,7 @@ impl Gui {
         } else if !has_choice {
             "No release to download.".to_owned()
         } else {
-            "Or pick which files to download yourself.".to_owned()
+            "Or choose which files to download.".to_owned()
         };
         row![
             secondary("Choose files…", enabled.then(|| act(Action::ChooseFiles))),
@@ -1435,7 +1442,7 @@ impl Gui {
                 act(Action::SetSeriesPrefs { id, prefs: Some(p) })
             })),
             None => languages.push(weak(format!(
-                "Everyone's: {} (in Settings)",
+                "Default: {} (from Settings)",
                 self.app.settings.prefs.summary()
             ))),
         }
@@ -1451,8 +1458,9 @@ impl Gui {
                     Some(series) => column![
                         panel,
                         card(self.series_languages(series).push(weak(
-                            "On your servers, they choose the audio and subtitles the player \
-                             starts with, and (wanting a dub) dual-audio releases first."
+                            "For anime on your servers, these set the audio and subtitles the \
+                             player starts with. If you choose a dub, dual-audio releases are \
+                             preferred."
                         ))),
                     ]
                     .spacing(16)
@@ -1484,8 +1492,8 @@ impl Gui {
                         .font(semi())
                         .color(ink()),
                     weak(why.unwrap_or_else(|| {
-                        "Adding it puts it in Sonarr or Radarr, watched for (not searched \
-                         for: send them the release above, or have them search)."
+                        "This adds it to Sonarr or Radarr and monitors it, but doesn't search for \
+                         episodes. To get them, send the release above or run a search."
                             .into()
                     })),
                 ]
@@ -1505,7 +1513,7 @@ impl Gui {
                             .font(semi())
                             .color(ink()),
                         weak(format!(
-                            "It would go in {}. Downloading episodes adds it too.",
+                            "It'll be stored in {}. Downloading an episode also adds it.",
                             folder.display()
                         )),
                     ]
@@ -1526,10 +1534,12 @@ impl Gui {
             let done = count.saturating_sub(stats.pending);
             languages = languages.push(weak(if stats.pending > 0 {
                 format!("Default tracks set on {done} of {count} episodes; setting the rest…")
+            } else if count == 1 {
+                "Default tracks set. You can still switch to any other track.".to_owned()
             } else {
                 format!(
-                    "Default tracks set on all {count} episodes. Every track is still there to \
-                     switch to."
+                    "Default tracks set on all {count} episodes. You can still switch to any other \
+                     track."
                 )
             }));
         }

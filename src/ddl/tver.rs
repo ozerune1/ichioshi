@@ -75,7 +75,7 @@ fn hosts() -> Hosts {
 const SITE: &str = "TVer";
 const WEB: &str = "https://tver.jp";
 const REFERER: &str = "https://tver.jp/";
-const NOT_HERE: &str = "TVer is only for Japan";
+const NOT_HERE: &str = "TVer is only available in Japan";
 
 /// An anonymous session (as its web player opens one; never shown or
 /// logged), and where it's from.
@@ -103,7 +103,7 @@ fn refused(status: reqwest::StatusCode) -> Option<anyhow::Error> {
     match status.as_u16() {
         200..=299 => None,
         403 | 451 => Some(anyhow::anyhow!(NOT_HERE)),
-        _ => Some(anyhow::anyhow!("{SITE} answered {status}")),
+        _ => Some(anyhow::anyhow!("{SITE} returned HTTP {status}")),
     }
 }
 
@@ -134,7 +134,7 @@ async fn session(http: &reqwest::Client) -> Result<Session> {
         return Err(e);
     }
     let v: Value = serde_json::from_str(&resp.text().await.map_err(plain_error)?)
-        .context("TVer's answer isn't JSON")?;
+        .context("TVer sent an unexpected response")?;
     let (Some(uid), Some(token)) = (
         v["result"]["platform_uid"]
             .as_str()
@@ -189,7 +189,7 @@ async fn api(http: &reqwest::Client, path: &str, query: &[(&str, &str)]) -> Resu
     }
     let body = resp.text().await.map_err(plain_error)?;
     Ok(Some(
-        serde_json::from_str(&body).context("TVer's answer isn't JSON")?,
+        serde_json::from_str(&body).context("TVer sent an unexpected response")?,
     ))
 }
 
@@ -258,7 +258,7 @@ async fn episode_file(http: &reqwest::Client, id: &str) -> Result<Option<Value>>
     }
     let body = resp.text().await.map_err(plain_error)?;
     Ok(Some(
-        serde_json::from_str(&body).context("TVer's answer isn't JSON")?,
+        serde_json::from_str(&body).context("TVer sent an unexpected response")?,
     ))
 }
 
@@ -419,9 +419,9 @@ fn streaks_refusal(status: reqwest::StatusCode, body: &str) -> anyhow::Error {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     match (v["code"].as_str(), v["id"].as_u64()) {
         (Some("REQUEST_FAILED"), Some(124)) => anyhow::anyhow!(NOT_HERE),
-        (Some("MEDIA_NOT_FOUND"), _) => anyhow::anyhow!("{SITE} no longer has it"),
+        (Some("MEDIA_NOT_FOUND"), _) => anyhow::anyhow!("{SITE} no longer has this"),
         _ if status.as_u16() == 451 => anyhow::anyhow!(NOT_HERE),
-        _ => anyhow::anyhow!("{SITE}'s video platform answered {status}"),
+        _ => anyhow::anyhow!("{SITE}'s video platform returned HTTP {status}"),
     }
 }
 
@@ -485,7 +485,7 @@ async fn media(http: &reqwest::Client, id: &str) -> Result<(String, Value)> {
         bail!("that isn't one of TVer's episodes");
     }
     let Some(file) = episode_file(http, id).await? else {
-        bail!("{SITE} no longer has it");
+        bail!("{SITE} no longer has this");
     };
     let (Some(project), Some(reference)) = (
         file["streaks"]["projectID"]
@@ -495,7 +495,7 @@ async fn media(http: &reqwest::Client, id: &str) -> Result<(String, Value)> {
             .as_str()
             .filter(|s| !s.is_empty()),
     ) else {
-        bail!("{SITE} plays this one only in its old player, which Ichioshi doesn't use");
+        bail!("{SITE} only plays this in its old player, which Ichioshi doesn't support");
     };
     if !project
         .chars()
@@ -577,9 +577,9 @@ pub async fn stream(http: &reqwest::Client, id: &str) -> Result<Stream> {
         .collect();
     let Some(source) = clear.first() else {
         if sources.is_empty() {
-            bail!("{SITE} gave no stream for it");
+            bail!("{SITE} gave no stream for this");
         }
-        bail!("{SITE} offers this one only with DRM, which Ichioshi doesn't play");
+        bail!("{SITE} only offers this with DRM, which Ichioshi doesn't support");
     };
     let src = if media_id.is_empty() {
         source["src"].as_str().unwrap_or("").to_owned()
@@ -599,15 +599,15 @@ pub async fn stream(http: &reqwest::Client, id: &str) -> Result<Stream> {
     match status.as_u16() {
         200..=299 => {}
         403 | 451 => bail!(NOT_HERE),
-        404 | 410 => bail!("{SITE} no longer has it"),
-        _ => bail!("{SITE} answered {status}"),
+        404 | 410 => bail!("{SITE} no longer has this"),
+        _ => bail!("{SITE} returned HTTP {status}"),
     }
     let text = resp.text().await.map_err(plain_error)?;
     if !text.trim_start().starts_with("#EXTM3U") {
-        bail!("{SITE} gave no stream for it");
+        bail!("{SITE} gave no stream for this");
     }
     if super::drm(&text) {
-        bail!("{SITE} offers this one only with DRM, which Ichioshi doesn't play");
+        bail!("{SITE} only offers this with DRM, which Ichioshi doesn't support");
     }
     let subtitles = media["tracks"]
         .as_array()
@@ -854,7 +854,7 @@ mod tests {
         assert_eq!(s.subtitles[0].label, "Japanese (CC)");
         // Only with DRM; only its old player; not TVer's.
         let e = rt.block_on(stream(&http, "ep10")).unwrap_err();
-        assert!(format!("{e:#}").contains("only with DRM"), "{e:#}");
+        assert!(format!("{e:#}").contains("with DRM"), "{e:#}");
         let e = rt.block_on(stream(&http, "epold")).unwrap_err();
         assert!(format!("{e:#}").contains("old player"), "{e:#}");
         assert!(rt.block_on(stream(&http, "../x")).is_err());

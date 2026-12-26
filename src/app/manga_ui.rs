@@ -586,13 +586,13 @@ impl App {
             && (mp.volumes.loading || !mp.volumes.searched)
         {
             self.manga.save_after_search = Some((id, what));
-            self.set_info("Looking for its torrents first…");
+            self.set_info("Looking for torrents first…");
             return;
         }
         // A novel: once what its torrents hold is known (their files read).
         if self.book_kind(id) == MediaKind::Novel && self.novel_checks_pending(id) {
             self.checks.save_after = Some(id);
-            self.set_info("Checking which of its torrents are the novel's…");
+            self.set_info("Checking which torrents are for the novel…");
             return;
         }
         let one = match &what {
@@ -615,7 +615,7 @@ impl App {
             for (_, fallback) in plan.torrents.drain(..) {
                 plan.mangadex.extend(fallback);
             }
-            self.set_info(format!("Saving from the sites: {why}"));
+            self.set_info(format!("Saving from websites instead: {why}"));
         }
         if self.manga.library.find(id).is_none()
             && matches!(&self.page, Page::Manga(mp) if mp.media.id == id)
@@ -665,7 +665,7 @@ impl App {
                         _ => "volumes".into(),
                     },
                     crate::manga::volumes::Want::Chapters(c) => format!("{} chapters", c.len()),
-                    crate::manga::volumes::Want::Books => "its books".into(),
+                    crate::manga::volumes::Want::Books => "books".into(),
                 })
                 .collect();
             // (One torrent picked for its volumes and its chapters is one.)
@@ -721,7 +721,7 @@ impl App {
         }
         self.save_chapters(id, plan.mangadex);
         if plan.later {
-            said.push("the chapters past them once they're here".into());
+            said.push("any later chapters after they finish".into());
             self.set_info(format!("Saving {}", said.join("; ")));
             return;
         }
@@ -730,21 +730,21 @@ impl App {
                 .find(|c| crate::manga::webnovel::is_chapter(&c.id))
             {
                 Some(c) => format!(
-                    ". Its chapters on {} can be saved one at a time.",
+                    ". Chapters on {} can be saved one at a time.",
                     crate::manga::webnovel::site_of(&c.id)
                 ),
                 None => String::new(),
             };
             self.set_info(if self.settings.torrents {
                 format!(
-                    "No torrent of the novel's volumes to save (Nyaa's are the manga's, or \
-                     nobody's seeding){site}"
+                    "No torrents found with this novel's volumes (Nyaa only has the manga, or \
+                     nobody is seeding){site}"
                 )
             } else {
-                format!("Novels' volumes come from torrents, and torrents are off (Settings){site}")
+                format!("Novel volumes come from torrents, and torrents are off in Settings{site}")
             });
         } else if said.is_empty() {
-            self.set_info("Nothing to save: it's all here (or read)");
+            self.set_info("Nothing to save. Everything is already saved or read");
         } else {
             self.set_info(format!("Saving {}", said.join(" and ")));
         }
@@ -1207,14 +1207,17 @@ impl App {
                     files.dedup();
                 }
                 if files.is_empty() && t.fallback.is_empty() {
-                    self.set_info(format!("{} hasn't the books it seemed to", t.item.title));
-                    self.torrent_failed(t.anilist, "it hasn't the books it seemed to");
-                } else if files.is_empty() {
                     self.set_info(format!(
-                        "{} hasn't the files its name says: saving from MangaDex",
+                        "{} doesn't have the books it seemed to",
                         t.item.title
                     ));
-                    self.torrent_failed(t.anilist, "it hasn't the files its name says");
+                    self.torrent_failed(t.anilist, "it doesn't have the books it seemed to");
+                } else if files.is_empty() {
+                    self.set_info(format!(
+                        "{} doesn't have the files it lists, so saving from MangaDex instead",
+                        t.item.title
+                    ));
+                    self.torrent_failed(t.anilist, "it doesn't have the files it lists");
                     self.save_chapters(t.anilist, t.fallback);
                 } else {
                     self.download_files(listing, files, nzbs.to_vec(), t.folder.clone());
@@ -1226,7 +1229,7 @@ impl App {
             }
             Err(e) => {
                 self.set_error(format!(
-                    "{e} ({}): saving from MangaDex instead",
+                    "{e} ({}), so saving from MangaDex instead",
                     t.item.title
                 ));
                 self.torrent_failed(t.anilist, e);
@@ -1365,7 +1368,7 @@ impl App {
                 takes.extensions.join(", ")
             ));
         } else if added == 0 {
-            self.set_info("They're already there.".to_owned());
+            self.set_info("These are already in the folder.".to_owned());
         } else {
             self.set_info(format!("Added {added} to {folder}"));
         }

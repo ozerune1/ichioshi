@@ -463,7 +463,7 @@ pub async fn download(
         });
         match file {
             Some(f) => files.push(f.clone()),
-            None => bail!("yt-dlp didn't leave the video's file"),
+            None => bail!("yt-dlp didn't produce a video file"),
         }
     }
     Ok(files)

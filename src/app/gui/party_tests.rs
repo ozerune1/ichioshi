@@ -335,7 +335,7 @@ fn a_member_follows_the_hosts_player() {
     });
     send(&mut member, [Message::Player(player::Msg::Speed(1.0))]);
     assert_eq!(member.player.as_ref().unwrap().speed, 1.5);
-    assert!(note(&member).contains("The host sets the speed"));
+    assert!(note(&member).contains("The host controls the speed"));
     let t = Instant::now();
     both(&mut host, &mut member, "a while at 1.5×", |_, _| {
         t.elapsed() > Duration::from_secs(4)
@@ -413,7 +413,7 @@ fn it_waits_for_everyone_to_have_the_episode() {
     send(&mut member, [edit(|g| g.app.page = Page::Party)]);
     wait_for(
         &mut member,
-        "You don't have it yet: download it from its page.",
+        "You don't have it yet. Download it from its page.",
     );
     send(&mut host, [edit(|g| g.app.page = Page::Party)]);
     assert!(shows_containing(&host, "Starts once"));
@@ -634,7 +634,7 @@ fn the_host_shares_the_episode_with_a_member() {
         bytes.len() as u64
     );
     assert!(
-        note(&host).contains("Mai has the episode now: stopped sharing it")
+        note(&host).contains("Mai has the episode now, so sharing has stopped")
             || host.player.is_some(),
         "{}",
         note(&host)

@@ -133,9 +133,9 @@ pub fn pages(body: &[u8]) -> Result<Vec<String>> {
         .collect();
     if urls.is_empty() {
         if signed_out.as_deref() == Some(SIGNED_OUT) {
-            bail!("Zebrack asks you to sign in for this chapter");
+            bail!("Zebrack needs you to sign in for this chapter");
         }
-        bail!("Zebrack doesn't let this chapter be read free now");
+        bail!("this chapter isn't free on Zebrack right now");
     }
     Ok(urls)
 }
@@ -234,11 +234,11 @@ pub mod tests {
             .0;
         assert_eq!(
             pages(&signed_out).unwrap_err().to_string(),
-            "Zebrack asks you to sign in for this chapter"
+            "Zebrack needs you to sign in for this chapter"
         );
         assert_eq!(
             pages(&[]).unwrap_err().to_string(),
-            "Zebrack doesn't let this chapter be read free now"
+            "this chapter isn't free on Zebrack right now"
         );
         let form = String::from_utf8(viewer_form("12", "101")).unwrap();
         assert_eq!(form, "os=browser&title_id=12&chapter_id=101&type=normal");

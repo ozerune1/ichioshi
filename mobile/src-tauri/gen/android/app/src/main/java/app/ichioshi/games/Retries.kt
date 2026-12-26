@@ -26,7 +26,7 @@ class Retries(private val firstMs: Long = 5_000, private val mostMs: Long = 300_
         /** Failures in a row (none getting further) it's given up after. */
         const val LIMIT = 10
 
-        private val ANSWERED = Regex("""answered (\d{3})""")
+        private val ANSWERED = Regex("""returned HTTP (\d{3})""")
         private val NOT_PASSING = Regex("""(?i)no space left|ENOSPC|EACCES|EROFS|read-only file system|permission denied|sign (you )?in""")
 
         /**

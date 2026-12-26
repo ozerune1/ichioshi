@@ -385,7 +385,7 @@ impl Gui {
             list_row(
                 "⬒",
                 "Storage",
-                format!("What's kept on {HERE} to watch, read or play offline"),
+                format!("What's stored on {HERE} to watch, read or play offline"),
                 act(Action::Storage(StorageAction::Open)),
             ),
         ]);
@@ -407,7 +407,7 @@ impl Gui {
                     (Some(s), true) => format!("Usenet first, then {s}"),
                     (Some(s), false) => format!("Through {s}"),
                     (None, true) => "Usenet first, then BitTorrent".to_owned(),
-                    (None, false) => "BitTorrent; never seeded, except to a watch party".to_owned(),
+                    (None, false) => "BitTorrent, not seeded except to a watch party".to_owned(),
                 },
             ),
             (

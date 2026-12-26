@@ -18,9 +18,8 @@ use crate::vpn::{self, Fix, Forwarding, Port, Status};
 
 use super::style::*;
 
-const DEVICES_NOTE: &str = "Bring your linked accounts (lists, debrid, Usenet, servers, \
-                            stores) to another device, so each needn't be signed in to \
-                            everything again.";
+const DEVICES_NOTE: &str = "Copy your linked accounts (lists, debrid, Usenet, servers, stores) to \
+                            another device, so you don't have to sign in to each one again.";
 
 /// A titled card of settings.
 fn group<'a>(
@@ -56,7 +55,7 @@ impl Gui {
                     .into(),
                 Section::Theme => group(
                     "Theme",
-                    "How Ichioshi looks. Everything stays where it is.",
+                    "Changes how Ichioshi looks. The layout stays the same.",
                     self.theme_settings(),
                 ),
                 Section::Languages => self.language_settings(),
@@ -66,8 +65,7 @@ impl Gui {
                 Section::Lists => self.list_settings(),
                 Section::Drive => group(
                     "Google Drive",
-                    "Upload the playlist's episodes to a folder in your Drive, each as a file \
-                     of its own.",
+                    "Upload the playlist's episodes to a folder in your Drive, as separate files.",
                     self.drive_section(false),
                 ),
                 Section::Player => self.player_settings(),
@@ -77,14 +75,14 @@ impl Gui {
         let mut c = column![
             page_title(
                 "Settings",
-                "Nothing is seeded (except to a watch party's members, until they have its \
-                 episode): each download stops once your files are complete."
+                "Nothing is seeded, except to watch party members until they have the episode. \
+                 Each download stops once your files are complete."
                     .into()
             ),
             gap(10.0),
             group(
                 "Theme",
-                "How Ichioshi looks. Everything stays where it is.",
+                "Changes how Ichioshi looks. The layout stays the same.",
                 self.theme_settings(),
             ),
             self.library_settings(),
@@ -112,15 +110,14 @@ impl Gui {
             c = c
                 .push(group(
                     "Google Drive",
-                    "Upload the playlist's episodes to a folder in your Drive, each as a file \
-                     of its own.",
+                    "Upload the playlist's episodes to a folder in your Drive, as separate files.",
                     self.drive_section(false),
                 ))
                 .push(self.player_settings())
                 .push(group(
                     "Controller",
-                    "A controller's UI (a Steam Deck's, a gamepad's): bigger, moved around \
-                     with the d-pad, its buttons' names along the bottom.",
+                    "A bigger layout for Steam Deck and gamepads. Navigate with the d-pad, with \
+                     button labels along the bottom.",
                     super::controller::settings(self),
                 ))
                 .push(self.update_settings());
@@ -158,10 +155,10 @@ impl Gui {
             return group(
                 "Library",
                 if DESKTOP {
-                    "Your servers keep the library; the one on this computer is kept as it \
-                     was, for when you switch back."
+                    "Your library is on your servers. The library on this computer is kept as it \
+                     was for when you switch back."
                 } else {
-                    "Your servers keep the library; the one on this phone is kept as it was, \
+                    "Your library is on your servers. The library on this phone is kept as it was \
                      for when you switch back."
                 },
                 column![mode, self.servers_settings(), self.finished_setting()].spacing(14),
@@ -169,7 +166,7 @@ impl Gui {
         }
         group(
             "Library",
-            "Each series gets its own folder here; downloads go straight into it.",
+            "Each series has a separate folder here, and downloads go straight into it.",
             column![
                 mode,
                 row![
@@ -186,8 +183,8 @@ impl Gui {
                         s.prefer_dual_audio,
                         |on| edit(move |g| g.app.settings.prefer_dual_audio = on)
                     ),
-                    "Between equally good releases (two SeaDex \"best\" picks, or two Nyaa \
-                     releases from the same tier), pick the dual-audio one."
+                    "When two releases are equally good (both SeaDex \"best\", or the same Nyaa \
+                     tier), choose the dual-audio one."
                         .into()
                 ),
                 self.finished_setting(),
@@ -201,7 +198,7 @@ impl Gui {
     fn finished_setting(&self) -> Element<'_, Message> {
         with_tip(
             check(
-                "Delete episodes, chapters and volumes once you've finished them",
+                "Delete episodes, chapters and volumes after you finish them",
                 self.app.settings.delete_finished,
                 |on| edit(move |g| g.app.settings.delete_finished = on),
             ),
@@ -212,7 +209,7 @@ impl Gui {
     fn adult_settings(&self) -> Element<'_, Message> {
         group(
             "18+",
-            "Left out unless you turn them on.",
+            "Hidden unless you turn them on.",
             column![
                 check("Show 18+", self.app.settings.adult, |on| edit(move |g| g
                     .app
@@ -238,8 +235,8 @@ impl Gui {
                 check("Use torrents", self.app.settings.torrents, |on| edit(
                     move |g| g.app.settings.torrents = on
                 )),
-                "Off: episodes come from direct downloads only (original release files \
-                 first), never torrents. On: torrents first, direct downloads after them."
+                "Off: episodes only come from direct downloads (original release files first). On: \
+                 torrents first, then direct downloads."
                     .into()
             ),
             row![
@@ -263,12 +260,11 @@ impl Gui {
         .spacing(14);
         if !enabled {
             c = c.push(weak(
-                "Uploading is turned off: nothing is seeded, and each torrent stops as soon as \
-                 the files you picked are complete. The one exception is a watch party: there, \
-                 the episode is shared with members who can only download with BitTorrent, and \
-                 only until they have it.",
+                "Uploading is off. Nothing is seeded, and each torrent stops as soon as the files \
+                 you picked are complete. The one exception is a watch party, where the episode is \
+                 shared with members who can only download with BitTorrent, until they have it.",
             ));
-            return group("Downloading", "Where releases come from.", c);
+            return group("Downloading", "Where releases are downloaded from.", c);
         }
         let provider = d.config.provider;
         let mut providers = Row::new().spacing(8);
@@ -351,12 +347,12 @@ impl Gui {
             ]))
             .push(account)
             .push(weak(format!(
-                "{} fetches each torrent on its servers; {HERE} then downloads just the files \
-                 you pick, over HTTPS. No BitTorrent traffic comes from here, and it's told not \
-                 to seed.",
+                "{} downloads each torrent on its servers, then {HERE} downloads just the files \
+                 you pick over HTTPS. No BitTorrent traffic comes from here, and seeding is turned \
+                 off.",
                 provider.name()
             )));
-        group("Downloading", "Where releases come from.", c)
+        group("Downloading", "Where releases are downloaded from.", c)
     }
 
     fn usenet_settings(&self) -> Element<'_, Message> {
@@ -371,8 +367,8 @@ impl Gui {
         let mut list = Column::new().spacing(6);
         if providers.is_empty() {
             list = list.push(weak(
-                "Add a Usenet provider to download releases that are on Usenet from there \
-                 instead.",
+                "Add a Usenet provider to download releases from Usenet when they're available \
+                 there.",
             ));
         } else {
             for p in providers {
@@ -393,7 +389,8 @@ impl Gui {
         }
         group(
             "Usenet",
-            "Releases on Usenet (AnimeTosho, TsukiHime) download from there; the rest as torrents.",
+            "Releases on Usenet (AnimeTosho, TsukiHime) download from there. The rest download as \
+             torrents.",
             row![
                 list.width(Fill),
                 secondary("Providers…", Some(act(Action::UsenetOpenProviders)))
@@ -404,8 +401,8 @@ impl Gui {
 
     fn vpn_settings(&self) -> Element<'_, Message> {
         let v = &self.app.vpn;
-        const NOTE: &str = "Every torrent connection (peers, DHT, trackers) is tied to the VPN, so \
-                            nothing goes out over your normal connection.";
+        const NOTE: &str = "All torrent connections (peers, DHT, trackers) go through the VPN. \
+                            Nothing goes over your normal connection.";
         if !vpn::SUPPORTED {
             return group(
                 "VPN",
@@ -424,7 +421,7 @@ impl Gui {
         .spacing(14);
         if !v.config.enabled {
             c = c.push(weak(
-                "Torrents use your normal connection, or whatever VPN the whole computer is on.",
+                "Torrents use your normal connection, or a system-wide VPN if one is on.",
             ));
             return group("VPN", NOTE, c);
         }
@@ -535,7 +532,7 @@ impl Gui {
                     .size(14)
                     .font(medium())
                     .color(ink()),
-                weak("Torrents are bound to this connection. Automatic finds your VPN's."),
+                weak("Torrents only use this connection. Automatic finds your VPN."),
                 interfaces,
             ]
             .spacing(6),
@@ -547,8 +544,8 @@ impl Gui {
     fn list_settings(&self) -> Element<'_, Message> {
         let vn = group(
             "VNDB, Steam & GOG",
-            "Visual novels: your VNDB list, and the games you own on Steam and GOG (GOG's \
-             are downloaded and played in Ichioshi; Steam's through Steam).",
+            "Visual novels: your VNDB list and the games you own on Steam and GOG. GOG games are \
+             downloaded and played in Ichioshi, and Steam games through Steam.",
             self.vn_settings(),
         );
         column![self.anilist_settings(), vn].spacing(18).into()
@@ -558,8 +555,8 @@ impl Gui {
         let t = &self.app.tracking;
         group(
             "AniList & MyAnimeList",
-            "Sign in to change your lists from the library. Changes go to every list you're \
-             signed in to.",
+            "Sign in to update your lists from Ichioshi. Changes go to every list you're signed in \
+             to.",
             column![
                 self.account_box(Service::AniList),
                 rule(),
@@ -567,15 +564,15 @@ impl Gui {
                 rule(),
                 with_tip(
                     check(
-                        "Update episodes watched when I finish one in the player",
+                        "Update my progress when I finish an episode in the player",
                         t.config.sync_watched,
                         |on| edit(move |g| {
                             g.app.tracking.config.sync_watched = on;
                             g.app.tracking.save();
                         })
                     ),
-                    "Plan to watch, on hold or dropped become watching; the last episode \
-                     completes it."
+                    "Titles you'd planned, paused or dropped change to watching. Finishing the \
+                     last episode marks the title completed."
                         .into()
                 ),
             ]
@@ -614,7 +611,7 @@ impl Gui {
         }
         if let Some(job) = t.signing_in.as_ref().filter(|j| j.service == service) {
             let mut r = row![
-                weak("Finish signing in in your browser…"),
+                weak("Finish signing in using your browser…"),
                 secondary(
                     "Cancel",
                     Some(act(Action::Tracking(TrackingAction::CancelSignIn)))
@@ -643,7 +640,7 @@ impl Gui {
                     row![
                         sign_in,
                         link(
-                            "Use your own API client",
+                            "Use a custom API client",
                             Some(edit(move |g| {
                                 g.app.tracking.own_client.insert(service);
                             }))
@@ -692,7 +689,7 @@ impl Gui {
         c = c
             .push(
                 row![
-                    weak("1. Make an API client at"),
+                    weak("1. Create an API client at"),
                     link(format!("{site} ↗"), Some(open_url(site_url.to_owned()))),
                     weak(format!("({kind}).")),
                 ]
@@ -703,7 +700,7 @@ impl Gui {
             )
             .push(
                 row![
-                    weak("2. Give it the redirect URL"),
+                    weak("2. Set its redirect URL"),
                     container(text(redirect.clone()).size(12).font(MONO).color(ink()))
                         .padding([3, 8])
                         .style(|_| pill(surface2())),
@@ -715,7 +712,7 @@ impl Gui {
                 .vertical_spacing(4),
             )
             .push(line(vec![
-                weak("3. Its client ID").into(),
+                weak("3. Enter the client ID").into(),
                 pasteable(
                     field("Client ID", &id).on_input(set_id).width(w(320.0)),
                     set_id,
@@ -724,10 +721,10 @@ impl Gui {
         // AniList's code grant needs the secret; MyAnimeList shows one for
         // some kinds of client only.
         let (secret, note) = match service {
-            Service::AniList => (&t.config.anilist.client_secret, "    and its client secret"),
+            Service::AniList => (&t.config.anilist.client_secret, "    and the client secret"),
             Service::Mal => (
                 &t.config.mal.client_secret,
-                "    and its client secret, if it shows one",
+                "    and the client secret, if it shows one",
             ),
         };
         let note = if compact() { note.trim_start() } else { note };
@@ -770,8 +767,8 @@ impl Gui {
             }
             return column![
                 body(
-                    "To upload, the app needs an OAuth client from your own Google Cloud project \
-                     (a one-time setup)."
+                    "To upload, Ichioshi needs an OAuth client from your Google Cloud project (a \
+                     one-time setup)."
                 ),
                 row![
                     secondary("Load client file…", Some(act(Action::DriveLoadClient))),
@@ -791,7 +788,7 @@ impl Gui {
         };
         if let Some(job) = &d.signing_in {
             let mut r = row![
-                weak("Finish signing in in your browser…"),
+                weak("Finish signing in using your browser…"),
                 secondary("Cancel", Some(act(Action::DriveCancelSignIn))),
             ]
             .spacing(10)
@@ -869,9 +866,9 @@ impl Gui {
                 let items = &self.app.playlist.items;
                 if playlist && !items.is_empty() {
                     c = c.push(weak(
-                        "Each episode goes up as a file of its own, numbered “1) title” in \
-                         playlist order, in a new folder named after the date and time. Nothing \
-                         is zipped.",
+                        "Each episode is uploaded as a separate file, numbered “1) title” in \
+                         playlist order, in a new folder named after the date and time. Nothing is \
+                         zipped.",
                     ));
                 }
                 let mut r = Row::new().spacing(10).align_y(Alignment::Center);
@@ -922,11 +919,12 @@ impl Gui {
     /// remuxes. Series can have their own (on their pages).
     fn language_settings(&self) -> Element<'_, Message> {
         let note = if self.app.servers_mode() {
-            "What the player plays, from Jellyfin or from files here, and what remuxes keep. A \
-             series can have its own, on its page; any track can still be picked while watching."
+            "The default audio and subtitles for the player (from Jellyfin or from files here) and \
+             for remuxes. You can set different languages on a series' page, and switch tracks \
+             while watching."
         } else {
-            "What the player plays, what the library marks default in its files (every track is \
-             kept), and what remuxes keep. A series can have its own, on its page."
+            "The default audio and subtitles for the player, your library files (every track is \
+             kept) and remuxes. You can set different languages on a series' page."
         };
         group(
             "Languages",
@@ -949,7 +947,8 @@ impl Gui {
         if cfg!(windows) {
             let games = group(
                 "Windows games",
-                "Windows' locale for GOG's games, for each alone (a game's page can pick its own).",
+                "The Windows locale for GOG games. It only affects the games, and you can change \
+                 it on a game's page.",
                 self.windows_locale_settings(),
             );
             return column![player, games].spacing(18).into();
@@ -959,8 +958,8 @@ impl Gui {
         }
         let games = group(
             "Windows games",
-            "What runs GOG's Windows games here: Wine, or Proton (Steam's, or a community \
-             build: GE's, CachyOS's). A game can have its own, on its page.",
+            "What runs Windows games from GOG: Wine, or Proton (from Steam, or a community build \
+             such as GE or CachyOS). You can change it on a game's page.",
             self.runner_settings(),
         );
         column![player, games].spacing(18).into()
@@ -970,7 +969,7 @@ impl Gui {
         let p = &self.app.settings.player;
         group(
             "Player",
-            "Also in the player's own settings.",
+            "Also available in the player's settings.",
             column![
                 check("Skip openings automatically", p.skip_openings, |on| edit(
                     move |g| g.app.settings.player.skip_openings = on
@@ -984,7 +983,8 @@ impl Gui {
                     |on| edit(move |g| g.app.settings.player.autoplay = on)
                 ),
                 check(
-                    "Stream from official services first (Pluto TV, Tubi, TVer, Niconico, Bilibili TV, YouTube: free)",
+                    "Stream from official services first (Pluto TV, Tubi, TVer, Niconico, Bilibili \
+                     TV and YouTube, all free)",
                     p.official_first,
                     |on| edit(move |g| g.app.settings.player.official_first = on)
                 ),
@@ -1005,24 +1005,25 @@ impl Gui {
         let mut c = column![].spacing(12);
         c = match &b.engine {
             _ if b.getting => c.push(weak(
-                "Getting GNOME's runtime from Flathub… (a few minutes: it can be left to it)",
+                "Downloading the GNOME runtime from Flathub… This takes a few minutes, and you can \
+                 keep using Ichioshi.",
             )),
             Some(Engine::Flatpak(r)) => c.push(
-                text(format!("✓ It runs in GNOME's runtime from Flathub ({r})"))
+                text(format!("✓ Running in the GNOME runtime from Flathub ({r})"))
                     .size(13)
                     .color(green()),
             ),
             Some(Engine::Missing { flatpak: false }) => c.push(body(
-                "Install webkit2gtk-4.1 from your system's packages, then start Ichioshi again.",
+                "Install webkit2gtk-4.1 with your package manager, then restart Ichioshi.",
             )),
             _ => c.push(
                 row![
                     primary(
-                        "Get it from Flathub",
+                        "Download from Flathub",
                         Some(act(Action::Browser(BrowserAction::GetRuntime)))
                     ),
                     weak(format!(
-                        "GNOME's runtime, {GNOME_RUNTIME_SIZE}, downloaded once"
+                        "The GNOME runtime, {GNOME_RUNTIME_SIZE}, downloaded once"
                     )),
                 ]
                 .spacing(12)
@@ -1030,14 +1031,18 @@ impl Gui {
             ),
         };
         if let Some(e) = b.error.as_ref().filter(|_| !b.getting) {
-            c = c.push(text(format!("Couldn't get it: {e}")).size(13).color(red()));
+            c = c.push(
+                text(format!("Couldn't download it: {e}"))
+                    .size(13)
+                    .color(red()),
+            );
         }
         group(
-            "Ichioshi's browser",
-            "Signing in to stores, and download sites and links with a check (Kimochi \
-             Gaming's, ouo.io's), use Ichioshi's own browser. It needs WebKitGTK, which this \
-             system doesn't have (SteamOS has none), so it runs in GNOME's Flatpak runtime \
-             instead, which has it.",
+            "Built-in browser",
+            "Used for signing in to stores, and for download sites and links that check your \
+             browser (such as Kimochi Gaming and ouo.io). It needs WebKitGTK, which this system \
+             doesn't have (SteamOS doesn't include it), so it runs in GNOME's Flatpak runtime \
+             instead.",
             c,
         )
     }
@@ -1066,10 +1071,10 @@ impl Gui {
         };
         c = match &u.status {
             U::Idle => c.push(secondary("Check for updates", Some(up(A::Check)))),
-            U::Checking => c.push(weak("Asking GitHub…")),
+            U::Checking => c.push(weak("Checking GitHub…")),
             U::UpToDate => c.push(
                 row![
-                    text(format!("✓ It's the latest{checked}"))
+                    text(format!("✓ Up to date{checked}"))
                         .size(13)
                         .color(green()),
                     small("Check again", Some(up(A::Check))),
@@ -1083,7 +1088,7 @@ impl Gui {
                     Some(up(A::Download))
                 )],
                 None => row![weak(
-                    "It has no download for this system: get it from its page."
+                    "There's no download for this system. Get it from the release page."
                 )],
             }),
             U::Downloading { release, .. } => {
@@ -1110,10 +1115,10 @@ impl Gui {
                 row![
                     primary("Restart to update", Some(up(A::Install))),
                     weak(if crate::update::this_install().is_package() {
-                        "Downloaded and checked; Ichioshi closes, your system asks for \
-                         your password to install it, and Ichioshi opens again."
+                        "Downloaded and verified. Ichioshi will close, your system will ask for \
+                         your password to install the update, and Ichioshi will reopen."
                     } else {
-                        "Downloaded and checked; Ichioshi closes and opens again."
+                        "Downloaded and verified. Ichioshi will close and reopen."
                     }),
                 ]
                 .spacing(12)
@@ -1137,7 +1142,7 @@ impl Gui {
         group(
             "Updates",
             "New versions come from Ichioshi's releases on GitHub. Each download is checked \
-             against the SHA-256 GitHub gives for it before it's installed.",
+             against GitHub's SHA-256 checksum before it's installed.",
             c.push(check("Check for updates when Ichioshi starts", on, |on| {
                 edit(move |g| g.app.settings.check_updates = on)
             })),

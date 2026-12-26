@@ -202,9 +202,9 @@ impl PageStore {
             .context("couldn't reach MangaDex's page server")?;
         let status = resp.status();
         if !status.is_success() {
-            bail!("MangaDex's page server answered {status}");
+            bail!("MangaDex's page server returned HTTP {status}");
         }
-        let bytes = resp.bytes().await.context("the page didn't come")?;
+        let bytes = resp.bytes().await.context("the page didn't load")?;
         if mime(&bytes).is_none() {
             bail!("the page isn't an image");
         }
@@ -237,7 +237,7 @@ pub fn read_zip_entry(path: &std::path::Path, entry: &str) -> Result<Vec<u8>> {
         .with_context(|| format!("{entry} isn't in {}", path.display()))?;
     let mut out = Vec::with_capacity(f.size() as usize);
     f.read_to_end(&mut out).with_context(|| {
-        format!("couldn't read {entry} (compressed in a way the app can't read?)")
+        format!("couldn't read {entry} (it may use an unsupported compression)")
     })?;
     Ok(out)
 }

@@ -72,8 +72,8 @@ impl Gui {
                 dialog_title(
                     "Languages".into(),
                     Some(
-                        "Which audio and subtitles play by default, for every series without \
-                         its own. Every track stays in the files."
+                        "The default audio and subtitles for every series, unless you've chosen \
+                         others on its page. Every track stays in the files."
                             .into()
                     )
                 ),
@@ -173,7 +173,7 @@ impl Gui {
             let (title, note) = self
                 .app
                 .delete_one_question(&target)
-                .unwrap_or_else(|| (format!("Delete {name}?"), "It can't be undone.".into()));
+                .unwrap_or_else(|| (format!("Delete {name}?"), "This can't be undone.".into()));
             let content = column![
                 dialog_title(title, Some(note)),
                 gap(20.0),
@@ -199,9 +199,9 @@ impl Gui {
                 dialog_title(
                     format!("Remove from {n}'s queue?"),
                     Some(format!(
-                        "This stops downloading “{name}” and takes it out of {n}'s download \
-                         client, with what it's downloaded so far. Blocklisting the release \
-                         as well keeps {n} from grabbing it again (it looks for another)."
+                        "This stops downloading “{name}” and removes it, along with anything \
+                         downloaded so far, from {n}'s download client. Blocklisting the release \
+                         also stops {n} from grabbing it again (it looks for another one)."
                     ))
                 ),
                 gap(20.0),
@@ -219,7 +219,7 @@ impl Gui {
             let content = column![
                 dialog_title(
                     format!("Delete {name}?"),
-                    Some("They're deleted from disk on the server. It can't be undone.".into())
+                    Some("They're deleted from disk on the server. This can't be undone.".into())
                 ),
                 gap(20.0),
                 buttons(vec![
@@ -259,16 +259,15 @@ impl Gui {
                 }
                 None => ("Sonarr", Vec::new()),
             };
-            let mut note = format!(
-                "This deletes “{name}” from {kind}: it stops watching for it and forgets it."
-            );
+            let mut note =
+                format!("This removes “{name}” from {kind}, so it's no longer monitored.");
             if !others.is_empty() {
                 note += &format!(
-                    " It's the whole series there, so these go too: {}.",
+                    " This is the whole series in Sonarr, so these are removed too: {}.",
                     others.join(", ")
                 );
             }
-            note += " Deleting its files too can't be undone.";
+            note += " If you also delete the files, that can't be undone.";
             let exclude = self.app.manage.as_ref().is_some_and(|m| m.exclude);
             let delete = |delete_files| {
                 act(Action::Manage(ManageAction::Delete {
@@ -307,9 +306,9 @@ impl Gui {
             let (title, note, buttons_row) = if queued {
                 (
                     format!("Remove {name} from the queue?"),
-                    "This stops downloading them and takes them out of the download client, \
-                     with what they've downloaded so far. Blocklisting their releases as well \
-                     keeps Sonarr and Radarr from grabbing them again."
+                    "This stops the downloads and removes them, along with anything downloaded so \
+                     far, from the download client. Blocklisting the releases also stops Sonarr and \
+                     Radarr from grabbing them again."
                         .to_owned(),
                     vec![
                         secondary("Cancel", Some(cancel.clone())),
@@ -320,7 +319,7 @@ impl Gui {
             } else {
                 (
                     format!("Delete {name}?"),
-                    "This removes them and deletes their files from disk. It can't be undone."
+                    "This removes them and deletes their files from disk. This can't be undone."
                         .to_owned(),
                     vec![
                         secondary("Cancel", Some(cancel.clone())),
@@ -337,16 +336,16 @@ impl Gui {
         }
         let note = match target {
             DeleteTarget::Remux(ref path) if path.is_dir() => format!(
-                "This deletes the remuxed copies of “{name}” ({}). The episodes in your \
-                 library stay. It can't be undone.",
+                "This deletes the remuxed copies of “{name}” ({}). The episodes in your library \
+                 are kept. This can't be undone.",
                 path.display()
             ),
             DeleteTarget::Remux(_) => format!(
-                "This deletes the remuxed copy “{name}”. The episode in your library stays. It \
+                "This deletes the remuxed copy “{name}”. The episode in your library is kept. This \
                  can't be undone."
             ),
             _ => format!(
-                "This removes “{name}” and deletes its files from disk. It can't be undone."
+                "This removes “{name}” and deletes its files from disk. This can't be undone."
             ),
         };
         let title = if matches!(target, DeleteTarget::Remux(_)) {
@@ -405,12 +404,12 @@ impl Gui {
             "Import by hand".into(),
             Some(match &i.download {
                 Some(_) => format!(
-                    "The download's files, and what {name} takes each for. Pick what to \
-                     import (and, where it couldn't tell, which episode it is)."
+                    "The files in this download, and what {name} matched each one to. Choose what \
+                     to import, and set the episode for any it couldn't match."
                 ),
                 None => format!(
-                    "Files in a folder on the server (as {name} sees it, like \
-                     /downloads/complete/…), and what {name} takes each for."
+                    "Files in a folder on the server (the path as {name} sees it, such as \
+                     /downloads/complete/…), and what {name} matched each one to."
                 ),
             })
         )]
@@ -424,7 +423,7 @@ impl Gui {
                         .on_submit(imp(ImportAction::Scan))
                         .width(Fill),
                     secondary(
-                        "Look",
+                        "Find files",
                         (!i.folder.trim().is_empty()).then(|| imp(ImportAction::Scan))
                     ),
                 ]
@@ -435,10 +434,12 @@ impl Gui {
         let choices = self.app.import_choices();
         match &i.candidates {
             None => {}
-            Some(Loaded::Loading) => c = c.push(weak(format!("Asking {name} what's there…"))),
-            Some(Loaded::Failed(e)) => c = c.push(error_text(format!("Couldn't look: {e}"))),
+            Some(Loaded::Loading) => c = c.push(weak(format!("Checking the folder with {name}…"))),
+            Some(Loaded::Failed(e)) => {
+                c = c.push(error_text(format!("Couldn't check the folder: {e}")))
+            }
             Some(Loaded::Ready(list)) if list.is_empty() => {
-                c = c.push(weak("Nothing there to import."));
+                c = c.push(weak("There's nothing to import in this folder."));
             }
             Some(Loaded::Ready(list)) => {
                 let mut rows = Column::new().spacing(8);
@@ -457,10 +458,7 @@ impl Gui {
                             .color(ink())
                             .into()
                     } else if choices.is_empty() {
-                        text("Which episode isn't known")
-                            .size(12)
-                            .color(gold())
-                            .into()
+                        text("Unknown episode").size(12).color(gold()).into()
                     } else {
                         #[derive(Clone, PartialEq)]
                         struct Choice(u64, String);
@@ -506,7 +504,7 @@ impl Gui {
                         chip("Move", !i.copy, Some(imp(ImportAction::Copy(false)))),
                         chip("Copy", i.copy, Some(imp(ImportAction::Copy(true)))),
                         weak(if i.copy {
-                            "The files stay where they are too (a copy, or a hard link)."
+                            "The originals stay where they are (files are copied or hard linked)."
                         } else {
                             "The files move into the series' folder."
                         }),
@@ -532,8 +530,8 @@ impl Gui {
         let title = dialog_title(
             "Usenet providers".into(),
             Some(
-                "Articles come from the main providers, in this order. Backup (block) accounts \
-                 are only asked for articles the main ones don't have."
+                "Articles come from your main providers, in this order. Backup (block) accounts \
+                 are only used for articles the main ones don't have."
                     .into(),
             ),
         );
@@ -656,9 +654,7 @@ impl Gui {
         match &b.entries {
             None => entries = entries.push(weak("Loading…")),
             Some(Err(e)) => entries = entries.push(error_text(e.clone())),
-            Some(Ok(list)) if list.is_empty() => {
-                entries = entries.push(weak("No folders in here."))
-            }
+            Some(Ok(list)) if list.is_empty() => entries = entries.push(weak("No folders here.")),
             Some(Ok(list)) => {
                 for entry in list {
                     let into = act(Action::DriveBrowseInto(entry.clone()));
@@ -707,7 +703,7 @@ impl Gui {
                 primary(use_label, here.then(|| act(Action::DriveUseFolder))),
             ]),
             gap(16.0),
-            weak("Or paste a folder's link (e.g. one shared with you):"),
+            weak("Or paste a folder link (such as one shared with you):"),
             row![
                 field("https://drive.google.com/drive/folders/…", &b.link)
                     .on_input(|l| edit(move |g| {
@@ -840,7 +836,7 @@ fn provider_form<'a>(p: &Provider, new: bool) -> Element<'a, Message> {
         line(
             "",
             check(
-                "Backup (block) account: only for articles the others lack",
+                "Backup (block) account: only used for articles your other providers don't have",
                 p.backup,
                 |on| on_form(move |p| p.backup = on)
             )

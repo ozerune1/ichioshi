@@ -191,11 +191,8 @@ async fn read(
     .await?;
     match got.error.as_str() {
         "" => Ok((200, got.html)),
-        "check" => bail!(
-            "{}'s browser check didn't let Ichioshi through",
-            site.name()
-        ),
-        e => bail!("{} wasn't readable ({e})", site.name()),
+        "check" => bail!("{}'s browser check blocked Ichioshi", site.name()),
+        e => bail!("couldn't read {} ({e})", site.name()),
     }
 }
 
@@ -258,7 +255,7 @@ pub async fn search(
     };
     let (status, html) = read(http, site, &page, browser).await?;
     if status >= 400 {
-        bail!("{}'s search said {status}", site.name());
+        bail!("{}'s search returned HTTP {status}", site.name());
     }
     Ok(search_page(&html, site))
 }
@@ -915,7 +912,7 @@ pub async fn download(
 ) -> Result<Fetched> {
     let (status, html) = read(http, site, post, Browser::Quietly).await?;
     if status >= 400 {
-        bail!("{}'s page for it said {status}", site.name());
+        bail!("{}'s page returned HTTP {status}", site.name());
     }
     let mut page = post_page(&html, post, site);
     if page.links.is_empty() {
@@ -932,13 +929,13 @@ pub async fn download(
     if page.links.is_empty() {
         if !page.unknown.is_empty() {
             bail!(
-                "its page on {} has its links only on hosts Ichioshi doesn't know ({})",
+                "its page on {} only links to hosts Ichioshi doesn't support ({})",
                 site.name(),
                 page.unknown.join(", ")
             );
         }
         bail!(
-            "its page on {} has no download links Ichioshi knows (open it in your browser)",
+            "its page on {} has no download links Ichioshi recognizes (open it in your browser)",
             site.name()
         );
     }
@@ -975,8 +972,8 @@ pub async fn download(
         // is dead, whoever asks.)
         if all_gone && !failed.is_empty() {
             bail!(
-                "its download on {} is dead, its file gone from where it was ({}): another \
-                 source's may work",
+                "the download on {} no longer works because the file was removed ({}); another \
+                 source may work",
                 site.name(),
                 failed.join("; ")
             )
@@ -1034,7 +1031,7 @@ pub const PASS_SCRIPT: &str = r#"(function () {
 async fn unlock(site: FreeSite, link: &Link) -> Result<String> {
     let for_it = || format!("{}'s page for its {} link", site.name(), link.host.name());
     if !crate::web_sign_in::may_browse() {
-        bail!("{} can't be opened here (no browser)", for_it());
+        bail!("{} can't be opened (there's no browser)", for_it());
     }
     let got = crate::web_sign_in::browse(crate::web_sign_in::Browse {
         url: link.url.clone(),
@@ -1052,7 +1049,7 @@ async fn unlock(site: FreeSite, link: &Link) -> Result<String> {
     .with_context(for_it)?;
     match got.error.as_str() {
         "" => {}
-        "check" => bail!("{}: its check didn't let Ichioshi through", for_it()),
+        "check" => bail!("{}: its browser check blocked Ichioshi", for_it()),
         e => bail!("{}: {e}", for_it()),
     }
     // (Sent on to the host; or its answer a page of the site's, with the
@@ -1060,7 +1057,7 @@ async fn unlock(site: FreeSite, link: &Link) -> Result<String> {
     let to = Some(got.download)
         .filter(|d| !d.is_empty())
         .or_else(|| host_in(&got.html, &got.url))
-        .with_context(|| format!("{} didn't give the host's address", for_it()))?;
+        .with_context(|| format!("{} didn't provide the host's address", for_it()))?;
     if filehosts::host_of(&to).is_none() {
         bail!("{} sent Ichioshi to {to}, not to a file host", for_it());
     }
@@ -1120,7 +1117,7 @@ async fn sent(http: &reqwest::Client, site: FreeSite, post: &str, link: &Link) -
     let html = resp.text().await.unwrap_or_default();
     given(&html).with_context(|| {
         format!(
-            "{}'s page for its {} link didn't give its address (it said {status})",
+            "{}'s page for its {} link didn't provide the address (HTTP {status})",
             site.name(),
             link.host.name()
         )
@@ -1272,7 +1269,7 @@ pub fn arrange(files: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
         }
     }
     if firsts.is_empty() {
-        bail!("what it downloaded isn't an archive or an installer Ichioshi knows");
+        bail!("the download isn't an archive or installer Ichioshi supports");
     }
     for (set, _, size) in &mut firsts {
         *size = sizes.get(set).copied().unwrap_or(0);
@@ -1893,7 +1890,7 @@ mod tests {
             .unwrap_err();
         let e = format!("{e:#}");
         assert!(
-            e.contains("Pixeldrain link: its check didn't let Ichioshi through")
+            e.contains("Pixeldrain link: its browser check blocked Ichioshi")
                 && e.contains("sent Ichioshi to https://ads.example/win, not to a file host")
                 && e.contains("Workupload link: it took too long"),
             "{e}"

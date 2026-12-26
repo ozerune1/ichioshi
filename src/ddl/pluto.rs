@@ -141,13 +141,13 @@ async fn session(http: &reqwest::Client) -> Result<Session> {
         .map_err(plain_error)?;
     let status = resp.status();
     if !status.is_success() {
-        bail!("{SITE} answered {status}");
+        bail!("{SITE} returned HTTP {status}");
     }
     let v: Value = resp
         .json()
         .await
         .map_err(|e| anyhow::Error::new(e.without_url()))
-        .context("Pluto TV's answer isn't JSON")?;
+        .context("Pluto TV sent an unexpected response")?;
     let server = |name: &str| {
         v["servers"][name]
             .as_str()
@@ -160,7 +160,7 @@ async fn session(http: &reqwest::Client) -> Result<Session> {
         server("search"),
         server("stitcher"),
     ) else {
-        bail!("{SITE} isn't offered here (it gave no session)");
+        bail!("{SITE} isn't available in your region");
     };
     let refresh = v["refreshInSec"].as_u64().unwrap_or(3600);
     let s = Session {
@@ -201,11 +201,11 @@ async fn api(http: &reqwest::Client, s: &Session, url: &str) -> Result<Option<Va
         *SESSION.lock().unwrap() = None;
     }
     if !status.is_success() {
-        bail!("{SITE} answered {status}");
+        bail!("{SITE} returned HTTP {status}");
     }
     let body = resp.text().await.map_err(plain_error)?;
     Ok(Some(
-        serde_json::from_str(&body).context("Pluto TV's answer isn't JSON")?,
+        serde_json::from_str(&body).context("Pluto TV sent an unexpected response")?,
     ))
 }
 
@@ -486,16 +486,16 @@ pub async fn stream(http: &reqwest::Client, path: &str) -> Result<Stream> {
             *SESSION.lock().unwrap() = None;
             bail!("{SITE}'s session ended; try again");
         }
-        403 | 451 => bail!("{SITE} doesn't offer it where you are"),
-        404 | 410 => bail!("{SITE} no longer has it"),
-        _ => bail!("{SITE} answered {status}"),
+        403 | 451 => bail!("{SITE} doesn't offer this in your region"),
+        404 | 410 => bail!("{SITE} no longer has this"),
+        _ => bail!("{SITE} returned HTTP {status}"),
     }
     let text = resp.text().await.map_err(plain_error)?;
     if !text.trim_start().starts_with("#EXTM3U") {
-        bail!("{SITE} gave no stream for it");
+        bail!("{SITE} gave no stream for this");
     }
     if super::drm(&text) {
-        bail!("{SITE} offers this one only with DRM, which Ichioshi doesn't play");
+        bail!("{SITE} only offers this with DRM, which Ichioshi doesn't support");
     }
     let language = audio_language(&text, &master);
     Ok(Stream {
@@ -738,12 +738,12 @@ mod tests {
         let e = rt
             .block_on(stream(&http, &found.episodes[2].url))
             .unwrap_err();
-        assert!(format!("{e:#}").contains("only with DRM"), "{e:#}");
+        assert!(format!("{e:#}").contains("with DRM"), "{e:#}");
         // Not where you are: said so, and the token isn't in it.
         let e = rt
             .block_on(stream(&http, &found.episodes[0].url))
             .unwrap_err();
-        assert!(format!("{e:#}").contains("where you are"), "{e:#}");
+        assert!(format!("{e:#}").contains("in your region"), "{e:#}");
         assert!(!format!("{e:#}").contains("tok-123"));
         // One session for all of it.
         assert_eq!(boots.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -772,7 +772,7 @@ mod tests {
         *SESSION.lock().unwrap() = None;
         let s = match rt.block_on(session(http)) {
             Ok(s) => s,
-            Err(e) if format!("{e:#}").contains("isn't offered here") => {
+            Err(e) if format!("{e:#}").contains("isn't available in your region") => {
                 println!("Pluto TV here: {e:#}");
                 return None;
             }

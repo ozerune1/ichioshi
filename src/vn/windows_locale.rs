@@ -27,7 +27,7 @@ pub const LOCALES: &[(&str, &str)] = &[
     ("zh-Hant", "Chinese (Traditional)"),
     ("ko", "Korean"),
     ("ru", "Russian"),
-    ("vn", "The visual novel's own language"),
+    ("vn", "Same as the visual novel"),
 ];
 
 impl Locale {

@@ -72,9 +72,9 @@ const REFERER: &str = "https://www.nicovideo.jp/";
 const CHANNEL: u64 = 2_632_720;
 /// What its search is told is asking (its rules ask a name of the app).
 const CONTEXT: &str = "Ichioshi";
-const NOT_HERE: &str = "Niconico shows this one only in Japan";
+const NOT_HERE: &str = "Niconico only shows this in Japan";
 const MEMBERS: &str =
-    "Niconico shows this one only to d Anime Store's members, and Ichioshi doesn't sign in there";
+    "Niconico only shows this to d Anime Store members, and Ichioshi doesn't sign in there";
 /// How many episodes are asked about at once.
 const AT_ONCE: usize = 6;
 
@@ -185,7 +185,7 @@ async fn watch(http: &reqwest::Client, id: &str) -> Result<Watch> {
     .map_err(plain_error)?;
     let status = resp.status();
     let v: Value = serde_json::from_str(&resp.text().await.map_err(plain_error)?)
-        .with_context(|| format!("{SITE} answered {status}"))?;
+        .with_context(|| format!("{SITE} returned HTTP {status}"))?;
     let reason = v["data"]["reasonCode"].as_str().unwrap_or("");
     if v["meta"]["status"].as_u64() != Some(200) || !status.is_success() {
         match reason {
@@ -194,10 +194,10 @@ async fn watch(http: &reqwest::Client, id: &str) -> Result<Watch> {
                 bail!(MEMBERS)
             }
             "HIDDEN_VIDEO" | "DELETED_VIDEO" | "DELETED_CHANNEL_VIDEO" => {
-                bail!("{SITE} no longer has it")
+                bail!("{SITE} no longer has this")
             }
-            _ if status.as_u16() == 404 => bail!("{SITE} no longer has it"),
-            _ => bail!("{SITE} answered {status}"),
+            _ if status.as_u16() == 404 => bail!("{SITE} no longer has this"),
+            _ => bail!("{SITE} returned HTTP {status}"),
         }
     }
     let domand = &v["data"]["media"]["domand"];
@@ -314,10 +314,10 @@ pub async fn find(http: &reqwest::Client, want: &Wanted) -> Result<Option<Found>
             .map_err(plain_error)?;
         let status = resp.status();
         if !status.is_success() {
-            bail!("{SITE}'s search answered {status}");
+            bail!("{SITE}'s search returned HTTP {status}");
         }
         let found: Value = serde_json::from_str(&resp.text().await.map_err(plain_error)?)
-            .context("Niconico's search answer isn't JSON")?;
+            .context("Niconico's search sent an unexpected response")?;
         let mut eps = episodes_in(&found, &names);
         eps.retain(|(n, _)| want.episodes.is_none_or(|max| *n <= max));
         if eps.is_empty() {
@@ -400,16 +400,16 @@ pub async fn stream(http: &reqwest::Client, id: &str) -> Result<Stream> {
     match status.as_u16() {
         200..=299 => {}
         403 | 451 => bail!(MEMBERS),
-        _ => bail!("{SITE} answered {status}"),
+        _ => bail!("{SITE} returned HTTP {status}"),
     }
     let cookie = cookies_set(resp.headers());
     let v: Value = serde_json::from_str(&resp.text().await.map_err(plain_error)?)
-        .context("Niconico's answer isn't JSON")?;
+        .context("Niconico sent an unexpected response")?;
     let Some(master) = v["data"]["contentUrl"]
         .as_str()
         .filter(|u| u.starts_with("https://") || cfg!(test))
     else {
-        bail!("{SITE} gave no stream for it");
+        bail!("{SITE} gave no stream for this");
     };
     let master = url::Url::parse(master).context("Niconico's stream address isn't one")?;
     let mut req = http
@@ -425,15 +425,15 @@ pub async fn stream(http: &reqwest::Client, id: &str) -> Result<Stream> {
     match status.as_u16() {
         200..=299 => {}
         403 | 451 => bail!(MEMBERS),
-        404 | 410 => bail!("{SITE} no longer has it"),
-        _ => bail!("{SITE} answered {status}"),
+        404 | 410 => bail!("{SITE} no longer has this"),
+        _ => bail!("{SITE} returned HTTP {status}"),
     }
     let text = resp.text().await.map_err(plain_error)?;
     if !text.trim_start().starts_with("#EXTM3U") {
-        bail!("{SITE} gave no stream for it");
+        bail!("{SITE} gave no stream for this");
     }
     if super::drm(&text) {
-        bail!("{SITE} offers this one only with DRM, which Ichioshi doesn't play");
+        bail!("{SITE} only offers this with DRM, which Ichioshi doesn't support");
     }
     if let Some(c) = cookie {
         super::proxy::send_cookie(master.as_str(), &cookie_domain(&master), c);
@@ -666,7 +666,7 @@ mod tests {
             Some(("127.0.0.1".to_owned(), "domand_bid=bid-1".to_owned()))
         );
         let e = rt.block_on(stream(&http, "so104")).unwrap_err();
-        assert!(format!("{e:#}").contains("only with DRM"), "{e:#}");
+        assert!(format!("{e:#}").contains("with DRM"), "{e:#}");
         let e = rt.block_on(stream(&http, "so102")).unwrap_err();
         assert_eq!(e.to_string(), MEMBERS);
         assert!(rt.block_on(stream(&http, "../x")).is_err());

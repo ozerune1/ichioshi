@@ -214,7 +214,7 @@ pub fn pages_path(uuid: &str) -> String {
 pub fn pages(site: Site, body: &str) -> Result<Vec<String>> {
     static SIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/\d+_").unwrap());
     let v: serde_json::Value = serde_json::from_str(body)
-        .with_context(|| format!("{}'s answer wasn't readable", site.name()))?;
+        .with_context(|| format!("{} sent an unexpected response", site.name()))?;
     Ok((v["data"]["pages"].as_array().into_iter())
         .flatten()
         .filter_map(|p| {

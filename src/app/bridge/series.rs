@@ -24,7 +24,7 @@ pub(super) fn page(ui: &mut Ui, ap: &AnimePage) -> Value {
     let details = app.details(id);
     let facts = match details {
         Some(d) => crate::app::library_ui::facts(d),
-        None if app.pages.details_loading.contains(&id) => "Getting details from AniList…".into(),
+        None if app.pages.details_loading.contains(&id) => "Loading details from AniList…".into(),
         None => anime.summary(),
     };
     let mut links = vec![link(ui, "AniList ↗", anime.anilist_url())];
@@ -273,7 +273,7 @@ pub(super) fn lists(ui: &mut Ui, id: u64) -> Value {
         .into_iter()
         .map(|service| {
             let line = match (t.entry_of(kind, service, id), t.key(service, id)) {
-                _ if !t.lists_of(kind).contains_key(&service) => "reading your list…".to_owned(),
+                _ if !t.lists_of(kind).contains_key(&service) => "loading your list…".to_owned(),
                 (Some(e), _) => {
                     let progress = match episodes {
                         Some(n) => format!("{}/{n}", e.progress),
@@ -286,7 +286,7 @@ pub(super) fn lists(ui: &mut Ui, id: u64) -> Value {
                     )
                 }
                 (None, None) if t.no_mal.contains(&id) => "not on MyAnimeList".to_owned(),
-                (None, None) => "finding it…".to_owned(),
+                (None, None) => "searching…".to_owned(),
                 (None, Some(_)) => "not on your list".to_owned(),
             };
             format!("{}: {line}", service.name())
@@ -317,7 +317,10 @@ fn library_box(ui: &mut Ui, ap: &AnimePage) -> Value {
             let kind = match r.arr {
                 ArrRef::Sonarr { season, offset, .. } => {
                     if offset > 0 {
-                        format!("Sonarr · season {season}, from its episode {}", offset + 1)
+                        format!(
+                            "Sonarr · season {season}, starting at episode {}",
+                            offset + 1
+                        )
                     } else {
                         format!("Sonarr · season {season}")
                     }
@@ -328,13 +331,13 @@ fn library_box(ui: &mut Ui, ap: &AnimePage) -> Value {
             return json!({
                 "t": "remote",
                 "title": format!("On {kind}"),
-                "note": format!("{have} of its {} episodes there", r.episodes.len()),
+                "note": format!("{have} of {} episodes available", r.episodes.len()),
                 "languages": langs,
             });
         }
         let why = app.why_not_addable(id).unwrap_or_else(|| {
-            "Adding it puts it in Sonarr or Radarr, watched for (not searched for: send them \
-             the release above, or have them search)."
+            "This adds it to Sonarr or Radarr and monitors it, but doesn't search for episodes. To \
+             get them, send the release above or run a search."
                 .into()
         });
         return json!({"t": "not_on_servers", "title": "Not on your servers", "note": why});
@@ -347,7 +350,7 @@ fn library_box(ui: &mut Ui, ap: &AnimePage) -> Value {
             "t": "not_in_library",
             "title": "Not in your library",
             "note": format!(
-                "It would go in {}. Downloading episodes adds it too.",
+                "It'll be stored in {}. Downloading an episode also adds it.",
                 folder.display()
             ),
             "add": ui.button("+ Add to library", Some(Action::AddToLibrary)),
@@ -389,11 +392,11 @@ fn languages(ui: &mut Ui, series: &crate::library::Series) -> Value {
         "menus": menus,
         "summary": match &own {
             Some(p) => p.summary(),
-            None => format!("Everyone's: {} (in Settings)", everyone.summary()),
+            None => format!("Default: {} (from Settings)", everyone.summary()),
         },
         "note": on_servers.then_some(
-            "On your servers, they choose the audio and subtitles the player starts with, and \
-             (wanting a dub) dual-audio releases first."
+            "For anime on your servers, these set the audio and subtitles the player starts with. \
+             If you choose a dub, dual-audio releases are preferred."
         ),
     })
 }
@@ -683,8 +686,8 @@ fn release(ui: &mut Ui, ap: &AnimePage) -> Value {
     };
     let title = match &source {
         Some(label) => format!("Downloads come from {label}"),
-        None if ap.entry_loading => "Looking up its releases on SeaDex…".to_owned(),
-        None => "The release to download from".to_owned(),
+        None if ap.entry_loading => "Looking up releases on SeaDex…".to_owned(),
+        None => "Release to download".to_owned(),
     };
     let mut notes = Vec::new();
     if let Some(entry) = &ap.anime.entry {
@@ -716,16 +719,19 @@ fn release(ui: &mut Ui, ap: &AnimePage) -> Value {
             && s.query.trim() == s.default_plan.display_query()
             && let Some(season) = s.default_plan.season
         {
-            notes.push(json!({"text": format!("Showing season {season} only. Edit the search to see everything."), "tone": "faint"}));
+            notes.push(
+                json!({"text": format!("Only showing season {season}. Edit the search to see \
+                                        everything."), "tone": "faint"}),
+            );
         }
         if let Some(e) = &s.error {
             notes.push(json!({"text": e, "tone": "error"}));
         }
         if s.searched && !s.loading && s.releases.is_empty() && s.error.is_none() {
             notes.push(json!({"text": if app.settings.torrents {
-                "Nothing found on Nyaa. Try another name for the show, e.g. its English title."
+                "Nothing found on Nyaa. Try another name, such as the English title."
             } else {
-                "No direct downloads of it found."
+                "No direct downloads found."
             }, "tone": "plain"}));
         }
         for (i, r) in s.releases.iter().enumerate().take(MAX_NYAA_ROWS) {
@@ -788,7 +794,8 @@ fn release(ui: &mut Ui, ap: &AnimePage) -> Value {
                 "best": r.is_best,
                 "facts": facts,
                 "chosen": ap.chosen == Some(i),
-                "problem": nyaa.is_none().then(|| format!("{} (private): this app downloads from Nyaa only", r.tracker)),
+                "problem": nyaa.is_none().then(|| format!("{} (private): Ichioshi only downloads \
+                                                           from Nyaa", r.tracker)),
                 "choose": nyaa.map(|_| ui.edit(move |app| {
                     if let Page::Anime(ap) = &mut app.page {
                         ap.chosen = Some(i);
@@ -822,7 +829,7 @@ fn release(ui: &mut Ui, ap: &AnimePage) -> Value {
     } else if !has_choice {
         "No release to download.".to_owned()
     } else {
-        "Or pick which files to download yourself.".to_owned()
+        "Or choose which files to download.".to_owned()
     };
     let files_to_pick = match &ap.nyaa {
         Some(s) => app.offers_file_choice(s.chosen.and_then(|i| s.releases.get(i))),

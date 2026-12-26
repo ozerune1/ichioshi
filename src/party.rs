@@ -601,10 +601,13 @@ impl Joined {
                 Ok(Ok(conn)) => break conn,
                 Ok(Err(e)) if Instant::now() >= until => {
                     tracing::info!("joining a party: {e}");
-                    bail!("No party with that code (is it right, and is the party still on?)");
+                    bail!(
+                        "No party with that code. Check the code, and that the party is still \
+                         running"
+                    );
                 }
                 Ok(Err(_)) => tokio::time::sleep(Duration::from_secs(2)).await,
-                Err(_) => bail!("Couldn't reach the host (is the party still on?)"),
+                Err(_) => bail!("Couldn't reach the host. Check that the party is still running"),
             }
         };
         let (mut send, recv) = conn.open_bi().await?;
@@ -620,8 +623,8 @@ impl Joined {
         let you = match tokio::time::timeout(Duration::from_secs(15), read_line(&mut recv)).await {
             Ok(Ok(Some(ToMember::Welcome { you }))) => you,
             Ok(Ok(Some(ToMember::Ended(why)))) => bail!("{why}"),
-            Ok(Err(_) | Ok(None)) => bail!("the host turned it away (an old code?)"),
-            Ok(Ok(Some(_))) => bail!("the host said something unexpected"),
+            Ok(Err(_) | Ok(None)) => bail!("the host refused the connection (the code may be old)"),
+            Ok(Ok(Some(_))) => bail!("the host sent an unexpected response"),
             Err(_) => bail!("the host didn't answer"),
         };
         let (out, mut rx) = mpsc::unbounded_channel::<ToHost>();
@@ -672,7 +675,7 @@ impl Joined {
                     Ok(Some(ToMember::Ended(why))) => break why,
                     Ok(Some(msg)) => events(MemberEvent::Said(msg)),
                     Ok(None) => break "The host left".to_owned(),
-                    Err(e) => break format!("Lost the host: {e:#}"),
+                    Err(e) => break format!("Lost the connection to the host: {e:#}"),
                 }
             };
             events(MemberEvent::Lost(why));

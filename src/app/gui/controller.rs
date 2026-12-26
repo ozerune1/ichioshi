@@ -504,9 +504,9 @@ impl Gui {
             nav::Event::Type => {
                 open_steam_keyboard();
                 self.app.set_info(if crate::controller::on_steam_deck() {
-                    "Type with the keyboard: STEAM + X brings it up"
+                    "Press STEAM + X to open the keyboard"
                 } else {
-                    "Type with the keyboard"
+                    "Type on your keyboard"
                 });
                 Task::none()
             }
@@ -757,7 +757,7 @@ impl Gui {
                     .push(hint_row(
                         f,
                         vec![
-                            (Button::South, "Read on".into()),
+                            (Button::South, "Keep reading".into()),
                             (Button::North, "Contents".into()),
                             (Button::East, "Close".into()),
                         ],
@@ -1149,7 +1149,7 @@ fn open_steam_keyboard() {
 pub(super) fn settings<'a>(gui: &'a Gui) -> Element<'a, Message> {
     let s = &gui.app.settings.controller;
     let modes = [
-        (Mode::Auto, "When a controller's used"),
+        (Mode::Auto, "When a controller is used"),
         (Mode::Always, "Always"),
         (Mode::Off, "Off"),
     ];
@@ -1171,7 +1171,7 @@ pub(super) fn settings<'a>(gui: &'a Gui) -> Element<'a, Message> {
     }))
     .spacing(8);
     let mut names = vec![chip(
-        format!("The controller's own ({})", gui.pad.family.name()),
+        format!("Match the controller ({})", gui.pad.family.name()),
         s.labels.is_none(),
         Some(edit(|g| g.app.settings.controller.labels = None)),
     )];
@@ -1197,9 +1197,9 @@ pub(super) fn settings<'a>(gui: &'a Gui) -> Element<'a, Message> {
         arrows("◀ ▲ ▼ ▶", "Move"),
         hint(f, Button::South, "Select".into()),
         hint(f, Button::East, "Back".into()),
-        hint(f, Button::West, "Play (on Continue watching)".into()),
+        hint(f, Button::West, "Play (in Continue watching)".into()),
         hint(f, Button::North, "Search".into()),
-        pair(f, Button::L1, Button::R1, "Places"),
+        pair(f, Button::L1, Button::R1, "Switch pages"),
         pair(f, Button::L2, Button::R2, "Anime, manga, novels"),
         hint(f, Button::Start, "Settings".into()),
         hint(f, Button::Select, "Full screen".into()),
@@ -1210,19 +1210,18 @@ pub(super) fn settings<'a>(gui: &'a Gui) -> Element<'a, Message> {
         arrows("▲ ▼", "Volume"),
         pair(f, Button::L2, Button::R2, "85s"),
         pair(f, Button::L1, Button::R1, "Episode"),
-        hint(f, Button::North, "Skip the opening".into()),
+        hint(f, Button::North, "Skip opening".into()),
         hint(f, Button::West, "Audio & subtitles".into()),
     ]);
     let vn = &gui.app.vn;
     let mut c = column![
         labelled_block("Controller UI", modes.into()),
         labelled_block("Size", sizes.into()),
-        labelled_block("Buttons' names", names.into()),
+        labelled_block("Button labels", names.into()),
         weak(
-            "It's up once a controller's used; moving the mouse brings back the usual one. \
-             The right stick scrolls. On a Steam Deck: start Ichioshi from Steam's library in \
-             Game Mode (add it below, or as a non-Steam game); STEAM + X brings up the \
-             keyboard."
+            "Appears when you use a controller. Moving the mouse brings back the usual layout. The \
+             right stick scrolls. On a Steam Deck, start Ichioshi from your Steam library in Game \
+             Mode (add it below, or as a non-Steam game), and press STEAM + X for the keyboard."
         ),
     ]
     .spacing(12);
@@ -1232,7 +1231,10 @@ pub(super) fn settings<'a>(gui: &'a Gui) -> Element<'a, Message> {
         let add = act(Action::Vn(VnAction::AddSelfToSteam));
         c = c.push(if vn.self_in_steam {
             row![
-                weak("Ichioshi is in Steam's library (once Steam restarts, if just added)."),
+                weak(
+                    "Ichioshi is in your Steam library. If you just added it, restart Steam to see \
+                     it."
+                ),
                 link("Add again", Some(add)),
             ]
             .spacing(12)
@@ -1240,13 +1242,13 @@ pub(super) fn settings<'a>(gui: &'a Gui) -> Element<'a, Message> {
         } else {
             row![
                 secondary("Add Ichioshi to Steam", Some(add)),
-                weak("To start it from Steam's library, with its pictures"),
+                weak("Start it from your Steam library, with artwork"),
             ]
             .spacing(12)
             .align_y(Alignment::Center)
         });
     }
-    c.push(label("On pages"))
+    c.push(label("Browsing"))
         .push(pages)
         .push(label("Watching"))
         .push(playing)

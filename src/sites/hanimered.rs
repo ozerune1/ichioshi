@@ -167,9 +167,9 @@ pub(super) async fn resolve(s: &Session, url: &str) -> Result<Resolved> {
                 }
             },
             Ok(Some(Err(e))) => {
-                last = Some(anyhow::Error::from(e).context("nhplayer's answer isn't JSON"))
+                last = Some(anyhow::Error::from(e).context("nhplayer sent an unexpected response"))
             }
-            Ok(None) => last = Some(anyhow::anyhow!("nhplayer's video API isn't there")),
+            Ok(None) => last = Some(anyhow::anyhow!("nhplayer's video API wasn't found")),
             Err(e) => last = Some(e),
         }
     }

@@ -38,15 +38,15 @@ pub(super) fn view(ui: &mut Ui) -> Value {
     match d.threads.get(&d.site) {
         None | Some(Loaded::Loading) => {
             out["state"] = json!(format!(
-                "Finding episode {}'s thread on {}…",
+                "Finding the episode {} thread on {}…",
                 d.episode,
                 d.site.name()
             ));
         }
-        Some(Loaded::Failed(e)) => out["error"] = json!(format!("Couldn't read it: {e}")),
+        Some(Loaded::Failed(e)) => out["error"] = json!(format!("Couldn't load it: {e}")),
         Some(Loaded::Ready(None)) => {
             out["state"] = json!(format!(
-                "{} has no thread for episode {} (none titled with it).",
+                "{} doesn't have a thread for episode {}.",
                 d.site.name(),
                 d.episode
             ));
@@ -58,7 +58,7 @@ pub(super) fn view(ui: &mut Ui) -> Value {
                 },
             };
             out["look"] = json!({
-                "label": format!("Look on {} ↗", d.site.name()),
+                "label": format!("Search on {} ↗", d.site.name()),
                 "id": ui.edit(move |app| app.ctx.open_url(&url)),
             });
         }
@@ -86,9 +86,9 @@ fn thread(ui: &mut Ui, d: &Discussion, t: &Thread) -> Value {
                 "cancel": ui.edit(|app| if let Some(d) = &mut app.discussion { d.reply_to = None }),
                 "draft": ui.field(&d.draft, |app, v| if let Some(d) = &mut app.discussion { d.draft = v }),
                 "hint": if d.reply_to.is_some() {
-                    "Your reply (Markdown works; ~!spoilers!~ hide spoilers)"
+                    "Your reply (supports Markdown; ~!spoiler!~ hides spoilers)"
                 } else {
-                    "Add a comment (Markdown works; ~!spoilers!~ hide spoilers)"
+                    "Add a comment (supports Markdown; ~!spoiler!~ hides spoilers)"
                 },
                 "post": ui.button(
                     if d.posting { "Posting…" } else { "Post" },

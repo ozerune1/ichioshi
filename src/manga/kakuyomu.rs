@@ -74,8 +74,8 @@ fn store(html: &str) -> Result<Map<String, Value>> {
     let data = DATA
         .captures(html)
         .with_context(|| format!("{NAME}'s page has no data"))?;
-    let mut data: Value = serde_json::from_str(&data[1])
-        .with_context(|| format!("{NAME}'s page's data wasn't readable"))?;
+    let mut data: Value =
+        serde_json::from_str(&data[1]).with_context(|| format!("couldn't read {NAME}'s page"))?;
     match data["props"]["pageProps"]["__APOLLO_STATE__"].take() {
         Value::Object(store) => Ok(store),
         _ => bail!("{NAME}'s page's data has changed"),
@@ -259,7 +259,7 @@ fn episodes(html: &str, work: &str) -> Result<Vec<Chapter>> {
     let store = store(html)?;
     let w = store
         .get(&format!("Work:{work}"))
-        .with_context(|| format!("{NAME} has no such work"))?;
+        .with_context(|| format!("{NAME} doesn't have this work"))?;
     let contents = w["tableOfContentsV2"]
         .as_array()
         .or_else(|| w["tableOfContents"].as_array())
@@ -339,7 +339,7 @@ pub async fn chapter_text(http: &reqwest::Client, id: &str) -> Result<Text> {
     };
     let t = text(&get(http, path).await?);
     if t.paragraphs.is_empty() {
-        bail!("{NAME} shows no text for it");
+        bail!("{NAME} shows no text for this");
     }
     Ok(t)
 }

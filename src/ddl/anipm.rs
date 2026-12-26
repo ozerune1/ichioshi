@@ -38,10 +38,10 @@ async fn json(http: &reqwest::Client, url: &str, referer: &str) -> Result<Option
         return Ok(None);
     }
     if !status.is_success() {
-        bail!("{SITE} answered {status}");
+        bail!("{SITE} returned HTTP {status}");
     }
     Ok(Some(
-        serde_json::from_str(&body).context("ani.pm's answer isn't JSON")?,
+        serde_json::from_str(&body).context("ani.pm sent an unexpected response")?,
     ))
 }
 
@@ -122,10 +122,10 @@ pub async fn stream(http: &reqwest::Client, anilist: &str, episode: u32) -> Resu
     let (site, embed) = bases();
     let b = bootstrap(http, anilist, episode)
         .await?
-        .context("ani.pm hasn't the show any more")?;
+        .context("ani.pm no longer has this show")?;
     let selection = b["settlarSelection"]
         .as_str()
-        .context("ani.pm has no player for the episode")?;
+        .context("ani.pm has no player for this episode")?;
     let url = format!(
         "{site}/api/anime/settlar/session?selection={}&provider=anipm&ep={episode}&channel=sub",
         urlencoding(selection)

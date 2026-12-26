@@ -735,7 +735,7 @@ impl Player {
             iced::widget::tooltip(
                 b,
                 container(
-                    text("No chapters say where the opening is: 85 seconds on (L)")
+                    text("No chapters mark the opening, so this skips 85 seconds (L)")
                         .size(12)
                         .color(WHITE),
                 )
@@ -923,9 +923,10 @@ fn settings_panel<'a>(
             super::style::gap(6.0),
             text("LANGUAGES").size(12).font(BOLD).color(FAINT),
             text(if own {
-                "This series' own. Others play everyone's (in Settings)."
+                "Only for this series. Other series use the defaults in Settings."
             } else {
-                "For every episode, as for remuxes. The tracks button still picks any other track."
+                "For every episode, and for remuxes. You can still switch tracks with the tracks \
+                 button."
             })
             .size(12)
             .color(WHITE.scale_alpha(0.6)),
@@ -970,7 +971,7 @@ fn speed_choices<'a>(speed: f64, locked: bool) -> Element<'a, Message> {
     if locked {
         column![
             row,
-            text("The host sets the speed")
+            text("The host controls the speed")
                 .size(12)
                 .color(WHITE.scale_alpha(0.6))
         ]

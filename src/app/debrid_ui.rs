@@ -103,7 +103,7 @@ impl App {
         match self.debrid.manager.listing(id) {
             Ok(listing) => {
                 self.cancel_listing();
-                let subtitle = "Change which files this download gets".to_owned();
+                let subtitle = "Change which files are downloaded".to_owned();
                 self.page = Page::Files(FilesPage::new(listing, None, subtitle));
             }
             Err(e) => self.set_error(format!("Can't change the files: {e:#}")),
@@ -127,9 +127,9 @@ impl App {
             .unwrap_or("the service");
         self.debrid.manager.remove(id, delete_files);
         self.set_info(if delete_files {
-            format!("Removed, deleted its files, and removed it from {service}")
+            format!("Removed, and deleted its files and its copy on {service}")
         } else {
-            format!("Removed (files kept on disk) and removed it from {service}")
+            format!("Removed here and from {service} (files kept on disk)")
         });
     }
 }

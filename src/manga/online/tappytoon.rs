@@ -178,7 +178,7 @@ pub fn pages_path(chapter: &str, variant: &str) -> String {
 /// An episode's pictures.
 pub fn pages(body: &str) -> Result<Vec<String>> {
     let v: serde_json::Value =
-        serde_json::from_str(body).context("Tappytoon's answer wasn't readable")?;
+        serde_json::from_str(body).context("Tappytoon sent an unexpected response")?;
     Ok((v["media"].as_array().into_iter())
         .flatten()
         .filter_map(|m| Some(m["path"].as_str()?.to_owned()))

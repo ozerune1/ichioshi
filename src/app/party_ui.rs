@@ -323,7 +323,7 @@ impl App {
                     self.rt
                         .spawn(async move { hosting.end("The host ended the party").await });
                 }
-                self.set_info("The party's over");
+                self.set_info("The party has ended");
             }
             Some(Role::Member(mut m)) => {
                 if let Some(j) = m.joined.take() {
@@ -367,7 +367,7 @@ impl App {
                 if seq != self.party.seq {
                     if let Ok(h) = result {
                         self.rt
-                            .spawn(async move { h.end("The party was called off").await });
+                            .spawn(async move { h.end("The party was cancelled").await });
                     }
                     return;
                 }
@@ -388,7 +388,7 @@ impl App {
                             reading_chapter: None,
                         }));
                         self.party.looked = None;
-                        self.set_info("Your party's on: send your friends its code");
+                        self.set_info("Your party has started. Send your friends the code");
                     }
                     Err(e) => self.party.error = Some(e),
                 }

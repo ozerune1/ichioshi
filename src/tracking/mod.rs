@@ -235,7 +235,7 @@ pub struct SignedOut;
 
 impl std::fmt::Display for SignedOut {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("signed out: sign in again")
+        f.write_str("signed out; sign in again")
     }
 }
 

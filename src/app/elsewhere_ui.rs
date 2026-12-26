@@ -92,7 +92,7 @@ impl App {
         match found {
             Some(ep) => {
                 self.set_info(format!(
-                    "{} {:02}: {} couldn't give it, so it's coming from {} instead",
+                    "{} {:02}: {} couldn't provide it, so it's downloading from {} instead",
                     v.job.series,
                     v.job.episode.episode,
                     v.job.episode.site.name(),

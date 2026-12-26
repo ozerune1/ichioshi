@@ -140,9 +140,9 @@ pub fn episodes(site: Site, body: &str) -> Result<(usize, Vec<Episode>)> {
     };
     let strict = GIGAS[usize::from(i)].closed_without_status;
     let v: serde_json::Value = serde_json::from_str(body)
-        .with_context(|| format!("{}'s episodes weren't readable", site.name()))?;
+        .with_context(|| format!("couldn't read {}'s episodes", site.name()))?;
     let Some(list) = v.as_array() else {
-        bail!("{}'s episodes weren't readable", site.name());
+        bail!("couldn't read {}'s episodes", site.name());
     };
     let free = list
         .iter()
@@ -227,15 +227,15 @@ pub fn pages(site: Site, html: &str) -> Result<Vec<String>> {
         Regex::new(r#"<script[^>]*\bid="episode-json"[^>]*\bdata-value="([^"]*)""#).unwrap()
     });
     let Some(c) = DATA.captures(html) else {
-        bail!("{}'s page for it has no pages", site.name());
+        bail!("{}'s page for this has no pages", site.name());
     };
     let v: serde_json::Value = serde_json::from_str(&attribute(&c[1]))
-        .with_context(|| format!("{}'s page for it wasn't readable", site.name()))?;
+        .with_context(|| format!("couldn't read {}'s page", site.name()))?;
     let product = &v["readableProduct"];
     let structure = &product["pageStructure"];
     let open = product["isPublic"].as_bool() != Some(false) || product["hasPurchased"] == true;
     if !open || structure.is_null() {
-        bail!("{} doesn't let this episode be read free now", site.name());
+        bail!("this episode isn't free on {} right now", site.name());
     }
     let shuffled = structure["choJuGiga"].as_str() == Some("baku");
     Ok((structure["pages"].as_array().into_iter())
@@ -266,7 +266,7 @@ pub fn unscramble(bytes: &[u8]) -> Result<Vec<u8>> {
         image::DynamicImage::ImageLuma8(g) => rearrange(&g).write_with_encoder(encoder),
         other => rearrange(&other.to_rgb8()).write_with_encoder(encoder),
     }
-    .context("couldn't make the page's picture")?;
+    .context("couldn't put the page's picture together")?;
     Ok(out)
 }
 
@@ -355,7 +355,7 @@ pub mod tests {
         let closed = r#"<script id="episode-json" data-value="{&quot;readableProduct&quot;:{&quot;isPublic&quot;:false,&quot;pageStructure&quot;:null}}"></script>"#;
         assert_eq!(
             pages(site, closed).unwrap_err().to_string(),
-            "Shonen Jump+ doesn't let this episode be read free now"
+            "this episode isn't free on Shonen Jump+ right now"
         );
         assert_eq!(attribute("a&#39;b&#x27;c&lt;"), "a'b'c<");
     }

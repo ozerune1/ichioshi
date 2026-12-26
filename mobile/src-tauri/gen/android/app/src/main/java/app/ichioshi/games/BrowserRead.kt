@@ -91,7 +91,7 @@ class BrowserRead(
             val checking = WebSignInActivity.botCheck(web?.title) || (unsent && waitingOn == "checking")
             val why = when {
                 checking -> "check"
-                unsent && passing && waitingOn == "none" -> "its page had no download form"
+                unsent && passing && waitingOn == "none" -> "the page had no download form"
                 else -> "it took too long"
             }
             // (What page it was: its title, and the start of its text, if
@@ -195,7 +195,7 @@ class BrowserRead(
                     val title = v.title ?: ""
                     main.postDelayed({
                         if (pageSince == since) {
-                            finish(JSONObject().put("url", at).put("error", "it showed a page, not a file ($title)"))
+                            finish(JSONObject().put("url", at).put("error", "it showed a page instead of a file ($title)"))
                         }
                     }, 5000)
                     return
@@ -320,7 +320,7 @@ class BrowserRead(
             (async function () {
               try {
                 const r = await fetch(${JSONObject.quote(url)}, { credentials: 'include' });
-                if (!r.ok) { IchioshiSave.fail('its site answered ' + r.status); return; }
+                if (!r.ok) { IchioshiSave.fail('the site returned HTTP ' + r.status); return; }
                 IchioshiSave.begin();
                 const reader = r.body.getReader();
                 for (;;) {

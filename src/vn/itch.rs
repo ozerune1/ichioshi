@@ -97,7 +97,7 @@ async fn get(
         .context("couldn't reach itch.io")?;
     let status = resp.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        bail!("itch.io didn't take your API key: make a new one on its API keys page");
+        bail!("itch.io rejected your API key; create a new one on its API keys page");
     }
     if !status.is_success() {
         bail!("itch.io didn't answer ({status})");
@@ -105,9 +105,12 @@ async fn get(
     let v: Value = resp
         .json()
         .await
-        .context("itch.io's answer wasn't readable")?;
+        .context("itch.io sent an unexpected response")?;
     if let Some(e) = v["errors"].as_array().and_then(|e| e.first()) {
-        bail!("itch.io: {}", e.as_str().unwrap_or("it refused"));
+        bail!(
+            "itch.io: {}",
+            e.as_str().unwrap_or("the request was refused")
+        );
     }
     Ok(v)
 }

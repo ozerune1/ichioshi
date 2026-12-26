@@ -123,17 +123,17 @@ fn nhentai_discover(ui: &mut Ui) -> Value {
         })
         .collect();
     let (list, state) = match app.discover.nh.cache.get(&ask).map(|(l, _)| l) {
-        None | Some(Loaded::Loading) => (Vec::new(), json!({"text": "Asking nhentai…"})),
+        None | Some(Loaded::Loading) => (Vec::new(), json!({"text": "Searching nhentai…"})),
         Some(Loaded::Failed(e)) => (
             Vec::new(),
             json!({
-                "text": format!("Couldn't read nhentai: {e}"),
+                "text": format!("Couldn't load nhentai: {e}"),
                 "error": true,
                 "retry": ui.edit(move |app| { let a = app.discover.nh.ask.clone(); app.discover.nh.cache.remove(&a); }),
             }),
         ),
         Some(Loaded::Ready(shelf)) if shelf.items.is_empty() => {
-            (Vec::new(), json!({"text": "Nothing on nhentai for that."}))
+            (Vec::new(), json!({"text": "No results on nhentai."}))
         }
         Some(Loaded::Ready(shelf)) => (
             shelf
@@ -269,9 +269,9 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
         })
         .collect();
     let tag_note = match &d.tags {
-        Some((Loaded::Failed(e), _)) => Some(format!("Couldn't read AniList's tags: {e}")),
+        Some((Loaded::Failed(e), _)) => Some(format!("Couldn't load AniList's tags: {e}")),
         _ if !d.tag_query.trim().is_empty() && found_tags.is_empty() => {
-            Some("No tag by that name.".to_owned())
+            Some("No tags with that name.".to_owned())
         }
         _ => None,
     };
@@ -287,17 +287,17 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
         })
         .collect();
     let (list, state) = match d.cache.get(&f).map(|(l, _)| l) {
-        None | Some(Loaded::Loading) => (Vec::new(), json!({"text": "Asking AniList…"})),
+        None | Some(Loaded::Loading) => (Vec::new(), json!({"text": "Loading from AniList…"})),
         Some(Loaded::Failed(e)) => (
             Vec::new(),
             json!({
-                "text": format!("Couldn't read AniList's list: {e}"),
+                "text": format!("Couldn't load results from AniList: {e}"),
                 "error": true,
                 "retry": ui.edit(move |app| { app.discover.cache.remove(&app.discover.filter.clone()); }),
             }),
         ),
         Some(Loaded::Ready(shelf)) if shelf.items.is_empty() => {
-            (Vec::new(), json!({"text": "Nothing on AniList for that."}))
+            (Vec::new(), json!({"text": "No results on AniList."}))
         }
         Some(Loaded::Ready(shelf)) => (
             shelf
@@ -330,7 +330,7 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
         "tag_note": tag_note,
         "lists": lists,
         "lists_note": (!app.tracking.any())
-            .then_some("Sign in to AniList or MyAnimeList (More › Lists) to choose by your lists."),
+            .then_some("Sign in to AniList or MyAnimeList (More › Lists) to filter by your lists."),
         "clear": app.discover.narrowed().then(|| ui.edit(|app| app.discover.clear_choices())),
         "list": list,
         "state": state,
@@ -363,7 +363,7 @@ fn media_search(ui: &mut Ui) -> Value {
     let kind = app.kind().name().to_lowercase();
     let nh = app.nhentai_shown();
     let note = if nh {
-        "nhentai's galleries: what's found shows in Discover.".to_owned()
+        "Results from nhentai are shown in Discover.".to_owned()
     } else if app.last_query.is_empty() {
         app.book_search_words().1.to_owned()
     } else {
@@ -431,7 +431,7 @@ pub(super) fn search(ui: &mut Ui) -> Value {
         return media_search(ui);
     }
     let note = if app.last_query.is_empty() {
-        "Anime from AniList, with the releases SeaDex (releases.moe) rates best.".to_owned()
+        "Anime from AniList, with the best releases according to SeaDex (releases.moe).".to_owned()
     } else {
         let with_entry = app.results.iter().filter(|r| r.entry.is_some()).count();
         format!(
@@ -510,7 +510,10 @@ pub(super) fn files(ui: &mut Ui, fp: &FilesPage) -> Value {
     let app = ui.app;
     let mut notes = Vec::new();
     if fp.existing() {
-        notes.push(json!({"text": "This torrent is already in your downloads. Saving changes which files it fetches.", "tone": "warn"}));
+        notes.push(
+            json!({"text": "This torrent is already in your downloads. Saving changes which files \
+                            are downloaded.", "tone": "warn"}),
+        );
     } else if app.via_usenet(fp) {
         let names: Vec<&str> = fp.nzbs.iter().map(|l| l.indexer.name()).collect();
         notes.push(json!({"text": format!("On Usenet ({}): downloads from your Usenet providers", names.join(", ")), "tone": "good"}));

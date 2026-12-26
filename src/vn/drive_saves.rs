@@ -230,7 +230,7 @@ impl std::fmt::Display for TooBig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "its saves come to {} MB, more than the {} MB synced by themselves",
+            "its saves are {} MB, over the {} MB limit for automatic syncing",
             self.0 >> 20,
             LIMIT >> 20
         )

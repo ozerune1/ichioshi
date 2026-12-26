@@ -186,11 +186,11 @@ async fn post(
     let status = resp.status();
     match status.as_u16() {
         200..=299 => {}
-        403 | 451 => bail!("{SITE} isn't offered where you are"),
-        _ => bail!("{SITE} answered {status}"),
+        403 | 451 => bail!("{SITE} isn't available in your region"),
+        _ => bail!("{SITE} returned HTTP {status}"),
     }
     let text = resp.text().await.map_err(plain_error)?;
-    serde_json::from_str(&text).context("Tubi's answer isn't JSON")
+    serde_json::from_str(&text).context("Tubi sent an unexpected response")
 }
 
 /// The device's token, kept while it's good (Tubi says how long).
@@ -282,14 +282,14 @@ async fn api(http: &reqwest::Client, url: &str, query: &[(&str, String)]) -> Res
         401 => {
             // A token that's gone: a new one next time.
             *TOKEN.lock().unwrap() = None;
-            bail!("{SITE}'s sign-in as a device ended; try again");
+            bail!("{SITE}'s session ended; try again");
         }
-        403 | 451 => bail!("{SITE} isn't offered where you are"),
-        _ => bail!("{SITE} answered {status}"),
+        403 | 451 => bail!("{SITE} isn't available in your region"),
+        _ => bail!("{SITE} returned HTTP {status}"),
     }
     let body = resp.text().await.map_err(plain_error)?;
     Ok(Some(
-        serde_json::from_str(&body).context("Tubi's answer isn't JSON")?,
+        serde_json::from_str(&body).context("Tubi sent an unexpected response")?,
     ))
 }
 
@@ -571,13 +571,13 @@ pub async fn stream(http: &reqwest::Client, id: &str) -> Result<Stream> {
     )
     .await?
     else {
-        bail!("{SITE} no longer has it");
+        bail!("{SITE} no longer has this");
     };
     let Some(master) = clear_stream(&v) else {
         if v["needs_login"] == true {
-            bail!("{SITE} shows this one only to its members, and Ichioshi doesn't sign in there");
+            bail!("{SITE} only shows this to members, and Ichioshi doesn't sign in there");
         }
-        bail!("{SITE} offers this one only with DRM, which Ichioshi doesn't play");
+        bail!("{SITE} only offers this with DRM, which Ichioshi doesn't support");
     };
     let master = url::Url::parse(&master).context("Tubi's stream address isn't one")?;
     let resp = http
@@ -591,16 +591,16 @@ pub async fn stream(http: &reqwest::Client, id: &str) -> Result<Stream> {
     let status = resp.status();
     match status.as_u16() {
         200..=299 => {}
-        403 | 451 => bail!("{SITE} doesn't offer it where you are"),
-        404 | 410 => bail!("{SITE} no longer has it"),
-        _ => bail!("{SITE} answered {status}"),
+        403 | 451 => bail!("{SITE} doesn't offer this in your region"),
+        404 | 410 => bail!("{SITE} no longer has this"),
+        _ => bail!("{SITE} returned HTTP {status}"),
     }
     let text = resp.text().await.map_err(plain_error)?;
     if !text.trim_start().starts_with("#EXTM3U") {
-        bail!("{SITE} gave no stream for it");
+        bail!("{SITE} gave no stream for this");
     }
     if super::drm(&text) {
-        bail!("{SITE} offers this one only with DRM, which Ichioshi doesn't play");
+        bail!("{SITE} only offers this with DRM, which Ichioshi doesn't support");
     }
     let subtitles = v["subtitles"]
         .as_array()
@@ -834,7 +834,7 @@ mod tests {
         // all: said so.
         for id in ["1003", "1001"] {
             let e = rt.block_on(stream(&http, id)).unwrap_err();
-            assert!(format!("{e:#}").contains("only with DRM"), "{e:#}");
+            assert!(format!("{e:#}").contains("with DRM"), "{e:#}");
             assert!(!format!("{e:#}").contains("tok-123"));
         }
         // One sign-in for all of it.
@@ -892,7 +892,7 @@ mod tests {
             ],
         )) {
             Ok(v) => v.expect("a search"),
-            Err(e) if format!("{e:#}").contains("where you are") => {
+            Err(e) if format!("{e:#}").contains("in your region") => {
                 println!("Tubi here: {e:#}");
                 return;
             }
@@ -941,7 +941,7 @@ mod tests {
                 assert!(master.starts_with("#EXTM3U"), "{master}");
                 assert!(!super::super::drm(&master));
             }
-            Err(e) if format!("{e:#}").contains("only with DRM") => println!("{e:#}"),
+            Err(e) if format!("{e:#}").contains("with DRM") => println!("{e:#}"),
             Err(e) => panic!("{e:#}"),
         }
     }

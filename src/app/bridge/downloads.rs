@@ -46,7 +46,8 @@ pub(super) fn page(ui: &mut Ui) -> Value {
                 .collect();
             sections.push(json!({
                 "title": kind.name(),
-                "note": match items.len() { 1 => "1 in its queue".to_owned(), n => format!("{n} in its queue") },
+                "note": match items.len() { 1 => "1 in queue".to_owned(), n => format!("{n} in \
+                                                                                        queue") },
                 "empty": items.is_empty().then(|| format!("Nothing in {}'s queue.", kind.name())),
                 "cards": cards,
                 "queue": true,
@@ -106,7 +107,7 @@ pub(super) fn page(ui: &mut Ui) -> Value {
         (true, Some(s)) => format!("from Usenet first, then {s}"),
         (true, None) => "from Usenet first, then BitTorrent".to_owned(),
         (false, Some(s)) => format!("through {s}"),
-        (false, None) => "as torrents · never seeded, except to a watch party".to_owned(),
+        (false, None) => "as torrents · not seeded, except to a watch party".to_owned(),
     };
     let mut notes = Vec::new();
     match &app.engine {
@@ -131,11 +132,11 @@ pub(super) fn page(ui: &mut Ui) -> Value {
     let summary = if app.servers_mode() {
         let s = &app.servers;
         format!(
-            "{} in your servers' queues · {}",
+            "{} queued on your servers · {}",
             s.queue.len(),
             match s.queue_read {
-                Some(t) => format!("read {}", ago(t)),
-                None => "reading…".into(),
+                Some(t) => format!("updated {}", ago(t)),
+                None => "updating…".into(),
             }
         )
     } else {
@@ -288,7 +289,7 @@ fn offline(ui: &mut Ui, j: &crate::app::offline_ui::OfflineJob) -> Value {
     let speed = *j.speed.lock().unwrap();
     let note = j.note();
     let (status, tone) = match &j.state {
-        Saving::Waiting => ("Waiting its turn".to_owned(), "muted"),
+        Saving::Waiting => ("Waiting".to_owned(), "muted"),
         // (Tried again by itself, a while after the connection dropped.)
         Saving::Getting if note.is_some() => {
             let note = note.unwrap_or_default();
@@ -298,7 +299,7 @@ fn offline(ui: &mut Ui, j: &crate::app::offline_ui::OfflineJob) -> Value {
                 (format!("{:.0}% · {note}", j.fraction() * 100.0), "warn")
             }
         }
-        Saving::Getting if len == 0 => ("Asking Jellyfin for it…".to_owned(), "accent"),
+        Saving::Getting if len == 0 => ("Requesting it from Jellyfin…".to_owned(), "accent"),
         Saving::Getting => {
             let mut s = format!(
                 "{:.0}% · {} of {}",
@@ -500,7 +501,7 @@ fn game_card(ui: &mut Ui, id: u32, key: String) -> Value {
     let folder = entry.map(|e| e.folder.clone());
     let buttons = vec![
         ui.button("Cancel", Some(Action::Vn(VnAction::CancelDownload(id)))),
-        ui.button("Its page", Some(Action::Vn(VnAction::OpenSaved(id)))),
+        ui.button("Open page", Some(Action::Vn(VnAction::OpenSaved(id)))),
     ];
     card(
         ui,
@@ -578,8 +579,8 @@ fn stream_card(ui: &mut Ui, v: &crate::streams::View, key: String) -> Value {
         Phase::Starting | Phase::Downloading if v.live.note.is_some() => {
             format!("{sizes} · {}", v.live.note.as_deref().unwrap_or_default())
         }
-        Phase::Queued => "Waiting for the episodes before it".to_owned(),
-        Phase::Starting => format!("Reading its page on {site}…"),
+        Phase::Queued => "Waiting for earlier episodes".to_owned(),
+        Phase::Starting => format!("Loading the page on {site}…"),
         Phase::Downloading => format!("{sizes} · Downloading from {site}"),
         Phase::Done => format!("{sizes} · Done · from {site}"),
         Phase::Paused => format!("{sizes} · Paused"),
@@ -634,14 +635,14 @@ fn debrid_card(ui: &mut Ui, v: &crate::debrid::jobs::View, key: String) -> Value
     };
     let sizes = format!("{} of {}", fmt_bytes(have), fmt_bytes(total));
     let (fraction, detail) = match &v.live.phase {
-        Phase::Adding => (0.0, format!("Sending it to {service}…")),
+        Phase::Adding => (0.0, format!("Sending to {service}…")),
         Phase::Remote {
             status,
             progress,
             speed,
             seeders,
         } => {
-            let mut d = format!("{service} is getting it");
+            let mut d = format!("{service} is downloading it");
             if !status.is_empty() {
                 d.push_str(&format!(" · {status}"));
             }
@@ -738,7 +739,7 @@ fn usenet_card(ui: &mut Ui, v: &crate::usenet::jobs::View, key: String) -> Value
     };
     let sizes = format!("{} of {}", fmt_bytes(have), fmt_bytes(total));
     let detail = match &v.live.phase {
-        Phase::Queued => format!("{sizes} · Waiting for the download before it"),
+        Phase::Queued => format!("{sizes} · Waiting for the previous download"),
         Phase::Fetching => format!("Getting the NZB from {source}"),
         Phase::Downloading => {
             let mut d = format!("{sizes} · Downloading from Usenet ({source})");
@@ -759,7 +760,7 @@ fn usenet_card(ui: &mut Ui, v: &crate::usenet::jobs::View, key: String) -> Value
     let mut note = v.live.note.clone();
     if v.live.missing > 0 && !matches!(v.live.phase, Phase::Done) {
         note = Some(format!(
-            "{} articles aren't on any of your providers; they'll be repaired with PAR2",
+            "{} articles are missing from all of your providers, and will be repaired with PAR2",
             v.live.missing
         ));
     }

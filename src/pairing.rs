@@ -216,11 +216,13 @@ async fn read_line(recv: &mut BufReader<RecvStream>) -> anyhow::Result<Option<Li
 /// typed the code (`role`: both devices').
 fn same_side(role: Role) -> String {
     match role {
-        Role::Send => "The other device is set to copy its accounts too: choose “Get accounts” \
-                       on one of them"
-            .to_owned(),
-        Role::Get => "The other device is set to get accounts too: choose “Copy accounts” on \
-                      the one that has them"
+        Role::Send => {
+            "The other device is also set to copy its accounts. Choose “Get accounts” on \
+                       one of them"
+                .to_owned()
+        }
+        Role::Get => "The other device is also set to get accounts. Choose “Copy accounts” on the \
+                      one that has them"
             .to_owned(),
     }
 }
@@ -244,7 +246,7 @@ async fn exchange(
                     Ok(None)
                 }
                 Ok(Ok(Some(Line::No { why }))) => bail!("{why}"),
-                Ok(Ok(_)) | Ok(Err(_)) => bail!("the other device didn't say it got them"),
+                Ok(Ok(_)) | Ok(Err(_)) => bail!("the other device didn't confirm that it got them"),
                 Err(_) => bail!("the other device didn't answer"),
             }
         }
@@ -253,7 +255,7 @@ async fn exchange(
                 Ok(Ok(Some(Line::Accounts { data }))) => data,
                 Ok(Ok(Some(Line::No { why }))) => bail!("{why}"),
                 Ok(Ok(_)) | Ok(Err(_)) => bail!("the other device didn't send its accounts"),
-                Err(_) => bail!("the other device didn't send its accounts in time"),
+                Err(_) => bail!("the other device took too long to send its accounts"),
             };
             send_line(send, &Line::Got).await?;
             // The sender closes once it has the receipt.
@@ -302,7 +304,7 @@ impl Showing {
         let result = loop {
             tokio::select! {
                 _ = &mut deadline => {
-                    break Err(anyhow!("No other device used the code in 10 minutes"));
+                    break Err(anyhow!("No device entered the code within 10 minutes"));
                 }
                 _ = &mut cancel => break Err(anyhow!("Cancelled")),
                 incoming = self.endpoint.accept() => {
@@ -415,10 +417,14 @@ async fn connected(
             Ok(Ok(conn)) => break conn,
             Ok(Err(e)) if Instant::now() >= until => {
                 tracing::info!("pairing: {e}");
-                bail!("No device is showing that code (is it right, and still shown?)");
+                bail!(
+                    "No device is showing that code. Check that it's correct and still on screen"
+                );
             }
             Ok(Err(_)) => tokio::time::sleep(Duration::from_secs(2)).await,
-            Err(_) => bail!("Couldn't reach the other device (is its code still shown?)"),
+            Err(_) => {
+                bail!("Couldn't reach the other device. Check that its code is still on screen")
+            }
         }
     };
     let (mut send, recv) = conn.open_bi().await?;
@@ -435,7 +441,7 @@ async fn connected(
     let peer = match tokio::time::timeout(Duration::from_secs(30), read_line(&mut recv)).await {
         Ok(Ok(Some(Line::Welcome { name, .. }))) => party::clean_name(&name),
         Ok(Ok(Some(Line::No { why }))) => bail!("{why}"),
-        Ok(Ok(_)) | Ok(Err(_)) => bail!("The other device turned this one away"),
+        Ok(Ok(_)) | Ok(Err(_)) => bail!("The other device refused the connection"),
         Err(_) => bail!("The other device didn't answer"),
     };
     let got = exchange(role, &conn, &mut send, &mut recv, payload).await?;

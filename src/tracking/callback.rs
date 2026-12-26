@@ -19,7 +19,8 @@ pub async fn listen(port: u16) -> Result<TcpListener> {
         .await
         .with_context(|| {
             format!(
-                "couldn't listen on port {port} for the sign-in (is another sign-in still open?)"
+                "couldn't listen on port {port} for the sign-in (another sign-in may still be \
+                 open)"
             )
         })
 }

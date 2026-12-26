@@ -49,11 +49,11 @@ const SERIES_TYPES: [Choice; 3] = [
 const NEW_SEASONS: [Choice; 2] = [
     Choice {
         value: "all",
-        label: "Watch for new seasons",
+        label: "Monitor new seasons",
     },
     Choice {
         value: "none",
-        label: "Don't watch for new seasons",
+        label: "Don't monitor new seasons",
     },
 ];
 
@@ -127,7 +127,7 @@ impl Gui {
             .to_owned();
         let place = match (m.season, m.follows) {
             (_, Some(prev)) => format!(
-                "after {} (its episodes show here once {name} lists them)",
+                "after {} (episodes appear here once {name} lists them)",
                 self.app
                     .library
                     .find(prev)
@@ -136,7 +136,7 @@ impl Gui {
             ),
             (Some(s), None) => match remote.map(|r| r.arr) {
                 Some(crate::library::ArrRef::Sonarr { offset, .. }) if offset > 0 => {
-                    format!("season {s}, from its episode {}", offset + 1)
+                    format!("season {s}, starting at episode {}", offset + 1)
                 }
                 _ => format!("season {s}"),
             },
@@ -198,9 +198,9 @@ impl Gui {
     ) -> Element<'a, Message> {
         let name = m.kind.name();
         let record = match &m.record {
-            Loaded::Loading => return weak(format!("Reading it from {name}…")).into(),
+            Loaded::Loading => return weak(format!("Loading from {name}…")).into(),
             Loaded::Failed(e) => {
-                return error_text(format!("Couldn't read it from {name}: {e}")).into();
+                return error_text(format!("Couldn't load it from {name}: {e}")).into();
             }
             Loaded::Ready(r) => r,
         };
@@ -238,7 +238,7 @@ impl Gui {
                     record["seriesType"].as_str().unwrap_or("?")
                 ));
                 if record["monitorNewItems"] == "none" {
-                    facts.push("New seasons not watched for".into());
+                    facts.push("New seasons not monitored".into());
                 }
             }
             Kind::Radarr => facts.push(format!(
@@ -250,8 +250,8 @@ impl Gui {
             row![
                 check(
                     match m.kind {
-                        Kind::Sonarr => "Watch for this series",
-                        Kind::Radarr => "Watch for this film",
+                        Kind::Sonarr => "Monitor this series",
+                        Kind::Radarr => "Monitor this film",
                     },
                     monitored,
                     |on| manage(ManageAction::SetMonitored(on))
@@ -274,28 +274,28 @@ impl Gui {
             let watched = r.episodes.values().filter(|e| e.monitored).count();
             let missing = r.episodes.values().filter(|e| e.file.is_none()).count();
             c = c.push(weak(format!(
-                "{watched} of its {} episodes watched for · {missing} missing",
+                "{watched} of {} episodes monitored · {missing} missing",
                 r.episodes.len()
             )));
             buttons = buttons
                 .push(small(
-                    "Watch for all its episodes",
+                    "Monitor all episodes",
                     (idle && watched < r.episodes.len())
                         .then(|| manage(ManageAction::SetEpisodesMonitored(Vec::new(), true))),
                 ))
                 .push(small(
-                    "Watch for none",
+                    "Monitor none",
                     (idle && watched > 0)
                         .then(|| manage(ManageAction::SetEpisodesMonitored(Vec::new(), false))),
                 ))
                 .push(small(
-                    format!("Search for the {missing} missing"),
+                    format!("Search for {missing} missing"),
                     (idle && missing > 0).then(|| manage(ManageAction::AutoSearch(Vec::new()))),
                 ));
         }
         if m.kind == Kind::Radarr {
             buttons = buttons.push(small(
-                "Search for it",
+                "Search",
                 idle.then(|| manage(ManageAction::AutoSearch(Vec::new()))),
             ));
         }
@@ -351,10 +351,10 @@ impl Gui {
         let about = match self.app.servers.about.get(&m.kind) {
             Some(Loaded::Ready(a)) => a,
             Some(Loaded::Failed(err)) => {
-                return error_text(format!("Couldn't read {}'s settings: {err}", m.kind.name()))
+                return error_text(format!("Couldn't load {}'s settings: {err}", m.kind.name()))
                     .into();
             }
-            _ => return weak(format!("Reading {}'s profiles and folders…", m.kind.name())).into(),
+            _ => return weak(format!("Loading {}'s profiles and folders…", m.kind.name())).into(),
         };
         let field_row = |label: &'static str, picker: Element<'a, Message>| {
             row![text(label).size(13).color(muted()).width(150), picker]
@@ -458,7 +458,7 @@ impl Gui {
                 }
             }
             Some(Loaded::Failed(err)) => tags = tags.push(error_text(err.clone())),
-            _ => tags = tags.push(weak("Reading its tags…")),
+            _ => tags = tags.push(weak("Loading tags…")),
         }
         let e7 = e.clone();
         tags = tags.push(
@@ -479,7 +479,7 @@ impl Gui {
         c = c.push(field_row("Tags", tags.wrap().into()));
         let e5 = e.clone();
         c = c.push(check(
-            "Move its files to a new root folder",
+            "Move files to the new root folder",
             e.move_files,
             move |on| {
                 let mut e = e5.clone();
@@ -508,8 +508,8 @@ impl Gui {
             Looking::Film => "the film".into(),
         };
         let mut head = row![weak(format!(
-            "What {}'s indexers have for {what}, best first (as it would choose). Grabbing \
-             one sends it to its download client.",
+            "Releases from {}'s indexers for {what}, best first. Grabbing one sends it to the \
+             download client.",
             m.kind.name()
         ))]
         .spacing(10)
@@ -523,11 +523,11 @@ impl Gui {
         let mut c = column![head].spacing(8);
         match &m.releases {
             None | Some(Loaded::Loading) => {
-                c = c.push(weak("Searching its indexers (this can take a while)…"));
+                c = c.push(weak("Searching indexers (this can take a while)…"));
             }
             Some(Loaded::Failed(e)) => c = c.push(error_text(format!("Couldn't search: {e}"))),
             Some(Loaded::Ready(list)) if list.is_empty() => {
-                c = c.push(weak("Its indexers have nothing for it."));
+                c = c.push(weak("No releases found."));
             }
             Some(Loaded::Ready(list)) => {
                 for (i, r) in list.iter().enumerate() {
@@ -595,9 +595,9 @@ impl Gui {
         remote: Option<&'a Remote>,
     ) -> Element<'a, Message> {
         let list = match &m.files {
-            None | Some(Loaded::Loading) => return weak("Reading its files…").into(),
+            None | Some(Loaded::Loading) => return weak("Loading files…").into(),
             Some(Loaded::Failed(e)) => {
-                return error_text(format!("Couldn't read its files: {e}")).into();
+                return error_text(format!("Couldn't load the files: {e}")).into();
             }
             Some(Loaded::Ready(list)) => list,
         };
@@ -614,7 +614,7 @@ impl Gui {
             None => Vec::new(),
         };
         if mine.is_empty() {
-            return weak("None of its episodes have files yet.").into();
+            return weak("No episodes have files yet.").into();
         }
         let all: Vec<u64> = mine.iter().map(|(_, f)| f.id).collect();
         let picked: Vec<u64> = all
@@ -711,9 +711,9 @@ impl Gui {
         remote: Option<&'a Remote>,
     ) -> Element<'a, Message> {
         let list = match &m.history {
-            None | Some(Loaded::Loading) => return weak("Reading its history…").into(),
+            None | Some(Loaded::Loading) => return weak("Loading history…").into(),
             Some(Loaded::Failed(e)) => {
-                return error_text(format!("Couldn't read its history: {e}")).into();
+                return error_text(format!("Couldn't load the history: {e}")).into();
             }
             Some(Loaded::Ready(list)) => list,
         };
@@ -731,7 +731,7 @@ impl Gui {
             .filter(|e| m.kind == Kind::Radarr || e.episode.is_none_or(|id| number(id).is_some()))
             .collect();
         if mine.is_empty() {
-            return weak("Nothing's happened to it yet.").into();
+            return weak("No history yet.").into();
         }
         let mut c = Column::new().spacing(6);
         for e in mine.into_iter().take(100) {
@@ -783,9 +783,9 @@ impl Gui {
                 manage(ManageAction::SetEpisodesMonitored(vec![n], v))
             }),
             if on {
-                "Sonarr watches for it (untick to stop)".into()
+                "Monitored by Sonarr (untick to stop)".into()
             } else {
-                "Sonarr doesn't watch for it (tick to)".into()
+                "Not monitored by Sonarr (tick to start)".into()
             },
         );
         let open = m.episode.as_ref().is_some_and(|(e, _)| *e == n);
@@ -816,8 +816,8 @@ impl Gui {
         let e = r.episodes.get(&n)?;
         let mut c = Column::new().spacing(10);
         match record {
-            Loaded::Loading => c = c.push(weak("Reading it from Sonarr…")),
-            Loaded::Failed(err) => c = c.push(error_text(format!("Couldn't read it: {err}"))),
+            Loaded::Loading => c = c.push(weak("Loading from Sonarr…")),
+            Loaded::Failed(err) => c = c.push(error_text(format!("Couldn't load it: {err}"))),
             Loaded::Ready(v) => {
                 let mut head = vec![format!(
                     "S{:02}E{:02}",
@@ -877,7 +877,7 @@ impl Gui {
                     .align_y(Alignment::Center),
                 );
             }
-            (Some(_), None) => c = c.push(weak("Reading its file…")),
+            (Some(_), None) => c = c.push(weak("Loading the file…")),
             (None, _) => c = c.push(weak("No file yet.")),
         }
         // What happened to it.
@@ -898,18 +898,15 @@ impl Gui {
                 );
             }
             if mine.is_empty() {
-                c = c.push(weak("Nothing's happened to it yet."));
+                c = c.push(weak("No history yet."));
             }
         }
         c = c.push(
             row![
-                check("Watch for it", e.monitored, move |v| manage(
+                check("Monitor", e.monitored, move |v| manage(
                     ManageAction::SetEpisodesMonitored(vec![n], v)
                 )),
-                small(
-                    "⌕ Search for it",
-                    Some(manage(ManageAction::AutoSearch(vec![n])))
-                ),
+                small("⌕ Search", Some(manage(ManageAction::AutoSearch(vec![n])))),
                 small(
                     "Releases…",
                     Some(manage(ManageAction::Look(Looking::Episode(n))))
@@ -930,10 +927,10 @@ impl Gui {
 
 fn manage_renames(renames: &Loaded<Vec<crate::servers::arr::Rename>>) -> Element<'_, Message> {
     let c = match renames {
-        Loaded::Loading => column![weak("Working out the new names…")],
-        Loaded::Failed(e) => column![error_text(format!("Couldn't work them out: {e}"))],
+        Loaded::Loading => column![weak("Preparing the new names…")],
+        Loaded::Failed(e) => column![error_text(format!("Couldn't prepare the new names: {e}"))],
         Loaded::Ready(list) if list.is_empty() => column![
-            weak("Its files are named as its settings say already."),
+            weak("All files already match the naming settings."),
             small("Close", Some(manage(ManageAction::CancelRenames))),
         ]
         .spacing(8),

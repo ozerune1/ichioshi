@@ -45,13 +45,13 @@ impl App {
                     Ok(()) => {
                         self.usenet.manager.remove(v.job.id, false);
                         self.set_info(format!(
-                            "{}: Usenet didn't work ({why}), so {} is getting it",
+                            "{}: Usenet didn't work ({why}), so {} is downloading it",
                             v.job.name,
                             provider.name()
                         ));
                     }
                     Err(e) => self.set_error(format!(
-                        "{}: Usenet didn't work, and {} couldn't take it: {e:#}",
+                        "{}: Usenet didn't work, and {} couldn't download it: {e:#}",
                         v.job.name,
                         provider.name()
                     )),

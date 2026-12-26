@@ -189,7 +189,7 @@ impl App {
                 let mut page = FilesPage::new(
                     listing,
                     None,
-                    "Change which files this download gets".to_owned(),
+                    "Change which files are downloaded".to_owned(),
                 );
                 page.nzbs = self.usenet.manager.nzbs(id);
                 self.page = Page::Files(page);

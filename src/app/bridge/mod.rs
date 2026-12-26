@@ -180,7 +180,7 @@ impl Bridge {
             })))
             .map_err(|_| "the app has stopped".to_owned())?;
         rx.await
-            .map_err(|_| "the app couldn't show this (see the note)".to_owned())
+            .map_err(|_| "the app couldn't show this".to_owned())
     }
 
     async fn write<T: Send + 'static>(

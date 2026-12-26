@@ -201,7 +201,7 @@ impl Gui {
             list = list.push(if on { nav::start(item) } else { item.into() });
         }
         if r.book.contents().is_empty() {
-            list = list.push(weak("The book has no contents to go by."));
+            list = list.push(weak("This book has no table of contents."));
         }
         scrollable(container(list).padding([24, 16]).center_x(Fill))
             .height(Fill)
@@ -211,7 +211,7 @@ impl Gui {
     fn novel_text<'a>(&'a self, r: &'a NovelReading, size: f32) -> Element<'a, Message> {
         let mut col = Column::new().spacing(size * 0.9).max_width(MEASURE);
         if let Some(e) = &r.error {
-            col = col.push(error_text(format!("Couldn't read this part: {e}")));
+            col = col.push(error_text(format!("Couldn't load this part: {e}")));
         }
         for b in &r.blocks {
             col = col.push(self.novel_block(b, size));

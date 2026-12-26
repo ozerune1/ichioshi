@@ -364,7 +364,7 @@ async fn get_html(client: &reqwest::Client, url: &str) -> Result<Option<Page>> {
     }
     ensure!(
         status.is_success(),
-        "hstream.moe answered {status} for {url}"
+        "hstream.moe returned HTTP {status} for {url}"
     );
     Ok(Some(Page { body, cookies }))
 }
@@ -531,7 +531,7 @@ async fn get_bytes(
     if resp.headers().get("cf-mitigated").is_some() {
         return Err(Challenge(mirrors.site).into());
     }
-    ensure!(status.is_success(), "{url} answered {status}");
+    ensure!(status.is_success(), "{url} returned HTTP {status}");
     let body = resp
         .bytes()
         .await
@@ -566,11 +566,13 @@ async fn fetch_from(
                         mirrors.preferred.store(mirror, Ordering::Relaxed);
                         return Ok(Some(body));
                     }
-                    Err(e) => last = Some(e.context(format!("{url} sent something else"))),
+                    Err(e) => {
+                        last = Some(e.context(format!("{url} returned something unexpected")))
+                    }
                 },
                 Ok(Fetched::Missing) => {
                     missing += 1;
-                    last = Some(anyhow::anyhow!("{url} isn't there (404)"));
+                    last = Some(anyhow::anyhow!("{url} wasn't found (404)"));
                     break;
                 }
                 Err(e) => {
@@ -677,11 +679,11 @@ async fn stream(client: &reqwest::Client, page: &Url) -> Result<Stream> {
     }
     ensure!(
         status.is_success(),
-        "hstream.moe's player answered {status}"
+        "hstream.moe's player returned HTTP {status}"
     );
     let stream: Stream = serde_json::from_str(&body).with_context(|| {
         format!(
-            "hstream.moe's player answered something unexpected: {}",
+            "hstream.moe's player returned something unexpected: {}",
             body.chars().take(200).collect::<String>()
         )
     })?;

@@ -83,7 +83,7 @@
   {#if page.empty}
     <div class="empty">
       <h2>Your library is empty</h2>
-      <p class="muted">Find an anime in Discover, then add it or download episodes of it.</p>
+      <p class="muted">Find an anime in Discover, then add it or download episodes.</p>
     </div>
   {:else}
     <input class="search" placeholder="Search your library" bind:value={search} />
@@ -138,7 +138,7 @@
     {#if page.lists}
       {#if filtering && !shown.length}
         <p class="muted small none">
-          {page.listsLoading ? "Reading your lists…" : search ? "Nothing matches." : "Nothing with this status."}
+          {page.listsLoading ? "Loading your lists…" : search ? "Nothing matches." : "Nothing with this status."}
         </p>
       {/if}
     {:else}

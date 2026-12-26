@@ -150,16 +150,16 @@ pub(crate) fn failed(e: reqwest::Error, what: &str) -> anyhow::Error {
 /// What went wrong talking to a server, readably.
 pub(crate) fn describe(e: &reqwest::Error, what: &str) -> String {
     if e.is_connect() {
-        format!("couldn't reach {what} (is the address right, and is it running?)")
+        format!("couldn't reach {what} (check that the address is right and that it's running)")
     } else if e.is_timeout() {
-        format!("{what} didn't answer in time")
+        format!("{what} took too long to respond")
     } else if (e.is_request() || e.is_body() || e.is_decode()) && e.status().is_none() {
         format!("the connection to {what} dropped")
     } else if let Some(s) = e.status() {
         match s.as_u16() {
-            401 | 403 => format!("{what} refused the API key or sign-in (HTTP {s})"),
-            404 => format!("{what} doesn't have that (HTTP 404; is the address right?)"),
-            _ => format!("{what} answered HTTP {s}"),
+            401 | 403 => format!("{what} rejected the API key or sign-in (HTTP {s})"),
+            404 => format!("{what} couldn't find that (HTTP 404; check that the address is right)"),
+            _ => format!("{what} returned HTTP {s}"),
         }
     } else {
         format!("{what}: {e}")

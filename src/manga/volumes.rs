@@ -701,7 +701,7 @@ mod tests {
             let what = match &p.want {
                 Want::Volumes(v) => format!("volumes {v:?}"),
                 Want::Chapters(c) => format!("{} chapters", c.len()),
-                Want::Books => "its books".to_owned(),
+                Want::Books => "books".to_owned(),
             };
             println!("PICK {what} from {}", p.item.title);
         }

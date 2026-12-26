@@ -26,7 +26,7 @@
   {/if}
 
   {#if page.empty}<p class="muted empty">{page.empty}</p>{/if}
-  {#if page.measuring && !page.rows.length && !page.empty}<p class="muted empty">Measuring…</p>{/if}
+  {#if page.measuring && !page.rows.length && !page.empty}<p class="muted empty">Calculating…</p>{/if}
 
   {#each page.rows as r (r.key)}
     <div class="card">

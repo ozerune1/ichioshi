@@ -76,7 +76,7 @@ object SteamJobs {
                 downloadRetrying(context, s, File(dir))
                 Log.i(TAG, "downloaded app $app")
                 val (exe, args, working) = SteamPhone.launch(app)
-                    ?: throw IOException("Steam doesn't say how the game starts")
+                    ?: throw IOException("Steam doesn't list how to start the game")
                 Log.i(TAG, "app $app starts with $exe $args (in $working)")
                 s.exe = exe
                 s.args = args

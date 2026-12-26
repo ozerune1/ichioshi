@@ -41,9 +41,9 @@ pub(super) fn playlist(ui: &mut Ui, pp: &PlaylistPage) -> Value {
             "muted",
         ),
         said(
-            "Episodes in the order you want them. Google Drive gets each as a file of its own; \
-             exporting makes a zip named after the date and time, holding a folder of the same \
-             name with the files numbered “1) title”.",
+            "Episodes in the order you want them. Google Drive gets them as separate files. \
+             Exporting makes a zip named after the date and time, containing a folder of numbered \
+             files (“1) title”).",
             "faint",
         ),
     ];
@@ -98,7 +98,7 @@ pub(super) fn playlist(ui: &mut Ui, pp: &PlaylistPage) -> Value {
         ));
         export.push(said(
             format!(
-                "Creates “{name}.zip” ({}) with a “{name}” folder inside; the time is taken when \
+                "Creates “{name}.zip” ({}) with a “{name}” folder inside. The name uses the time \
                  you export.",
                 fmt_bytes(total)
             ),
@@ -148,8 +148,8 @@ pub(super) fn playlist(ui: &mut Ui, pp: &PlaylistPage) -> Value {
     let bytes: u64 = pp.remuxes.iter().map(|r| r.bytes).sum();
     let mut remuxed = vec![said(
         format!(
-            "{count} episode{} · {} · kept in {} until you delete them (the episodes in your \
-             library are separate, and stay)",
+            "{count} episode{} · {} · stored in {} until you delete them (separate from the \
+             episodes in your library)",
             plural(count),
             fmt_bytes(bytes),
             root.display()
@@ -158,7 +158,7 @@ pub(super) fn playlist(ui: &mut Ui, pp: &PlaylistPage) -> Value {
     )];
     if pp.remuxes.is_empty() {
         remuxed.push(said(
-            "None yet. “Remux…” on a series page makes copies with just the tracks you choose.",
+            "None yet. “Remux…” on a series page makes copies with only the tracks you choose.",
             "faint",
         ));
     }
@@ -274,7 +274,7 @@ pub(super) fn storage(ui: &mut Ui, sp: &StoragePage) -> Value {
         .collect();
     let empty = match &sp.kept {
         Some(kept) if kept.is_empty() => {
-            Some("Nothing's kept on this phone yet: what you download shows here.")
+            Some("Nothing is stored on this phone yet. Your downloads will show up here.")
         }
         _ => None,
     };
@@ -312,14 +312,14 @@ pub(super) fn remux(ui: &mut Ui, rp: &RemuxPage) -> Value {
     let mut items = vec![
         said(format!("{} · {summary}", rp.series.name), "muted"),
         said(
-            "Copies keep only the audio and subtitles you pick; video and chapters are kept. The \
-             downloads stay as they are.",
+            "Copies keep only the audio and subtitles you pick, along with the video and chapters. \
+             The downloads don't change.",
             "faint",
         ),
     ];
     if ready == 0 {
         items.push(text(
-            "Nothing to remux yet: wait for an episode to finish downloading.",
+            "Nothing to remux yet. Wait for an episode to finish downloading.",
         ));
         return json!({"kind": "remux", "sections": [{"title": "", "items": items}]});
     }

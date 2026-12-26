@@ -177,7 +177,7 @@ impl App {
             ),
             Some(a) => (
                 a.title().unwrap_or_default().to_owned(),
-                "AniList has no English title for this, so it's the romaji one".to_owned(),
+                "AniList has no English title for this, so the romaji title is used".to_owned(),
             ),
             None => (String::new(), "Looking up the title on AniList…".to_owned()),
         };
@@ -278,7 +278,7 @@ impl App {
                     }
                     None => {
                         rp.title_note =
-                            "Couldn't find this on AniList; type the English title.".to_owned()
+                            "Couldn't find this on AniList. Enter the English title.".to_owned()
                     }
                 }
             }

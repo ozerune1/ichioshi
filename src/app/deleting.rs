@@ -164,8 +164,8 @@ impl App {
         }
         match said.as_slice() {
             [] => {}
-            [one] => self.set_info(format!("Deleted {one}: you've finished it")),
-            many => self.set_info(format!("Deleted what you've finished: {}", many.join(", "))),
+            [one] => self.set_info(format!("Deleted {one} (finished)")),
+            many => self.set_info(format!("Deleted what you'd finished: {}", many.join(", "))),
         }
     }
 
@@ -302,7 +302,7 @@ impl App {
         };
         match doomed {
             Some(d) => self.confirm_delete = Some((target, d.what)),
-            None => self.set_info("There's nothing of it here to delete"),
+            None => self.set_info("There are no files to delete"),
         }
     }
 
@@ -313,14 +313,14 @@ impl App {
             DeleteTarget::Episode(id, n) => (
                 self.episode_doomed(*id, *n)?,
                 if self.remote_series(*id) {
-                    "Your server keeps its own, and what you've watched is kept."
+                    "The copy on your server and your watch progress are kept."
                 } else {
-                    "What you've watched is kept, and it can be downloaded again."
+                    "Your watch progress is kept, and you can download it again."
                 },
             ),
             DeleteTarget::Book(id, key) => (
                 self.book_doomed(*id, key)?,
-                "What you've read is kept, and it can be saved again.",
+                "Your reading progress is kept, and you can save it again.",
             ),
             // Everything something has here (the Storage page's).
             DeleteTarget::Stored(held) => return self.stored_question(held),
@@ -338,7 +338,7 @@ impl App {
             many => format!("its {} files ({})", many.len(), many.join(", ")),
         };
         let note = format!(
-            "This deletes {files}, {}. {kept} It can't be undone.",
+            "This deletes {files}, {}. {kept} This can't be undone.",
             super::fmt_bytes(bytes)
         );
         let title = match target {
@@ -359,8 +359,8 @@ impl App {
         };
         if self.open_now(&f) {
             self.set_error(match f {
-                Finished::Episode(..) => "It's playing: close the player first",
-                Finished::Book(..) => "It's open in the reader: close it first",
+                Finished::Episode(..) => "This is playing. Close the player first",
+                Finished::Book(..) => "This is open in the reader. Close it first",
             });
             return;
         }
@@ -371,7 +371,7 @@ impl App {
         };
         match result {
             Ok(Some(what)) => self.set_info(format!("Deleted {what}")),
-            Ok(None) => self.set_info("There's nothing of it here to delete"),
+            Ok(None) => self.set_info("There are no files to delete"),
             Err(e) => self.set_error(capitalized(&e)),
         }
     }

@@ -44,7 +44,7 @@ pub async fn patches() -> Result<Vec<Patch>> {
     })
     .await?;
     if !got.error.is_empty() {
-        bail!("patch.moe wasn't readable ({})", got.error);
+        bail!("couldn't read patch.moe ({})", got.error);
     }
     let found = table(&got.html);
     if found.is_empty() {

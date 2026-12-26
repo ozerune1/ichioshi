@@ -687,7 +687,7 @@ impl Manager {
                             let mut l = live.lock().unwrap();
                             l.speed = 0.0;
                             l.note =
-                                Some(format!("{}; trying again {again}", crate::net::brief(&e)));
+                                Some(format!("{}. Trying again {again}", crate::net::brief(&e)));
                         }
                         (me.notify)();
                         crate::net::wait_unless(wait, &cancel).await;
@@ -777,7 +777,7 @@ impl Manager {
                 let v = crate::ohentai::video(&self.http, &job.episode.url).await?;
                 let len = v
                     .len
-                    .ok_or_else(|| anyhow!("ohentai.org didn't say how big the video is"))?;
+                    .ok_or_else(|| anyhow!("ohentai.org didn't report the file size"))?;
                 let dest = job.folder.join(format!("{stem}.mp4"));
                 let http = reqwest::Client::builder()
                     .user_agent(concat!("ichioshi/", env!("CARGO_PKG_VERSION")))
@@ -901,8 +901,8 @@ fn plainer(e: &str) -> String {
         .and_then(|rest| rest.split(['/', ':', ')', ' ']).next())
         .filter(|h| !h.is_empty());
     match host {
-        Some(h) => format!("its video server ({h}) doesn't exist any more: the site can't give it"),
-        None => format!("a server it needs doesn't exist any more ({e})"),
+        Some(h) => format!("its video server ({h}) no longer exists, so the site can't provide it"),
+        None => format!("a server it needs no longer exists ({e})"),
     }
 }
 
@@ -1034,7 +1034,7 @@ mod tests {
                  associated with hostname";
         assert_eq!(
             plainer(e),
-            "its video server (video.example.top) doesn't exist any more: the site can't give it"
+            "its video server (video.example.top) no longer exists, so the site can't provide it"
         );
         assert_eq!(plainer("HTTP 500"), "HTTP 500");
     }

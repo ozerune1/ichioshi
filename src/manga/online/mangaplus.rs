@@ -69,7 +69,7 @@ fn success(body: &[u8]) -> Result<&[u8]> {
     });
     match said {
         Some(s) if !s.is_empty() => bail!("MANGA Plus says {s}"),
-        _ => bail!("MANGA Plus's answer wasn't readable"),
+        _ => bail!("MANGA Plus sent an unexpected response"),
     }
 }
 
@@ -87,7 +87,7 @@ struct Title {
 fn titles(body: &[u8]) -> Result<Vec<Title>> {
     let ok = success(body)?;
     let Some(view) = one(ok, 25) else {
-        bail!("MANGA Plus's list of series wasn't readable");
+        bail!("couldn't read MANGA Plus's list of series");
     };
     Ok(all(view, 1)
         .flat_map(|group| all(group, 2))
@@ -173,7 +173,7 @@ fn own_title(sub: &str) -> Option<String> {
 pub fn chapters(body: &[u8]) -> Result<Vec<Chapter>> {
     let ok = success(body)?;
     let Some(view) = one(ok, 8) else {
-        bail!("MANGA Plus's series wasn't readable");
+        bail!("couldn't read the series from MANGA Plus");
     };
     let mut out: Vec<(Option<String>, Chapter)> = Vec::new();
     for group in all(view, 28) {
@@ -230,7 +230,7 @@ pub fn pages_path(chapter: &str) -> String {
 pub fn pages(body: &[u8]) -> Result<Vec<String>> {
     let ok = success(body)?;
     let Some(viewer) = one(ok, 10) else {
-        bail!("MANGA Plus's chapter wasn't readable");
+        bail!("couldn't read the chapter from MANGA Plus");
     };
     let token = text(viewer, 19);
     Ok(all(viewer, 1)

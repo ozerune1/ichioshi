@@ -150,7 +150,7 @@ pub async fn profile_name(http: &reqwest::Client, id: u64) -> Result<String> {
         .context("couldn't reach Steam")?
         .text()
         .await?;
-    let doc = xml(&text).context("Steam's answer wasn't readable")?;
+    let doc = xml(&text).context("Steam sent an unexpected response")?;
     Ok(doc
         .descendants()
         .find(|n| n.has_tag_name("steamID"))
@@ -210,14 +210,14 @@ async fn owned_by_session(
         .error_for_status()?
         .json()
         .await
-        .context("Steam's answer wasn't readable")?;
+        .context("Steam sent an unexpected response")?;
     let apps: Vec<u32> = (v["rgOwnedApps"].as_array().into_iter().flatten())
         .filter_map(|a| a.as_u64().map(|a| a as u32))
         .collect();
     // (None at all: the session has run out, Steam's store answering as to
     // anyone.)
     if apps.is_empty() {
-        bail!("Steam signed you out of its store: sign in to Steam again (Lists)");
+        bail!("Steam's store signed you out; sign in to Steam again (Lists)");
     }
     Ok(apps)
 }
@@ -251,7 +251,7 @@ pub async fn owned(
             .await
             .context("couldn't reach Steam")?
             .error_for_status()
-            .context("Steam didn't take your Web API key")?
+            .context("Steam rejected your Web API key")?
             .json()
             .await?;
         return Ok((v["response"]["games"].as_array().into_iter().flatten())
@@ -271,16 +271,18 @@ pub async fn owned(
     // games are listed only with a Web API key.)
     if resp.url().path().starts_with("/login") {
         bail!(
-            "Steam now lists a profile's games only with a Web API key: add yours in Lists \
-             (from steamcommunity.com/dev/apikey)"
+            "Steam only lists a profile's games with a Web API key. Add yours in Lists (from \
+             steamcommunity.com/dev/apikey)"
         );
     }
     let text = resp.text().await?;
-    let doc = xml(&text)
-        .context("Steam didn't list your games (are your profile's game details public?)")?;
+    let doc = xml(&text).context(
+        "Steam didn't list your games (check that your profile's game details are public)",
+    )?;
     if let Some(e) = doc.descendants().find(|n| n.has_tag_name("error")) {
         bail!(
-            "Steam didn't list your games: {} (make your profile's game details public, or add a Web API key)",
+            "Steam didn't list your games: {}. Make your profile's game details public, or add a \
+             Web API key",
             e.text().unwrap_or("").trim()
         );
     }

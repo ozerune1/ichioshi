@@ -66,10 +66,10 @@ impl SubType {
             SubType::Auto => {
                 "Full subtitles, or signs & songs only when the audio is in your subtitle language"
             }
-            SubType::Full => "Everything that's said",
+            SubType::Full => "All dialogue",
             SubType::Signs => "Only on-screen text and song lyrics, for watching a dub",
-            SubType::Dubtitles => "What the dub says, word for word",
-            SubType::Sdh => "Dialogue plus sounds, for the deaf and hard of hearing",
+            SubType::Dubtitles => "The dub's exact dialogue",
+            SubType::Sdh => "Dialogue and sound descriptions, for the deaf and hard of hearing",
             SubType::Commentary => "A commentary track",
         }
     }

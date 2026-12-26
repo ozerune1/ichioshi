@@ -111,7 +111,10 @@ impl Player {
                 match open() {
                     Ok(v) => (
                         v,
-                        Some("Playing without the graphics card's video decoder (it didn't start)"),
+                        Some(
+                            "Playing without the graphics card's video decoder (it couldn't \
+                             start)",
+                        ),
                     ),
                     Err(_) => {
                         gst_video::hardware_decoding(aside);
@@ -122,7 +125,7 @@ impl Player {
         };
         let note = match stale {
             Some(s) => Some(format!(
-                "{} to use the graphics card's video decoder again (playing without it)",
+                "{} to use the graphics card's video decoder again (it's off for now)",
                 s.advice()
             )),
             None => note.map(str::to_owned),

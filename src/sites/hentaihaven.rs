@@ -170,10 +170,10 @@ pub(super) async fn resolve(s: &Session, url: &str) -> Result<Resolved> {
                 .multipart(form),
         )
         .await?
-        .context("hentaihaven's player API isn't there")?;
+        .context("hentaihaven's player API wasn't found")?;
     let answer: Answer = serde_json::from_str(&body).with_context(|| {
         format!(
-            "hentaihaven's player API answered something else: {}",
+            "hentaihaven's player API returned something unexpected: {}",
             body.chars().take(200).collect::<String>()
         )
     })?;

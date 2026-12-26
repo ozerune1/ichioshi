@@ -214,12 +214,12 @@ pub async fn latest(http: &reqwest::Client, api: &str) -> Result<Release> {
         bail!("there are no releases yet");
     }
     if !status.is_success() {
-        bail!("GitHub said HTTP {status}");
+        bail!("GitHub returned HTTP {status}");
     }
     let json: Value = resp
         .json()
         .await
-        .context("GitHub's answer wasn't readable")?;
+        .context("GitHub sent an unexpected response")?;
     parse_release(&json, asset_name())
 }
 
@@ -276,7 +276,7 @@ pub async fn download(
     progress: impl FnMut(u64, f64),
 ) -> Result<PathBuf> {
     if asset.size == 0 {
-        bail!("GitHub doesn't say how big {} is", asset.name);
+        bail!("GitHub doesn't report the size of {}", asset.name);
     }
     let dest = dir.join(&asset.name);
     let have = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
@@ -337,7 +337,7 @@ async fn check(file: &Path, asset: &Asset) -> Result<()> {
     let got = tokio::task::spawn_blocking(move || sha256(&file)).await??;
     if got != want {
         bail!(
-            "{} isn't what GitHub says it is (its SHA-256 differs); try again",
+            "{} doesn't match GitHub's SHA-256 checksum; try again",
             asset.name
         );
     }
@@ -470,7 +470,7 @@ fn writable(dir: &Path) -> Result<()> {
     std::fs::write(&probe, b"")
         .with_context(|| {
             format!(
-                "Ichioshi can't write to {}: update it the way you installed it",
+                "Ichioshi can't write to {}. Update it the same way you installed it",
                 dir.display()
             )
         })
@@ -685,7 +685,8 @@ pub fn package_command(kind: Install, file: &Path, root: bool) -> Result<std::pr
     } else {
         if !on_path("pkexec") {
             bail!(
-                "installing needs pkexec (polkit), which isn't here: install {} with your package manager",
+                "installing needs pkexec (polkit), which isn't installed. Install {} with your \
+                 package manager",
                 file.display()
             );
         }
@@ -722,7 +723,9 @@ pub fn install_package(file: &Path) -> Result<()> {
     match status.code() {
         Some(0) => Ok(()),
         // pkexec: the password dialog was dismissed, or not allowed.
-        Some(126 | 127) if !is_root() => bail!("it wasn't allowed (the password was cancelled)"),
+        Some(126 | 127) if !is_root() => {
+            bail!("permission wasn't given (the password prompt was cancelled)")
+        }
         _ => bail!("the package manager failed ({status})"),
     }
 }
@@ -1016,7 +1019,8 @@ mod tests {
         let missing = dir.join("nowhere/ichioshi");
         let e = install(&unpacked, &missing).unwrap_err();
         assert!(
-            e.to_string().contains("update it the way you installed it"),
+            e.to_string()
+                .contains("Update it the same way you installed it"),
             "{e}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
