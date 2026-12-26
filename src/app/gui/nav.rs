@@ -95,6 +95,10 @@ pub struct Focus {
 pub enum Event {
     /// The focus is on something new.
     Focused(Focus),
+    /// Where it is now, in the window.
+    At(Rectangle),
+    /// A target pressed: where it is, and what it sends.
+    Pressed(Rectangle, Box<Message>),
     /// A dropdown pressed: its options, to pick from.
     Choose(Choices),
     /// A text field pressed: it's for typing (the keyboard's wanted).
@@ -821,20 +825,30 @@ enum Goal {
     Scroll(Vector),
     /// Focus something if nothing (in view) is: a dialog opened or closed.
     Settle,
+    /// See where the focus is; what it was on gone (a button that went
+    /// away once pressed), focus the nearest to where that was.
+    Hold,
     /// Focus where a new page starts (whatever was focused before).
     Begin,
     /// No focus: the mouse is back.
     Clear,
 }
 
-/// Move the focus `dir`.
-pub(super) fn go(dir: Dir) -> iced::Task<Message> {
-    run(Goal::Move(dir))
+/// Move the focus `dir` (`at`: where it was last; onto the nearest to
+/// that, if what it was on is gone).
+pub(super) fn go(dir: Dir, at: Option<Rectangle>) -> iced::Task<Message> {
+    run_at(Goal::Move(dir), at)
 }
 
-/// Press what the focus is on.
-pub(super) fn press() -> iced::Task<Message> {
-    run(Goal::Press)
+/// Press what the focus is on (`at`: as for [`go`]).
+pub(super) fn press(at: Option<Rectangle>) -> iced::Task<Message> {
+    run_at(Goal::Press, at)
+}
+
+/// Keep the focus where it is on the page as what it's on goes away (`at`:
+/// as for [`go`]).
+pub(super) fn hold(at: Option<Rectangle>) -> iced::Task<Message> {
+    run_at(Goal::Hold, at)
 }
 
 /// X on what the focus is on.
@@ -863,12 +877,21 @@ pub(super) fn clear() -> iced::Task<Message> {
 }
 
 fn run(goal: Goal) -> iced::Task<Message> {
-    iced::advanced::widget::operate(Collect::new(goal))
+    run_at(goal, None)
+}
+
+fn run_at(goal: Goal, at: Option<Rectangle>) -> iced::Task<Message> {
+    iced::advanced::widget::operate(Collect {
+        at,
+        ..Collect::new(goal)
+    })
 }
 
 /// The first pass: every target, field and scrollable, where they are.
 struct Collect {
     goal: Goal,
+    /// Where the focus was last seen.
+    at: Option<Rectangle>,
     found: Vec<Found>,
     scrolls: Vec<Scroll>,
     /// The window (the main window's content's bounds).
@@ -890,6 +913,7 @@ impl Collect {
     fn new(goal: Goal) -> Self {
         Self {
             goal,
+            at: None,
             found: Vec::new(),
             scrolls: Vec::new(),
             window: None,
@@ -1087,8 +1111,13 @@ impl Operation<Message> for Collect {
                 Some(_) => Outcome::None,
                 None => begin(None),
             },
+            Goal::Hold => match (current, self.at) {
+                (Some(c), at) if at != Some(c.screen) => Outcome::Some(said(Event::At(c.screen))),
+                (None, Some(at)) => begin(Some(at)),
+                _ => Outcome::None,
+            },
             Goal::Move(dir) => match in_view {
-                None => begin(current.map(|c| c.screen)),
+                None => begin(current.map(|c| c.screen).or(self.at)),
                 Some(c) => {
                     let others = pool
                         .iter()
@@ -1103,10 +1132,12 @@ impl Operation<Message> for Collect {
                 }
             },
             Goal::Press => match in_view {
-                None => begin(current.map(|c| c.screen)),
+                None => begin(current.map(|c| c.screen).or(self.at)),
                 Some(c) if c.field => Outcome::Some(said(Event::Type)),
                 Some(c) => match &c.press {
-                    Some(Press::Send(m)) => Outcome::Some(m.clone()),
+                    Some(Press::Send(m)) => {
+                        Outcome::Some(said(Event::Pressed(c.screen, Box::new(m.clone()))))
+                    }
                     Some(Press::Choose(choices)) => {
                         Outcome::Some(said(Event::Choose(choices.clone())))
                     }

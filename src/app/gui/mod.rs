@@ -461,7 +461,7 @@ impl Gui {
             }
             Message::Player(msg) => self.player_message(msg),
             Message::Wake => Task::none(),
-            Message::Tick => self.tick(),
+            Message::Tick => Task::batch([self.tick(), self.hold_focus()]),
             Message::Image(url, handle) => {
                 self.images.loaded(url, handle);
                 Task::none()

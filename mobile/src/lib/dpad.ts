@@ -84,6 +84,50 @@ function focus(el: HTMLElement) {
   el.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
+// What was focused last with the remote: it may go away (a Download button,
+// once pressed). Where it was, and what it was in, up to the page (or the
+// layer over it).
+let last: { el: HTMLElement; at: DOMRect; around: HTMLElement[] } | null = null;
+
+function remember() {
+  const el = document.activeElement as HTMLElement | null;
+  if (!el || el === document.body) return;
+  const around: HTMLElement[] = [];
+  const page = el.closest("main, [data-layer]");
+  for (let e = el.parentElement; page && e && e !== page; e = e.parentElement) around.push(e);
+  last = { el, at: el.getBoundingClientRect(), around };
+}
+
+/**
+ * What was focused is gone: onto the nearest to it, in what's left of what
+ * it was in (its row, else its list…). Not on a new page: whether it did.
+ */
+function regain(scope: HTMLElement): boolean {
+  if (!last || (last.el.isConnected && shown(last.el) && !last.el.matches(":disabled"))) return false;
+  const { at, around } = last;
+  const x = (at.left + at.right) / 2;
+  const y = (at.top + at.bottom) / 2;
+  for (const box of around) {
+    if (!box.isConnected || !scope.contains(box)) continue;
+    let best: HTMLElement | null = null;
+    let bestAway = Infinity;
+    for (const el of controls(box)) {
+      const r = el.getBoundingClientRect();
+      const away = Math.hypot((r.left + r.right) / 2 - x, (r.top + r.bottom) / 2 - y);
+      if (away < bestAway) {
+        bestAway = away;
+        best = el;
+      }
+    }
+    if (best) {
+      focus(best);
+      remember();
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * The nearest control the way pressed: the gap along the way it goes,
  * plus (weighted more) how far it is off to the side. One past the edge
@@ -116,6 +160,11 @@ function nearest(from: HTMLElement, dir: Dir, all: HTMLElement[]): HTMLElement |
         dir === "left" || dir === "right"
           ? Math.max(0, b.top - a.bottom, a.top - b.bottom)
           : Math.max(0, b.left - a.right, a.left - b.right);
+      // (Left and right keep to the row, about: not from an episode's
+      // button at the bottom to the days at the top. The tabs beside the
+      // page are gone to from anywhere.)
+      const across = dir === "left" || dir === "right";
+      if (across && !rail && !el.closest("nav") && side > 40 + 2 * a.height) continue;
       const centre = dir === "left" || dir === "right" ? Math.abs(by - ay) : Math.abs(bx - ax);
       const score = Math.max(0, along) + 2 * side + 0.1 * centre;
       if (score < bestScore) {
@@ -159,7 +208,7 @@ function onKey(e: KeyboardEvent) {
   e.preventDefault();
   // Nothing focused yet, or the focus is under a layer that's opened since.
   if (!active || active === document.body || !scope.contains(active) || !shown(active)) {
-    start(scope);
+    if (!regain(scope)) start(scope);
     return;
   }
   const next = nearest(active, dir, controls(scope));
@@ -179,5 +228,20 @@ function onKey(e: KeyboardEvent) {
 
 /** Starts listening; once, at startup. */
 export function dpad() {
-  addEventListener("keydown", onKey);
+  let keys = false;
+  addEventListener("keydown", (e) => {
+    keys = true;
+    // (Before a press: where it is as it's pressed.)
+    remember();
+    onKey(e);
+    remember();
+  });
+  addEventListener("pointerdown", () => {
+    keys = false;
+    last = null;
+  });
+  // As soon as it's gone, not at the next press: the outline stays.
+  new MutationObserver(() => {
+    if (keys && last && (!document.activeElement || document.activeElement === document.body)) regain(layer());
+  }).observe(document.body, { childList: true, subtree: true });
 }

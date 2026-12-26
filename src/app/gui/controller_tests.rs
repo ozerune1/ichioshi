@@ -556,3 +556,41 @@ fn a_controller_plays() {
     s.press(&mut h, Button::East);
     assert!(h.player.is_none());
 }
+
+/// What's out in the calendar is played and downloaded from there with a
+/// controller: down through the day's entries, to each and to its buttons.
+#[test]
+fn a_controller_downloads_from_the_calendar() {
+    let _net = Offline::new();
+    let base = tempfile::tempdir().unwrap();
+    let out = screens_dir(base.path(), "controller-calendar");
+    let mut h = deck(base.path());
+    let (past, _) = crate::app::calendar_ui::pretend_calendars(&mut h.app, base.path());
+    h.app.calendar.week = past;
+    h.app.page = Page::Calendar;
+    let mut s = Screen::new(&h);
+    s.with_ui(&h, |_, _| ());
+    // Down past the switch, the weeks' buttons and "Show full schedule", to
+    // Monday's entry, its Stream and its Download.
+    for _ in 0..6 {
+        s.go(&mut h, Dir::Down);
+    }
+    s.shot(&h, &out.join("1-download.png"));
+    s.press(&mut h, Button::South);
+    let asked: Vec<_> = h.app.calendar.getting.keys().copied().collect();
+    assert_eq!(asked, [(1, 3)], "Lamp Street's third asked for");
+    // The button's gone while it's looked for: the focus goes to what's
+    // nearest (Stream). From there up, the entry: its page, and back.
+    s.send(&mut h, Message::Tick);
+    s.shot(&h, &out.join("2-asked.png"));
+    s.go(&mut h, Dir::Up);
+    s.shot(&h, &out.join("3-up.png"));
+    s.press(&mut h, Button::South);
+    let Page::Anime(ap) = &h.app.page else {
+        panic!("its page not opened");
+    };
+    assert_eq!(ap.anime.anilist_id, 1, "Lamp Street's");
+    s.press(&mut h, Button::East);
+    assert!(matches!(h.app.page, Page::Calendar), "back");
+    assert_eq!(h.app.calendar.week, past);
+}

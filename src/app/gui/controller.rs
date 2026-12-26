@@ -35,6 +35,8 @@ pub(super) struct Pad {
     pub family: Family,
     /// What the focus is on, as last said.
     pub focus: Option<nav::Focus>,
+    /// Where that was last seen (in the window).
+    pub at: Option<iced::Rectangle>,
     /// A dropdown's options, being picked from.
     pub choosing: Option<nav::Choices>,
     /// The page, and what's over it, as the focus last found them.
@@ -59,6 +61,7 @@ impl Pad {
                 Family::Xbox
             },
             focus: None,
+            at: None,
             choosing: None,
             page: None,
             over: None,
@@ -141,11 +144,13 @@ impl Gui {
             self.pad.page = Some(page);
             self.pad.over = Some(over);
             self.pad.focus = None;
+            self.pad.at = None;
             return nav::begin();
         }
         if self.pad.over.as_ref() != Some(&over) {
             self.pad.over = Some(over);
             self.pad.focus = None;
+            self.pad.at = None;
             return nav::settle();
         }
         // (Nothing to focus yet, a page still loading: again as it comes.)
@@ -153,6 +158,16 @@ impl Gui {
             return nav::settle();
         }
         Task::none()
+    }
+
+    /// Now and then: what the focus is on may have gone from the page (a
+    /// Download button, once pressed). It stays near where that was.
+    pub(super) fn hold_focus(&self) -> Task<Message> {
+        if self.controller_ui() && self.navigating() && self.pad.focus.is_some() {
+            nav::hold(self.pad.at)
+        } else {
+            Task::none()
+        }
     }
 
     /// Whether the focus is what the controller moves (not the player's
@@ -250,10 +265,10 @@ impl Gui {
             || self.app.reader.novel.is_some()
             || self.app.reader.reading.is_some();
         match input {
-            Input::Move(d) => nav::go(d),
+            Input::Move(d) => nav::go(d, self.pad.at),
             Input::Scroll(x, y) => nav::scroll(Vector::new(x, y)),
             Input::Press(b) => match b {
-                Button::South => nav::press(),
+                Button::South => nav::press(self.pad.at),
                 Button::West => nav::also(),
                 Button::East => self.pad_back(),
                 Button::North | Button::L1 | Button::R1 | Button::L2 | Button::R2 if over => {
@@ -493,6 +508,14 @@ impl Gui {
                 self.pad.focus = Some(f);
                 Task::none()
             }
+            nav::Event::At(at) => {
+                self.pad.at = Some(at);
+                Task::none()
+            }
+            nav::Event::Pressed(at, message) => {
+                self.pad.at = Some(at);
+                self.update(*message)
+            }
             nav::Event::Choose(choices) => {
                 self.pad.choosing = Some(choices);
                 Task::none()
@@ -521,6 +544,7 @@ impl Gui {
         }
         self.pad.on = false;
         self.pad.focus = None;
+        self.pad.at = None;
         self.pad.choosing = None;
         nav::clear()
     }
