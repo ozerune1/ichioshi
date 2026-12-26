@@ -730,7 +730,7 @@ fn downloads_through_a_debrid_service() {
         (saved.provider, saved.key(Provider::TorBox)),
         (Provider::TorBox, Some("tb-key"))
     );
-    assert!(shows(&h, "Downloads through TorBox"), "in the sidebar");
+    assert!(shows(&h, "Downloads via TorBox"), "in the sidebar");
 
     // Pick episodes 1 and 3.
     let listing = crate::engine::listing_from_bytes(torrent.clone()).unwrap();
@@ -1796,7 +1796,7 @@ fn library_on_your_servers() {
         [json!({"episodeIds": [12], "monitored": true})],
         "watched for, so it's looked for"
     );
-    click(&mut h, "↓  Send the release to Sonarr");
+    click(&mut h, "↓  Send release to Sonarr");
     wait_until(&mut h, "Sonarr downloading", |g| {
         g.app
             .status
@@ -4674,10 +4674,7 @@ fn reads_chapters_only_torrents_have() {
         .map(|c| c.number.as_deref().unwrap())
         .collect();
     assert_eq!(torrent, ["3", "4", "5", "6"]);
-    assert!(shows_containing(
-        &h,
-        "In a torrent · Chapters 1–6 · digital"
-    ));
+    assert!(shows_containing(&h, "Torrent · Chapters 1–6 · digital"));
     assert!(shows_containing(&h, "4 from torrents"));
     assert!(shows(
         &h,
@@ -5640,7 +5637,7 @@ fn chapters_wait_for_volumes_nobody_knows_the_chapters_of() {
     );
     assert_eq!(
         h.app.status.as_ref().map(|s| s.text.as_str()),
-        Some("Saving volumes 1–3 from 1 torrent; any later chapters after they finish")
+        Some("Saving volumes 1–3 from 1 torrent; any later chapters will follow")
     );
     assert!(h.app.manga.jobs.views().is_empty(), "no chapters yet");
 }
@@ -7684,7 +7681,7 @@ fn a_novels_volumes_are_its_ebooks() {
     wait_for(&mut h, "Lamp Street Tales");
     click(&mut h, "Lamp Street Tales");
     wait_until(&mut h, "its torrents checked", |g| {
-        shows_containing(g, "Left out: 2 for the manga, 1 audiobook.")
+        shows_containing(g, "Skipped: 2 for the manga, 1 audiobook.")
     });
     assert!(shows(&h, "Lamp Street Tales [Publisher] [Ripper]"));
     assert!(shows(&h, "Lamp Street Tales (Web Novel) Vol 01-20 EPUB"));
@@ -7777,7 +7774,7 @@ fn a_novels_volumes_are_its_ebooks() {
     assert_eq!(
         h.app.status.as_ref().map(|s| s.text.as_str()),
         Some(
-            "Left out Lamp Street Tales Ch. 3.cbz (not e-books: epub, pdf, azw3, azw, mobi, \
+            "Skipped Lamp Street Tales Ch. 3.cbz (not e-books: epub, pdf, azw3, azw, mobi, \
              kepub, fb2)"
         )
     );
