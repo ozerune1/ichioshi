@@ -150,7 +150,7 @@ impl App {
                 return d;
             }
             if here {
-                d.said("Not in Jellyfin yet");
+                d.said("Not on Jellyfin yet");
                 return d;
             }
             if self.quick_doing(&mut d, id, n) {
@@ -306,7 +306,7 @@ impl App {
         let now = self.servers_mode() && !(anime.adult || self.is_adult(id));
         let ready = result.and_then(|found| {
             if servers != now {
-                return Err("you've switched to your other library".to_owned());
+                return Err("you switched to your other library".to_owned());
             }
             if servers {
                 return Ok(found);

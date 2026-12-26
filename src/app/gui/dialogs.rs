@@ -72,8 +72,8 @@ impl Gui {
                 dialog_title(
                     "Languages".into(),
                     Some(
-                        "The default audio and subtitles for every series, unless you've chosen \
-                         others on its page. Every track stays in the files."
+                        "The default audio and subtitles for every series, unless you choose \
+                         others on a series' page. Your files keep all of their tracks."
                             .into()
                     )
                 ),
@@ -219,7 +219,7 @@ impl Gui {
             let content = column![
                 dialog_title(
                     format!("Delete {name}?"),
-                    Some("They're deleted from disk on the server. This can't be undone.".into())
+                    Some("The files are deleted from the server. This can't be undone.".into())
                 ),
                 gap(20.0),
                 buttons(vec![
@@ -401,7 +401,7 @@ impl Gui {
         let name = i.kind.name();
         let close = imp(ImportAction::Close);
         let mut c = column![dialog_title(
-            "Import by hand".into(),
+            "Manual import".into(),
             Some(match &i.download {
                 Some(_) => format!(
                     "The files in this download, and what {name} matched each one to. Choose what \
@@ -450,7 +450,7 @@ impl Gui {
                     facts.extend(cand.group.clone());
                     let which: Element<'_, Message> = if i.kind == crate::servers::arr::Kind::Radarr
                     {
-                        text("The film").size(12).color(muted()).into()
+                        text("The movie").size(12).color(muted()).into()
                     } else if !cand.labels.is_empty() && !i.assigned.contains_key(&n) {
                         text(cand.labels.join(", "))
                             .size(12)
@@ -530,8 +530,8 @@ impl Gui {
         let title = dialog_title(
             "Usenet providers".into(),
             Some(
-                "Articles come from your main providers, in this order. Backup (block) accounts \
-                 are only used for articles the main ones don't have."
+                "Articles are downloaded from your main providers in this order. Backup (block) \
+                 accounts are only used for articles your main providers are missing."
                     .into(),
             ),
         );
@@ -570,8 +570,10 @@ impl Gui {
                                 }
                             )),
                             weak(format!(
-                                "{}:{} · {security} · {} connections{role}",
-                                p.host, p.port, p.connections
+                                "{}:{} · {security} · {}{role}",
+                                p.host,
+                                p.port,
+                                crate::app::counted(p.connections, "connection")
                             )),
                         ]
                         .spacing(12)
@@ -580,11 +582,11 @@ impl Gui {
                             check_state,
                             space::horizontal(),
                             small(
-                                "Up",
+                                "Move up",
                                 (i > 0).then(|| on_providers(move |ps| ps.swap(i, i - 1)))
                             ),
                             small(
-                                "Down",
+                                "Move down",
                                 (i + 1 < count).then(|| on_providers(move |ps| ps.swap(i, i + 1)))
                             ),
                             small(

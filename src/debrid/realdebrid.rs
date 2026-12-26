@@ -90,9 +90,9 @@ pub(super) async fn status(c: &Client, torrent: &str) -> Result<Remote> {
                 RemoteState::Ready
             } else {
                 RemoteState::Failed(format!(
-                    "Real-Debrid packed the {} files into {} archive link(s); pick fewer files at a time",
-                    selected.len(),
-                    links.len()
+                    "Real-Debrid packed the {} into {}. Choose fewer files at a time",
+                    crate::app::counted(selected.len(), "file"),
+                    crate::app::counted(links.len(), "archive")
                 ))
             }
         }

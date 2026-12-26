@@ -308,7 +308,7 @@ impl Manager {
             .map_err(anyhow::Error::from)
             .and_then(|bytes| crate::fsutil::write_private(&self.dir.join("jobs.json"), &bytes));
         if let Err(e) = result {
-            tracing::warn!("could not save the Usenet downloads: {e:#}");
+            tracing::warn!("couldn't save the Usenet downloads: {e:#}");
         }
     }
 
@@ -357,7 +357,7 @@ impl Manager {
         let path = self.torrent_path(&info_hash);
         std::fs::create_dir_all(path.parent().unwrap())?;
         std::fs::write(&path, &listing.torrent_bytes)
-            .with_context(|| format!("could not save {}", path.display()))?;
+            .with_context(|| format!("couldn't save {}", path.display()))?;
         let files = listing
             .files
             .iter()
@@ -747,7 +747,7 @@ impl Manager {
         // The picked files, matched to the posted ones by name.
         let staging = job.staging();
         std::fs::create_dir_all(&staging)
-            .map_err(|e| Stop::Fatal(format!("could not create {}: {e}", staging.display())))?;
+            .map_err(|e| Stop::Fatal(format!("couldn't create {}: {e}", staging.display())))?;
         let mut targets = Vec::new();
         for (i, f) in job.wanted() {
             if job.complete(f) {
@@ -901,13 +901,13 @@ impl Manager {
                 .write(true)
                 .open(&target.path)
                 .map_err(|e| {
-                    Stop::Fatal(format!("could not write {}: {e}", target.path.display()))
+                    Stop::Fatal(format!("couldn't write {}: {e}", target.path.display()))
                 })?;
             if let Some(len) = target.len
                 && file.metadata().map(|m| m.len()).unwrap_or(0) != len
             {
                 file.set_len(len).map_err(|e| {
-                    Stop::Fatal(format!("could not write {}: {e}", target.path.display()))
+                    Stop::Fatal(format!("couldn't write {}: {e}", target.path.display()))
                 })?;
             }
             files.push(Arc::new(file));
@@ -967,7 +967,7 @@ impl Manager {
                                         ));
                                     }
                                     if let Err(e) = write_at(&files[task.target], offset, &part.data) {
-                                        break Done::Unreachable(format!("could not write: {e}"));
+                                        break Done::Unreachable(format!("couldn't write: {e}"));
                                     }
                                     break Done::Written { target: task.target, number: task.number, bytes: part.data.len() };
                                 }
@@ -1255,11 +1255,11 @@ impl Manager {
             let dest = job.dest(f);
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| {
-                    Stop::Fatal(format!("could not create {}: {e}", parent.display()))
+                    Stop::Fatal(format!("couldn't create {}: {e}", parent.display()))
                 })?;
             }
             std::fs::rename(&from, &dest)
-                .map_err(|e| Stop::Fatal(format!("could not move {} into place: {e}", f.path)))?;
+                .map_err(|e| Stop::Fatal(format!("couldn't move {} into place: {e}", f.path)))?;
         }
         let _ = std::fs::remove_dir_all(staging);
         self.with_job(id, |job| job.done.clear());
@@ -1270,7 +1270,8 @@ impl Manager {
 /// Articles are missing everywhere, and they can't be made up for.
 fn lost(missing: u32, what: &str) -> Stop {
     Stop::Nzb(format!(
-        "{missing} articles are missing from all of your providers, and {what}"
+        "Missing from all of your providers: {}; {what}",
+        crate::app::counted(missing, "article")
     ))
 }
 

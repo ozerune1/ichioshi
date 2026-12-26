@@ -448,7 +448,7 @@ where
                                                     &canvas,
                                                 )
                                                 .expect(&format!(
-                                                    "Could not replace #{}",
+                                                    "Couldn't replace #{}",
                                                     node.id()
                                                 ));
                                         }

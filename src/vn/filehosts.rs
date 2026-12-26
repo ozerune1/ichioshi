@@ -733,7 +733,7 @@ async fn mediafire_folder(http: &reqwest::Client, key: &str) -> Result<Vec<File>
                     .as_str()
                     .map(|k| format!("https://www.mediafire.com/file/{k}/file"))
             })
-            .context("Mediafire's folder listed a file with no page")?;
+            .context("Mediafire's folder listed a file without a page")?;
         let size = (f["size"].as_str().and_then(|s| s.parse().ok())).or(f["size"].as_u64());
         let name = f["filename"].as_str().map(str::to_owned);
         out.push(mediafire_file(http, &page, name, size).await?);
@@ -1632,7 +1632,7 @@ pub(crate) mod tests {
                 }
                 "/pixeldrain.com/api/file/gone/info" => reply(
                     404,
-                    json!({"success": false, "value": "not_found", "message": "The file could not be found"}),
+                    json!({"success": false, "value": "not_found", "message": "The file couldn't be found"}),
                 ),
                 "/pixeldrain.com/api/list/pl" => reply(
                     200,
@@ -1730,7 +1730,7 @@ pub(crate) mod tests {
             )
         );
         let e = got("https://pixeldrain.com/u/gone").unwrap_err();
-        assert!(format!("{e:#}").contains("could not be found"), "{e:#}");
+        assert!(format!("{e:#}").contains("couldn't be found"), "{e:#}");
         let list = got("https://pixeldrain.com/l/pl").unwrap();
         assert_eq!(
             list.iter().map(|f| f.url.as_str()).collect::<Vec<_>>(),

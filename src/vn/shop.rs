@@ -1380,7 +1380,7 @@ pub async fn dlsite_files(
         let html = page_with(http, s, &to, Shop::Dlsite).await?;
         let files = dlsite_split(&html, &item.code);
         if files.is_empty() {
-            bail!("DLsite's page of its parts had none");
+            bail!("DLsite's page didn't list the download's parts");
         }
         return Ok((files, None));
     }

@@ -681,7 +681,7 @@ impl Gui {
             "Select"
         };
         if self.pad.choosing.is_some() {
-            list.push((Button::South, "Pick".into()));
+            list.push((Button::South, "Select".into()));
             list.push((Button::East, "Cancel".into()));
             return hint_row(f, list);
         }
@@ -770,7 +770,7 @@ impl Gui {
                     f,
                     vec![
                         (Button::South, "Select".into()),
-                        (Button::East, "Back to the text".into()),
+                        (Button::East, "Back to reading".into()),
                     ],
                 ));
             } else {
@@ -1195,7 +1195,7 @@ pub(super) fn settings<'a>(gui: &'a Gui) -> Element<'a, Message> {
     }))
     .spacing(8);
     let mut names = vec![chip(
-        format!("Match the controller ({})", gui.pad.family.name()),
+        format!("Automatic ({})", gui.pad.family.name()),
         s.labels.is_none(),
         Some(edit(|g| g.app.settings.controller.labels = None)),
     )];
@@ -1243,9 +1243,9 @@ pub(super) fn settings<'a>(gui: &'a Gui) -> Element<'a, Message> {
         labelled_block("Size", sizes.into()),
         labelled_block("Button labels", names.into()),
         weak(
-            "Appears when you use a controller. Moving the mouse brings back the usual layout. The \
-             right stick scrolls. On a Steam Deck, start Ichioshi from your Steam library in Game \
-             Mode (add it below, or as a non-Steam game), and press STEAM + X for the keyboard."
+            "Turns on when you use a controller and off when you move the mouse. Scroll with the \
+             right stick. On a Steam Deck, start Ichioshi from your Steam library in Game Mode \
+             (add it below, or as a non-Steam game), and press STEAM + X for the keyboard."
         ),
     ]
     .spacing(12);

@@ -482,7 +482,7 @@ async fn with_ads(http: &reqwest::Client, project: &str, media: &str, source: &V
 /// month, its ad template).
 async fn media(http: &reqwest::Client, id: &str) -> Result<(String, Value)> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
-        bail!("that isn't one of TVer's episodes");
+        bail!("that isn't a TVer episode");
     }
     let Some(file) = episode_file(http, id).await? else {
         bail!("{SITE} no longer has this");
@@ -501,7 +501,7 @@ async fn media(http: &reqwest::Client, id: &str) -> Result<(String, Value)> {
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        bail!("{SITE}'s episode file isn't one");
+        bail!("{SITE} sent an invalid episode file");
     }
     let reference = reference.strip_prefix("ref:").unwrap_or(reference);
     let info = streaks_info(http).await?;
@@ -515,9 +515,9 @@ async fn media(http: &reqwest::Client, id: &str) -> Result<(String, Value)> {
         "{}/v1/projects/{project}/medias/",
         hosts().playback
     ))
-    .context("STREAKS' address isn't one")?;
+    .context("TVer's video platform sent an invalid address")?;
     url.path_segments_mut()
-        .map_err(|_| anyhow::anyhow!("STREAKS' address isn't one"))?
+        .map_err(|_| anyhow::anyhow!("TVer's video platform sent an invalid address"))?
         .pop_if_empty()
         .push(&format!("ref:{reference}"));
     if let Some(ati) = info[project]["ad_template_id"]["pc"]
@@ -586,7 +586,7 @@ pub async fn stream(http: &reqwest::Client, id: &str) -> Result<Stream> {
     } else {
         with_ads(http, project, &media_id, source).await
     };
-    let master = url::Url::parse(&src).context("TVer's stream address isn't one")?;
+    let master = url::Url::parse(&src).context("TVer sent an invalid stream address")?;
     let resp = http
         .get(master.clone())
         .header(reqwest::header::USER_AGENT, AGENT)

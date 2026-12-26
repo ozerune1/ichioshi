@@ -17,7 +17,7 @@ fn act(a: D) -> Option<Action> {
 /// The section's note, on More.
 pub(super) fn note(ui: &Ui) -> String {
     if ui.app.devices.sync.on() {
-        "Syncing through Google Drive".to_owned()
+        "Syncing with Google Drive".to_owned()
     } else {
         "Bring your accounts to another device".to_owned()
     }
@@ -82,7 +82,10 @@ fn pairing(ui: &mut Ui) -> Vec<Value> {
                 "Show a code to copy this phone's accounts",
                 act(D::Show(Role::Send)),
             );
-            let get = ui.button("Show a code to get accounts here", act(D::Show(Role::Get)));
+            let get = ui.button(
+                "Show a code to get another device's accounts",
+                act(D::Show(Role::Get)),
+            );
             items.push(buttons(vec![send, get], false));
             let typed = !d.code.trim().is_empty();
             items.push(field(
@@ -126,12 +129,12 @@ fn pairing(ui: &mut Ui) -> Vec<Value> {
 fn sync(ui: &mut Ui) -> Vec<Value> {
     let s = &ui.app.devices.sync;
     let mut items = vec![heading(
-        "Through your Google Drive",
+        "With Google Drive",
         Some(
-            "Your accounts stay in sync on every device signed in here. They're kept in your \
-             Drive's hidden app folder, encrypted with a passphrase only you know (it's never sent \
-             or saved). Signing out on one device doesn't sign out the others. Usenet providers use \
-             a password, so they can only be copied with a code."
+            "Keeps your accounts in sync between your devices. They're stored in your Drive's \
+             hidden app folder, encrypted with a passphrase only you know (it's never sent or \
+             saved). Signing out on one device doesn't sign out the others. Usenet providers use \
+             passwords, so they can only be copied with a code."
                 .to_owned(),
         ),
     )];

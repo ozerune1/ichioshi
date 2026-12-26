@@ -370,7 +370,7 @@ pub(super) fn facts(m: &Media, d: Option<&crate::library::Details>) -> String {
                 "FINISHED" => "Finished",
                 "RELEASING" => "Releasing",
                 "NOT_YET_RELEASED" => "Not out yet",
-                "CANCELLED" => "Cancelled",
+                "CANCELLED" => "Canceled",
                 "HIATUS" => "On hiatus",
                 other => other,
             }
@@ -380,9 +380,13 @@ pub(super) fn facts(m: &Media, d: Option<&crate::library::Details>) -> String {
     let chapters = m.chapters.or(d.and_then(|d| d.chapters));
     let volumes = m.volumes.or(d.and_then(|d| d.volumes));
     match (chapters, volumes) {
-        (Some(c), Some(v)) => facts.push(format!("{c} chapters in {v} volumes")),
-        (Some(c), None) => facts.push(format!("{c} chapters")),
-        (None, Some(v)) => facts.push(format!("{v} volumes")),
+        (Some(c), Some(v)) => facts.push(format!(
+            "{} in {}",
+            crate::app::counted(c, "chapter"),
+            crate::app::counted(v, "volume")
+        )),
+        (Some(c), None) => facts.push(crate::app::counted(c, "chapter")),
+        (None, Some(v)) => facts.push(crate::app::counted(v, "volume")),
         (None, None) => {}
     }
     if let Some(year) = m.year.or(d.and_then(|d| d.year)) {
@@ -676,7 +680,9 @@ impl App {
                         (Some(a), Some(b)) => format!("volumes {a}–{b}"),
                         _ => "volumes".into(),
                     },
-                    crate::manga::volumes::Want::Chapters(c) => format!("{} chapters", c.len()),
+                    crate::manga::volumes::Want::Chapters(c) => {
+                        crate::app::counted(c.len(), "chapter")
+                    }
                     crate::manga::volumes::Want::Books => "books".into(),
                 })
                 .collect();
@@ -733,7 +739,7 @@ impl App {
         }
         self.save_chapters(id, plan.mangadex);
         if plan.later {
-            said.push("any later chapters after they finish".into());
+            said.push("any later chapters will follow".into());
             self.set_info(format!("Saving {}", said.join("; ")));
             return;
         }
@@ -1220,10 +1226,10 @@ impl App {
                 }
                 if files.is_empty() && t.fallback.is_empty() {
                     self.set_info(format!(
-                        "{} doesn't have the books it seemed to",
+                        "{} doesn't include the expected volumes",
                         t.item.title
                     ));
-                    self.torrent_failed(t.anilist, "it doesn't have the books it seemed to");
+                    self.torrent_failed(t.anilist, "it doesn't include the expected volumes");
                 } else if files.is_empty() {
                     self.set_info(format!(
                         "{} doesn't have the files it lists, so saving from MangaDex instead",
@@ -1374,7 +1380,7 @@ impl App {
             self.set_error(format!("Couldn't add {}", failed.join("; ")));
         } else if !other.is_empty() {
             self.set_error(format!(
-                "Left out {} (not {}: {})",
+                "Skipped {} (not {}: {})",
                 other.join(", "),
                 takes.name.to_lowercase(),
                 takes.extensions.join(", ")

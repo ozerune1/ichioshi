@@ -147,12 +147,12 @@ fn rows(csv: &str) -> Vec<Vec<String>> {
 /// The catalogue's English books (texts only: not its audio books).
 fn catalogue(csv: &str) -> Result<Vec<Book>> {
     let mut rows = rows(csv).into_iter();
-    let header = rows.next().context("the catalogue was empty")?;
+    let header = rows.next().context("the catalog was empty")?;
     let column = |name: &str| {
         header
             .iter()
             .position(|h| h.trim() == name)
-            .with_context(|| format!("the catalogue has no {name}"))
+            .with_context(|| format!("the catalog has no {name}"))
     };
     let (number, kind, title, language) = (
         column("Text#")?,
@@ -192,10 +192,10 @@ async fn books(http: &reqwest::Client) -> Result<Arc<Vec<Book>>> {
         .await?
         .bytes()
         .await
-        .with_context(|| format!("couldn't load {NAME}'s catalogue"))?;
+        .with_context(|| format!("couldn't load {NAME}'s catalog"))?;
     let mut csv = String::new();
     std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&packed[..]), &mut csv)
-        .with_context(|| format!("couldn't read {NAME}'s catalogue"))?;
+        .with_context(|| format!("couldn't read {NAME}'s catalog"))?;
     let books = Arc::new(catalogue(&csv)?);
     *CATALOGUE.lock().unwrap() = Some((Instant::now(), books.clone()));
     Ok(books)

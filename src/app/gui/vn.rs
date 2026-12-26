@@ -122,7 +122,7 @@ impl Gui {
             None | Some((Loaded::Loading, _)) => Some(weak(s.sales_finding()).into()),
             Some((Loaded::Failed(e), _)) => Some(
                 error_text(format!(
-                    "Couldn't find what's on sale: {e}. Trying again in a minute."
+                    "Couldn't load sales: {e}. Trying again in a minute."
                 ))
                 .into(),
             ),
@@ -138,7 +138,7 @@ impl Gui {
             .spacing(10)
             .into(),
             Some(Loaded::Ready(shelf)) if shelf.items.is_empty() => if s.ask.on_sale {
-                weak("No sales match your search.")
+                weak("Nothing on sale matches your search.")
             } else {
                 weak("No results on VNDB.")
             }
@@ -156,7 +156,7 @@ impl Gui {
         };
         let words = (!s.ask.words.is_empty()).then(|| {
             row![
-                weak(format!("Found for “{}”", s.ask.words)),
+                weak(format!("Results for “{}”", s.ask.words)),
                 link(
                     "Clear",
                     Some(edit(|g| {
@@ -181,8 +181,8 @@ impl Gui {
         page(column![
             page_title(
                 "Discover",
-                "Visual novels on VNDB. Open one to see where to get it (Steam, GOG), add it to \
-                 your library or play it."
+                "Visual novels on VNDB. Open one to see where to get it, add it to your library \
+                 or play it."
                     .into()
             ),
             gap(18.0),
@@ -415,7 +415,10 @@ impl Gui {
             facts.push(l);
         }
         if let Some(r) = v.rating {
-            facts.push(format!("★ {r:.0}% ({} votes)", v.votes));
+            facts.push(format!(
+                "★ {r:.0}% ({})",
+                crate::app::counted(v.votes, "vote")
+            ));
         }
         if !v.developers.is_empty() {
             facts.push(v.developers.join(", "));
@@ -498,7 +501,7 @@ impl Gui {
             let mut c = column![section("Where to buy", None)].spacing(10);
             if !stores.is_empty() {
                 c = c.push(weak(
-                    "Stores that sell it for computers, according to VNDB.",
+                    "Stores that sell the computer version, according to VNDB.",
                 ));
             }
             for store in stores {
@@ -1242,9 +1245,9 @@ impl Gui {
                     .push(
                         row![
                             weak(format!(
-                                "Signed in as {} · {} games",
+                                "Signed in as {} · {}",
                                 acc.name,
-                                s.steam_owned.len()
+                                crate::app::counted(s.steam_owned.len(), "game")
                             )),
                             secondary("Sign out", Some(vn(VnAction::SteamSignOut))),
                         ]
@@ -1252,10 +1255,10 @@ impl Gui {
                         .align_y(Alignment::Center),
                     )
                     .push(weak(if acc.session.is_some() {
-                        "Your games, including private ones, are read through your Steam store \
-                         sign-in."
+                        "Ichioshi reads your games, including private ones, using your Steam \
+                         store sign-in."
                     } else if acc.key.is_some() {
-                        "Your games are read with your Web API key."
+                        "Ichioshi reads your games using your Web API key."
                     } else {
                         "Steam only shows your profile's games with a Web API key. Sign out and \
                          sign in again on Steam's page (this includes private games), or add a \
@@ -1316,9 +1319,9 @@ impl Gui {
                     .push(
                         row![
                             weak(format!(
-                                "Signed in as {} · {} games",
+                                "Signed in as {} · {}",
                                 acc.name,
-                                s.gog_owned.len()
+                                crate::app::counted(s.gog_owned.len(), "game")
                             )),
                             secondary("Sign out", Some(vn(VnAction::GogSignOut))),
                         ]
@@ -1331,8 +1334,8 @@ impl Gui {
                         |on| vn(VnAction::SyncSaves(on)),
                     ))
                     .push(weak(
-                        "For games GOG doesn't sync, you can turn on syncing through Ichioshi on \
-                         the game's page.",
+                        "For games GOG doesn't sync, you can sync saves with Google Drive on the \
+                         game's page.",
                     ));
             }
             None => {
@@ -1380,9 +1383,9 @@ impl Gui {
                 jast_box = jast_box.push(
                     row![
                         weak(format!(
-                            "Signed in as {} · {} games",
+                            "Signed in as {} · {}",
                             acc.email,
-                            s.jast_owned.len()
+                            crate::app::counted(s.jast_owned.len(), "game")
                         )),
                         secondary("Sign out", Some(vn(VnAction::JastSignOut))),
                     ]
@@ -1432,9 +1435,9 @@ impl Gui {
                 itch_box = itch_box.push(
                     row![
                         weak(format!(
-                            "Signed in as {} · {} games",
+                            "Signed in as {} · {}",
                             acc.name,
-                            s.itch_owned.len()
+                            crate::app::counted(s.itch_owned.len(), "game")
                         )),
                         secondary("Sign out", Some(vn(VnAction::ItchSignOut))),
                     ]
@@ -1503,7 +1506,7 @@ impl Gui {
                 let n = s.shop_items.get(&shop).map_or(0, Vec::len);
                 b = b.push(
                     row![
-                        weak(format!("Signed in · {n} games")),
+                        weak(format!("Signed in · {}", crate::app::counted(n, "game"))),
                         secondary(
                             if s.signing_in_shop == Some(shop) {
                                 "Waiting for you to sign in (see the window)…"
@@ -1618,11 +1621,7 @@ impl Gui {
         };
         let (from_years, to_years) = (years.clone(), years.clone());
         let picks = row![
-            chip(
-                "On sale (Steam, GOG)",
-                a.on_sale,
-                Some(narrow(Narrow::OnSale))
-            ),
+            chip("On sale", a.on_sale, Some(narrow(Narrow::OnSale))),
             opts(
                 ORIGINAL_LANGUAGES
                     .iter()
@@ -1749,7 +1748,7 @@ impl Gui {
                 .push(labels.wrap().vertical_spacing(6));
         }
         let mut foot = row![weak(
-            "Tap to include, tap again to exclude, and once more to clear."
+            "Click to include, click again to exclude, and once more to clear."
         )]
         .spacing(14)
         .align_y(Alignment::Center);

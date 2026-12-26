@@ -1009,9 +1009,9 @@ impl App {
                         id: format!("{}v{v}", crate::mangadex::TORRENT),
                         volume: Some(v.to_string()),
                         group: Some(if what.is_empty() {
-                            "In a torrent".to_owned()
+                            "Torrent".to_owned()
                         } else {
-                            format!("In a torrent · {what}")
+                            format!("Torrent · {what}")
                         }),
                         ..Default::default()
                     });
@@ -1171,7 +1171,7 @@ impl App {
                         number: Some(key),
                         volume,
                         title,
-                        group: Some(format!("In a torrent · {}", p.coverage.describe())),
+                        group: Some(format!("Torrent · {}", p.coverage.describe())),
                         ..Default::default()
                     });
                 }
@@ -1343,7 +1343,10 @@ impl App {
         let title = series.map(|s| s.title().to_owned()).unwrap_or_default();
         let coming = self.coming_wants(id).iter().any(|w| w.covers(&chapter));
         let count = match self.download_ready() {
-            Err(why) if !coming => Loaded::Failed(format!("This is only in a torrent, and {why}")),
+            Err(why) if !coming => Loaded::Failed(format!(
+                "This is only available as a torrent, \
+                                                           and {why}"
+            )),
             _ => Loaded::Loading,
         };
         let waiting = matches!(count, Loaded::Loading);

@@ -31,7 +31,7 @@ async fn play(
     #[cfg(not(target_os = "android"))]
     {
         let _ = (app, request);
-        Err("The player is the phone's".into())
+        Err("The player is only available on the phone".into())
     }
 }
 
@@ -54,7 +54,7 @@ async fn run_game(
     #[cfg(not(target_os = "android"))]
     {
         let _ = (app, request);
-        Err("Games run on the computer itself".into())
+        Err("Playing games here is only available on the phone".into())
     }
 }
 
@@ -74,7 +74,7 @@ async fn steam_sign_in(app: tauri::AppHandle) -> Result<serde_json::Value, Strin
     #[cfg(not(target_os = "android"))]
     {
         let _ = app;
-        Err("Steam's own app runs Steam games here".into())
+        Err("Steam games run through the Steam app here".into())
     }
 }
 
@@ -97,7 +97,7 @@ async fn web_sign_in(
     #[cfg(not(target_os = "android"))]
     {
         let _ = (app, request);
-        Err("Signing in on a store's page is the phone's".into())
+        Err("Signing in on a store's page is only available on the phone".into())
     }
 }
 
@@ -138,7 +138,7 @@ async fn pick_files(
     #[cfg(not(target_os = "android"))]
     {
         let _ = (app, request);
-        Err("Picking files is the phone's".into())
+        Err("Choosing files is only available on the phone".into())
     }
 }
 
@@ -159,7 +159,7 @@ async fn scan_code(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     #[cfg(not(target_os = "android"))]
     {
         let _ = app;
-        Err("Scanning is the phone's: type the code in".into())
+        Err("Scanning is only available on the phone. Type the code instead".into())
     }
 }
 
@@ -183,7 +183,7 @@ async fn install_update(app: tauri::AppHandle, path: String) -> Result<(), Strin
     #[cfg(not(target_os = "android"))]
     {
         let _ = (app, path);
-        Err("Installing is the phone's".into())
+        Err("Installing updates is only available on the phone".into())
     }
 }
 

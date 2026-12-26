@@ -21,8 +21,9 @@ pub(super) fn page(ui: &mut Ui) -> Value {
     let episodes: usize = stats.values().map(|s| s.files.len()).sum();
     let bytes: u64 = stats.values().map(|s| s.bytes).sum();
     let summary = format!(
-        "{} series · {episodes} episodes · {}",
+        "{} series · {} · {}",
         app.library.series.len(),
+        crate::app::counted(episodes, "episode"),
         fmt_bytes(bytes)
     );
     // How the library is: on your servers (read when), or here (and its
@@ -156,8 +157,8 @@ fn card(ui: &mut Ui, s: &Series) -> Value {
         "cover": s.cover.clone().or(details.and_then(|d| d.cover.clone())),
         "meta": match (have, total) {
             (0, _) => "No episodes yet".to_owned(),
-            (n, Some(t)) => format!("{n} of {t} episodes"),
-            (n, None) => format!("{n} episodes"),
+            (n, Some(t)) => format!("{n} of {}", crate::app::counted(t, "episode")),
+            (n, None) => crate::app::counted(n, "episode"),
         },
         "airing": details.and_then(crate::app::library_ui::airing_line),
         "status": status.map(|s| json!({"name": s.name(), "key": format!("{s:?}").to_lowercase()})),

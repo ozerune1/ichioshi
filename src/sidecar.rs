@@ -79,7 +79,7 @@ pub fn add_tracks(info: &mut MkvInfo, files: &[(String, PathBuf)]) {
 /// Text") with its start and duration.
 pub fn read_ass(path: &Path) -> Result<SubTrack> {
     let text = std::fs::read_to_string(path)
-        .with_context(|| format!("could not read {}", path.display()))?;
+        .with_context(|| format!("couldn't read {}", path.display()))?;
     parse_ass(&text)
 }
 

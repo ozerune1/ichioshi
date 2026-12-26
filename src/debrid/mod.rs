@@ -412,7 +412,7 @@ impl Client {
         let resp = req
             .send()
             .await
-            .map_err(|e| anyhow!("could not reach {}: {e}", self.provider.name()))?;
+            .map_err(|e| anyhow!("couldn't reach {}: {e}", self.provider.name()))?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))

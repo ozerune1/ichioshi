@@ -59,7 +59,7 @@ impl Key {
     pub fn for_file(passphrase: &str, file: &[u8]) -> Result<Self> {
         let f = File::read(file)?;
         if f.rounds == 0 || f.rounds > 10_000_000 {
-            bail!("the accounts file asks for an odd number of rounds");
+            bail!("the accounts file's encryption settings aren't valid");
         }
         Ok(Self::derive(passphrase, &f.salt, f.rounds))
     }
@@ -151,7 +151,7 @@ pub struct WrongPassphrase;
 
 impl std::fmt::Display for WrongPassphrase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("That passphrase doesn't open the synced accounts")
+        f.write_str("That passphrase is incorrect")
     }
 }
 

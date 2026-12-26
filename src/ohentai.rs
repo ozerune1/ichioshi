@@ -79,7 +79,7 @@ pub async fn episodes(client: &reqwest::Client, names: &[String]) -> Result<Vec<
     }
     let index = get_page(client, &site_url("series.php")?)
         .await
-        .context("could not load ohentai's series list")?;
+        .context("couldn't load ohentai's series list")?;
     let series: Vec<(String, String, String)> = parse_series_index(&index)
         .into_iter()
         .map(|(name, href)| (normalize(&name), name, href))
@@ -94,7 +94,7 @@ pub async fn episodes(client: &reqwest::Client, names: &[String]) -> Result<Vec<
     };
     let page = get_page(client, &site_url(href)?)
         .await
-        .with_context(|| format!("could not load ohentai's page for {name}"))?;
+        .with_context(|| format!("couldn't load ohentai's page for {name}"))?;
     parse_series_page(&page, name)
 }
 
@@ -104,7 +104,7 @@ pub async fn episodes(client: &reqwest::Client, names: &[String]) -> Result<Vec<
 pub async fn video(client: &reqwest::Client, episode_url: &str) -> Result<Video> {
     let page = get_page(client, episode_url)
         .await
-        .context("could not load the ohentai episode")?;
+        .context("couldn't load the ohentai episode")?;
     let page_url = url::Url::parse(episode_url).context("bad episode URL")?;
     let (source, subtitles) = player_media(&page)?;
     let url = page_url
@@ -130,7 +130,7 @@ async fn get_page(client: &reqwest::Client, url: &str) -> Result<String> {
         .header(reqwest::header::REFERER, REFERER)
         .send()
         .await
-        .context("could not reach ohentai.org")?;
+        .context("couldn't reach ohentai.org")?;
     let status = resp.status();
     let body = resp
         .text()
@@ -255,7 +255,7 @@ fn player_media(html: &str) -> Result<(Source, Option<String>)> {
     for config in setup_objects(html) {
         configs += 1;
         let json: Value = serde_json::from_str(&js_to_json(config))
-            .context("could not read ohentai's player setup")?;
+            .context("couldn't read ohentai's player setup")?;
         let (sources, subtitles) = media(&json);
         let best = sources.into_iter().max_by_key(|s| (s.mp4, s.resolution));
         if let Some(best) = best {
@@ -545,7 +545,7 @@ async fn read_range(
     let mut resp = req
         .send()
         .await
-        .context("could not reach the video server")?;
+        .context("couldn't reach the video server")?;
     let status = resp.status();
     let header = |name| {
         resp.headers()

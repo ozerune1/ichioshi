@@ -1796,7 +1796,7 @@ impl App {
                 self.spawn(async move {
                     match engine.pause(&handle).await {
                         Ok(()) => Msg::Info("Paused".into()),
-                        Err(e) => Msg::Error(format!("Could not pause: {e:#}")),
+                        Err(e) => Msg::Error(format!("Couldn't pause: {e:#}")),
                     }
                 });
             }
@@ -1805,7 +1805,7 @@ impl App {
                 self.spawn(async move {
                     match engine.resume(&handle).await {
                         Ok(()) => Msg::Info("Resumed".into()),
-                        Err(e) => Msg::Error(format!("Could not resume: {e:#}")),
+                        Err(e) => Msg::Error(format!("Couldn't resume: {e:#}")),
                     }
                 });
             }
@@ -1815,7 +1815,7 @@ impl App {
                     match engine.remove(id, delete_files).await {
                         Ok(()) if delete_files => Msg::Info("Removed and deleted files".into()),
                         Ok(()) => Msg::Info("Removed (files kept on disk)".into()),
-                        Err(e) => Msg::Error(format!("Could not remove: {e:#}")),
+                        Err(e) => Msg::Error(format!("Couldn't remove: {e:#}")),
                     }
                 });
             }
@@ -1824,7 +1824,7 @@ impl App {
             }
             Action::OpenFolder(path) => {
                 if let Err(e) = open_folder(&path) {
-                    self.set_error(format!("Could not open {}: {e}", path.display()));
+                    self.set_error(format!("Couldn't open {}: {e}", path.display()));
                 }
             }
             Action::OpenRemux(handle) => self.open_remux(handle),
@@ -2000,7 +2000,7 @@ impl App {
                 self.set_info(if delete_files {
                     "Removed and deleted its file"
                 } else {
-                    "Removed (a finished file stays in the library)"
+                    "Removed. Finished files stay in your library"
                 });
             }
             Action::DebridPause(id) => self.debrid.manager.pause(id),
@@ -2433,7 +2433,7 @@ impl App {
         let seq = self.listing_seq;
         self.loading_listing = true;
         self.spawn(async move {
-            let failed = |e: anyhow::Error| format!("Could not load the torrent: {e:#}");
+            let failed = |e: anyhow::Error| format!("Couldn't load the torrent: {e:#}");
             if let Some((indexers, usenet, cached)) = usenet {
                 let links = match (cached, &info_hash) {
                     (Some(links), _) => links,
@@ -2592,7 +2592,7 @@ impl App {
                 .manager
                 .add(listing, &files, folder, nzbs)
                 .map(|()| name)
-                .map_err(|e| format!("Could not start the download: {e:#}"));
+                .map_err(|e| format!("Couldn't start the download: {e:#}"));
             self.starting_download = true;
             let _ = self.tx.send(Msg::DownloadStarted(result));
             return;
@@ -2610,7 +2610,7 @@ impl App {
                 .manager
                 .add(provider, listing, &files, folder)
                 .map(|()| name)
-                .map_err(|e| format!("Could not start the download: {e:#}"));
+                .map_err(|e| format!("Couldn't start the download: {e:#}"));
             self.starting_download = true;
             let _ = self.tx.send(Msg::DownloadStarted(result));
             return;
@@ -2626,7 +2626,7 @@ impl App {
                 .download(torrent_bytes, Some(files), folder)
                 .await
                 .map(|()| name)
-                .map_err(|e| format!("Could not start the download: {e:#}"));
+                .map_err(|e| format!("Couldn't start the download: {e:#}"));
             Msg::DownloadStarted(result)
         });
     }
@@ -2929,6 +2929,12 @@ fn log_panics_to(file: PathBuf) {
         }
         before(info);
     }));
+}
+
+/// "1 episode", "3 episodes".
+pub(crate) fn counted<N: std::fmt::Display + PartialEq + From<u8>>(n: N, one: &str) -> String {
+    let s = if n == N::from(1) { "" } else { "s" };
+    format!("{n} {one}{s}")
 }
 
 pub(crate) fn fmt_bytes(bytes: u64) -> String {

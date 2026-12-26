@@ -442,7 +442,7 @@ impl Gui {
                     green(),
                 ));
             } else if coming.iter().any(|w| w.covers(c)) {
-                right = right.push(text("Downloading in a torrent").size(12).color(muted()));
+                right = right.push(text("Downloading as a torrent").size(12).color(muted()));
             } else if let Some(l) = jobs.get(&c.id) {
                 right = right.push(
                     text(match &l.phase {
@@ -460,7 +460,11 @@ impl Gui {
                 );
             }
             if c.external.is_some() && !here && !a.in_saved_volume(id, c) {
-                right = right.push(text("On the publisher's site ↗").size(12).color(accent()));
+                right = right.push(
+                    text("Read on the publisher's site ↗")
+                        .size(12)
+                        .color(accent()),
+                );
             } else if saveable(c) {
                 right = right.push(small(
                     "Save",
@@ -526,7 +530,7 @@ impl Gui {
                     read: !read,
                 }),
                 if read {
-                    "Read: tap to mark it not read"
+                    "Mark as unread"
                 } else {
                     "Mark as read"
                 },
@@ -811,9 +815,9 @@ impl Gui {
         let read = entry.map_or(0, |e| e.progress);
         let total = s.chapter_count();
         let meta = match total {
-            Some(t) if read > 0 => format!("{read} of {t} chapters read"),
-            None if read > 0 => format!("{read} chapters read"),
-            Some(t) => format!("{} · {t} chapters", s.kind_name()),
+            Some(t) if read > 0 => format!("{read} of {} read", crate::app::counted(t, "chapter")),
+            None if read > 0 => format!("{} read", crate::app::counted(read, "chapter")),
+            Some(t) => format!("{} · {}", s.kind_name(), crate::app::counted(t, "chapter")),
             None => s.kind_name().to_owned(),
         };
         Poster {
@@ -871,9 +875,11 @@ impl Gui {
         }
         let total = s.chapter_count();
         let meta = match (entry.map(|e| e.progress), total) {
-            (Some(p), Some(t)) if p > 0 => format!("{p} of {t} chapters read"),
-            (Some(p), None) if p > 0 => format!("{p} chapters read"),
-            (_, Some(t)) => format!("{} · {t} chapters", s.kind_name()),
+            (Some(p), Some(t)) if p > 0 => {
+                format!("{p} of {} read", crate::app::counted(t, "chapter"))
+            }
+            (Some(p), None) if p > 0 => format!("{} read", crate::app::counted(p, "chapter")),
+            (_, Some(t)) => format!("{} · {}", s.kind_name(), crate::app::counted(t, "chapter")),
             (_, None) => s.kind_name().to_owned(),
         };
         let mut card = column![

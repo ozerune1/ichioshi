@@ -110,7 +110,7 @@ pub async fn sign_in(
             continue;
         }
         if req.query.get("openid.mode").map(String::as_str) == Some("cancel") {
-            callback::respond(stream, "200 OK", "Signing in was cancelled.", None).await;
+            callback::respond(stream, "200 OK", "Sign-in was canceled.", None).await;
             bail!("signing in to Steam was cancelled");
         }
         let Some(id) = req.query.get("openid.claimed_id").and_then(|c| id_of(c)) else {

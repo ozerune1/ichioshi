@@ -33,7 +33,7 @@ impl Gui {
         let search = row![
             field(
                 if anime {
-                    "Search anime, e.g. Frieren"
+                    "Search anime"
                 } else if a.nhentai_shown() {
                     "Search nhentai: words, tags, artist:name, -word"
                 } else {
@@ -66,8 +66,8 @@ impl Gui {
         } else {
             let with_entry = a.results.iter().filter(|r| r.entry.is_some()).count();
             format!(
-                "{} results for “{}”, {with_entry} with a SeaDex entry",
-                a.results.len(),
+                "{} for “{}”, {with_entry} with a SeaDex entry",
+                crate::app::counted(a.results.len(), "result"),
                 a.last_query
             )
         };
@@ -102,7 +102,11 @@ impl Gui {
         } else if a.last_query.is_empty() {
             a.book_search_words().1.to_owned()
         } else {
-            format!("{} results for “{}”", a.media_results.len(), a.last_query)
+            format!(
+                "{} for “{}”",
+                crate::app::counted(a.media_results.len(), "result"),
+                a.last_query
+            )
         };
         let mut c = column![page_title("Search", note), gap(18.0)];
         if let Some(switch) = self.source_switch() {
@@ -220,8 +224,8 @@ impl Gui {
         if fp.existing() {
             head = head.push(
                 text(
-                    "This torrent is already in your downloads. Saving changes which files are \
-                     downloaded.",
+                    "This torrent is already in your downloads. You can change which of its \
+                     files are downloaded.",
                 )
                 .size(13)
                 .color(gold()),
@@ -357,7 +361,11 @@ impl Gui {
                     .spacing(10)
                     .align_y(Alignment::Center);
                 if seeders && let Some(n) = r.seeders {
-                    meta = meta.push(text(format!("{n} seeders")).size(12).color(muted()));
+                    meta = meta.push(
+                        text(crate::app::counted(n, "seeder"))
+                            .size(12)
+                            .color(muted()),
+                    );
                 }
                 if let Some(hashes) = &usenet_hashes {
                     meta = meta.push(self.nzb_cell(&hashes[i]));

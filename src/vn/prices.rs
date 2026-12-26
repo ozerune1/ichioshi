@@ -469,8 +469,7 @@ pub async fn woocommerce_sales(http: &reqwest::Client, site: &str) -> Result<Vec
             Ok(resp) => resp.text().await?,
             Err(_) => in_browser(&url, "page", &[]).await?,
         };
-        let (sales, listed) =
-            store_api_sales(&text).context("the store didn't list what's on sale")?;
+        let (sales, listed) = store_api_sales(&text).context("the store didn't list its sales")?;
         out.extend(sales);
         if listed < 100 {
             break;

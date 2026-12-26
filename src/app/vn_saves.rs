@@ -343,7 +343,10 @@ impl App {
             return Some(("Syncing saves with GOG…".into(), None));
         }
         if s.asked == 0 {
-            return Some(("Saves: synced with GOG when GOG does".into(), None));
+            return Some((
+                "Saves will sync with GOG if it supports this game".into(),
+                None,
+            ));
         }
         if s.gog.is_some() {
             return Some((format!("Saves synced with GOG{when}{error}"), None));
@@ -391,7 +394,7 @@ fn ago(secs: i64) -> String {
         ..60 => "just now".into(),
         60..3600 => format!("{} min ago", secs / 60),
         3600..86400 => format!("{} h ago", secs / 3600),
-        _ => format!("{} days ago", secs / 86400),
+        _ => format!("{} ago", crate::app::counted(secs / 86400, "day")),
     }
 }
 

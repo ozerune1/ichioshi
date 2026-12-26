@@ -55,7 +55,7 @@ pub async fn sign_in(
                 callback::respond(
                     stream,
                     "200 OK",
-                    "Sign-in was cancelled. You can close this tab.",
+                    "Sign-in was canceled. You can close this tab.",
                     None,
                 )
                 .await;
@@ -97,7 +97,7 @@ pub async fn sign_in(
         }))
         .send()
         .await
-        .context("could not reach AniList")?;
+        .context("couldn't reach AniList")?;
     let status = resp.status();
     let body: Value = resp
         .json()

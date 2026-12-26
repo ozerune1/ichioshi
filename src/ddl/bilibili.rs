@@ -248,7 +248,7 @@ struct File {
 /// An episode's files for a guest: its best video and best audio.
 async fn files(http: &reqwest::Client, ep: &str) -> Result<(File, File)> {
     if ep.is_empty() || !ep.chars().all(|c| c.is_ascii_digit()) {
-        bail!("that isn't one of {SITE}'s episodes");
+        bail!("that isn't a {SITE} episode");
     }
     let data = api(http, "/playurl", &[("ep_id", ep.to_owned())]).await?;
     let play = &data["playurl"];

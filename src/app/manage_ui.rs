@@ -785,7 +785,7 @@ impl App {
                         list.push(tag);
                     }
                 }
-                Err(e) => self.set_error(format!("Couldn't make the tag: {e}")),
+                Err(e) => self.set_error(format!("Couldn't create the tag: {e}")),
             },
             ManageMsg::Renames(id, r) if for_page(&self.manage, id) => {
                 self.manage.as_mut().unwrap().renames = Some(loaded(r));

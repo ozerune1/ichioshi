@@ -315,7 +315,7 @@ pub async fn chapter_text(http: &reqwest::Client, id: &str) -> Result<Text> {
     };
     let t = page_text(&get(http, &format!("/ebooks/{book}/text/{file}")).await?);
     if t.paragraphs.is_empty() {
-        bail!("{NAME} shows no text for this");
+        bail!("{NAME} has no text for this");
     }
     Ok(t)
 }

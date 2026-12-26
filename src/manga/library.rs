@@ -182,7 +182,7 @@ impl MangaLibrary {
 
     pub fn save_or_warn(&self) {
         if let Err(e) = self.save() {
-            tracing::warn!("could not save {}: {e:#}", self.path.display());
+            tracing::warn!("couldn't save {}: {e:#}", self.path.display());
         }
     }
 

@@ -53,7 +53,7 @@ pub async fn map(gateway: SocketAddr, device: Option<&str>, protocol: Protocol) 
     socket
         .connect(gateway)
         .await
-        .with_context(|| format!("could not reach {gateway}"))?;
+        .with_context(|| format!("couldn't reach {gateway}"))?;
     let request = request(protocol, 0, 1, LIFETIME);
     // RFC 6886: resend after 250 ms, doubling each time.
     let mut wait = Duration::from_millis(250);
@@ -61,7 +61,7 @@ pub async fn map(gateway: SocketAddr, device: Option<&str>, protocol: Protocol) 
         socket
             .send(&request)
             .await
-            .context("could not send the NAT-PMP request")?;
+            .context("couldn't send the NAT-PMP request")?;
         let mut buf = [0u8; 16];
         let deadline = tokio::time::Instant::now() + wait;
         while let Ok(got) = tokio::time::timeout_at(deadline, socket.recv(&mut buf)).await {
@@ -91,7 +91,7 @@ fn socket(device: Option<&str>) -> Result<UdpSocket> {
 fn bind_device(socket: &socket2::Socket, device: &str) -> Result<()> {
     socket
         .bind_device(Some(device.as_bytes()))
-        .with_context(|| format!("could not use {device}"))
+        .with_context(|| format!("couldn't use {device}"))
 }
 
 #[cfg(target_os = "macos")]
@@ -102,7 +102,7 @@ fn bind_device(socket: &socket2::Socket, device: &str) -> Result<()> {
         .with_context(|| format!("no network interface {device}"))?;
     socket
         .bind_device_by_index_v4(Some(index))
-        .with_context(|| format!("could not use {device}"))
+        .with_context(|| format!("couldn't use {device}"))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]

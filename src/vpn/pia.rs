@@ -97,7 +97,7 @@ async fn run(piactl: &Path, args: &[&str]) -> Result<String> {
     let out = tokio::time::timeout(Duration::from_secs(10), command.output())
         .await
         .context("the PIA app didn't answer")?
-        .context("could not run piactl")?;
+        .context("couldn't run piactl")?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);

@@ -90,7 +90,7 @@ macro_rules! looks {
 }
 
 looks! {
-    Studio "studio" "Studio" "The original look: quiet, violet on ink"
+    Studio "studio" "Studio" "The original look: calm, with violet on near-black"
         [0x0d0f_14ff 0x1114_1bff 0x171b_24ff 0x1f24_30ff 0x171b_24ff
          0x272d_3bff 0xe9ec_f3ff 0x8b94_a8ff 0x5a62_74ff
          0x8b7c_ffff 0x5b8c_ffff 0xffff_ffff
@@ -100,17 +100,17 @@ looks! {
          0xffff_ff3d 0xffff_ffff 0xdfe5_eeff 0xb4bf_ceff
          0xffff_ffff 0xdfe7_f2ff 0x1014_1cff
          0x8dff_c4ff 0x8dff_c4ff 0x8cc8_ffff 0xffd2_7aff 0xffa3_a3ff];
-    Theatre "theatre" "Theatre" "Velvet curtains, brass, one bright screen"
+    Theatre "theatre" "Theater" "Velvet curtains, brass and one bright screen"
         [0x1b08_0dff 0x3a07_0eff 0x2a0c_13ff 0x3d14_1dff 0x2e0e_15ff
          0x6d3a_2cff 0xfbee_d3ff 0xd6b8_96ff 0xa987_63ff
          0xe4b8_66ff 0xc997_3fff 0x2a0a_08ff
          0xffd9_8aff 0xa9d6_8aff 0x9fc0_eeff 0xffd9_8aff 0xff9a_85ff];
-    Billboard "billboard" "Billboard" "Edge to edge art, big condensed titles"
+    Billboard "billboard" "Billboard" "Edge-to-edge art and big condensed titles"
         [0x0707_08ff 0x0d0d_0fff 0x1717_1aff 0x2222_27ff 0x1b1b_1fff
          0x3333_3aff 0xffff_ffff 0xb9b9_c0ff 0x8080_89ff
          0xffff_ffff 0xffff_ffff 0x0a0a_0bff
          0xff4a_2eff 0x52d9_8bff 0x6fb1_ffff 0xffc9_4dff 0xff6a_55ff];
-    LightsOut "lights" "Lights out" "True black, thin type, no boxes"
+    LightsOut "lights" "Lights out" "True black, thin type and no boxes"
         [0x0000_00ff 0x0000_00ff 0x0b0b_0bff 0x1818_18ff 0x1212_12ff
          0x2a2a_2aff 0xf4f4_f4ff 0x9a9a_9aff 0x7575_75ff
          0xffff_ffff 0xffff_ffff 0x0000_00ff
@@ -130,7 +130,7 @@ looks! {
          0x4b44_36ff 0xf1e9_d8ff 0xbcb0_9aff 0x8f84_70ff
          0xe047_2fff 0xc93a_24ff 0xfff6_eaff
          0xe047_2fff 0xa8c0_8aff 0x9fb8_cfff 0xdcb5_65ff 0xff8a_72ff];
-    MangaNight "manga" "Manga night" "White ink on black, screentone, slanted panels"
+    MangaNight "manga" "Manga night" "White ink on black, screentone and slanted panels"
         [0x0a0a_0aff 0x0a0a_0aff 0x0f0f_0fff 0x2a2a_2aff 0x1414_14ff
          0xffff_ffff 0xffff_ffff 0xcfcf_cfff 0x9a9a_9aff
          0xffe1_00ff 0xffe1_00ff 0x0000_00ff
@@ -155,22 +155,22 @@ looks! {
          0x5470_5fff 0xf6ec_d6ff 0xcdbf_9fff 0xa39a_7dff
          0xd9ab_55ff 0xb884_2fff 0x2716_04ff
          0xd9ab_55ff 0xa8cf_8aff 0xa5c3_dcff 0xe8bf_66ff 0xf095_7cff];
-    Hifi "hifi" "Hi-fi" "Brushed metal, an amber display, meters"
+    Hifi "hifi" "Hi-fi" "Brushed metal, an amber display and meters"
         [0x2224_26ff 0x2325_27ff 0x2a2c_2fff 0x3639_3cff 0x2a2c_2fff
          0x0c0d_0eff 0xf1ef_e9ff 0xb2b0_a9ff 0x8f8d_86ff
          0xffa6_2bff 0xf08a_0cff 0x2412_00ff
          0xffa6_2bff 0x8fe3_88ff 0x8cc4_f5ff 0xffc1_5eff 0xff83_70ff];
-    Vhs "vhs" "VHS" "Tape sleeves, scan lines, marker labels"
+    Vhs "vhs" "VHS" "Tape sleeves, scan lines and marker labels"
         [0x0b0b_12ff 0x0e0e_17ff 0x1515_1fff 0x2020_2dff 0x1a1a_26ff
          0x3a3a_50ff 0xf3f3_f8ff 0xb0b0_c4ff 0x7f7f_98ff
          0x3d7b_ffff 0x3d7b_ffff 0xffff_ffff
          0xff3b_52ff 0x4fd0_8aff 0x6ea3_ffff 0xf7c5_2dff 0xff5a_6eff];
-    Mochi "mochi" "Mochi" "Puffy shapes, sticker covers, rounded letters"
+    Mochi "mochi" "Mochi" "Puffy shapes, sticker covers and rounded letters"
         [0x2a1c_38ff 0x3d2a_50ff 0x3d2a_50ff 0x4b35_62ff 0x432e_58ff
          0x5b42_74ff 0xfff5_f0ff 0xd9c4_e2ff 0xab93_b8ff
          0xff9e_c4ff 0xff86_b4ff 0x4012_2aff
          0x8ff0_c8ff 0x8ff0_c8ff 0xa9d4_ffff 0xffe0_8aff 0xff9a_9aff];
-    BigType "poster" "Big type" "Huge letters, hard lines, one loud colour"
+    BigType "poster" "Big type" "Huge letters, hard lines and one loud color"
         [0x0b0b_0bff 0x0b0b_0bff 0x1414_14ff 0x2222_22ff 0x1616_16ff
          0xf3f3_eeff 0xf3f3_eeff 0xb9b9_b2ff 0x8585_7fff
          0xc8ff_3dff 0xc8ff_3dff 0x0b0b_0bff
@@ -185,7 +185,7 @@ looks! {
          0x4b4f_57ff 0xffff_ffff 0xc4c8_d0ff 0x969b_a6ff
          0x19d3_f3ff 0x19d3_f3ff 0x0025_2cff
          0x19d3_f3ff 0x6fe0_8aff 0x7cc4_ffff 0xffcf_5cff 0xff80_80ff];
-    Sakura "sakura" "Sakura night" "Petal shapes, moonlight, falling blossom"
+    Sakura "sakura" "Sakura night" "Petal shapes, moonlight and falling blossoms"
         [0x1d13_30ff 0x150d_26d0 0xffcd_e41a 0xffcd_e42e 0x3420_4aff
          0xffc3_de42 0xfff3_f8ff 0xdbc0_d8ff 0xae93_b3ff
          0xff9c_c3ff 0xffc3_d8ff 0x4310_2aff

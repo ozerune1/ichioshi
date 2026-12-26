@@ -247,7 +247,7 @@ fn poster(ui: &mut Ui, v: &Vn, open: Action) -> Value {
     }
     // (On sale: how much off, where.)
     let sale = (ui.app.vn_sale(v.id))
-        .and_then(|(store, p)| Some(format!("-{}% at {store} · {}", p.off?, p.now_said())));
+        .and_then(|(store, p)| Some(format!("-{}% · {store} · {}", p.off?, p.now_said())));
     let installed = s.library.find(v.id).is_some_and(|e| e.installed.is_some());
     let cover = (v.cover_safe() || ui.app.adult_on())
         .then(|| v.cover.clone())
@@ -301,7 +301,7 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
         )})),
         None | Some((Loaded::Loading, _)) => Some(json!({"text": s.sales_finding()})),
         Some((Loaded::Failed(e), _)) => Some(json!({
-            "text": format!("Couldn't find what's on sale: {e}. Trying again in a minute."),
+            "text": format!("Couldn't load sales: {e}. Trying again in a minute."),
             "error": true,
         })),
         Some((Loaded::Ready(_), _)) => None,
@@ -319,7 +319,7 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
         ),
         Some(Loaded::Ready(shelf)) if shelf.items.is_empty() => (
             Vec::new(),
-            json!({"text": if s.ask.on_sale { "No sales match your search." } else { "No results \
+            json!({"text": if s.ask.on_sale { "Nothing on sale matches your search." } else { "No results \
                                                                                       on \
                                                                                       VNDB." }}),
         ),
@@ -807,7 +807,7 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
     let (found, _) = ui.app.vn_stores(id);
     if !found.is_empty() {
         stores.push(said(
-            "Stores that sell it for computers, according to VNDB.",
+            "Stores that sell the computer version, according to VNDB.",
             "muted",
         ));
     }
@@ -994,7 +994,11 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
     match (&a.steam_phone, &a.steam) {
         (Some(p), _) => {
             steam.push(said(
-                format!("Signed in as {} · {} games", p.account, s.steam_owned.len()),
+                format!(
+                    "Signed in as {} · {}",
+                    p.account,
+                    crate::app::counted(s.steam_owned.len(), "game")
+                ),
                 "good",
             ));
             let out = ui.button("Sign out", Some(vn(VnAction::SteamPhoneSignOut)));
@@ -1003,9 +1007,9 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
         (None, Some(acc)) => {
             steam.push(said(
                 format!(
-                    "Signed in as {} · {} games (from your profile)",
+                    "Signed in as {} · {} (from your profile)",
                     acc.name,
-                    s.steam_owned.len()
+                    crate::app::counted(s.steam_owned.len(), "game")
                 ),
                 "good",
             ));
@@ -1030,7 +1034,11 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
     match &a.gog {
         Some(acc) => {
             gog_items.push(said(
-                format!("Signed in as {} · {} games", acc.name, s.gog_owned.len()),
+                format!(
+                    "Signed in as {} · {}",
+                    acc.name,
+                    crate::app::counted(s.gog_owned.len(), "game")
+                ),
                 "good",
             ));
             gog_items.push(check(
@@ -1041,7 +1049,7 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
             ));
             gog_items.push(said(
                 "Before a game starts and after it closes. For games GOG doesn't sync, you can \
-                 turn on syncing through Ichioshi on the game's page.",
+                 sync saves with Google Drive on the game's page.",
                 "muted",
             ));
             let out = ui.button("Sign out", Some(vn(VnAction::GogSignOut)));
@@ -1085,7 +1093,11 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
     match &a.jast {
         Some(acc) => {
             jast_items.push(said(
-                format!("Signed in as {} · {} games", acc.email, s.jast_owned.len()),
+                format!(
+                    "Signed in as {} · {}",
+                    acc.email,
+                    crate::app::counted(s.jast_owned.len(), "game")
+                ),
                 "good",
             ));
             let out = ui.button("Sign out", Some(vn(VnAction::JastSignOut)));
@@ -1130,7 +1142,11 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
     match &a.itch {
         Some(acc) => {
             itch_items.push(said(
-                format!("Signed in as {} · {} games", acc.name, s.itch_owned.len()),
+                format!(
+                    "Signed in as {} · {}",
+                    acc.name,
+                    crate::app::counted(s.itch_owned.len(), "game")
+                ),
                 "good",
             ));
             let out = ui.button("Sign out", Some(vn(VnAction::ItchSignOut)));
@@ -1172,7 +1188,10 @@ pub(super) fn settings(ui: &mut Ui) -> Vec<Vec<Value>> {
         let mut items = vec![heading(shop.name(), Some(shop.about().into()))];
         if ui.app.vn.accounts.shops.contains_key(&shop) {
             let n = ui.app.vn.shop_items.get(&shop).map_or(0, Vec::len);
-            items.push(said(format!("Signed in · {n} games"), "good"));
+            items.push(said(
+                format!("Signed in · {}", crate::app::counted(n, "game")),
+                "good",
+            ));
             let again = ui.button("Sign in again", Some(vn(VnAction::ShopSignIn(shop))));
             let out = ui.button("Sign out", Some(vn(VnAction::ShopSignOut(shop))));
             items.push(buttons(vec![again, out], false));

@@ -54,7 +54,7 @@
       <div class="card">
         <div class="row">
           {#if c.key}
-            <button class="pick" onclick={() => (picked = toggle(picked, c.key))} aria-label="Pick">
+            <button class="pick" onclick={() => (picked = toggle(picked, c.key))} aria-label="Select">
               <span class="tick" class:on={picked.has(c.key)}>{picked.has(c.key) ? "✓" : ""}</span>
             </button>
           {/if}
@@ -76,7 +76,7 @@
           {/each}
           {#if c.remove}<Button b={c.remove} kind="danger" small />{/if}
           {#if c.files?.length}
-            <button class="link" onclick={() => (open = toggle(open, c.key))}>{open.has(c.key) ? "Hide files" : `${c.files.length} files`}</button>
+            <button class="link" onclick={() => (open = toggle(open, c.key))}>{open.has(c.key) ? "Hide files" : `${c.files.length} file${c.files.length === 1 ? "" : "s"}`}</button>
           {/if}
         </div>
         {#if c.files && open.has(c.key)}

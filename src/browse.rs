@@ -111,7 +111,7 @@ impl Sort {
             Sort::Trending => "Trending",
             Sort::Popularity => "Popularity",
             Sort::Score => "Average score",
-            Sort::Favourites => "Favourites",
+            Sort::Favourites => "Favorites",
             Sort::Newest => "Newest",
             Sort::Oldest => "Oldest",
             Sort::Title => "Title",
@@ -777,7 +777,7 @@ async fn query(client: &reqwest::Client, q: &str, variables: Value) -> Result<Va
         .json(&crate::seadex::anilist_body(q, variables))
         .send()
         .await
-        .context("could not reach AniList")?;
+        .context("couldn't reach AniList")?;
     let status = resp.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         bail!("AniList is busy; try again in a minute");

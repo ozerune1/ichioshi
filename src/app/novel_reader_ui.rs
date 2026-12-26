@@ -369,11 +369,11 @@ impl App {
                     }
                     Some((_, None)) => {
                         self.reader.novel = None;
-                        self.set_info("Chapter read. There are no more chapters");
+                        self.set_info("Chapter finished. There are no more chapters");
                     }
                     None => {
                         self.reader.novel = None;
-                        self.set_info("Volume read");
+                        self.set_info("Volume finished");
                     }
                 }
             }

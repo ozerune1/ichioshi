@@ -65,7 +65,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<NzbFile>> {
         let mut out = String::new();
         flate2::read::GzDecoder::new(bytes)
             .read_to_string(&mut out)
-            .context("could not unpack the gzipped NZB")?;
+            .context("couldn't unpack the gzipped NZB")?;
         out
     } else {
         String::from_utf8_lossy(bytes).into_owned()

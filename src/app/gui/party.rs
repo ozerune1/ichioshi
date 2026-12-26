@@ -19,8 +19,8 @@ impl Gui {
         let p = &self.app.party;
         let mut c = column![page_title(
             "Watch party",
-            "Watch an episode together (everyone needs a copy), or read a manga or novel together. \
-             The host controls playback, and everyone's reader follows the host's."
+            "Watch an episode together (everyone needs a copy), or read a manga or novel \
+             together. The host controls playback and turns the pages for everyone."
                 .into()
         )]
         .spacing(18)
@@ -101,8 +101,8 @@ impl Gui {
                 let mut top = column![
                     box_title(format!("You're in {host}'s party")),
                     weak(format!(
-                        "{host} is hosting. Your player opens, pauses and seeks with theirs \
-                         (pausing asks {host} to pause), and your reader follows theirs."
+                        "{host} is hosting. Your player and reader follow theirs. If you pause, \
+                         {host} is asked to pause for everyone."
                     )),
                 ]
                 .spacing(10);
@@ -132,10 +132,9 @@ impl Gui {
         let mut c = column![box_title("Reading")].spacing(10);
         let Some(label) = app.party_reading_label() else {
             c = c.push(weak(if host {
-                "Nothing yet. Open a manga chapter or a novel, and everyone's reader follows \
-                 yours."
+                "Nothing yet. Open a manga chapter or a novel, and everyone will follow along."
             } else {
-                "Nothing yet. When the host reads, your reader follows theirs."
+                "Nothing yet. When the host opens something to read, you'll follow along."
             }));
             return card(c);
         };
@@ -177,7 +176,7 @@ impl Gui {
                                 if waiting.len() == 1 { "has" } else { "have" }
                             )),
                             space::horizontal(),
-                            small("Don't start", Some(party(PartyAction::Cancel))),
+                            small("Cancel", Some(party(PartyAction::Cancel))),
                         ]
                         .align_y(Alignment::Center),
                     );
@@ -201,9 +200,9 @@ impl Gui {
             Some(Role::Member(m)) => match m.me {
                 Have::Ready => {
                     c = c.push(weak(if m.host_playing() {
-                        "You have it, and it's playing."
+                        "Playing now."
                     } else {
-                        "You have it. It starts when the host starts it."
+                        "You have this. It'll play when the host starts it."
                     }))
                 }
                 Have::Downloading(_) => c = c.push(weak(have_text(m.me))),
@@ -234,7 +233,7 @@ impl Gui {
                     let id = e.series;
                     c = c.push(
                         row![
-                            weak("You don't have it yet. Download it from its page."),
+                            weak("You don't have this yet. Download it from its page."),
                             space::horizontal(),
                             small("Open page", in_library.then(|| act(Action::OpenSeries(id)))),
                         ]

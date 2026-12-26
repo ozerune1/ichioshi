@@ -735,7 +735,7 @@ impl Player {
             iced::widget::tooltip(
                 b,
                 container(
-                    text("No chapters mark the opening, so this skips 85 seconds (L)")
+                    text("This episode has no chapter markers, so this skips 85 seconds (L)")
                         .size(12)
                         .color(WHITE),
                 )

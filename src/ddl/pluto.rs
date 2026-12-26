@@ -458,11 +458,11 @@ pub async fn find(http: &reqwest::Client, want: &Wanted) -> Result<Option<Found>
 /// DRM), and what its audio's language is.
 pub async fn stream(http: &reqwest::Client, path: &str) -> Result<Stream> {
     if !(path.starts_with("/stitch/") && path.ends_with(".m3u8")) {
-        bail!("that isn't a stream of Pluto TV's");
+        bail!("that isn't a Pluto TV stream");
     }
     let s = session(http).await?;
     let mut master = url::Url::parse(&format!("{}/v2{path}", s.stitcher))
-        .context("Pluto TV's stream address isn't one")?;
+        .context("Pluto TV sent an invalid stream address")?;
     {
         let mut q = master.query_pairs_mut();
         for (k, v) in url::form_urlencoded::parse(s.params.as_bytes()) {

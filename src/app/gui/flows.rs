@@ -2096,7 +2096,7 @@ fn library_on_your_servers() {
 
     // Importing by hand from a folder: the file Sonarr can't place is
     // given an episode.
-    click(&mut h, "Import by hand…");
+    click(&mut h, "Manual import…");
     type_into(&mut h, "import-folder", "/downloads", true);
     wait(&mut h, "the folder's files", |g| {
         shows(g, "Show - NCOP.mkv")
@@ -2226,7 +2226,7 @@ fn library_on_your_servers() {
         "the copy plays"
     );
     send(&mut h, [Message::Player(player::Msg::Back)]);
-    click(&mut h, "Remove copy");
+    click(&mut h, "Remove offline copy");
     assert!(!copy.exists());
     assert!(h.app.offline_copy(FRIEREN, 1).is_none());
 
@@ -3678,7 +3678,7 @@ fn library_calendars_mark_what_you_have_seen() {
     save(&h, &out, "3-vns");
     h.app.calendar.week = ahead;
     redraw(&mut h);
-    assert!(shows(&h, "Night Tide: Switch") && shows(&h, "Still to come"));
+    assert!(shows(&h, "Night Tide: Switch") && shows(&h, "Upcoming"));
 
     // Novels have none: the library.
     click(&mut h, "Novels");
@@ -3990,7 +3990,7 @@ fn reads_manga_chapters() {
     click(&mut h, "Ink Road");
     wait_for(&mut h, "Chapter 1 · Part 1");
     assert!(
-        shows(&h, "On the publisher's site ↗"),
+        shows(&h, "Read on the publisher's site ↗"),
         "chapter 3 is the publisher's"
     );
     assert!(shows_containing(&h, "3 on MangaDex, in English"));
@@ -4482,7 +4482,7 @@ fn saves_manga_from_torrents_first() {
     assert_eq!(torrents.len(), 1, "not the scans");
     assert!(torrents[0].1.output_folder().starts_with(&folder));
     assert!(
-        shows(&h, "Downloading in a torrent") && !shows(&h, "Save"),
+        shows(&h, "Downloading as a torrent") && !shows(&h, "Save"),
         "no saving twice"
     );
     save(&h, &out, "1-saving");
@@ -10044,7 +10044,7 @@ fn plays_and_downloads_episodes_from_the_calendar() {
     // What's still to air has neither.
     h.app.calendar.week = ahead;
     redraw(&mut h);
-    assert!(shows(&h, "Still to air"));
+    assert!(shows(&h, "Upcoming"));
     assert!(!shows(&h, "▶ Stream") && !shows(&h, "↓ Download"));
 
     // A phone's width: the same, a day at a time.

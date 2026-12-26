@@ -164,7 +164,7 @@ impl Gui {
             .or_else(|| q.show.clone())
             .unwrap_or_else(|| q.title.clone());
         let which = match (found, kind) {
-            (_, Kind::Radarr) => "Film".to_owned(),
+            (_, Kind::Radarr) => "Movie".to_owned(),
             (Some((_, n)), _) => format!("Episode {n}"),
             (None, _) => match (q.season, q.number) {
                 (Some(s), Some(e)) => format!("S{s:02}E{e:02}"),
@@ -377,8 +377,8 @@ impl Gui {
         let order = match (a.usenet.active(), a.debrid.service()) {
             (true, Some(s)) => format!("from Usenet first, then {s}"),
             (true, None) => "from Usenet first, then BitTorrent".to_owned(),
-            (false, Some(s)) => format!("through {s}"),
-            (false, None) => "as torrents · not seeded, except to a watch party".to_owned(),
+            (false, Some(s)) => format!("via {s}"),
+            (false, None) => "as torrents · not seeded, except in a watch party".to_owned(),
         };
         let mut c = if titled {
             column![
@@ -676,7 +676,7 @@ fn queue_status(q: &Queued) -> (String, Color) {
         (_, "paused") => "Paused",
         (_, "delay") => "Delayed (by a delay profile)",
         (_, "completed") => "Downloaded",
-        (_, "warning") => "Downloading, with a warning",
+        (_, "warning") => "Downloading (warning)",
         _ => "Downloading",
     };
     let color = if failed {
@@ -784,7 +784,10 @@ fn torrent_card<'a>(id: crate::engine::TorrentId, handle: &TorrentHandle, book: 
         if let Some(eta) = &live.time_remaining {
             detail.push_str(&format!("  ·  {eta} left"));
         }
-        detail.push_str(&format!("  ·  {} peers", live.snapshot.peer_stats.live));
+        detail.push_str(&format!(
+            "  ·  {}",
+            crate::app::counted(live.snapshot.peer_stats.live, "peer")
+        ));
     }
     let (pause, resume) = match stats.state {
         _ if stats.finished => (None, None),
@@ -1031,7 +1034,7 @@ fn debrid_card<'a>(v: &crate::debrid::jobs::View, book: bool) -> Card<'a> {
                 d.push_str(&format!("  ·  {}", fmt_speed(s as f64 / 1_048_576.0)));
             }
             if let Some(n) = seeders {
-                d.push_str(&format!("  ·  {n} seeders"));
+                d.push_str(&format!("  ·  {}", crate::app::counted(*n, "seeder")));
             }
             (progress.unwrap_or(0.0), d)
         }
@@ -1140,8 +1143,8 @@ fn usenet_card<'a>(v: &crate::usenet::jobs::View, book: bool) -> Card<'a> {
     let mut note = v.live.note.clone();
     if v.live.missing > 0 && !matches!(v.live.phase, Phase::Done) {
         note = Some(format!(
-            "{} articles are missing from all of your providers, and will be repaired with PAR2",
-            v.live.missing
+            "Missing from all of your providers: {}. PAR2 will repair the damage",
+            crate::app::counted(v.live.missing, "article")
         ));
     }
     let (pause, resume) = match &v.live.phase {

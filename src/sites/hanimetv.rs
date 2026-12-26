@@ -319,8 +319,8 @@ struct Envelope {
 
 /// A token sealed by the player, opened.
 fn open(token: &str) -> Result<Value> {
-    let envelope: Envelope =
-        serde_json::from_slice(&web::b64(token)?).context("hanime.tv's token isn't what it was")?;
+    let envelope: Envelope = serde_json::from_slice(&web::b64(token)?)
+        .context("hanime.tv's token has changed format")?;
     let iv: [u8; 12] = web::b64(&envelope.iv)?
         .try_into()
         .map_err(|_| anyhow!("hanime.tv's token has a {}-byte IV", envelope.iv.len()))?;
@@ -354,7 +354,7 @@ fn now() -> u64 {
 fn random_iv() -> Result<[u8; 12]> {
     let mut iv = [0u8; 12];
     ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut iv)
-        .map_err(|_| anyhow!("no random numbers"))?;
+        .map_err(|_| anyhow!("no secure randomness available"))?;
     Ok(iv)
 }
 

@@ -504,7 +504,7 @@ pub async fn build(
             Err(e) if crate::net::dropped(&e) => {
                 built.dropped = true;
                 built.problems.push(format!(
-                    "AniList: {}; titles and covers come with the next read, in a minute",
+                    "AniList: {}; titles and covers will load with the next refresh, in a minute",
                     crate::net::brief(&e)
                 ));
             }

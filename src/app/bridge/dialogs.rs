@@ -158,7 +158,7 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
         return sheet(
             ui,
             format!("Delete {name}?"),
-            Some("They're deleted from disk on the server. This can't be undone.".into()),
+            Some("The files are deleted from the server. This can't be undone.".into()),
             Vec::new(),
             buttons,
             close,
@@ -342,8 +342,8 @@ fn languages(ui: &mut Ui, prefs: LangPrefs) -> Value {
         ui,
         "Languages".into(),
         Some(
-            "The default audio and subtitles for every series, unless you've chosen others on its \
-             page. Every track stays in the files."
+            "The default audio and subtitles for every series, unless you choose others on a \
+             series' page. Your files keep all of their tracks."
                 .into(),
         ),
         items,
@@ -377,8 +377,8 @@ fn on_providers(f: impl Fn(&mut Vec<Provider>) + 'static) -> Change {
 fn usenet(ui: &mut Ui, d: &Dialog) -> Value {
     let close = |app: &mut App| app.usenet.dialog = None;
     let note = Some(
-        "Articles come from your main providers, in this order. Backup (block) accounts are only \
-         used for articles the main ones don't have."
+        "Articles are downloaded from your main providers in this order. Backup (block) accounts \
+         are only used for articles your main providers are missing."
             .to_owned(),
     );
     if let Some((p, new)) = &d.editing {
@@ -511,8 +511,10 @@ fn usenet(ui: &mut Ui, d: &Dialog) -> Value {
             }),
             said(
                 format!(
-                    "{}:{} · {security} · {} connections{role}",
-                    p.host, p.port, p.connections
+                    "{}:{} · {security} · {}{role}",
+                    p.host,
+                    p.port,
+                    crate::app::counted(p.connections, "connection")
                 ),
                 "muted",
             ),
@@ -530,13 +532,13 @@ fn usenet(ui: &mut Ui, d: &Dialog) -> Value {
         }
         row.push(button_edit(
             ui,
-            "Up",
+            "Move up",
             "secondary",
             (i > 0).then(|| on_providers(move |ps| ps.swap(i, i - 1))),
         ));
         row.push(button_edit(
             ui,
-            "Down",
+            "Move down",
             "secondary",
             (i + 1 < count).then(|| on_providers(move |ps| ps.swap(i, i + 1))),
         ));
@@ -638,7 +640,7 @@ fn import(ui: &mut Ui) -> Value {
                     boxed.push(said(cand.rejections.join(" · "), "warn"));
                 }
                 if i.kind == Kind::Radarr {
-                    boxed.push(said("The film", "muted"));
+                    boxed.push(said("The movie", "muted"));
                 } else if !cand.labels.is_empty() && !i.assigned.contains_key(&n) {
                     boxed.push(text(cand.labels.join(", ")));
                 } else if choices.is_empty() {
@@ -705,7 +707,7 @@ fn import(ui: &mut Ui) -> Value {
     ];
     sheet(
         ui,
-        "Import by hand".into(),
+        "Manual import".into(),
         Some(note),
         items,
         buttons,

@@ -88,7 +88,7 @@ fn random_hex(bytes: usize) -> Result<String> {
     let mut b = vec![0u8; bytes];
     ring::rand::SystemRandom::new()
         .fill(&mut b)
-        .map_err(|_| anyhow::anyhow!("no random numbers here"))?;
+        .map_err(|_| anyhow::anyhow!("no secure randomness available"))?;
     Ok(hex(&b))
 }
 
@@ -138,7 +138,7 @@ fn signature(body: &str, path: &str, key: &str, stamp: &str) -> Result<String> {
     k.extend(
         base64::engine::general_purpose::STANDARD
             .decode(key.trim())
-            .context("Tubi's signing key isn't one")?,
+            .context("Tubi sent an invalid signing key")?,
     );
     let day = stamp.split('T').next().unwrap_or(stamp);
     let k = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, &k), day.as_bytes());
@@ -561,7 +561,7 @@ fn clear_stream(v: &Value) -> Option<String> {
 /// is, and its subtitles.
 pub async fn stream(http: &reqwest::Client, id: &str) -> Result<Stream> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
-        bail!("that isn't one of Tubi's titles");
+        bail!("that isn't a Tubi title");
     }
     let content = hosts().content;
     let Some(v) = api(
@@ -579,7 +579,7 @@ pub async fn stream(http: &reqwest::Client, id: &str) -> Result<Stream> {
         }
         bail!("{SITE} only offers this with DRM, which Ichioshi doesn't support");
     };
-    let master = url::Url::parse(&master).context("Tubi's stream address isn't one")?;
+    let master = url::Url::parse(&master).context("Tubi sent an invalid stream address")?;
     let resp = http
         .get(master.clone())
         .header(reqwest::header::USER_AGENT, AGENT)
@@ -844,7 +844,7 @@ mod tests {
             format: Some("MOVIE".into()),
             ..want(Some(2033), Some(1))
         };
-        let f = rt.block_on(find(&http, &film)).unwrap().expect("the film");
+        let f = rt.block_on(find(&http, &film)).unwrap().expect("the movie");
         assert_eq!(f.episodes.len(), 1);
         assert_eq!(f.episodes[0].url, "500");
         // Not a title of Tubi's.

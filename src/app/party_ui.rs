@@ -367,7 +367,7 @@ impl App {
                 if seq != self.party.seq {
                     if let Ok(h) = result {
                         self.rt
-                            .spawn(async move { h.end("The party was cancelled").await });
+                            .spawn(async move { h.end("The party was canceled").await });
                     }
                     return;
                 }

@@ -89,7 +89,7 @@ pub async fn sign_in(
             callback::respond(
                 stream,
                 "200 OK",
-                "Sign-in was cancelled. You can close this tab.",
+                "Sign-in was canceled. You can close this tab.",
                 None,
             )
             .await;

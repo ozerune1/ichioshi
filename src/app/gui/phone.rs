@@ -405,9 +405,9 @@ impl Gui {
                 Section::Downloading,
                 match (a.debrid.service(), a.usenet.active()) {
                     (Some(s), true) => format!("Usenet first, then {s}"),
-                    (Some(s), false) => format!("Through {s}"),
+                    (Some(s), false) => format!("Via {s}"),
                     (None, true) => "Usenet first, then BitTorrent".to_owned(),
-                    (None, false) => "BitTorrent, not seeded except to a watch party".to_owned(),
+                    (None, false) => "BitTorrent, not seeded except in a watch party".to_owned(),
                 },
             ),
             (
@@ -436,14 +436,14 @@ impl Gui {
         sections.push((
             Section::Devices,
             if a.devices.sync.on() {
-                "Syncing through Google Drive".to_owned()
+                "Syncing with Google Drive".to_owned()
             } else {
                 "Bring your accounts to another device".to_owned()
             },
         ));
         if DESKTOP {
-            sections.push((Section::Drive, "Upload the playlist's episodes".to_owned()));
-            sections.push((Section::Player, "Skipping, autoplay".to_owned()));
+            sections.push((Section::Drive, "Upload your playlist's episodes".to_owned()));
+            sections.push((Section::Player, "Skip openings, autoplay".to_owned()));
         }
         let settings = list_box(
             sections

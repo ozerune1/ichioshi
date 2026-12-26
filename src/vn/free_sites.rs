@@ -1686,7 +1686,7 @@ mod tests {
                     reply(200, json!({"name": "Lamp.part1.rar", "size": 4}))
                 }
                 "/pixeldrain.com/api/file/gone/info" => {
-                    reply(404, json!({"success": false, "message": "The file could not be found"}))
+                    reply(404, json!({"success": false, "message": "The file couldn't be found"}))
                 }
                 "/buzzheavier.com/b1/download" | "/buzzheavier.com/b2/download" => {
                     let n = &path["/buzzheavier.com/".len().."/buzzheavier.com/".len() + 2];
@@ -1816,7 +1816,7 @@ mod tests {
                 }
                 "/pixeldrain.com/api/file/kgone/info" => reply(
                     404,
-                    json!({"success": false, "value": "not_found", "message": "The entity you requested could not be found"}),
+                    json!({"success": false, "value": "not_found", "message": "The entity you requested couldn't be found"}),
                 ),
                 "/drive.usercontent.google.com/download" => {
                     assert_eq!(req.query()["id"], "kdrive");
@@ -2181,7 +2181,7 @@ mod tests {
                 }
                 "/pixeldrain.com/api/file/ntgone/info" => reply(
                     404,
-                    json!({"success": false, "value": "not_found", "message": "The entity you requested could not be found"}),
+                    json!({"success": false, "value": "not_found", "message": "The entity you requested couldn't be found"}),
                 ),
                 p if p.starts_with("/www.mediafire.com/file/nt0mf0001/") => Resp::html(
                     200,

@@ -335,7 +335,6 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
         "list": list,
         "state": state,
         "more": more,
-        "unit": f.kind.name().to_lowercase(),
     })
 }
 
@@ -368,8 +367,8 @@ fn media_search(ui: &mut Ui) -> Value {
         app.book_search_words().1.to_owned()
     } else {
         format!(
-            "{} results for “{}”",
-            app.media_results.len(),
+            "{} for “{}”",
+            crate::app::counted(app.media_results.len(), "result"),
             app.last_query
         )
     };
@@ -435,8 +434,8 @@ pub(super) fn search(ui: &mut Ui) -> Value {
     } else {
         let with_entry = app.results.iter().filter(|r| r.entry.is_some()).count();
         format!(
-            "{} results for “{}”, {with_entry} with a SeaDex entry",
-            app.results.len(),
+            "{} for “{}”, {with_entry} with a SeaDex entry",
+            crate::app::counted(app.results.len(), "result"),
             app.last_query
         )
     };
@@ -478,7 +477,7 @@ pub(super) fn search(ui: &mut Ui) -> Value {
         .collect();
     json!({
         "kind": "search",
-        "hint": "Search anime, e.g. Frieren",
+        "hint": "Search anime",
         "query": ui.field(&app.query, |app, q| app.query = q),
         "go": ui.button(
             if app.searching { "Searching…" } else { "Search" },
@@ -511,8 +510,8 @@ pub(super) fn files(ui: &mut Ui, fp: &FilesPage) -> Value {
     let mut notes = Vec::new();
     if fp.existing() {
         notes.push(
-            json!({"text": "This torrent is already in your downloads. Saving changes which files \
-                            are downloaded.", "tone": "warn"}),
+            json!({"text": "This torrent is already in your downloads. You can change which of \
+                            its files are downloaded.", "tone": "warn"}),
         );
     } else if app.via_usenet(fp) {
         let names: Vec<&str> = fp.nzbs.iter().map(|l| l.indexer.name()).collect();
@@ -561,7 +560,7 @@ pub(super) fn files(ui: &mut Ui, fp: &FilesPage) -> Value {
                 .seeders
                 .filter(|_| matches!(fp.picker, Picker::Episodes { .. }))
             {
-                meta.push(format!("{n} seeders"));
+                meta.push(crate::app::counted(n, "seeder"));
             }
             if let Some(h) = &usenet_hashes {
                 meta.push(match app.usenet.links(&h[i]) {

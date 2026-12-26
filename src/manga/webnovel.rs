@@ -467,7 +467,7 @@ pub async fn chapter_text(http: &reqwest::Client, id: &str) -> Result<Text> {
     };
     let t = text(&get(http, path).await?);
     if t.paragraphs.is_empty() {
-        bail!("{NAME} shows no text for this");
+        bail!("{NAME} has no text for this");
     }
     Ok(t)
 }

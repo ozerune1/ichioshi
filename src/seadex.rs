@@ -266,7 +266,7 @@ async fn anilist_page(
         ))
         .send()
         .await
-        .context("could not reach AniList")?;
+        .context("couldn't reach AniList")?;
     let status = resp.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         bail!("AniList is rate limiting searches; wait a minute and try again");
@@ -412,7 +412,7 @@ pub async fn anilist_details(client: &reqwest::Client, id: u64) -> Result<crate:
         .json(&anilist_body(DETAILS_QUERY, json!({ "id": id })))
         .send()
         .await
-        .context("could not reach AniList")?;
+        .context("couldn't reach AniList")?;
     let status = resp.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         bail!("AniList is busy; try again in a minute");
@@ -615,7 +615,7 @@ pub async fn kitsu_episodes(
         ])
         .send()
         .await
-        .context("could not reach Kitsu")?
+        .context("couldn't reach Kitsu")?
         .error_for_status()?
         .json()
         .await?;
@@ -775,7 +775,7 @@ pub async fn fetch_entries(client: &reqwest::Client, ids: &[u64]) -> Result<Hash
         ])
         .send()
         .await
-        .context("could not reach releases.moe")?
+        .context("couldn't reach releases.moe")?
         .error_for_status()
         .context("releases.moe returned an error")?;
     let body: Resp = resp

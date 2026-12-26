@@ -132,7 +132,7 @@ impl Gui {
             small("A+", Some(novel(NovelAction::Font(1)))),
             small(
                 if r.contents {
-                    "Back to the text"
+                    "Back to reading"
                 } else {
                     "Contents"
                 },

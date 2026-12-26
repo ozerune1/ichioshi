@@ -53,9 +53,9 @@ pub(super) fn page(ui: &mut Ui) -> Value {
             "Downloading",
             match (app.debrid.service(), app.usenet.active()) {
                 (Some(s), true) => format!("Usenet first, then {s}"),
-                (Some(s), false) => format!("Through {s}"),
+                (Some(s), false) => format!("Via {s}"),
                 (None, true) => "Usenet first, then BitTorrent".to_owned(),
-                (None, false) => "BitTorrent, not seeded except to a watch party".to_owned(),
+                (None, false) => "BitTorrent, not seeded except in a watch party".to_owned(),
             },
             downloading(ui),
         ),
@@ -107,7 +107,7 @@ pub(super) fn page(ui: &mut Ui) -> Value {
             match (super::drive::running(app), &app.drive.account.email) {
                 (Some(run), _) => super::drive::uploading(run),
                 (None, Some(email)) if app.drive.drive.is_some() => format!("Signed in as {email}"),
-                _ => "Upload the playlist's episodes".to_owned(),
+                _ => "Upload your playlist's episodes".to_owned(),
             },
             super::drive::items(ui, false),
         ),
@@ -115,7 +115,7 @@ pub(super) fn page(ui: &mut Ui) -> Value {
             "player",
             "▶",
             "Player",
-            "Skipping, autoplay, Windows games".to_owned(),
+            "Skip openings, autoplay, Windows games".to_owned(),
             player(ui),
         ),
         section(
@@ -185,13 +185,13 @@ fn status(app: &App) -> Vec<Value> {
         // The one time anything's seeded: to a watch party's members.
         ("good", "Sharing the episode with your party".to_owned())
     } else if let Some(service) = app.debrid.service() {
-        ("good", format!("Downloads through {service}"))
+        ("good", format!("Downloads via {service}"))
     } else {
         match &app.engine {
-            EngineState::Off => ("muted", "Ready · nothing seeded".into()),
+            EngineState::Off => ("muted", "Ready · not seeding".into()),
             EngineState::WaitingForVpn(_) => ("warn", "Connecting to the VPN…".into()),
             EngineState::Starting => ("warn", "Starting the torrent engine…".into()),
-            EngineState::Ready(_) => ("good", "Ready · nothing seeded".into()),
+            EngineState::Ready(_) => ("good", "Ready · not seeding".into()),
             EngineState::Failed(_) => ("error", "The torrent engine failed".into()),
         }
     };
@@ -207,7 +207,7 @@ fn status(app: &App) -> Vec<Value> {
             "tone": "muted",
         }));
     }
-    lines.push(json!({"text": format!("{episodes} episodes in the library"), "tone": "faint"}));
+    lines.push(json!({"text": format!("{} in your library", crate::app::counted(episodes, "episode")), "tone": "faint"}));
     lines
 }
 
@@ -236,7 +236,7 @@ fn library(ui: &mut Ui) -> Vec<Value> {
     items.push(said(crate::app::DELETE_FINISHED_NOTE, "muted"));
     items.push(heading(
         "18+",
-        Some("Hidden unless you turn them on.".into()),
+        Some("18+ titles are hidden unless you turn this on.".into()),
     ));
     items.push(check(ui, "Show 18+", app.settings.adult, |app, on| {
         app.set_adult(on)
@@ -248,7 +248,7 @@ fn library(ui: &mut Ui) -> Vec<Value> {
         |app, on| app.settings.adult_lists = on,
     ));
     items.push(said(
-        "Off: watching or reading them doesn't change your lists.",
+        "When off, watching or reading them doesn't change your lists.",
         "muted",
     ));
     items
@@ -305,7 +305,7 @@ fn library_items(ui: &mut Ui) -> Vec<Value> {
     let mut items = vec![
         said(
             "Sonarr and Radarr manage and download your anime. Jellyfin streams it and remembers \
-             what you've watched. The library on this phone is kept as it was for when you switch \
+             what you've watched. The library on this phone stays as it is for when you switch \
              back.",
             "muted",
         ),
@@ -402,8 +402,8 @@ fn arr(ui: &mut Ui, kind: Kind) -> Vec<Value> {
         Kind::Radarr => &s.config.radarr,
     };
     let (what, port) = match kind {
-        Kind::Sonarr => ("Series: where they're kept, and downloading them.", 8989),
-        Kind::Radarr => ("Films: where they're kept, and downloading them.", 7878),
+        Kind::Sonarr => ("Manages and downloads series.", 8989),
+        Kind::Radarr => ("Manages and downloads movies.", 7878),
     };
     fn account_of(app: &mut App, kind: Kind) -> &mut crate::servers::ArrAccount {
         match kind {
@@ -425,7 +425,7 @@ fn arr(ui: &mut Ui, kind: Kind) -> Vec<Value> {
         field(
             ui,
             "API key",
-            "In its Settings → General",
+            "In its Settings › General",
             &account.api_key,
             true,
             move |app, v| account_of(app, kind).api_key = v,
@@ -509,8 +509,8 @@ fn downloading(ui: &mut Ui) -> Vec<Value> {
     let mut items = vec![
         use_torrents,
         said(
-            "Off: episodes only come from direct downloads (original release files first). On: \
-             torrents first, then direct downloads.",
+            "When on, Ichioshi tries torrents first, then direct downloads. When off, it only \
+             uses direct downloads (original release files first).",
             "muted",
         ),
         chips(
@@ -628,9 +628,9 @@ fn usenet(ui: &mut Ui) -> Vec<Value> {
     for p in providers {
         items.push(said(
             format!(
-                "{} · {} connections{}",
+                "{} · {}{}",
                 p.label(),
-                p.connections,
+                crate::app::counted(p.connections, "connection"),
                 if p.backup { " · backup" } else { "" }
             ),
             "good",
@@ -914,7 +914,7 @@ fn player(ui: &mut Ui) -> Vec<Value> {
     // Visual novels' Windows games, in the phone's runtime.
     items.push(heading(
         "Windows games",
-        Some("How Ichioshi's runtime runs them. You can change this on a game's page.".into()),
+        Some("How Windows games run on this phone. You can change this on a game's page.".into()),
     ));
     items.extend(super::vn::runtime_options(ui, None));
     items
@@ -989,10 +989,7 @@ fn party(ui: &mut Ui) -> Vec<Value> {
                         ),
                         "muted",
                     ));
-                    box_items.push(buttons(
-                        vec![ui.button("Don't start", go(P::Cancel))],
-                        false,
-                    ));
+                    box_items.push(buttons(vec![ui.button("Cancel", go(P::Cancel))], false));
                 } else {
                     box_items.push(said(
                         if waiting.is_empty() {
@@ -1011,9 +1008,9 @@ fn party(ui: &mut Ui) -> Vec<Value> {
             Some(Role::Member(m)) => match m.me {
                 Have::Ready => box_items.push(said(
                     if m.host_playing() {
-                        "You have it, and it's playing."
+                        "Playing now."
                     } else {
-                        "You have it. It starts when the host starts it."
+                        "You have this. It'll play when the host starts it."
                     },
                     "good",
                 )),
@@ -1026,7 +1023,7 @@ fn party(ui: &mut Ui) -> Vec<Value> {
                 )),
                 Have::Missing => {
                     box_items.push(said(
-                        "You don't have it yet. Download it from its page.",
+                        "You don't have this yet. Download it from its page.",
                         "warn",
                     ));
                     if app.library.find(e.series).is_some() {
@@ -1052,10 +1049,10 @@ fn party(ui: &mut Ui) -> Vec<Value> {
         match app.party_reading_label() {
             None => box_items.push(said(
                 if host {
-                    "Nothing yet. Open a manga chapter or a novel, and everyone's reader follows \
-                     yours."
+                    "Nothing yet. Open a manga chapter or a novel, and everyone will follow \
+                     along."
                 } else {
-                    "Nothing yet. When the host reads, your reader follows theirs."
+                    "Nothing yet. When the host opens something to read, you'll follow along."
                 },
                 "muted",
             )),
@@ -1081,7 +1078,7 @@ fn party(ui: &mut Ui) -> Vec<Value> {
         None => {
             items.push(said(
                 "Watch an episode together (everyone needs a copy), or read a manga or novel \
-                 together. The host controls playback, and everyone's reader follows the host's.",
+                 together. The host controls playback and turns the pages for everyone.",
                 "muted",
             ));
             items.push(field(
@@ -1159,8 +1156,8 @@ fn party(ui: &mut Ui) -> Vec<Value> {
             let follow = !m.following && m.host_playing();
             items.push(said(
                 format!(
-                    "You're in {host}'s party. Your player opens, pauses and seeks with theirs \
-                     (pausing asks {host} to pause), and your reader follows theirs."
+                    "You're in {host}'s party. Your player and reader follow theirs. If you \
+                     pause, {host} is asked to pause for everyone."
                 ),
                 "muted",
             ));

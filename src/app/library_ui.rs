@@ -1571,7 +1571,7 @@ pub(super) fn airing_line(d: &Details) -> Option<String> {
             .start_date
             .as_ref()
             .map_or("Not out yet".to_owned(), |s| format!("Starts {s}")),
-        "CANCELLED" => "Cancelled".to_owned(),
+        "CANCELLED" => "Canceled".to_owned(),
         "HIATUS" => "On hiatus".to_owned(),
         other => title_case(other),
     })

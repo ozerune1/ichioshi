@@ -115,7 +115,7 @@ impl Registry {
         let saved: Saved = match serde_json::from_str(&text) {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!("could not read {}: {e}", session_json.display());
+                tracing::warn!("couldn't read {}: {e}", session_json.display());
                 return;
             }
         };
@@ -478,7 +478,7 @@ fn tidy(
         Ok(())
     })();
     if let Err(e) = result {
-        tracing::warn!("could not tidy {}: {e:#}", real.display());
+        tracing::warn!("couldn't tidy {}: {e:#}", real.display());
     }
 }
 

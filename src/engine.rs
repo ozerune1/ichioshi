@@ -103,7 +103,7 @@ impl Engine {
         network: &Network,
     ) -> Result<Self> {
         std::fs::create_dir_all(state_dir)
-            .with_context(|| format!("could not create {}", state_dir.display()))?;
+            .with_context(|| format!("couldn't create {}", state_dir.display()))?;
         // Torrents restored below need their folders and selections registered
         // before librqbit creates their storage.
         let registry = Arc::new(Registry::default());
@@ -154,7 +154,7 @@ impl Engine {
         };
         let session = Session::new_with_opts(default_download_dir, opts)
             .await
-            .context("could not start the torrent engine")?;
+            .context("couldn't start the torrent engine")?;
         tokio::spawn(stop_finished_torrents(session.clone()));
         Ok(Self {
             session,
@@ -298,7 +298,7 @@ impl Engine {
             self.session
                 .delete(TorrentIdOrHash::Hash(info_hash), false)
                 .await
-                .context("could not restart the torrent")?;
+                .context("couldn't restart the torrent")?;
             let opts = AddTorrentOptions {
                 only_files,
                 output_folder: Some(output_folder.to_string_lossy().into_owned()),
@@ -308,14 +308,14 @@ impl Engine {
             self.session
                 .add_torrent(AddTorrent::from_bytes(torrent_bytes), Some(opts))
                 .await
-                .context("could not re-add the torrent")?;
+                .context("couldn't re-add the torrent")?;
             return Ok(());
         }
 
         self.session
             .update_only_files(handle, &new)
             .await
-            .context("could not change the torrent's files")?;
+            .context("couldn't change the torrent's files")?;
         if handle.is_paused() {
             self.session.unpause(handle).await?;
         }
@@ -430,7 +430,7 @@ impl Engine {
         self.session
             .delete(TorrentIdOrHash::Hash(handle.info_hash()), false)
             .await
-            .context("could not restart the torrent")?;
+            .context("couldn't restart the torrent")?;
         let opts = AddTorrentOptions {
             only_files,
             output_folder: Some(output_folder.to_string_lossy().into_owned()),
@@ -441,7 +441,7 @@ impl Engine {
         self.session
             .add_torrent(AddTorrent::from_bytes(torrent_bytes), Some(opts))
             .await
-            .context("could not re-add the torrent")?;
+            .context("couldn't re-add the torrent")?;
         Ok(())
     }
 
@@ -515,7 +515,7 @@ async fn stop_finished_torrents(session: Arc<Session>) {
                 && stats.finished
                 && let Err(e) = session.pause(&handle).await
             {
-                tracing::warn!("could not stop finished torrent: {e:#}");
+                tracing::warn!("couldn't stop finished torrent: {e:#}");
             }
         }
     }

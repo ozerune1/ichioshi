@@ -430,7 +430,7 @@ impl App {
                 } else {
                     format!("Episode {episode} watched")
                 };
-                self.set_info(format!("{what}: updated {}", names.join(" and ")));
+                self.set_info(format!("{what}. Updated {}", names.join(" and ")));
             }
         }
     }

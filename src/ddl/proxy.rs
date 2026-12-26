@@ -167,7 +167,7 @@ async fn proxy(http: &reqwest::Client) -> Result<Arc<Proxy>> {
     PROXY
         .get_or_try_init(|| async move {
             let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
-                .context("couldn't start the streams' server")?;
+                .context("couldn't start the local streaming server")?;
             listener.set_nonblocking(true)?;
             let port = listener.local_addr()?.port();
             let p = Arc::new(Proxy {
@@ -180,7 +180,7 @@ async fn proxy(http: &reqwest::Client) -> Result<Arc<Proxy>> {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .context("couldn't start the streams' server")?;
+                .context("couldn't start the local streaming server")?;
             std::thread::Builder::new()
                 .name("stream server".into())
                 .spawn(move || {
@@ -205,7 +205,7 @@ async fn proxy(http: &reqwest::Client) -> Result<Arc<Proxy>> {
                         }
                     })
                 })
-                .context("couldn't start the streams' server")?;
+                .context("couldn't start the local streaming server")?;
             anyhow::Ok(p)
         })
         .await
@@ -281,7 +281,7 @@ fn logged(url: &Url) -> String {
 /// original audio, no subtitles); a media one's addresses its own.
 fn rewrite(e: &mut Entry, token: &str, url: &Url, text: &str) -> Result<String> {
     if super::drm(text) {
-        anyhow::bail!("its keys are DRM's");
+        anyhow::bail!("it's protected with DRM");
     }
     let local = |e: &mut Entry, u: &Url, playlist: bool| {
         format!("/{token}/{}{}", e.number(u), ending(u, playlist))
@@ -355,7 +355,7 @@ fn rewrite(e: &mut Entry, token: &str, url: &Url, text: &str) -> Result<String> 
                     let u = url.join(quoted("URI").context("an init section with no URI")?)?;
                     let r = quoted("BYTERANGE")
                         .and_then(|spec| byte_range(spec, Some(0)))
-                        .context("an init section's byte range isn't one")?;
+                        .context("an init section has an invalid byte range")?;
                     out.push_str(&format!(
                         "#EXT-X-MAP:URI=\"{}\"\n",
                         local_part(e, &u, Some(r))
@@ -384,7 +384,7 @@ fn rewrite(e: &mut Entry, token: &str, url: &Url, text: &str) -> Result<String> 
                     let at = match range.take() {
                         Some(spec) => {
                             let r = byte_range(&spec, ends.get(&u).copied())
-                                .context("a segment's byte range isn't one")?;
+                                .context("a segment has an invalid byte range")?;
                             ends.insert(u.clone(), r.end);
                             local_part(e, &u, Some(r))
                         }

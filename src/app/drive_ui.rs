@@ -124,7 +124,7 @@ impl DriveState {
 
     fn save(&self) {
         if let Err(e) = self.account.save(&self.file) {
-            tracing::warn!("could not save {}: {e:#}", self.file.display());
+            tracing::warn!("couldn't save {}: {e:#}", self.file.display());
         }
     }
 
@@ -340,10 +340,10 @@ impl App {
                         folder.name
                     )),
                     Err(e) if e == "cancelled" => self.set_info(if finished == 0 {
-                        "Upload cancelled".to_owned()
+                        "Upload canceled".to_owned()
                     } else {
                         format!(
-                            "Upload cancelled; {finished} of {count} episodes are in “{folder}” \
+                            "Upload canceled; {finished} of {count} episodes are in “{folder}” \
                              in Google Drive"
                         )
                     }),
@@ -662,7 +662,7 @@ pub(super) async fn upload_episodes(
     let made = drive
         .create_folder(parent_id, folder)
         .await
-        .with_context(|| format!("making the folder “{folder}”"))?;
+        .with_context(|| format!("creating the folder “{folder}”"))?;
     let mut done = 0u64;
     for (i, EpisodeFile { path, name, size }) in files.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {

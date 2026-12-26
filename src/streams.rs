@@ -461,10 +461,10 @@ impl Manager {
                     let _ = std::fs::create_dir_all(dir);
                 }
                 if let Err(e) = crate::fsutil::write_private(&self.file, &json) {
-                    tracing::warn!("could not save {}: {e:#}", self.file.display());
+                    tracing::warn!("couldn't save {}: {e:#}", self.file.display());
                 }
             }
-            Err(e) => tracing::warn!("could not save the stream downloads: {e}"),
+            Err(e) => tracing::warn!("couldn't save the stream downloads: {e}"),
         }
     }
 
@@ -726,7 +726,7 @@ impl Manager {
         set(Phase::Starting);
         tokio::fs::create_dir_all(&job.folder)
             .await
-            .with_context(|| format!("could not make {}", job.folder.display()))?;
+            .with_context(|| format!("couldn't make {}", job.folder.display()))?;
         let stem = job.stem();
         let progress = |done: u64, total: Option<u64>, speed: f64| {
             let mut l = live.lock().unwrap();

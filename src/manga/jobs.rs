@@ -181,10 +181,10 @@ impl Manager {
         match serde_json::to_vec_pretty(&jobs) {
             Ok(json) => {
                 if let Err(e) = crate::fsutil::write_private(&self.file, &json) {
-                    tracing::warn!("could not save {}: {e:#}", self.file.display());
+                    tracing::warn!("couldn't save {}: {e:#}", self.file.display());
                 }
             }
-            Err(e) => tracing::warn!("could not save the manga downloads: {e}"),
+            Err(e) => tracing::warn!("couldn't save the manga downloads: {e}"),
         }
     }
 

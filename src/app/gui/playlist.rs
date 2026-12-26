@@ -52,8 +52,8 @@ impl Gui {
                 )
             ),
             weak(
-                "Episodes in the order you want them. Exporting makes a zip named after the date \
-                 and time, containing a folder of numbered files (“1) title”)."
+                "Your episodes, in the order you want. Exporting creates a zip named after the \
+                 date and time, with a folder of numbered files (“1) title”)."
             ),
             tools,
         ]

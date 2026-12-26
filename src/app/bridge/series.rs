@@ -189,7 +189,7 @@ fn actions(ui: &mut Ui, ap: &AnimePage, rows: &[EpisodeRow]) -> Vec<Value> {
             Coverage::Nothing(_) | Coverage::Loading | Coverage::Failed(_)
         );
         buttons.push(ui.button_why(
-            format!("↓  Send the release to {to}"),
+            format!("↓  Send release to {to}"),
             (ready && !busy).then_some(Action::DownloadEpisodes(Vec::new())),
             (!ready).then(|| coverage.why_not()),
         ));
@@ -342,7 +342,7 @@ fn library_box(ui: &mut Ui, ap: &AnimePage) -> Value {
                         format!("Sonarr · season {season}")
                     }
                 }
-                ArrRef::Radarr { .. } => "Radarr · film".to_owned(),
+                ArrRef::Radarr { .. } => "Radarr · movie".to_owned(),
             };
             let have = r.episodes.values().filter(|e| e.file.is_some()).count();
             return json!({
@@ -367,7 +367,7 @@ fn library_box(ui: &mut Ui, ap: &AnimePage) -> Value {
             "t": "not_in_library",
             "title": "Not in your library",
             "note": format!(
-                "It'll be stored in {}. Downloading an episode also adds it.",
+                "It'll be saved in {}. Downloading an episode also adds it to your library.",
                 folder.display()
             ),
             "add": ui.button("+ Add to library", Some(Action::AddToLibrary)),
@@ -519,7 +519,7 @@ fn episode(ui: &mut Ui, id: u64, e: &EpisodeRow, coverage: &Coverage<'_>) -> Val
     }
     let progress = watch
         .filter(|w| !w.done && w.position > 0.0 && w.duration > 0.0)
-        .map(|w| json!({"fraction": w.position / w.duration, "text": format!("Watched to {}", clock(w.position))}));
+        .map(|w| json!({"fraction": w.position / w.duration, "text": format!("Watched up to {}", clock(w.position))}));
     let airs = e
         .airs
         .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
@@ -545,7 +545,7 @@ fn episode(ui: &mut Ui, id: u64, e: &EpisodeRow, coverage: &Coverage<'_>) -> Val
                 Some(Action::Player(PlayerAction::Play { id, episode: n })),
             );
         } else {
-            state = json!({"text": "Not in Jellyfin yet"});
+            state = json!({"text": "Not on Jellyfin yet"});
         }
         buttons.extend(offline(ui, id, n, on_jellyfin));
         let _ = len;
@@ -664,7 +664,10 @@ fn offline(ui: &mut Ui, id: u64, n: u32, on_jellyfin: bool) -> Vec<Value> {
     if app.offline_copy(id, n).is_some() {
         return vec![
             json!({"label": "Offline ✓", "id": null}),
-            ui.button("Remove copy", off(OfflineAction::Remove { id, episode: n })),
+            ui.button(
+                "Remove offline copy",
+                off(OfflineAction::Remove { id, episode: n }),
+            ),
         ];
     }
     if let Some(j) = app.offline_job(id, n) {
@@ -778,6 +781,7 @@ fn release(ui: &mut Ui, ap: &AnimePage) -> Value {
             facts.push(match r.stream_site() {
                 // "Direct", "Streamed": no seeders.
                 Some(_) => r.seeders_label(),
+                None if r.min_seeders == 1 && r.max_seeders == 1 => "1 seeder".to_owned(),
                 None => format!("{} seeders", r.seeders_label()),
             });
             let mut card = json!({
@@ -815,7 +819,7 @@ fn release(ui: &mut Ui, ap: &AnimePage) -> Value {
                     "Japanese"
                 }
                 .to_owned(),
-                format!("{} files", r.files.len()),
+                crate::app::counted(r.files.len(), "file"),
                 fmt_bytes(r.total_size()),
             ];
             if !r.tags.is_empty() {
@@ -986,7 +990,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|m| m["label"] == "Kind"),
+                .any(|m| m["label"] == "Subtitle type"),
             "no kind of subtitles without subtitles"
         );
 

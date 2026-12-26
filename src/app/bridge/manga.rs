@@ -79,9 +79,13 @@ pub(super) fn library(ui: &mut Ui) -> Value {
             let entry = app.tracking.shown_of(MediaKind::Manga, id);
             let total = s.chapter_count();
             let line = match (entry.map(|e| e.progress), total) {
-                (Some(p), Some(t)) if p > 0 => format!("{p} of {t} chapters read"),
-                (Some(p), None) if p > 0 => format!("{p} chapters read"),
-                (_, Some(t)) => format!("{} · {t} chapters", s.kind_name()),
+                (Some(p), Some(t)) if p > 0 => {
+                    format!("{p} of {} read", crate::app::counted(t, "chapter"))
+                }
+                (Some(p), None) if p > 0 => format!("{} read", crate::app::counted(p, "chapter")),
+                (_, Some(t)) => {
+                    format!("{} · {}", s.kind_name(), crate::app::counted(t, "chapter"))
+                }
                 (_, None) => s.kind_name().to_owned(),
             };
             json!({
@@ -249,7 +253,7 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
                 _ if read => Some("✓ Read".to_owned()),
                 Some(m) if m.page > 0 => Some(format!("Page {} of {}", m.page + 1, m.pages)),
                 _ if c.external.is_some() && !here && !app.in_saved_volume(id, c) => {
-                    Some("On the publisher's site ↗".to_owned())
+                    Some("Read on the publisher's site ↗".to_owned())
                 }
                 _ => None,
             };
@@ -263,7 +267,7 @@ fn chapters(ui: &mut Ui, id: u64) -> Value {
                     c.volume.as_deref().unwrap_or_default()
                 ))
             } else if coming.iter().any(|w| w.covers(c)) {
-                Some("Downloading in a torrent".to_owned())
+                Some("Downloading as a torrent".to_owned())
             } else {
                 jobs.get(&c.id).map(|l| match &l.phase {
                     Phase::Queued => "Waiting to save".to_owned(),
@@ -518,7 +522,7 @@ pub(super) fn novel(ui: &mut Ui) -> Value {
         }),
         "contents_open": shown,
         "contents": contents,
-        "toggle_contents": ui.button(if shown { "Back to the text" } else { "Contents" }, novel(NovelAction::Contents)),
+        "toggle_contents": ui.button(if shown { "Back to reading" } else { "Contents" }, novel(NovelAction::Contents)),
         "smaller": ui.button("A−", novel(NovelAction::Font(-1))),
         "bigger": ui.button("A+", novel(NovelAction::Font(1))),
         "prev": ui.button("‹ Previous", r.has_prev().then_some(Action::Reader(ReaderAction::Novel(NovelAction::Prev)))),

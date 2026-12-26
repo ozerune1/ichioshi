@@ -211,7 +211,7 @@ impl App {
                     Ok(path) => {
                         self.set_info(format!("Exported the playlist to {}", path.display()));
                     }
-                    Err(e) if e == "cancelled" => self.set_info("Export cancelled"),
+                    Err(e) if e == "cancelled" => self.set_info("Export canceled"),
                     Err(e) => self.set_error(format!("Export failed: {e}")),
                 }
             }

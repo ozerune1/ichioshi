@@ -109,7 +109,7 @@ impl Playlist {
             Ok(())
         })();
         if let Err(e) = result {
-            tracing::warn!("could not save {}: {e:#}", self.file.display());
+            tracing::warn!("couldn't save {}: {e:#}", self.file.display());
         }
     }
 }

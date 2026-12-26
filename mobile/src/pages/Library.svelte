@@ -143,8 +143,8 @@
       {/if}
     {:else}
       <p class="small hint">
-        <span class="muted">To filter by Watching, Completed and the rest, and keep dropped shows off the calendar:</span>
-        <button class="link" onclick={signIn}>sign in to AniList or MyAnimeList</button>
+        <button class="link" onclick={signIn}>Sign in to AniList or MyAnimeList</button>
+        <span class="muted">to filter by status and hide dropped shows from the calendar.</span>
       </p>
     {/if}
 

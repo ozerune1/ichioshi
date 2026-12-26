@@ -387,7 +387,7 @@ pub async fn download(
     }
     let info: Value = serde_json::from_slice(&json).context("yt-dlp's answer")?;
     let Some(ids) = pick(&info) else {
-        bail!("it has no video that can play here");
+        bail!("it has no video Ichioshi can play");
     };
     // How big each is (to say how far along it all is).
     let sizes: Vec<f64> = ids

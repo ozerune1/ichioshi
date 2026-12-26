@@ -310,7 +310,7 @@ impl Manager {
             .map_err(anyhow::Error::from)
             .and_then(|bytes| crate::fsutil::write_private(&self.dir.join("jobs.json"), &bytes));
         if let Err(e) = result {
-            tracing::warn!("could not save the debrid downloads: {e:#}");
+            tracing::warn!("couldn't save the debrid downloads: {e:#}");
         }
     }
 
@@ -336,7 +336,7 @@ impl Manager {
         let path = self.torrent_path(&info_hash);
         std::fs::create_dir_all(path.parent().unwrap())?;
         std::fs::write(&path, &listing.torrent_bytes)
-            .with_context(|| format!("could not save {}", path.display()))?;
+            .with_context(|| format!("couldn't save {}", path.display()))?;
         let files: Vec<JobFile> = listing
             .files
             .iter()
@@ -526,7 +526,7 @@ impl Manager {
             self.rt.spawn(async move {
                 if let Err(e) = client.delete(&remote).await {
                     tracing::warn!(
-                        "could not delete the torrent from {}: {e:#}",
+                        "couldn't delete the torrent from {}: {e:#}",
                         client.provider.name()
                     );
                 }
@@ -914,7 +914,7 @@ impl Manager {
             1 => Err(failed.remove(0)),
             n => {
                 let first = failed.remove(0);
-                Err(first.context(format!("{n} files failed; the first")))
+                Err(first.context(format!("{n} files failed. The first error")))
             }
         }
     }
@@ -1103,7 +1103,7 @@ impl std::error::Error for Permanent {}
 /// Adding a torrent fails for reasons like limits or a bad torrent, which
 /// retrying won't fix; a bad key stays a bad key.
 fn permanent_unless_key(e: anyhow::Error) -> anyhow::Error {
-    if e.downcast_ref::<BadKey>().is_some() || e.to_string().contains("could not reach") {
+    if e.downcast_ref::<BadKey>().is_some() || e.to_string().contains("couldn't reach") {
         e
     } else {
         Permanent::error(format!("{e:#}"))
@@ -1175,7 +1175,7 @@ pub(crate) async fn fetch(
         let mut resp = req
             .send()
             .await
-            .context("could not reach the download server")?;
+            .context("couldn't reach the download server")?;
         let status = resp.status();
         let resumed = status == reqwest::StatusCode::PARTIAL_CONTENT
             && resp
@@ -1282,7 +1282,7 @@ pub(crate) async fn fetch(
     }
     tokio::fs::rename(&part, dest)
         .await
-        .with_context(|| format!("could not finish {}", dest.display()))?;
+        .with_context(|| format!("couldn't finish {}", dest.display()))?;
     progress(len, 0.0);
     Ok(())
 }

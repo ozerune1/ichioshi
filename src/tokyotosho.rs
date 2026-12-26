@@ -84,7 +84,7 @@ pub async fn peers(client: &reqwest::Client, tosho_id: u64) -> Result<Option<Pee
         &[("id", id.as_str())],
     )
     .await
-    .context("could not load the TokyoTosho entry")?;
+    .context("couldn't load the TokyoTosho entry")?;
     Ok(parse_peers(&body))
 }
 
@@ -94,7 +94,7 @@ async fn get(client: &reqwest::Client, url: &str, query: &[(&str, &str)]) -> Res
         .query(query)
         .send()
         .await
-        .context("could not reach TokyoTosho")?;
+        .context("couldn't reach TokyoTosho")?;
     let status = resp.status();
     let body = resp
         .text()

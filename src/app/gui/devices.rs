@@ -97,7 +97,7 @@ impl Gui {
                                 Some(dev(DevicesAction::Show(Role::Send)))
                             ),
                             secondary(
-                                "Show a code to get accounts here",
+                                "Show a code to get another device's accounts",
                                 Some(dev(DevicesAction::Show(Role::Get)))
                             ),
                         ]
@@ -140,15 +140,12 @@ impl Gui {
     fn sync_section(&self) -> Element<'_, Message> {
         let s = &self.app.devices.sync;
         let mut c = column![
-            text("Through your Google Drive")
-                .size(15)
-                .font(semi())
-                .color(ink()),
+            text("With Google Drive").size(15).font(semi()).color(ink()),
             weak(
-                "Your accounts stay in sync on every device signed in here. They're kept in your \
-                 Drive's hidden app folder, encrypted with a passphrase only you know (it's never \
-                 sent or saved). Signing out on one device doesn't sign out the others. Usenet \
-                 providers use a password, so they can only be copied with a code."
+                "Keeps your accounts in sync between your devices. They're stored in your \
+                 Drive's hidden app folder, encrypted with a passphrase only you know (it's \
+                 never sent or saved). Signing out on one device doesn't sign out the others. \
+                 Usenet providers use passwords, so they can only be copied with a code."
             ),
         ]
         .spacing(10);

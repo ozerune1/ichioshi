@@ -247,7 +247,7 @@ pub async fn search_in(
         ])
         .send()
         .await
-        .with_context(|| format!("could not reach {name}"))?
+        .with_context(|| format!("couldn't reach {name}"))?
         .error_for_status()
         .with_context(|| format!("{name} search failed"))?;
     let body = resp
@@ -309,7 +309,7 @@ pub async fn fetch_torrent(client: &reqwest::Client, t: TorrentId) -> Result<Vec
         .get(&url)
         .send()
         .await
-        .with_context(|| format!("could not reach {url}"))?;
+        .with_context(|| format!("couldn't reach {url}"))?;
     let status = resp.status();
     if !status.is_success() {
         bail!("{name} returned HTTP {status} for {url}");

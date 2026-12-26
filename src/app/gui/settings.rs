@@ -116,7 +116,7 @@ impl Gui {
                 .push(self.player_settings())
                 .push(group(
                     "Controller",
-                    "A bigger layout for Steam Deck and gamepads. Navigate with the d-pad, with \
+                    "A larger layout for Steam Deck and gamepads, with d-pad navigation and \
                      button labels along the bottom.",
                     super::controller::settings(self),
                 ))
@@ -155,11 +155,11 @@ impl Gui {
             return group(
                 "Library",
                 if DESKTOP {
-                    "Your library is on your servers. The library on this computer is kept as it \
-                     was for when you switch back."
+                    "You're using the library on your servers. The one on this computer stays as \
+                     it is for when you switch back."
                 } else {
-                    "Your library is on your servers. The library on this phone is kept as it was \
-                     for when you switch back."
+                    "You're using the library on your servers. The one on this phone stays as it \
+                     is for when you switch back."
                 },
                 column![mode, self.servers_settings(), self.finished_setting()].spacing(14),
             );
@@ -209,7 +209,7 @@ impl Gui {
     fn adult_settings(&self) -> Element<'_, Message> {
         group(
             "18+",
-            "Hidden unless you turn them on.",
+            "18+ titles are hidden unless you turn this on.",
             column![
                 check("Show 18+", self.app.settings.adult, |on| edit(move |g| g
                     .app
@@ -220,7 +220,7 @@ impl Gui {
                         self.app.settings.adult_lists,
                         |on| edit(move |g| g.app.settings.adult_lists = on)
                     ),
-                    "Off: watching or reading them doesn't change your lists.".into()
+                    "When off, watching or reading them doesn't change your lists.".into()
                 ),
             ]
             .spacing(14),
@@ -235,8 +235,8 @@ impl Gui {
                 check("Use torrents", self.app.settings.torrents, |on| edit(
                     move |g| g.app.settings.torrents = on
                 )),
-                "Off: episodes only come from direct downloads (original release files first). On: \
-                 torrents first, then direct downloads."
+                "When on, Ichioshi tries torrents first, then direct downloads. When off, it \
+                 only uses direct downloads (original release files first)."
                     .into()
             ),
             row![
@@ -377,8 +377,8 @@ impl Gui {
                         dot(green()),
                         body(p.label().to_owned()),
                         weak(format!(
-                            "{} connections{}",
-                            p.connections,
+                            "{}{}",
+                            crate::app::counted(p.connections, "connection"),
                             if p.backup { " · backup" } else { "" }
                         )),
                     ]
@@ -571,8 +571,8 @@ impl Gui {
                             g.app.tracking.save();
                         })
                     ),
-                    "Titles you'd planned, paused or dropped change to watching. Finishing the \
-                     last episode marks the title completed."
+                    "Titles that were planned, on hold or dropped change to watching. Finishing \
+                     the last episode marks the title completed."
                         .into()
                 ),
             ]
@@ -958,8 +958,8 @@ impl Gui {
         }
         let games = group(
             "Windows games",
-            "What runs Windows games from GOG: Wine, or Proton (from Steam, or a community build \
-             such as GE or CachyOS). You can change it on a game's page.",
+            "Windows games from GOG run with Wine or Proton (from Steam, or a community build \
+             such as GE or CachyOS). You can change this on a game's page.",
             self.runner_settings(),
         );
         column![player, games].spacing(18).into()
@@ -1173,7 +1173,7 @@ fn vpn_status<'a>(status: &Status) -> Element<'a, Message> {
                 }
             };
             column![
-                text(format!("✓ Connected through {interface} ({ip})"))
+                text(format!("✓ Connected: {interface} ({ip})"))
                     .size(13)
                     .color(green()),
                 text(line).size(13).color(color),

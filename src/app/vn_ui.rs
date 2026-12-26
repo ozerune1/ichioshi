@@ -1044,8 +1044,8 @@ impl VnState {
     /// stores not yet answered).
     pub(super) fn sales_finding(&self) -> String {
         match self.sales_coming.waiting.as_slice() {
-            [] => "Finding sales…".into(),
-            waiting => format!("Finding sales (checking {})…", waiting.join(", ")),
+            [] => "Looking for sales…".into(),
+            waiting => format!("Looking for sales (checking {})…", waiting.join(", ")),
         }
     }
 
@@ -5349,8 +5349,7 @@ impl App {
             return;
         };
         let how = Use::Patch(format!("patchmoe:{}", patch.file_name()), dir);
-        let _progress =
-            self.vn_download_started(id, "patch.moe", "Downloading through the browser…");
+        let _progress = self.vn_download_started(id, "patch.moe", "Downloading in the browser…");
         self.spawn(async move {
             let result = async {
                 let store = set_up.folder.join(".downloads");

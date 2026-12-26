@@ -682,9 +682,12 @@ impl Gui {
             );
         }
         lines = lines.push(
-            text(format!("{episodes} episodes in the library"))
-                .size(11)
-                .color(faint()),
+            text(format!(
+                "{} in your library",
+                crate::app::counted(episodes, "episode")
+            ))
+            .size(11)
+            .color(faint()),
         );
         let status = container(lines)
             .padding(12)
@@ -719,20 +722,20 @@ impl Gui {
             return (accent(), "Sharing the episode with your party".into());
         }
         if let Some(service) = a.debrid.service() {
-            return (accent(), format!("Downloads through {service}"));
+            return (accent(), format!("Downloads via {service}"));
         }
         let local = !a.debrid.config.enabled;
         match &a.engine {
-            EngineState::Off => (muted(), "Ready · nothing seeded".into()),
+            EngineState::Off => (muted(), "Ready · not seeding".into()),
             EngineState::WaitingForVpn(_) => (gold(), "Connecting to the VPN…".into()),
             EngineState::Ready(_) if local && a.vpn.waiting.is_some() => {
                 (gold(), "Torrents are waiting for the VPN".into())
             }
             EngineState::Starting => (gold(), "Starting the torrent engine…".into()),
             EngineState::Ready(_) if a.vpn.config.enabled => {
-                (green(), "Ready · through the VPN".into())
+                (green(), "Ready · using the VPN".into())
             }
-            EngineState::Ready(_) => (green(), "Ready · nothing seeded".into()),
+            EngineState::Ready(_) => (green(), "Ready · not seeding".into()),
             EngineState::Failed(_) => (red(), "The torrent engine failed".into()),
         }
     }
@@ -771,8 +774,9 @@ impl Gui {
         let title = page_title(
             "Library",
             format!(
-                "{} series · {episodes} episodes · {}",
+                "{} series · {} · {}",
                 a.library.series.len(),
+                crate::app::counted(episodes, "episode"),
                 fmt_bytes(bytes)
             ),
         );
@@ -809,8 +813,8 @@ impl Gui {
                     .color(ink()),
                 weak("Search for an anime, then add it or download episodes."),
                 weak(
-                    "Releases come from SeaDex's top picks (releases.moe). For anime SeaDex \
-                     doesn't cover, they come from the best-ranked release group on Nyaa."
+                    "Ichioshi uses SeaDex's top picks (releases.moe), or the best-ranked release \
+                     group on Nyaa for anime SeaDex doesn't cover."
                 ),
                 gap(8.0),
                 primary(
@@ -1019,8 +1023,8 @@ impl Gui {
                 (
                     match (have, total) {
                         (0, _) => "No episodes yet".to_owned(),
-                        (n, Some(t)) => format!("{n} of {t} episodes"),
-                        (n, None) => format!("{n} episodes"),
+                        (n, Some(t)) => format!("{n} of {}", crate::app::counted(t, "episode")),
+                        (n, None) => crate::app::counted(n, "episode"),
                     },
                     muted(),
                 ),
@@ -1149,8 +1153,8 @@ impl Gui {
         };
         let meta = match (have, total) {
             (0, _) => "No episodes yet".to_owned(),
-            (n, Some(t)) => format!("{n} of {t} episodes"),
-            (n, None) => format!("{n} episodes"),
+            (n, Some(t)) => format!("{n} of {}", crate::app::counted(t, "episode")),
+            (n, None) => crate::app::counted(n, "episode"),
         };
         let state = if stats.is_some_and(|s| s.downloading) {
             text("Downloading").size(12).color(green())

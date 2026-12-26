@@ -41,8 +41,8 @@ pub(super) fn playlist(ui: &mut Ui, pp: &PlaylistPage) -> Value {
             "muted",
         ),
         said(
-            "Episodes in the order you want them. Google Drive gets them as separate files. \
-             Exporting makes a zip named after the date and time, containing a folder of numbered \
+            "Your episodes, in the order you want. Google Drive gets them as separate files. \
+             Exporting creates a zip named after the date and time, with a folder of numbered \
              files (“1) title”).",
             "faint",
         ),
@@ -343,7 +343,7 @@ pub(super) fn remux(ui: &mut Ui, rp: &RemuxPage) -> Value {
         },
     ));
     items.push(said(
-        format!("{note}. Files are named “<title> - 01.mkv” and titled the same."),
+        format!("{note}. File names and title tags use “<title> - 01”."),
         "faint",
     ));
     items.push(field(
@@ -449,7 +449,7 @@ pub(super) fn remux(ui: &mut Ui, rp: &RemuxPage) -> Value {
             if candidates.len() > 1 {
                 tracks.push(said(
                     format!(
-                        "{} has {} tracks; keep:",
+                        "{} has {} tracks. Keep:",
                         language_name(lang),
                         candidates.len()
                     ),
@@ -559,7 +559,7 @@ pub(super) fn remux(ui: &mut Ui, rp: &RemuxPage) -> Value {
             Some(FileState::Done) => said("Done", "good"),
             Some(FileState::Failed(e)) => said(format!("Failed: {e}"), "error"),
             Some(FileState::Skipped(why)) => said(format!("Skipped: {why}"), "warn"),
-            Some(FileState::Cancelled) => said("Cancelled", "muted"),
+            Some(FileState::Cancelled) => said("Canceled", "muted"),
             None => match item.problem() {
                 Some(p) => said(format!("Will skip: {p}"), "warn"),
                 None if !item.notes.is_empty() => said(item.notes.join("; "), "warn"),

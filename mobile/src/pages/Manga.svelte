@@ -99,7 +99,7 @@
             {#if c.saved}<span class="cs saved">{c.saved}</span>{/if}
           </button>
           {#if c.save}<button class="save" onclick={() => press(c.save)} aria-label="Save">↓</button>{/if}
-          {#if c.delete}<button class="save del" onclick={() => press(c.delete)} aria-label="Delete it from this phone">🗑</button>{/if}
+          {#if c.delete}<button class="save del" onclick={() => press(c.delete)} aria-label="Delete from this phone">🗑</button>{/if}
         </div>
       {/each}
     </div>

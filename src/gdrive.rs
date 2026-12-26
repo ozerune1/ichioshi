@@ -266,7 +266,7 @@ async fn wait_for_code(listener: &TcpListener, state: &str, cancel: &AtomicBool)
             match (query.get("code"), query.get("error"), query.get("state")) {
                 (_, Some(error), Some(s)) if s == state => (
                     "200 OK",
-                    "Sign-in was cancelled. You can close this tab.",
+                    "Sign-in was canceled. You can close this tab.",
                     Some(Err(anyhow!("Google sign-in didn't complete ({error})"))),
                 ),
                 (Some(code), None, Some(s)) if s == state => (
@@ -327,7 +327,7 @@ async fn post_form<T: DeserializeOwned>(
         .body(body)
         .send()
         .await
-        .context("could not reach Google")?;
+        .context("couldn't reach Google")?;
     let status = resp.status();
     let text = resp.text().await?;
     if status.is_success() {
@@ -478,7 +478,7 @@ impl Drive {
                 .bearer_auth(self.token().await?)
                 .send()
                 .await
-                .context("could not reach Google Drive")?;
+                .context("couldn't reach Google Drive")?;
             if resp.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
                 *self.access.lock().unwrap() = None;
                 continue;
@@ -646,7 +646,7 @@ impl Drive {
                 .json(&json!({ "name": name, "mimeType": FOLDER_MIME, "parents": [parent_id] }))
                 .send()
                 .await
-                .context("could not reach Google Drive")?;
+                .context("couldn't reach Google Drive")?;
             // A rejected access token gets one refresh before giving up.
             if resp.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
                 *self.access.lock().unwrap() = None;
@@ -684,7 +684,7 @@ impl Drive {
                 .json(&json!({ "name": name, "parents": [folder_id] }))
                 .send()
                 .await
-                .context("could not reach Google Drive")?;
+                .context("couldn't reach Google Drive")?;
             // A rejected access token gets one refresh before giving up.
             if resp.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
                 *self.access.lock().unwrap() = None;
@@ -792,7 +792,7 @@ impl Drive {
             let resp = make(&self.token().await?)
                 .send()
                 .await
-                .context("could not reach Google Drive")?;
+                .context("couldn't reach Google Drive")?;
             if resp.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
                 *self.access.lock().unwrap() = None;
                 continue;

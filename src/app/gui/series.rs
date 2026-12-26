@@ -446,7 +446,7 @@ impl Gui {
             );
             buttons = buttons.push(with_tip(
                 secondary(
-                    format!("↓  Send the release to {to}"),
+                    format!("↓  Send release to {to}"),
                     (ready && !busy).then(|| act(Action::DownloadEpisodes(Vec::new()))),
                 ),
                 format!(
@@ -512,10 +512,8 @@ impl Gui {
     /// says.
     pub(super) fn lists_panel(&self, id: u64) -> Element<'_, Message> {
         if !self.app.may_list(id) {
-            return weak(
-                "Kept off your lists because it's 18+ (change this in Settings › 18+ anime).",
-            )
-            .into();
+            return weak("Kept off your lists because it's 18+ (change this in Settings › 18+).")
+                .into();
         }
         let t = &self.app.tracking;
         // Anime are watched, manga read.
@@ -757,7 +755,7 @@ impl Gui {
                     watched: !done,
                 }),
                 if done {
-                    "Watched: tap to mark it not watched"
+                    "Mark as not watched"
                 } else {
                     "Mark as watched"
                 },
@@ -813,7 +811,7 @@ impl Gui {
             middle = middle.push(
                 row![
                     container(bar((w.position / w.duration) as f32, accent(), 3.0)).width(200),
-                    text(format!("Watched to {}", clock(w.position)))
+                    text(format!("Watched up to {}", clock(w.position)))
                         .size(11)
                         .color(faint())
                 ]
@@ -874,7 +872,7 @@ impl Gui {
                     .into()
             } else if !playable {
                 with_tip(
-                    text("Not in Jellyfin").size(12).color(faint()).into(),
+                    text("Not on Jellyfin").size(12).color(faint()).into(),
                     "Jellyfin hasn't found the file yet, or you're not signed in to Jellyfin"
                         .into(),
                 )
@@ -1558,7 +1556,8 @@ impl Gui {
                             .font(semi())
                             .color(ink()),
                         weak(format!(
-                            "It'll be stored in {}. Downloading an episode also adds it.",
+                            "It'll be saved in {}. Downloading an episode also adds it to your \
+                             library.",
                             folder.display()
                         )),
                     ]
@@ -1578,7 +1577,7 @@ impl Gui {
         if count > 0 {
             let done = count.saturating_sub(stats.pending);
             languages = languages.push(weak(if stats.pending > 0 {
-                format!("Default tracks set on {done} of {count} episodes; setting the rest…")
+                format!("Setting default tracks… {done} of {count} episodes done.")
             } else if count == 1 {
                 "Default tracks set. You can still switch to any other track.".to_owned()
             } else {
@@ -1626,7 +1625,7 @@ impl Gui {
             return row![
                 badge("Offline ✓", green()),
                 small(
-                    "Remove copy",
+                    "Remove offline copy",
                     Some(offline(OfflineAction::Remove { id, episode: n }))
                 ),
             ]
@@ -1950,7 +1949,7 @@ pub(super) fn lang_editor<'a>(
     .spacing(8);
     if prefs.subtitles.is_some() {
         c = c.push(row_of(
-            "Kind",
+            "Subtitle type",
             dropdown(kinds, Some(Kind(prefs.sub_type)), move |k| {
                 f3(LangPrefs {
                     sub_type: k.0,

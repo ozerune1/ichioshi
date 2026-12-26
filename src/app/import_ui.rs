@@ -152,7 +152,7 @@ impl App {
                     files.push((c.clone(), episodes));
                 }
                 if files.is_empty() {
-                    self.set_error("Pick the files to import (and their episodes)");
+                    self.set_error("Choose which files to import, and their episodes");
                     return;
                 }
                 i.busy = true;

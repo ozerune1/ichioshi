@@ -214,7 +214,7 @@ async fn anilist(client: &reqwest::Client, q: &str, variables: Value) -> Result<
         .json(&crate::seadex::anilist_body(q, variables))
         .send()
         .await
-        .context("could not reach AniList")?;
+        .context("couldn't reach AniList")?;
     let status = resp.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         bail!("AniList is busy; try again in a minute");
@@ -650,7 +650,7 @@ async fn page_text(client: &reqwest::Client, url: &str) -> Result<String> {
         .get(url)
         .send()
         .await
-        .context("could not reach MyAnimeList")?;
+        .context("couldn't reach MyAnimeList")?;
     let status = resp.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         bail!("MyAnimeList is busy; try again in a minute");

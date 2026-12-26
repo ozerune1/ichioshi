@@ -174,7 +174,7 @@ struct Watch {
 /// A video, as Niconico's watch API has it for a guest.
 async fn watch(http: &reqwest::Client, id: &str) -> Result<Watch> {
     if !plain_id(id) {
-        bail!("that isn't one of Niconico's videos");
+        bail!("that isn't a Niconico video");
     }
     let resp = as_its_pages(
         http.get(format!("{}/api/watch/v3_guest/{id}", hosts().www))
@@ -411,7 +411,7 @@ pub async fn stream(http: &reqwest::Client, id: &str) -> Result<Stream> {
     else {
         bail!("{SITE} gave no stream for this");
     };
-    let master = url::Url::parse(master).context("Niconico's stream address isn't one")?;
+    let master = url::Url::parse(master).context("Niconico sent an invalid stream address")?;
     let mut req = http
         .get(master.clone())
         .header(reqwest::header::USER_AGENT, AGENT)

@@ -837,7 +837,10 @@ mod tests {
         };
         assert_eq!(
             saves_text(&app, &mut handles),
-            Some(("Saves: synced with GOG when GOG does".into(), 0))
+            Some((
+                "Saves will sync with GOG if it supports this game".into(),
+                0
+            ))
         );
         let mut state = crate::vn::saves::State {
             asked: 1,

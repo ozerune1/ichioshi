@@ -1587,8 +1587,12 @@ pub async fn nhentai_details(
         .as_i64()
         .and_then(|t| chrono::DateTime::from_timestamp(t, 0));
     about.push(match when {
-        Some(t) => format!("{pages} pages · uploaded {}", t.format("%Y-%m-%d")),
-        None => format!("{pages} pages"),
+        Some(t) => format!(
+            "{} · uploaded {}",
+            crate::app::counted(pages, "page"),
+            t.format("%Y-%m-%d")
+        ),
+        None => crate::app::counted(pages, "page"),
     });
     let mut staff: Vec<(String, String)> = tags("artist")
         .into_iter()

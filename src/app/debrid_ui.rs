@@ -37,7 +37,7 @@ impl DebridState {
 
     pub(super) fn save(&self) {
         if let Err(e) = self.config.save(&self.file) {
-            tracing::warn!("could not save {}: {e:#}", self.file.display());
+            tracing::warn!("couldn't save {}: {e:#}", self.file.display());
         }
         self.manager.set_keys(self.config.keys.clone());
     }

@@ -131,7 +131,7 @@
       {#if b.languages}
         <button class="check" onclick={() => press(b.languages.toggle)}>
           <span class="tick" class:on={b.languages.own}>{b.languages.own ? "✓" : ""}</span>
-          Different languages for this series
+          Use different languages for this series
         </button>
         {#if b.languages.menus}
           <div class="langs"><Form items={b.languages.menus} /></div>
@@ -167,7 +167,7 @@
             <span class="title">{e.title}
               {#if e.filler}<span class="badge gold">Filler</span>{/if}
               {#if e.recap}<span class="badge">Recap</span>{/if}
-              {#if e.listed}<span class="badge green" title="Watched, as your lists say">{e.listed}</span>{/if}
+              {#if e.listed}<span class="badge green" title="Watched, according to your lists">{e.listed}</span>{/if}
             </span>
             {#if e.tags.length}
               <span class="rtags">{#each e.tags as t}<span class="rt {t.tone}">{t.label}</span>{/each}</span>

@@ -51,11 +51,11 @@ impl Gui {
         } else {
             column![
                 weak(
-                    "Sonarr (series) and Radarr (films) manage your anime and download it with \
+                    "Sonarr (series) and Radarr (movies) manage your anime and download it with \
                      their download client. Choosing a release here sends it to them. Jellyfin \
                      streams your anime and remembers what you've watched. Titles are matched to \
-                     AniList with the community anime-lists mapping, so each season (or part of a \
-                     split-cour season) is a separate anime with separate episode numbers."
+                     AniList with the community anime-lists mapping, so each season (or part of \
+                     a split-cour season) is a separate anime with its own episode numbers."
                 ),
                 self.jellyfin_settings(),
                 row![
@@ -177,8 +177,8 @@ impl Gui {
             Kind::Radarr => &s.config.radarr,
         };
         let (what, port) = match kind {
-            Kind::Sonarr => ("Series: where they're kept, and downloading them.", 8989),
-            Kind::Radarr => ("Films: where they're kept, and downloading them.", 7878),
+            Kind::Sonarr => ("Manages and downloads series.", 8989),
+            Kind::Radarr => ("Manages and downloads movies.", 7878),
         };
         let id = |f: &str| format!("{}-{f}", kind.name().to_lowercase());
         let set_url = move |v: String| edit(move |g| account_mut(g, kind).url = v.clone());
@@ -199,7 +199,7 @@ impl Gui {
                     set_url,
                 ),
                 pasteable(
-                    field("API key (in its Settings → General)", &account.api_key)
+                    field("API key (in its Settings › General)", &account.api_key)
                         .id(id("key"))
                         .secure(true)
                         .on_input(set_key)
@@ -373,7 +373,7 @@ impl Gui {
                     format!("Season {season}")
                 },
             ),
-            ArrRef::Radarr { .. } => (Kind::Radarr, "Film".to_owned()),
+            ArrRef::Radarr { .. } => (Kind::Radarr, "Movie".to_owned()),
         };
         let account = match kind {
             Kind::Sonarr => &s.config.sonarr,
@@ -413,7 +413,7 @@ impl Gui {
         .spacing(8);
         if r.jellyfin.is_none() && self.app.servers.config.jellyfin.signed_in() {
             c = c.push(weak(
-                "Not in Jellyfin yet. It'll appear after Jellyfin's next library scan.",
+                "Not on Jellyfin yet. It'll appear after Jellyfin's next library scan.",
             ));
         }
         let missing = r.episodes.values().filter(|e| e.file.is_none()).count();

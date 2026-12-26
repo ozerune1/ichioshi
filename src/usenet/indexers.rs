@@ -276,7 +276,7 @@ impl Indexers {
                 .timeout(Duration::from_secs(60))
                 .send()
                 .await
-                .with_context(|| format!("could not reach {name}"))?;
+                .with_context(|| format!("couldn't reach {name}"))?;
             if matches!(resp.status().as_u16(), 404 | 410) {
                 continue;
             }

@@ -188,7 +188,7 @@ impl App {
         }
         sync.busy = true;
         let mut state = sync.state.clone();
-        self.set_info("Syncing saves through Google Drive…");
+        self.set_info("Syncing saves with Google Drive…");
         let http = self.http.clone();
         let device = super::devices_ui::device_name();
         let install = game.dir.clone();
@@ -271,17 +271,17 @@ impl App {
                 }
                 if done.replaced > 0 {
                     self.set_info(format!(
-                        "{} saves on this device were replaced by newer ones from your other \
-                         device. The old ones are kept (see the game's page)",
-                        done.replaced
+                        "Newer saves from your other device replaced {} on this one. The old \
+                         ones are backed up (see the game's page)",
+                        crate::app::counted(done.replaced, "file")
                     ));
                 } else if done.up + done.down > 0 {
                     self.set_info(format!(
-                        "Saves synced through Google Drive ({} up, {} down)",
+                        "Saves synced with Google Drive ({} up, {} down)",
                         done.up, done.down
                     ));
                 } else {
-                    self.set_info("Saves synced through Google Drive");
+                    self.set_info("Saves synced with Google Drive");
                 }
             }
             Ok(Outcome::Ask(n)) => {
@@ -293,7 +293,7 @@ impl App {
             }
             Err(e) => {
                 state.error = e.clone();
-                self.set_error(format!("Couldn't sync saves through Google Drive: {e}"));
+                self.set_error(format!("Couldn't sync saves with Google Drive: {e}"));
             }
         }
         // Played next: synced after it closes (or when Ichioshi next can).
@@ -383,25 +383,25 @@ impl App {
             ));
         }
         if s.busy {
-            return Some(("Syncing saves through Google Drive…".to_owned(), Vec::new()));
+            return Some(("Syncing saves with Google Drive…".to_owned(), Vec::new()));
         }
         if let Some(n) = st.ask {
             return Some((
                 format!(
                     "This device and Google Drive have different saves for this game ({n} {}). \
-                     Which do you want to keep? If you keep Drive's, this device's saves are \
-                     backed up first.",
+                     Which do you want to keep? If you keep the Google Drive saves, this \
+                     device's saves are backed up first.",
                     if n == 1 { "file" } else { "files" }
                 ),
                 vec![
-                    ("Keep Drive's", d(DriveDo::Keep(Keep::Drive))),
-                    ("Keep this device's", d(DriveDo::Keep(Keep::Here))),
+                    ("Keep Google Drive saves", d(DriveDo::Keep(Keep::Drive))),
+                    ("Keep this device's saves", d(DriveDo::Keep(Keep::Here))),
                 ],
             ));
         }
         if st.too_big && !st.big_ok {
             return Some((
-                format!("Saves not synced through Google Drive: {}", st.error),
+                format!("Saves not synced with Google Drive: {}", st.error),
                 vec![
                     ("Sync anyway", d(DriveDo::Big)),
                     ("Stop syncing saves", d(DriveDo::Off)),
@@ -410,11 +410,11 @@ impl App {
         }
         let mut said = if st.synced > 0 {
             format!(
-                "Saves synced through Google Drive · {}",
+                "Saves synced with Google Drive · {}",
                 ago(now() - st.synced)
             )
         } else {
-            "Saves: synced through Google Drive before it starts and after it closes".to_owned()
+            "Saves sync with Google Drive before the game starts and after it closes".to_owned()
         };
         if !st.error.is_empty() {
             said.push_str(&format!(" · Couldn't sync: {}", st.error));
@@ -425,9 +425,9 @@ impl App {
         ];
         if st.replaced > 0 && st.kept.is_some() {
             said.push_str(&format!(
-                " · {} saves on this device were replaced by newer ones from another device (the \
-                 old ones are kept in Ichioshi's folder)",
-                st.replaced
+                " · Newer saves from another device replaced {} on this one (the old ones are \
+                 backed up in Ichioshi's folder)",
+                crate::app::counted(st.replaced, "file")
             ));
             if !cfg!(target_os = "android") {
                 buttons.push(("Show backed-up saves", d(DriveDo::ShowKept)));
@@ -443,6 +443,6 @@ fn ago(secs: i64) -> String {
         ..60 => "just now".into(),
         60..3600 => format!("{} min ago", secs / 60),
         3600..86400 => format!("{} h ago", secs / 3600),
-        _ => format!("{} days ago", secs / 86400),
+        _ => format!("{} ago", crate::app::counted(secs / 86400, "day")),
     }
 }

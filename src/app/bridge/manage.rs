@@ -44,7 +44,7 @@ fn event_name(kind: &str) -> &str {
         "episodeFileDeleted" | "movieFileDeleted" => "File deleted",
         "episodeFileRenamed" | "movieFileRenamed" => "File renamed",
         "downloadIgnored" => "Ignored",
-        "seriesFolderImported" => "Imported from the folder",
+        "seriesFolderImported" => "Imported from folder",
         other => other,
     }
 }
@@ -76,7 +76,7 @@ pub(super) fn panel(ui: &mut Ui, m: &Manage) -> Value {
             }
             _ => format!("season {s}"),
         },
-        (None, None) => "film".into(),
+        (None, None) => "movie".into(),
     };
     let mut links = Vec::new();
     if let Some(slug) = record.and_then(|r| r["titleSlug"].as_str()) {
@@ -174,7 +174,7 @@ fn overview(ui: &mut Ui, m: &Manage, remote: Option<&Remote>) -> Vec<Value> {
             ui,
             match m.kind {
                 Kind::Sonarr => "Monitor this series",
-                Kind::Radarr => "Monitor this film",
+                Kind::Radarr => "Monitor this movie",
             },
             monitored,
             |app, on| app.perform(Action::Manage(ManageAction::SetMonitored(on))),
@@ -231,7 +231,7 @@ fn overview(ui: &mut Ui, m: &Manage, remote: Option<&Remote>) -> Vec<Value> {
         idle.then_some(Action::Manage(ManageAction::PreviewRenames)),
     ));
     row.push(ui.button(
-        "Import by hand…",
+        "Manual import…",
         Some(Action::Import(crate::app::import_ui::ImportAction::Open {
             kind: m.kind,
             owner: m.owner,
@@ -481,7 +481,7 @@ fn releases(ui: &mut Ui, m: &Manage) -> Vec<Value> {
     let what = match m.looking {
         Looking::Season => format!("season {}", m.season.unwrap_or(0)),
         Looking::Episode(n) => format!("episode {n}"),
-        Looking::Film => "the film".into(),
+        Looking::Film => "the movie".into(),
     };
     let mut items = vec![said(
         format!(
@@ -514,8 +514,9 @@ fn releases(ui: &mut Ui, m: &Manage) -> Vec<Value> {
                 }
                 if let Some(s) = r.seeders {
                     facts.push(format!(
-                        "{s} seeders · {} leechers",
-                        r.leechers.unwrap_or(0)
+                        "{} · {}",
+                        crate::app::counted(s, "seeder"),
+                        crate::app::counted(r.leechers.unwrap_or(0), "leecher")
                     ));
                 }
                 if let Some(i) = &r.indexer {

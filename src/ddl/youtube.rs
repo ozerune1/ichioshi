@@ -437,7 +437,7 @@ pub fn error_text(code: i64) -> &'static str {
             "YouTube won't play this video here (blocked by the uploader or in your region); it \
              may still play on YouTube's site"
         }
-        153 => "YouTube's player wasn't told where it's shown (no Referer); it can't play",
+        153 => "YouTube's player couldn't verify the app (no Referer), so it can't play",
         5 => "This web view can't play YouTube's video",
         _ => "YouTube's player couldn't play it",
     }

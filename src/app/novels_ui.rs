@@ -340,7 +340,7 @@ impl App {
                 facts.insert(0, has);
             }
             facts.push(crate::app::fmt_bytes(item.size));
-            facts.push(format!("{} seeders", item.seeders));
+            facts.push(crate::app::counted(item.seeders, "seeder"));
             if item.trusted {
                 facts.push("trusted".into());
             }
@@ -386,7 +386,7 @@ impl App {
             ));
         }
         if !out.is_empty() {
-            said.push(format!("Left out: {}.", out.join(", ")));
+            said.push(format!("Skipped: {}.", out.join(", ")));
         }
         (rows, (!said.is_empty()).then(|| said.join(" ")))
     }

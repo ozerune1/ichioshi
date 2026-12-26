@@ -413,7 +413,7 @@ fn it_waits_for_everyone_to_have_the_episode() {
     send(&mut member, [edit(|g| g.app.page = Page::Party)]);
     wait_for(
         &mut member,
-        "You don't have it yet. Download it from its page.",
+        "You don't have this yet. Download it from its page.",
     );
     send(&mut host, [edit(|g| g.app.page = Page::Party)]);
     assert!(shows_containing(&host, "Starts once"));

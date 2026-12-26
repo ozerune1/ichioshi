@@ -25,8 +25,13 @@ impl Gui {
         let mut tabs = Row::new().spacing(8);
         for site in [Site::AniList, Site::Mal] {
             let label = match d.threads.get(&site) {
-                Some(Loaded::Ready(Some(t))) => format!("{} · {} replies", site.name(), t.replies),
-                Some(Loaded::Ready(None)) => format!("{} · none", site.name()),
+                Some(Loaded::Ready(Some(t))) => format!(
+                    "{} · {} {}",
+                    site.name(),
+                    t.replies,
+                    if t.replies == 1 { "reply" } else { "replies" }
+                ),
+                Some(Loaded::Ready(None)) => format!("{} · no thread", site.name()),
                 _ => site.name().to_owned(),
             };
             tabs = tabs.push(chip(

@@ -376,10 +376,9 @@ impl Gui {
         if let Some(note) = lists_note {
             choices = choices.push(note);
         }
-        choices = choices.push(weak(format!(
-            "Tap to include, tap again for {} without it, and once more to clear.",
-            f.kind.name().to_lowercase()
-        )));
+        choices = choices.push(weak(
+            "Click to include, click again to exclude, and once more to clear.",
+        ));
         if d.narrowed() {
             choices = choices.push(secondary(
                 "Clear choices",

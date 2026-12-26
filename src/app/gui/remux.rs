@@ -87,7 +87,7 @@ impl Gui {
                 row![
                     desktop_layout(space().width(80)),
                     weak(format!(
-                        "{note}. Files are named “<title> - 01.mkv” and titled the same."
+                        "{note}. File names and title tags use “<title> - 01”."
                     ))
                 ]
                 .spacing(10),
@@ -246,7 +246,7 @@ fn track_choice<'a>(
     }
     let total = analysis.files.len();
     let mut c = Column::new().spacing(6).push(weak(format!(
-        "{} has {} tracks; keep:",
+        "{} has {} tracks. Keep:",
         language_name(lang),
         candidates.len()
     )));
@@ -438,7 +438,7 @@ fn episode_table<'a>(rp: &'a RemuxPage, plan: &[PlannedFile]) -> Element<'a, Mes
                 .size(12)
                 .color(gold())
                 .into(),
-            Some(FileState::Cancelled) => weak("Cancelled").into(),
+            Some(FileState::Cancelled) => weak("Canceled").into(),
             None => match item.problem() {
                 Some(p) => text(format!("Will skip: {p}"))
                     .size(12)

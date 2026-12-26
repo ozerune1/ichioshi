@@ -45,7 +45,7 @@
         <span class="caret">{choosing ? "▴" : "▾"}</span>
       </button>
       <button class="check" onclick={() => press(page.vn.on_sale.id)}>
-        <span class="box" class:on={page.vn.on_sale.on}>{page.vn.on_sale.on ? "✓" : ""}</span>On sale at Steam or GOG
+        <span class="box" class:on={page.vn.on_sale.on}>{page.vn.on_sale.on ? "✓" : ""}</span>On sale
       </button>
       {#if choosing}
         <div class="choices">
@@ -106,7 +106,7 @@
         <TriChips options={page.lists} />
         {#if page.lists_note}<p class="faint small">{page.lists_note}</p>{/if}
       {/if}
-      <p class="faint small">Tap to include, tap again for {page.unit} without it, and once more to clear.</p>
+      <p class="faint small">Tap to include, tap again to exclude, and once more to clear.</p>
       {#if page.clear}<button class="link" onclick={() => press(page.clear)}>Clear choices</button>{/if}
     </div>
   {/if}

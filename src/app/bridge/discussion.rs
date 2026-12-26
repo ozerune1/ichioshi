@@ -18,8 +18,13 @@ pub(super) fn view(ui: &mut Ui) -> Value {
         .into_iter()
         .map(|site| {
             let label = match d.threads.get(&site) {
-                Some(Loaded::Ready(Some(t))) => format!("{} · {} replies", site.name(), t.replies),
-                Some(Loaded::Ready(None)) => format!("{} · none", site.name()),
+                Some(Loaded::Ready(Some(t))) => format!(
+                    "{} · {} {}",
+                    site.name(),
+                    t.replies,
+                    if t.replies == 1 { "reply" } else { "replies" }
+                ),
+                Some(Loaded::Ready(None)) => format!("{} · no thread", site.name()),
                 _ => site.name().to_owned(),
             };
             json!({
@@ -79,7 +84,7 @@ fn thread(ui: &mut Ui, d: &Discussion, t: &Thread) -> Value {
     });
     if t.site == Site::AniList {
         out["composer"] = if ui.app.tracking.anilist.is_none() {
-            json!({"signin": "Sign in to AniList (More → Lists) to comment here."})
+            json!({"signin": "Sign in to AniList (More › Lists) to comment here."})
         } else {
             json!({
                 "replying": d.reply_to.as_ref().map(|(_, who)| format!("Replying to {who}")),

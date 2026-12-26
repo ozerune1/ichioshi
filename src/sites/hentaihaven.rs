@@ -226,7 +226,7 @@ fn decipher(secret: &str) -> Result<Token> {
             b = super::web::b64(&String::from_utf8_lossy(&rotated))
                 .context("the player's token isn't base64")?;
         }
-        serde_json::from_slice(&b).context("the player's token isn't what it was")
+        serde_json::from_slice(&b).context("the player's token has changed format")
     };
     // The plugin strips any of "sha512-"'s letters from the start (Python's
     // lstrip); a token that only starts with the prefix comes first.

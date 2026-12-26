@@ -246,7 +246,10 @@ async fn exchange(
                     Ok(None)
                 }
                 Ok(Ok(Some(Line::No { why }))) => bail!("{why}"),
-                Ok(Ok(_)) | Ok(Err(_)) => bail!("the other device didn't confirm that it got them"),
+                Ok(Ok(_)) | Ok(Err(_)) => bail!(
+                    "the other device didn't confirm that it \
+                                                 received them"
+                ),
                 Err(_) => bail!("the other device didn't answer"),
             }
         }
@@ -306,7 +309,7 @@ impl Showing {
                 _ = &mut deadline => {
                     break Err(anyhow!("No device entered the code within 10 minutes"));
                 }
-                _ = &mut cancel => break Err(anyhow!("Cancelled")),
+                _ = &mut cancel => break Err(anyhow!("Canceled")),
                 incoming = self.endpoint.accept() => {
                     let Some(incoming) = incoming else {
                         break Err(anyhow!("The connection closed"));
@@ -538,7 +541,7 @@ mod tests {
         let waiting = tokio::spawn(showing.finish("Desk".into(), Some(json!({})), cancel));
         assert!(connect(&forged, Role::Get, "Eve", None).await.is_err());
         let _ = keep.send(());
-        assert_eq!(waiting.await.unwrap().unwrap_err().to_string(), "Cancelled");
+        assert_eq!(waiting.await.unwrap().unwrap_err().to_string(), "Canceled");
     }
 
     #[tokio::test]

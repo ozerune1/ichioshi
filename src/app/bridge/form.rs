@@ -125,7 +125,7 @@ pub(super) fn lang_menus(
                 )
             })
             .collect();
-        items.push(select(ui, "Kind", kinds));
+        items.push(select(ui, "Subtitle type", kinds));
         items.push(said(prefs.sub_type.help(), "faint"));
     }
     items

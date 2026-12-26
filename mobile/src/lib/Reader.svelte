@@ -177,8 +177,10 @@
       {#if r.mode !== "vertical"}
         <button class="chip" onclick={() => press(r.flip)}>{r.rtl ? "Right to left" : "Left to right"}</button>
       {/if}
-      <button class="chip" onclick={() => press(r.prev_chapter)}>‹ Chapter</button>
-      <button class="chip" onclick={() => press(r.next_chapter)}>Chapter ›</button>
+      <div class="chapters">
+        <button class="chip" onclick={() => press(r.prev_chapter)}>‹ Previous chapter</button>
+        <button class="chip" onclick={() => press(r.next_chapter)}>Next chapter ›</button>
+      </div>
     </div>
   {/if}
 </div>
@@ -201,7 +203,8 @@
   .end, .center { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 40px 20px; text-align: center; }
   .center { flex: 1; }
   .error { color: var(--red); }
-  .tools { display: flex; gap: 8px; overflow-x: auto; padding: 8px 10px calc(env(safe-area-inset-bottom) + 8px); background: color-mix(in srgb, var(--bg) 92%, transparent); flex: none; scrollbar-width: none; }
+  .tools { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 8px 10px calc(env(safe-area-inset-bottom) + 8px); background: color-mix(in srgb, var(--bg) 92%, transparent); flex: none; }
+  .chapters { display: flex; gap: 8px; }
   .chip { flex: none; font: inherit; font-size: 13px; padding: 7px 12px; border-radius: var(--pill, 999px); border: 1px solid var(--line); background: var(--surface); color: var(--muted); white-space: nowrap; }
   .chip.on { background: var(--accent-gradient); color: var(--on-accent); border-color: transparent; }
   .btn { font: inherit; font-size: 15px; padding: 10px 18px; border-radius: var(--r12, 12px); border: 1px solid var(--line); background: var(--surface); color: white; }

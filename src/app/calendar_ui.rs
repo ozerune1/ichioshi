@@ -480,7 +480,7 @@ impl App {
         let full = self.calendar.full;
         let week = self.calendar.week;
         v.whose = if full {
-            "everything airing"
+            "all airing anime"
         } else if self.tracking.any() {
             "anime on your lists (except dropped)"
         } else {
@@ -499,7 +499,7 @@ impl App {
         v.legend = vec![
             (Mark::Seen, "✓ Watched"),
             (Mark::New, "Aired, not watched"),
-            (Mark::Coming, "Still to air"),
+            (Mark::Coming, "Upcoming"),
         ];
         let airing = match self.calendar.weeks.get(&week).map(|(l, _)| l) {
             None | Some(Loaded::Loading) => {
@@ -542,7 +542,7 @@ impl App {
                     badge: follows.then(|| {
                         match mark {
                             Mark::Seen => "✓ Watched",
-                            Mark::Coming => "Still to air",
+                            Mark::Coming => "Upcoming",
                             _ => "Not watched",
                         }
                         .to_owned()
@@ -907,7 +907,7 @@ impl App {
         v.legend = vec![
             (Mark::Seen, "✓ Finished"),
             (Mark::New, "Out, not finished"),
-            (Mark::Coming, "Still to come"),
+            (Mark::Coming, "Upcoming"),
         ];
         let yours = self.calendar_vns();
         if !full && yours.is_empty() {
@@ -975,7 +975,7 @@ impl App {
                     badge: mine.then(|| {
                         match mark {
                             Mark::Seen => "✓ Finished",
-                            Mark::Coming => "Still to come",
+                            Mark::Coming => "Upcoming",
                             _ => "Not finished",
                         }
                         .to_owned()
@@ -1263,12 +1263,7 @@ mod tests {
         );
         app.set_calendar_full(false);
         app.calendar.week = ahead;
-        let coming = said(
-            "Night Tide",
-            "Ep 6 of 12",
-            Mark::Coming,
-            Some("Still to air"),
-        );
+        let coming = said("Night Tide", "Ep 6 of 12", Mark::Coming, Some("Upcoming"));
         assert_eq!(seen(&app), [coming]);
 
         // Manga.
@@ -1305,7 +1300,7 @@ mod tests {
             "Night Tide",
             "Night Tide: Switch",
             Mark::Coming,
-            Some("Still to come"),
+            Some("Upcoming"),
         );
         assert_eq!(seen(&app), [coming]);
     }
