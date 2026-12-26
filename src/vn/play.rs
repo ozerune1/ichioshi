@@ -497,11 +497,18 @@ mod tests {
             system: Some("ja".into()),
             display: None,
         };
-        let status = command(&g, &ways(&prefixes, Some(&runner), &places, &japanese))
-            .unwrap()
-            .command
-            .status()
-            .unwrap();
+        // (Busy for a moment, if another test starts a program just as the
+        // script's written: it has the file open too, until it's started.)
+        let status = loop {
+            let mut start =
+                command(&g, &ways(&prefixes, Some(&runner), &places, &japanese)).unwrap();
+            match start.command.status() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                status => break status.unwrap(),
+            }
+        };
         assert!(status.success());
         let prefix = prefixes.join("1207");
         assert_eq!(

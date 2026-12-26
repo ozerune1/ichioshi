@@ -3694,6 +3694,9 @@ fn library_calendars_mark_what_you_have_seen() {
     );
     send(&mut h, [act(Action::GoLibrary)]);
     assert!(shows(&h, "Library") && shows(&h, "Calendar"));
+    // (Nothing said over the switch: that the torrent engine couldn't
+    // start, where it can't.)
+    h.app.status = None;
     click(&mut h, "Calendar");
     h.app.calendar.week = past;
     h.cal_day = Some(past + chrono::Days::new(2));
@@ -7721,7 +7724,7 @@ fn a_novels_volumes_are_its_ebooks() {
     assert!(folder.starts_with(base.path().join("Novels")));
     assert_eq!(
         h.app.status.as_ref().map(|s| s.text.as_str()),
-        Some("Saving its books from 1 torrent")
+        Some("Saving books from 1 torrent")
     );
     wait_until(&mut h, "the novel's torrent downloading", |g| {
         g.app.engine().is_some_and(|e| {
@@ -9580,8 +9583,11 @@ fn storage_lists_what_the_other_library_has_here() {
     }
     assert!(shows(&h, "Last watched today"), "on the servers' library");
     // Each played from here: the copies from the one after what's watched.
+    // (This library's own, once its episodes are counted.)
     assert!(shows(&h, "▶ Play episode 2") && shows(&h, "▶ Play"));
-    assert!(shows(&h, "▶ Play episode 1"));
+    wait_until(&mut h, "its episodes counted", |g| {
+        shows(g, "▶ Play episode 1")
+    });
     save(&h, &out, "1-local");
 
     // Taken out of this computer's library: the servers' copies stay.
