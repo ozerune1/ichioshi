@@ -63,6 +63,25 @@ pub(super) fn harness(base: &Path, state_dir: &Path) -> Harness {
     Harness { gui, _rt: rt }
 }
 
+/// Nothing's fetched: AniList and Kitsu point nowhere.
+pub(super) struct Offline(#[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>);
+
+impl Offline {
+    pub(super) fn new() -> Self {
+        let guard = crate::mock_http::mocked();
+        *crate::seadex::ANILIST_BASE.lock().unwrap() = Some("http://127.0.0.1:9/anilist".into());
+        *crate::seadex::KITSU_BASE.lock().unwrap() = Some("http://127.0.0.1:9/kitsu".into());
+        Offline(guard)
+    }
+}
+
+impl Drop for Offline {
+    fn drop(&mut self) {
+        *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+        *crate::seadex::KITSU_BASE.lock().unwrap() = None;
+    }
+}
+
 fn settings() -> iced::Settings {
     iced::Settings {
         default_font: INTER,
@@ -411,6 +430,8 @@ fn library_screens() {
 #[test]
 fn picks_a_theme() {
     use crate::look::Look;
+    // (Its library's series is looked up: not at another test's stand-in.)
+    let _net = Offline::new();
     let base = tempfile::tempdir().unwrap();
     let state = one_series(base.path(), &[]);
     let mut h = harness(base.path(), &state);

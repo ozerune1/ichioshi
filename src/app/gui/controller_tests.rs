@@ -11,7 +11,7 @@ use iced_runtime::user_interface::{self, UserInterface};
 
 use super::nav::Dir;
 use super::pad::{Button, Input};
-use super::tests::{harness, screens_dir};
+use super::tests::{Offline, harness, screens_dir};
 use super::*;
 use crate::controller::{Family, Mode};
 use crate::library::{Library, NewSeries, Watch};
@@ -263,25 +263,6 @@ fn deck(base: &Path) -> super::tests::Harness {
         Size::new(1280.0, 800.0),
     ));
     h
-}
-
-/// Nothing's fetched: AniList and Kitsu point nowhere.
-struct Offline(#[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>);
-
-impl Offline {
-    fn new() -> Self {
-        let guard = crate::mock_http::mocked();
-        *crate::seadex::ANILIST_BASE.lock().unwrap() = Some("http://127.0.0.1:9/anilist".into());
-        *crate::seadex::KITSU_BASE.lock().unwrap() = Some("http://127.0.0.1:9/kitsu".into());
-        Offline(guard)
-    }
-}
-
-impl Drop for Offline {
-    fn drop(&mut self) {
-        *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
-        *crate::seadex::KITSU_BASE.lock().unwrap() = None;
-    }
 }
 
 #[test]
