@@ -49,6 +49,7 @@ mod nhentai_ui;
 mod novel_reader_ui;
 mod novels_ui;
 mod offline_ui;
+mod others_ui;
 mod party_read;
 mod party_share;
 mod party_ui;
@@ -469,6 +470,11 @@ enum Msg {
     },
     /// AniList's tags, for Discover's filter.
     DiscoverTags(Result<Vec<crate::browse::Tag>, String>),
+    /// What the library that isn't shown has on this device.
+    OthersRead {
+        shown: crate::servers::LibraryMode,
+        here: others_ui::Here,
+    },
     /// The release that has an episode asked for from the calendar.
     EpisodeFound {
         anime: Box<Anime>,
@@ -1111,6 +1117,8 @@ pub struct App {
     /// An anime played from its files kept here (the Storage page's),
     /// until something else is played.
     aside: Option<kept_play::Aside>,
+    /// What the library that isn't shown has on this device.
+    others: others_ui::Others,
 
     /// Your series, their folders and preferences.
     library: Library,
@@ -1242,6 +1250,7 @@ impl App {
             to_delete: Vec::new(),
             playing: None,
             aside: None,
+            others: Default::default(),
             library,
             lib: LibraryState::default(),
             pages: PagesState::default(),
@@ -1376,6 +1385,7 @@ impl App {
         self.apply_defaults();
         self.describe_episodes();
         self.refresh_library_stats();
+        self.others_tick();
         self.request_details();
         self.manga_tick();
         self.novels_tick();
@@ -1687,6 +1697,7 @@ impl App {
                 Msg::NhDiscovered { ask, page, result } => {
                     self.handle_nh_discovered(ask, page, result)
                 }
+                Msg::OthersRead { shown, here } => self.others_read(shown, here),
                 Msg::EpisodeFound {
                     anime,
                     episode,

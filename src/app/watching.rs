@@ -142,7 +142,13 @@ impl super::App {
         if !there {
             return;
         }
-        if self.on_servers(id) || self.played_aside(id) {
+        // (From the other library's file: Jellyfin's told if it's Jellyfin's
+        // copy, and it's not the library shown's to delete.)
+        let others = self.others_have(id, episode);
+        if others || self.played_aside(id) {
+            self.watch_both(id, episode, &watch, done);
+        }
+        if self.on_servers(id) || self.played_aside(id) || others {
             self.report_watched(id, episode, position, done || before);
         }
         if done && !before {
@@ -150,8 +156,8 @@ impl super::App {
         }
         // Watched to its end (this time): deleted once the player's done
         // with it, if you've said so. (Not one played from the Storage
-        // page: that's not the library shown's to delete.)
-        if done && !self.played_aside(id) {
+        // page, or the other library's.)
+        if done && !self.played_aside(id) && !others {
             self.finished(super::deleting::Finished::Episode(id, episode));
         }
     }
@@ -159,7 +165,8 @@ impl super::App {
     /// Whether an episode's been seen: as you marked it by hand; else
     /// watched here to the end, or within your lists' episodes watched.
     pub(super) fn episode_seen(&self, id: u64, episode: u32) -> bool {
-        let series = self.library.find(id);
+        // (As the other library says, for one only that has.)
+        let series = self.library.find(id).or_else(|| self.others_series(id));
         if let Some(m) = series.and_then(|s| s.marks.get(&episode)) {
             return *m;
         }

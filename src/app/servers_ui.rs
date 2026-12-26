@@ -453,6 +453,8 @@ impl App {
         }
         self.pages.stats.clear();
         self.pages.last_stats = None;
+        // (What's the other library has changed places.)
+        self.others = Default::default();
         self.servers.progress.clear();
         self.servers.problems.clear();
         self.servers.refreshed = None;
@@ -903,9 +905,11 @@ impl App {
     /// Tell Jellyfin how far an episode's been watched.
     pub(super) fn report_watched(&self, id: u64, episode: u32, position: f64, done: bool) {
         let Some(j) = self.jellyfin() else { return };
-        let Some(item) = self
-            .played_series(id)
-            .and_then(|s| s.remote.as_ref()?.episodes.get(&episode)?.jellyfin.clone())
+        let item = |s: &crate::library::Series| {
+            s.remote.as_ref()?.episodes.get(&episode)?.jellyfin.clone()
+        };
+        let Some(item) = (self.played_series(id).and_then(item))
+            .or_else(|| self.others_series(id).and_then(item))
         else {
             return;
         };

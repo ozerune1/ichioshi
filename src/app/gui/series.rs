@@ -360,16 +360,36 @@ impl Gui {
         // Those on disk, and those out that can be streamed.
         let playable: Vec<u32> = episodes
             .iter()
-            .filter(|e| e.file.is_some() || (e.out && self.app.streamable(id, e.n)))
+            .filter(|e| e.here() || (e.out && self.app.streamable(id, e.n)))
             .map(|e| e.n)
             .collect();
+        // (One only the other library has: what that has here.)
+        let others = self.app.others_series(id).filter(|_| series.is_none());
+        if let Some(s) = others {
+            let here = episodes.iter().filter(|e| e.here()).map(|e| e.n);
+            if let Some(next) = up_next(s, here, self.app.list_progress(id)) {
+                let resume = (s.watched.get(&next)).and_then(crate::library::Watch::resume_at);
+                buttons = buttons.push(primary(
+                    match (resume.is_some(), s.one_episode()) {
+                        (true, true) => "▶  Resume".to_owned(),
+                        (false, true) => "▶  Play".to_owned(),
+                        (true, false) => format!("▶  Resume episode {next}"),
+                        (false, false) => format!("▶  Play episode {next}"),
+                    },
+                    Some(act(Action::Player(PlayerAction::Play {
+                        id,
+                        episode: next,
+                    }))),
+                ));
+            }
+        }
         if let Some(s) = series {
             if let Some(next) = up_next(s, playable.iter().copied(), self.app.list_progress(id)) {
                 let resume = s
                     .watched
                     .get(&next)
                     .and_then(crate::library::Watch::resume_at);
-                let on_disk = episodes.iter().any(|e| e.n == next && e.file.is_some());
+                let on_disk = episodes.iter().any(|e| e.n == next && e.here());
                 let label = match (resume, s.one_episode(), on_disk) {
                     (Some(at), true, _) => format!("▶  Resume · {}", clock(at)),
                     (None, true, true) => "▶  Play".to_owned(),
@@ -474,7 +494,7 @@ impl Gui {
             download,
             can.then(|| act(Action::DownloadEpisodes(missing.clone()))),
         );
-        let have = episodes.iter().filter(|e| e.file.is_some()).count();
+        let have = episodes.iter().filter(|e| e.here()).count();
         buttons = buttons.push(if !can && !episodes.is_empty() && have < episodes.len() {
             with_tip(download, coverage_why(&coverage))
         } else {
@@ -607,6 +627,7 @@ impl Gui {
         let (episodes, extras) = self.app.episode_rows(ap);
         let coverage = self.app.coverage(ap);
         let have = episodes.iter().filter(|e| e.file.is_some()).count();
+        let others = episodes.iter().filter(|e| e.other).count();
         let bytes: u64 = episodes
             .iter()
             .filter_map(|e| e.file.as_ref().map(|f| f.1))
@@ -623,6 +644,9 @@ impl Gui {
         );
         if bytes > 0 {
             summary += &format!(" · {}", fmt_bytes(bytes));
+        }
+        if others > 0 {
+            summary += &format!(" · {}", self.app.others_count(others));
         }
         if downloading > 0 {
             summary += &format!(" · {downloading} downloading");
@@ -720,10 +744,10 @@ impl Gui {
     ) -> Element<'a, Message> {
         let n = e.n;
         let series = self.app.library.find(id);
-        let watch = series.and_then(|s| s.watched.get(&n));
+        let watch = self.app.watch_of(id, n);
         // Seen: as you marked it, else as watched here or on your lists.
         let done = self.app.episode_seen(id, n);
-        let present = e.file.is_some();
+        let present = e.here();
         let seen: Element<'_, Message> = if e.out || present {
             seen_toggle(
                 done,
@@ -772,6 +796,9 @@ impl Gui {
         }
         if mal.is_some_and(|m| m.recap) {
             title = title.push(badge("Recap", muted()));
+        }
+        if e.other {
+            title = title.push(badge(self.app.others_said(), muted()));
         }
         // Watched, as your lists say.
         if let Some((mark, what)) = self.app.listed_watched(id, n) {
@@ -911,6 +938,24 @@ impl Gui {
             .spacing(10)
             .align_y(Alignment::Center)
             .into()
+        } else if e.other {
+            // The other library's: played from there.
+            let play = if done {
+                text("✓ Watched").size(12).font(semi()).color(green())
+            } else if watch.and_then(crate::library::Watch::resume_at).is_some() {
+                text("▶ Resume").size(12).font(semi()).color(accent())
+            } else {
+                text("▶ Play").size(12).font(semi()).color(accent())
+            };
+            let mut r = Row::new().spacing(10).align_y(Alignment::Center);
+            if !self.app.page_on_servers() && coverage.has(n) {
+                r = r.push(with_tip(
+                    small("↓ Download", Some(act(Action::DownloadEpisodes(vec![n])))),
+                    "Download this episode to your local library too".into(),
+                ));
+            }
+            r.push(container(play).width(80).align_x(Alignment::End))
+                .into()
         } else if !e.out {
             text("Not out yet").size(12).color(faint()).into()
         } else if self.app.streamable(id, n) && !self.app.page_on_servers() {
@@ -1728,7 +1773,7 @@ impl Gui {
 fn missing(episodes: &[Episode], coverage: &Coverage<'_>) -> Vec<u32> {
     episodes
         .iter()
-        .filter(|e| e.file.is_none() && e.downloading.is_none() && e.out && coverage.has(e.n))
+        .filter(|e| !e.here() && e.downloading.is_none() && e.out && coverage.has(e.n))
         .map(|e| e.n)
         .collect()
 }

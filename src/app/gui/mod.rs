@@ -925,7 +925,7 @@ impl Gui {
         }
         let series = self.app.library.find(id)?;
         let streamed = self.app.stream_neighbour(id, episode, forward);
-        let files: std::collections::BTreeMap<u32, ()> = match &series.remote {
+        let mut files: std::collections::BTreeMap<u32, ()> = match &series.remote {
             Some(r) => r
                 .episodes
                 .iter()
@@ -937,6 +937,9 @@ impl Gui {
                 .map(|n| (n, ()))
                 .collect(),
         };
+        // (Those the other library has here too.)
+        let others = self.app.others_files(id).into_iter();
+        files.extend(others.flat_map(|f| f.keys().map(|n| (*n, ()))));
         // On disk, or else streamed (the one right after, if the sites
         // have it).
         let on_disk = if forward {
@@ -976,22 +979,31 @@ impl Gui {
                     self.save_progress();
                     self.play_file(id, episode, path)
                 }
-                None => self.play_from_jellyfin(id, episode),
+                None => {
+                    self.save_progress();
+                    match self.app.play_others(id, episode) {
+                        Some(path) => self.play_file(id, episode, path),
+                        None => self.play_from_jellyfin(id, episode),
+                    }
+                }
             };
         }
         self.save_progress();
         let busy = self.app.busy_files();
+        let own =
+            (self.app.library.find(id)).and_then(|s| episode_files(s, &busy).remove(&episode));
+        // (Not in this library, but the other has it here: that plays.)
+        if let Some(path) = own.or_else(|| self.app.play_others(id, episode)) {
+            return self.play_file(id, episode, path);
+        }
         // (Streamed from its page: into the library to keep its progress.)
-        if !self.app.on_servers(id) && self.app.playable_task(id, episode).is_some() {
+        if self.app.playable_task(id, episode).is_some() {
             self.app.add_to_library_to_watch(id);
         }
-        let Some(series) = self.app.library.find(id) else {
+        if self.app.library.find(id).is_none() {
             return Task::none();
-        };
-        let Some(path) = episode_files(series, &busy).remove(&episode) else {
-            return self.stream_episode(id, episode);
-        };
-        self.play_file(id, episode, path)
+        }
+        self.stream_episode(id, episode)
     }
 
     /// An episode not on disk: streamed from the direct-download sites.

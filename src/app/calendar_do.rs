@@ -121,9 +121,7 @@ impl App {
         let adult = m.adult || self.is_adult(id);
         let series = self.library.find(id);
         let stats = self.pages.stats.get(&id);
-        let resume = (series.and_then(|s| s.watched.get(&n)))
-            .and_then(Watch::resume_at)
-            .is_some();
+        let resume = (self.watch_of(id, n)).and_then(Watch::resume_at).is_some();
         let play = |first: &str| {
             let label = if resume { "▶ Resume" } else { first };
             let play = PlayerAction::Play { id, episode: n };
@@ -134,6 +132,11 @@ impl App {
             return d;
         }
         let here = stats.is_some_and(|s| s.episodes.contains_key(&n));
+        // (The other library's, on this device.)
+        if self.others_have(id, n) {
+            d.play = play("▶ Play");
+            return d;
+        }
         if self.servers_mode() && !adult {
             let remote = series.and_then(|s| s.remote.as_ref());
             let known = remote.and_then(|r| r.episodes.get(&n));

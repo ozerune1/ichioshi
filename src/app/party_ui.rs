@@ -616,6 +616,9 @@ impl App {
         {
             return Have::Ready;
         }
+        if self.others_have(series, episode) {
+            return Have::Ready;
+        }
         let Some(s) = self.library.find(series) else {
             return Have::Missing;
         };

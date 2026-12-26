@@ -94,7 +94,7 @@ impl App {
     }
 
     /// An anime on screen: its page's, or one on the calendar.
-    fn shown_anime(&self, id: u64) -> Option<crate::seadex::Anime> {
+    pub(super) fn shown_anime(&self, id: u64) -> Option<crate::seadex::Anime> {
         match &self.page {
             Page::Anime(ap) if ap.anime.anilist_id == id => Some(ap.anime.clone()),
             Page::Calendar => self.calendar_anime(id),

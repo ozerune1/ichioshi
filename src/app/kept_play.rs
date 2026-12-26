@@ -44,7 +44,10 @@ pub(super) fn numbered(dir: &Path) -> BTreeMap<u32, PathBuf> {
 
 /// A series' episodes here: its offline copies when it's on your servers,
 /// else the files in its folder.
-fn files_of(s: &Series, busy: &std::collections::HashSet<PathBuf>) -> BTreeMap<u32, PathBuf> {
+pub(super) fn files_of(
+    s: &Series,
+    busy: &std::collections::HashSet<PathBuf>,
+) -> BTreeMap<u32, PathBuf> {
     if s.remote.is_some() {
         (s.offline.iter())
             .filter(|(_, p)| p.is_file())
@@ -58,17 +61,20 @@ fn files_of(s: &Series, busy: &std::collections::HashSet<PathBuf>) -> BTreeMap<u
 /// Whether a folder of its remuxed (or offline) copies is a series': it's
 /// named after it.
 fn named_after(s: &Series, dir: &Path) -> bool {
-    let Some(name) = dir.file_name() else {
-        return false;
-    };
     let names = [Some(s.title()), s.english.as_deref(), s.romaji.as_deref()];
-    (names.into_iter().flatten())
-        .any(|t| *crate::remux::sanitize_filename(t.trim()) == *name.to_string_lossy())
+    (names.into_iter().flatten()).any(|t| called(t, dir))
+}
+
+/// Whether a folder's the one for an anime of this name.
+pub(super) fn called(title: &str, dir: &Path) -> bool {
+    dir.file_name().is_some_and(|name| {
+        *crate::remux::sanitize_filename(title.trim()) == *name.to_string_lossy()
+    })
 }
 
 impl App {
     /// The other library's mode.
-    fn other_mode(&self) -> LibraryMode {
+    pub(super) fn other_mode(&self) -> LibraryMode {
         match self.servers.config.mode {
             LibraryMode::Local => LibraryMode::Servers,
             LibraryMode::Servers => LibraryMode::Local,
@@ -76,7 +82,7 @@ impl App {
     }
 
     /// The other library's series, as the Storage page last read them.
-    fn others_series(&self) -> &[Series] {
+    fn stored_others(&self) -> &[Series] {
         match &self.page {
             Page::Storage(sp) => sp.other.as_ref().map_or(&[], |l| &l.series),
             _ => &[],
@@ -88,9 +94,9 @@ impl App {
     fn kept_series(&self, held: &Held) -> Option<&Series> {
         let of = match held {
             Held::Anime(id) => self.library.find(*id),
-            Held::Elsewhere(id) => (self.others_series().iter()).find(|s| s.anilist_id == *id),
+            Held::Elsewhere(id) => (self.stored_others().iter()).find(|s| s.anilist_id == *id),
             Held::Remuxed(dir) | Held::Copies(dir) => (self.library.series.iter())
-                .chain(self.others_series())
+                .chain(self.stored_others())
                 .find(|s| named_after(s, dir)),
             Held::Book(_) | Held::Vn(_) => None,
         };

@@ -56,12 +56,20 @@ pub(super) struct EpisodeRow {
     pub(super) out: bool,
     /// Its file (within the folder) and size.
     pub(super) file: Option<(String, u64)>,
+    /// Not in this library, but the other has it on this device.
+    pub(super) other: bool,
     pub(super) downloading: Option<f32>,
 }
 
+impl EpisodeRow {
+    /// Whether it's on this device (or your servers): it plays without
+    /// being streamed.
+    pub(super) fn here(&self) -> bool {
+        self.file.is_some() || self.other
+    }
+}
+
 impl App {
-    /// Every episode (in the library, downloading, out or not), and the
-    /// files in the folder that aren't episodes.
     /// The series' episode numbers on disk (as the stats last counted them).
     pub(super) fn on_disk(&self, id: u64) -> std::collections::BTreeSet<u32> {
         self.pages
@@ -95,6 +103,9 @@ impl App {
                 .and_then(|d| d.episode_list.iter().map(|e| e.number).max())
                 .unwrap_or(0),
             on_disk.keys().max().copied().unwrap_or(0),
+            self.others_files(id)
+                .and_then(|f| f.keys().max().copied())
+                .unwrap_or(0),
             stats.progress.keys().max().copied().unwrap_or(0),
             coverage.last(),
         ]
@@ -124,6 +135,7 @@ impl App {
                     airs,
                     out,
                     file: on_disk.get(&n).cloned(),
+                    other: !on_disk.contains_key(&n) && self.others_have(id, n),
                     downloading: stats.progress.get(&n).copied(),
                 }
             })

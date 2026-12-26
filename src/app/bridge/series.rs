@@ -101,7 +101,7 @@ fn link(ui: &mut Ui, label: &str, url: String) -> Value {
 /// Episodes not here, out, and in the release: what "Download missing" gets.
 fn missing(rows: &[EpisodeRow], coverage: &Coverage<'_>) -> Vec<u32> {
     rows.iter()
-        .filter(|e| e.file.is_none() && e.downloading.is_none() && e.out && coverage.has(e.n))
+        .filter(|e| !e.here() && e.downloading.is_none() && e.out && coverage.has(e.n))
         .map(|e| e.n)
         .collect()
 }
@@ -114,11 +114,28 @@ fn actions(ui: &mut Ui, ap: &AnimePage, rows: &[EpisodeRow]) -> Vec<Value> {
     let coverage = app.coverage(ap);
     let missing = missing(rows, &coverage);
     let mut buttons = Vec::new();
+    // One only the other library has: what that has here.
+    if let Some(s) = app.others_series(id).filter(|_| series.is_none()) {
+        let here = rows.iter().filter(|e| e.here()).map(|e| e.n);
+        if let Some(next) = up_next(s, here, app.list_progress(id)) {
+            let resume = (s.watched.get(&next)).and_then(crate::library::Watch::resume_at);
+            let label = match (resume.is_some(), s.one_episode()) {
+                (true, true) => "▶  Resume".to_owned(),
+                (false, true) => "▶  Play".to_owned(),
+                (true, false) => format!("▶  Resume episode {next}"),
+                (false, false) => format!("▶  Play episode {next}"),
+            };
+            buttons.push(ui.button(
+                label,
+                Some(Action::Player(PlayerAction::Play { id, episode: next })),
+            ));
+        }
+    }
     if let Some(s) = series {
         // Those on disk, and those out that can be streamed.
         let playable: Vec<u32> = rows
             .iter()
-            .filter(|e| e.file.is_some() || (e.out && app.streamable(id, e.n)))
+            .filter(|e| e.here() || (e.out && app.streamable(id, e.n)))
             .map(|e| e.n)
             .collect();
         if let Some(next) = up_next(s, playable.iter().copied(), app.list_progress(id)) {
@@ -126,7 +143,7 @@ fn actions(ui: &mut Ui, ap: &AnimePage, rows: &[EpisodeRow]) -> Vec<Value> {
                 .watched
                 .get(&next)
                 .and_then(crate::library::Watch::resume_at);
-            let on_disk = rows.iter().any(|e| e.n == next && e.file.is_some());
+            let on_disk = rows.iter().any(|e| e.n == next && e.here());
             let label = match (resume, s.one_episode(), on_disk) {
                 (Some(at), true, _) => format!("▶  Resume · {}", clock(at)),
                 (None, true, true) => "▶  Play".to_owned(),
@@ -203,7 +220,7 @@ fn actions(ui: &mut Ui, ap: &AnimePage, rows: &[EpisodeRow]) -> Vec<Value> {
         n => format!("↓  Download {n} missing"),
     };
     let can = !missing.is_empty();
-    let have = rows.iter().filter(|e| e.file.is_some()).count();
+    let have = rows.iter().filter(|e| e.here()).count();
     let why = (!can && !rows.is_empty() && have < rows.len()).then(|| coverage.why_not());
     buttons.push(ui.button_why(
         label,
@@ -408,6 +425,7 @@ fn episodes(ui: &mut Ui, ap: &AnimePage, rows: &[EpisodeRow], extras: &[(String,
     let series = app.library.find(id);
     let coverage = app.coverage(ap);
     let have = rows.iter().filter(|e| e.file.is_some()).count();
+    let others = rows.iter().filter(|e| e.other).count();
     let bytes: u64 = rows
         .iter()
         .filter_map(|e| e.file.as_ref().map(|f| f.1))
@@ -424,6 +442,9 @@ fn episodes(ui: &mut Ui, ap: &AnimePage, rows: &[EpisodeRow], extras: &[(String,
     );
     if bytes > 0 {
         summary += &format!(" · {}", fmt_bytes(bytes));
+    }
+    if others > 0 {
+        summary += &format!(" · {}", app.others_count(others));
     }
     if downloading > 0 {
         summary += &format!(" · {downloading} downloading");
@@ -465,7 +486,7 @@ fn episode(ui: &mut Ui, id: u64, e: &EpisodeRow, coverage: &Coverage<'_>) -> Val
     let app = ui.app;
     let n = e.n;
     let series = app.library.find(id);
-    let watch = series.and_then(|s| s.watched.get(&n));
+    let watch = app.watch_of(id, n);
     // Seen: as you marked it, else as watched here or on your lists.
     let done = app.episode_seen(id, n);
     let mal = app.episode_scores.episode(id, n);
@@ -492,6 +513,9 @@ fn episode(ui: &mut Ui, id: u64, e: &EpisodeRow, coverage: &Coverage<'_>) -> Val
             Some(false) => tags.push(json!({"label": "Uncensored", "tone": "good"})),
             None => {}
         }
+    }
+    if e.other {
+        tags.push(json!({"label": app.others_said(), "tone": "plain"}));
     }
     let progress = watch
         .filter(|w| !w.done && w.position > 0.0 && w.duration > 0.0)
@@ -540,6 +564,15 @@ fn episode(ui: &mut Ui, id: u64, e: &EpisodeRow, coverage: &Coverage<'_>) -> Val
             }),
         ));
         buttons.push(ui.button("Delete…", Some(Action::AskDeleteEpisode { id, episode: n })));
+    } else if e.other {
+        // The other library's: played from there.
+        play = ui.button(
+            play_label(resumable),
+            Some(Action::Player(PlayerAction::Play { id, episode: n })),
+        );
+        if !app.page_on_servers() && coverage.has(n) {
+            buttons.push(ui.button("↓ Download", Some(Action::DownloadEpisodes(vec![n]))));
+        }
     } else if !e.out {
         state = json!({"text": "Not out yet"});
     } else if series.and_then(|s| s.remote.as_ref()).is_some_and(|r| {
@@ -605,10 +638,10 @@ fn episode(ui: &mut Ui, id: u64, e: &EpisodeRow, coverage: &Coverage<'_>) -> Val
         "n": n,
         "details": details,
         "title": e.title,
-        "present": e.file.is_some() || e.downloading.is_some(),
+        "present": e.here() || e.downloading.is_some(),
         "done": done,
         // A tap marks it the other way.
-        "mark": (e.out || e.file.is_some()).then(|| ui.act(Action::MarkWatched { id, episode: n, watched: !done })),
+        "mark": (e.out || e.here()).then(|| ui.act(Action::MarkWatched { id, episode: n, watched: !done })),
         "filler": mal.is_some_and(|m| m.filler),
         "recap": mal.is_some_and(|m| m.recap),
         // Watched, as your lists say ("✓ AniList · MAL").

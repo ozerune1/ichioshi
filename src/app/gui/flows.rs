@@ -9799,6 +9799,100 @@ fn night_tide_on_seadex(req: &crate::mock_http::Req) -> crate::mock_http::Resp {
     crate::mock_http::reply(200, json!({"items": items}))
 }
 
+/// Episodes saved from Jellyfin, with this computer's library shown: the
+/// calendar, the show's page and the player's next episode have them, to
+/// play rather than stream; and this computer's, with the servers' shown.
+#[test]
+fn the_other_librarys_episodes_play_here_too() {
+    use crate::app::servers_ui::ServersAction;
+    use crate::library::{ArrRef, Remote};
+    use crate::servers::LibraryMode;
+    let _net = Nowhere::new();
+    let (base, out) = dir("other-librarys");
+    let mut h = app_harness(base.path());
+    engine_settled(&mut h);
+    set_size(1440.0, 1200.0);
+    let mode = |m| act(Action::Servers(ServersAction::SetMode(m)));
+
+    send(&mut h, [mode(LibraryMode::Servers)]);
+    series_with(&mut h, 1, "Lamp Street", &[]);
+    let copies = h.app.offline_dir("Lamp Street");
+    std::fs::create_dir_all(&copies).unwrap();
+    let s = h.app.library.find_mut(1).unwrap();
+    s.folder = Default::default();
+    s.remote = Some(Remote {
+        arr: ArrRef::Radarr { id: 1, tmdb: 1 },
+        path: "/tv/lamp".into(),
+        slug: "lamp".into(),
+        monitored: true,
+        jellyfin: None,
+        episodes: Default::default(),
+    });
+    for n in [4, 5] {
+        let copy = copies.join(format!("Lamp Street - 0{n}.mkv"));
+        std::fs::write(&copy, vec![0u8; 20_000]).unwrap();
+        s.offline.insert(n, copy);
+    }
+    h.app.library.save_or_warn();
+
+    send(&mut h, [mode(LibraryMode::Local)]);
+    let (past, _) = crate::app::calendar_ui::pretend_calendars(&mut h.app, base.path());
+    let folder = h.app.library_dir().join("Lamp Street");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("Lamp Street - 03.mkv"), vec![0u8; 9_000]).unwrap();
+    let s = h.app.library.find_mut(1).unwrap();
+    (s.folder, s.english) = (folder, Some("Lamp Street".into()));
+    s.episodes = Some(12);
+    h.app.library.save_or_warn();
+    h.app.calendar.week = past;
+    click(&mut h, "Calendar");
+    // (Night Tide's is nowhere here.)
+    wait_until(&mut h, "all three here", |g| count(g, "▶ Play") == 3);
+    assert_eq!((count(&h, "▶ Stream"), count(&h, "↓ Download")), (1, 1));
+    save(&h, &out, "1-calendar");
+
+    // Next and previous go through both libraries'.
+    assert_eq!(h.neighbour_of(1, 3, true), Some(4));
+    assert_eq!(h.neighbour_of(1, 5, false), Some(4));
+    let fourth = copies.join("Lamp Street - 04.mkv");
+    assert_eq!(h.app.play_others(1, 4), Some(fourth.clone()));
+    // Left part way: in both.
+    h.app.save_watch(1, 4, 600.0, 1420.0, false);
+    assert_eq!(h.app.library.find(1).unwrap().watched[&4].position, 600.0);
+    let servers = h.app.other_library();
+    assert_eq!(servers.find(1).unwrap().watched[&4].position, 600.0);
+    redraw(&mut h);
+    assert!(shows(&h, "▶ Resume"));
+
+    // Its page: the same.
+    send(&mut h, [act(Action::OpenSeries(1))]);
+    wait_until(&mut h, "its episodes", |g| {
+        count(g, "Saved from Jellyfin") == 2
+    });
+    // (The fifth's watched, as the lists say.)
+    assert!(shows(&h, "▶ Resume") && shows(&h, "✓ Watched"));
+    assert!(shows_containing(&h, "1 of 12 in your library"));
+    assert!(shows_containing(&h, "2 saved from Jellyfin"));
+    save(&h, &out, "2-page");
+
+    // Finished: never deleted as this library's own.
+    h.app.settings.delete_finished = true;
+    h.app.save_watch(1, 4, 1415.0, 1420.0, true);
+    send(&mut h, [Message::Tick, Message::Tick]);
+    assert!(fourth.exists(), "it's the other library's");
+
+    // With the servers' library shown, this computer's third.
+    send(&mut h, [mode(LibraryMode::Servers)]);
+    wait_until(&mut h, "this computer's", |g| g.app.others_have(1, 3));
+    send(&mut h, [act(Action::OpenSeries(1))]);
+    wait_until(&mut h, "said on its page", |g| {
+        shows(g, "In your local library")
+    });
+    assert!(shows_containing(&h, "0 of 3 on your servers"));
+    assert!(shows_containing(&h, "1 in your local library"));
+    save(&h, &out, "3-servers");
+}
+
 /// Episodes downloaded from the calendar, their shows' pages never opened:
 /// one from SeaDex's release (that episode alone), one from Nyaa's (not on
 /// SeaDex); then played from there. One nobody has yet says so, and can be

@@ -1,8 +1,6 @@
 //! The sidebar and the library page: your series as posters, with what's
 //! next to watch.
 
-use std::collections::BTreeSet;
-
 use iced::widget::{Column, Row, button, column, container, row, scrollable, space, stack};
 use iced::{Alignment, Background, Border, Color, Element, Fill, Shadow, Vector, gradient};
 
@@ -52,11 +50,6 @@ pub(super) fn change(id: u64, change: Change) -> Message {
     act(Action::Tracking(
         crate::app::tracking_ui::TrackingAction::Change { id, change },
     ))
-}
-
-/// The series' episode numbers on disk (as the stats last counted them).
-pub(super) fn on_disk(gui: &Gui, id: u64) -> BTreeSet<u32> {
-    gui.app.on_disk(id)
 }
 
 /// A type to show in the library (or all), as its menu lists it.
@@ -934,7 +927,7 @@ impl Gui {
             if !watching {
                 continue;
             }
-            let disk = on_disk(self, s.anilist_id);
+            let disk = a.all_here(s.anilist_id);
             if let Some(next) = up_next(s, disk.iter().copied(), a.list_progress(s.anilist_id)) {
                 if !studio() {
                     themed.push(self.next_up(s, next));

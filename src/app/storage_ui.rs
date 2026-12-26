@@ -894,6 +894,7 @@ impl App {
             }
             Held::Vn(_) | Held::Remuxed(_) => {}
         }
+        self.others_changed();
         // Nothing in the playlist is left pointing at what went.
         let lost: Vec<PathBuf> = (self.playlist.items.iter())
             .map(|i| i.path.clone())

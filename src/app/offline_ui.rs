@@ -222,6 +222,7 @@ impl App {
             s.offline.insert(episode, path);
             library.save_or_warn();
         }
+        self.others_changed();
     }
 
     /// Start the next save, if none is under way.

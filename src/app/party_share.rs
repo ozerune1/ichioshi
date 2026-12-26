@@ -108,6 +108,10 @@ impl App {
         episode: u32,
     ) -> Option<(PathBuf, Option<crate::mkv::Replaced>)> {
         let aside = self.aside_files(series);
+        if aside.is_none() && self.others_have(series, episode) {
+            let path = self.others_files(series)?.get(&episode)?.clone();
+            return Some((path, None));
+        }
         if aside.is_none() && self.on_servers(series) {
             return Some((self.offline_copy(series, episode)?.clone(), None));
         }

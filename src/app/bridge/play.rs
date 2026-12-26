@@ -52,8 +52,11 @@ fn open(
             Some(path) => Some(path),
             None => return,
         }
-    } else {
+    } else if own_file(app, id, episode) {
         None
+    } else {
+        // (Not in the library shown, but the other has it here.)
+        app.play_others(id, episode)
     };
     // (Streamed from its page: into the library to keep its progress.)
     if kept.is_none() && !app.on_servers(id) && app.playable_task(id, episode).is_some() {
@@ -407,6 +410,14 @@ fn neighbour(app: &App, id: u64, episode: u32, forward: bool) -> Option<u32> {
             .into_keys()
             .collect(),
     };
+    // (Those the other library has here too.)
+    let there: std::collections::BTreeSet<u32> = (there.into_iter())
+        .chain(
+            app.others_files(id)
+                .into_iter()
+                .flat_map(|f| f.keys().copied()),
+        )
+        .collect();
     let on_disk = if forward {
         there.range(episode + 1..).next().copied()
     } else {
@@ -417,6 +428,15 @@ fn neighbour(app: &App, id: u64, episode: u32, forward: bool) -> Option<u32> {
         (Some(d), Some(s)) => Some(if forward { d.min(s) } else { d.max(s) }),
         (d, s) => d.or(s),
     }
+}
+
+/// Whether the library shown has an episode's file (or offline copy).
+fn own_file(app: &App, id: u64, episode: u32) -> bool {
+    if app.on_servers(id) {
+        return app.offline_copy(id, episode).is_some();
+    }
+    (app.library.find(id))
+        .is_some_and(|s| episode_files(s, &app.busy_files()).contains_key(&episode))
 }
 
 /// A language as mpv takes it: its ISO 639-2 code, and the two-letter one
