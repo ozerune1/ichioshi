@@ -11,16 +11,22 @@ use std::sync::LazyLock;
 
 use iced::widget::{
     Column, button, column, container, mouse_area, progress_bar, row, scrollable, slider, space,
-    stack, svg, text, toggler,
+    stack, svg, toggler,
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Fill, Length, Shadow, Vector,
 };
 use iced_video_player::VideoPlayer;
 
+use super::paint::dressed;
 use super::player::{Msg, Panel, Player, SKIP, SPEEDS, Setting, TrackChoice, clock, speed_label};
-use super::style::{BOLD, MEDIUM, SEMI, accent, exactly as rounded, fill_color};
-use super::{Message, nav};
+use super::player_skin::{self, Bit};
+use super::skin::{self, Part as Piece};
+use super::style::{
+    accent, bold, desk, display, exactly as rounded, faint, fill_color, ink, medium, muted,
+    on_accent, progress, semi, studio, text,
+};
+use super::{Message, look, nav};
 use crate::player::{Part, TrackKind};
 
 macro_rules! icons {
@@ -66,6 +72,29 @@ const FAINT: Color = Color {
 };
 const AMBER: Color = Color::from_rgb8(0xff, 0xc4, 0x5c);
 
+/// What's written over the picture and on the panel, by how much it
+/// matters (white in Studio).
+fn bright() -> Color {
+    if studio() { WHITE } else { ink() }
+}
+
+fn dim() -> Color {
+    if studio() { DIM } else { muted() }
+}
+
+fn weak() -> Color {
+    if studio() { FAINT } else { faint() }
+}
+
+/// (Off the panel, over the picture itself: brighter than `dim`.)
+fn dim_over() -> Color {
+    if studio() {
+        DIM
+    } else {
+        ink().scale_alpha(0.78)
+    }
+}
+
 fn m(msg: Msg) -> Message {
     Message::Player(msg)
 }
@@ -76,6 +105,32 @@ fn icon<'a>(handle: &svg::Handle, size: f32, color: Color) -> Element<'a, Messag
         .height(size)
         .style(move |_, _| svg::Style { color: Some(color) })
         .into()
+}
+
+/// `c` on one of the player's panels: the theme's, or (Studio) `style`.
+fn on<'a>(
+    c: container::Container<'a, Message>,
+    bit: Bit,
+    style: fn() -> container::Style,
+) -> Element<'a, Message> {
+    if studio() {
+        return c.style(move |_| style()).into();
+    }
+    dressed(c)
+        .under(move |r, b, _| player_skin::put(r, b, bit, false))
+        .layered()
+        .into()
+}
+
+/// A button of the theme's shape.
+fn shaped<'a>(b: button::Button<'a, Message>, bit: Bit, enabled: bool) -> Element<'a, Message> {
+    dressed(b.style(move |_, _| button::Style {
+        background: None,
+        text_color: player_skin::bit_ink(bit),
+        ..button::Style::default()
+    }))
+    .under(move |r, b, hot| player_skin::put(r, b, bit, hot && enabled))
+    .into()
 }
 
 /// The frosted panel the controls sit on.
@@ -109,7 +164,9 @@ fn glass() -> container::Style {
 fn tool<'a>(handle: &svg::Handle, size: f32, msg: Option<Msg>, on: bool) -> Element<'a, Message> {
     let enabled = msg.is_some();
     let color = if !enabled {
-        FAINT
+        weak()
+    } else if !studio() {
+        player_skin::bit_ink(Bit::Tool(on))
     } else if on {
         accent()
     } else {
@@ -118,39 +175,41 @@ fn tool<'a>(handle: &svg::Handle, size: f32, msg: Option<Msg>, on: bool) -> Elem
     let press = msg.clone().map(m);
     let b = button(container(icon(handle, size, color)).center(size + 18.0))
         .padding(0)
-        .on_press_maybe(msg.map(m))
-        .style(move |_, status| button::Style {
-            background: match status {
-                button::Status::Hovered | button::Status::Pressed => {
-                    Some(fill_color(Color::WHITE.scale_alpha(0.12)))
-                }
-                _ if on => Some(fill_color(accent().scale_alpha(0.16))),
-                _ => None,
-            },
-            border: rounded(999.0),
-            ..button::Style::default()
-        });
+        .on_press_maybe(msg.map(m));
+    if !studio() {
+        return nav::target(shaped(b, Bit::Tool(on), enabled), press)
+            .radius(player_skin::tool_radius())
+            .into();
+    }
+    let b = b.style(move |_, status| button::Style {
+        background: match status {
+            button::Status::Hovered | button::Status::Pressed => {
+                Some(fill_color(Color::WHITE.scale_alpha(0.12)))
+            }
+            _ if on => Some(fill_color(accent().scale_alpha(0.16))),
+            _ => None,
+        },
+        border: rounded(999.0),
+        ..button::Style::default()
+    });
     nav::target(b, press).radius(999.0).into()
 }
 
 fn scrim(top: bool, height: f32) -> Element<'static, Message> {
     let (a, b) = if top { (0.7, 0.0) } else { (0.0, 0.55) };
+    let black = |a: f32| Color { a, ..Color::BLACK };
+    let mut shade = iced::gradient::Linear::new(std::f32::consts::PI).add_stop(0.0, black(a));
+    // (In the theme whose controls have no panel, dark behind all of them.)
+    let bare = !top && look::now() == look::Look::LightsOut;
+    if bare {
+        shade = shade.add_stop(0.42, black(0.72));
+    }
+    let shade = shade.add_stop(1.0, black(if bare { 0.96 } else { b }));
     container(space())
         .width(Fill)
         .height(height)
         .style(move |_| container::Style {
-            background: Some(Background::Gradient(
-                iced::gradient::Linear::new(std::f32::consts::PI)
-                    .add_stop(0.0, Color { a, ..Color::BLACK })
-                    .add_stop(
-                        1.0,
-                        Color {
-                            a: b,
-                            ..Color::BLACK
-                        },
-                    )
-                    .into(),
-            )),
+            background: Some(Background::Gradient(shade.into())),
             ..Default::default()
         })
         .into()
@@ -202,7 +261,10 @@ impl Player {
         if let Some(subs) = &self.overlay {
             layers.push(super::subs_overlay::view(subs));
         }
-        if self.paused() && !self.ended {
+        if self.paused() && !self.ended && !studio() {
+            let sign = container(icon(&PLAY, 34.0, ink())).center(84);
+            layers.push(container(on(sign, Bit::Paused, glass)).center(Fill).into());
+        } else if self.paused() && !self.ended {
             layers.push(
                 container(container(icon(&PLAY, 34.0, WHITE)).center(84).style(|_| {
                     container::Style {
@@ -245,7 +307,8 @@ impl Player {
                         .align_x(Alignment::End)
                         .align_y(Alignment::End)
                         .padding(iced::Padding {
-                            bottom: 150.0,
+                            // (A theme's edges don't touch.)
+                            bottom: if studio() { 150.0 } else { 164.0 },
                             right: 40.0,
                             ..Default::default()
                         }),
@@ -294,21 +357,7 @@ impl Player {
         }
         if show {
             let playing = !(self.paused() || self.ended);
-            let play = button(
-                container(icon(
-                    if playing { &PAUSE } else { &PLAY },
-                    18.0,
-                    Color::BLACK,
-                ))
-                .center(40),
-            )
-            .padding(0)
-            .on_press(m(Msg::TogglePause))
-            .style(|_, _| button::Style {
-                background: Some(fill_color(WHITE)),
-                border: rounded(999.0),
-                ..button::Style::default()
-            });
+            let play = play_button(playing, 18.0, 40.0);
             layers.push(
                 container(space())
                     .width(Fill)
@@ -346,7 +395,7 @@ impl Player {
                         .girth(3)
                         .style(|_| progress_bar::Style {
                             background: fill_color(Color::WHITE.scale_alpha(0.25)),
-                            bar: fill_color(accent()),
+                            bar: fill_color(if studio() { accent() } else { progress() }),
                             border: rounded(0.0),
                         }),
                 )
@@ -360,20 +409,10 @@ impl Player {
     }
 
     fn top_bar<'a>(&'a self) -> Element<'a, Message> {
-        let back = button(container(icon(&ARROW_LEFT, 20.0, WHITE)).center(40))
+        let back = button(container(icon(&ARROW_LEFT, 20.0, bright())).center(40))
             .padding(0)
-            .on_press(m(Msg::Back))
-            .style(|_, status| button::Style {
-                background: Some(fill_color(Color::WHITE.scale_alpha(
-                    if status == button::Status::Hovered {
-                        0.2
-                    } else {
-                        0.1
-                    },
-                ))),
-                border: rounded(999.0),
-                ..button::Style::default()
-            });
+            .on_press(m(Msg::Back));
+        let back = over_picture(back, 0.1, 0.2);
         let trailer = self.episode == crate::app::TRAILER;
         let episode = match &self.name {
             Some(n) if trailer => n.clone(),
@@ -383,38 +422,31 @@ impl Player {
         };
         let titles = column![
             iced::widget::tooltip(
-                text(self.series_title.clone())
-                    .size(18)
-                    .font(BOLD)
-                    .color(WHITE),
-                container(text(self.path.display().to_string()).size(12).color(WHITE))
-                    .padding(8)
-                    .style(|_| glass()),
+                title(self.series_title.clone()),
+                on(
+                    container(
+                        text(self.path.display().to_string())
+                            .size(12)
+                            .color(bright())
+                    )
+                    .padding(8),
+                    Bit::Tip,
+                    glass
+                ),
                 iced::widget::tooltip::Position::Bottom,
             ),
-            text(episode).size(13).font(MEDIUM).color(DIM),
+            text(episode).size(13).font(medium()).color(dim_over()),
         ]
         .spacing(2);
         // The episode's discussion (AniList and MyAnimeList), over the
         // player (paused).
-        let discuss = button(text("Discuss").size(13).font(SEMI).color(WHITE))
+        let discuss = button(text("Discuss").size(13).font(semi()).color(bright()))
             .padding([8, 14])
             .on_press(super::act(crate::app::Action::OpenDiscussion {
                 id: self.series,
                 episode: self.episode,
-            }))
-            .style(|_, status| button::Style {
-                background: Some(fill_color(Color::WHITE.scale_alpha(
-                    if status == button::Status::Hovered {
-                        0.2
-                    } else {
-                        0.1
-                    },
-                ))),
-                text_color: WHITE,
-                border: rounded(999.0),
-                ..button::Style::default()
-            });
+            }));
+        let discuss = over_picture(discuss, 0.1, 0.2);
         // (A trailer has no discussion.)
         let mut bar = row![back, titles, space::horizontal()]
             .spacing(14)
@@ -447,36 +479,13 @@ impl Player {
             ))
             .width(92)
             .height(14)
-            .style(|_, _| thin_slider(WHITE)),
+            .style(|_, _| thin_slider(bright())),
         ]
         .spacing(4)
         .align_y(Alignment::Center);
 
         let playing = !(self.paused() || self.ended);
-        let play = button(
-            container(icon(
-                if playing { &PAUSE } else { &PLAY },
-                22.0,
-                Color::BLACK,
-            ))
-            .center(52),
-        )
-        .padding(0)
-        .on_press(m(Msg::TogglePause))
-        .style(|_, status| button::Style {
-            background: Some(fill_color(if status == button::Status::Hovered {
-                Color::from_rgb8(0xe6, 0xe6, 0xee)
-            } else {
-                WHITE
-            })),
-            border: rounded(999.0),
-            shadow: Shadow {
-                color: Color::BLACK.scale_alpha(0.35),
-                offset: Vector::new(0.0, 4.0),
-                blur_radius: 14.0,
-            },
-            ..button::Style::default()
-        });
+        let play = play_button(playing, 22.0, 52.0);
         let transport = row![
             tool(&PREV, 18.0, prev.map(|_| Msg::Prev), false),
             tool(&BACK10, 19.0, Some(Msg::SeekBy(-10.0)), false),
@@ -489,26 +498,15 @@ impl Player {
 
         // Not at normal speed: says so (and opens the panel to change it).
         let speed = ((self.speed - 1.0).abs() > 1e-6).then(|| {
-            button(
+            let b = button(
                 text(speed_label(self.speed))
                     .size(12)
-                    .font(BOLD)
-                    .color(WHITE),
+                    .font(bold())
+                    .color(bright()),
             )
             .padding([4, 9])
-            .on_press(m(Msg::Panel(Panel::Settings)))
-            .style(|_, status| button::Style {
-                background: Some(fill_color(Color::WHITE.scale_alpha(
-                    if status == button::Status::Hovered {
-                        0.25
-                    } else {
-                        0.15
-                    },
-                ))),
-                text_color: WHITE,
-                border: rounded(999.0),
-                ..button::Style::default()
-            })
+            .on_press(m(Msg::Panel(Panel::Settings)));
+            over_picture(b, 0.15, 0.25)
         });
         let tools = row![
             speed,
@@ -540,12 +538,12 @@ impl Player {
             .current_part()
             .map(|(_, c, _)| c.title.clone())
             .filter(|t| !t.is_empty());
-        let left_time = column![text(clock(pos)).size(12).font(SEMI).color(WHITE)].width(64);
+        let left_time = column![text(clock(pos)).size(12).font(semi()).color(bright())].width(64);
         let right_time = column![
             text(format!("-{}", clock(dur - pos)))
                 .size(12)
-                .font(SEMI)
-                .color(DIM)
+                .font(semi())
+                .color(dim())
         ]
         .width(64)
         .align_x(Alignment::End);
@@ -556,7 +554,7 @@ impl Player {
         ];
         if let Some(name) = chapter {
             timeline = timeline.push(
-                container(text(name).size(11).font(MEDIUM).color(DIM))
+                container(text(name).size(11).font(medium()).color(dim()))
                     .width(Fill)
                     .align_x(Alignment::Center),
             );
@@ -575,9 +573,8 @@ impl Player {
             .spacing(10),
         )
         .padding([14, 20])
-        .max_width(880)
-        .style(|_| glass());
-        container(panel)
+        .max_width(880);
+        container(on(panel, Bit::Panel, glass))
             .width(Fill)
             .height(Fill)
             .align_x(Alignment::Center)
@@ -592,7 +589,7 @@ impl Player {
             .into()
     }
 
-    /// The timeline: a segment per chapter (openings and endings in amber),
+    /// The timeline: a segment per chapter (openings and endings marked),
     /// filled as it plays, under a seek slider with only its knob showing.
     fn timeline<'a>(&'a self, pos: f64, dur: f64) -> Element<'a, Message> {
         let mut spans: Vec<(f64, f64, bool)> = self
@@ -607,6 +604,22 @@ impl Player {
             .collect();
         if spans.is_empty() {
             spans.push((0.0, dur, false));
+        }
+        if !studio() {
+            let share = |t: f64| (t / dur) as f32;
+            let parts: Vec<player_skin::Stretch> = (spans.iter())
+                .map(|(start, end, marked)| (share(*start), share(*end), *marked))
+                .collect();
+            let at = share(pos);
+            // (Drawn under it, knob and all: the slider only takes the mouse.)
+            let seek = slider(0.0..=dur, pos.min(dur), |v| m(Msg::Seek(v)))
+                .on_release(m(Msg::SeekDone))
+                .step(0.1)
+                .height(22)
+                .style(|_, _| unseen_slider());
+            return dressed(seek)
+                .under(move |r, b, hot| player_skin::timeline(r, b, &parts, at, hot))
+                .into();
         }
         let mut bar = row![].spacing(3).height(5);
         for (start, end, marked) in spans {
@@ -707,45 +720,53 @@ impl Player {
         };
         let b = button(
             row![
-                text(label).size(15).font(SEMI).color(WHITE),
-                icon(&NEXT, 15.0, WHITE)
+                text(label).size(15).font(semi()).color(bright()),
+                icon(&NEXT, 15.0, bright())
             ]
             .spacing(10)
             .align_y(Alignment::Center),
         )
         .padding([12, 20])
-        .on_press(m(msg))
-        .style(|_, status| button::Style {
-            background: Some(fill_color(Color::BLACK.scale_alpha(
-                if status == button::Status::Hovered {
-                    0.75
-                } else {
-                    0.55
+        .on_press(m(msg));
+        let b: Element<'a, Message> = if studio() {
+            b.style(|_, status| button::Style {
+                background: Some(fill_color(Color::BLACK.scale_alpha(
+                    if status == button::Status::Hovered {
+                        0.75
+                    } else {
+                        0.55
+                    },
+                ))),
+                text_color: WHITE,
+                border: Border {
+                    color: Color::WHITE.scale_alpha(0.85),
+                    width: 2.0,
+                    radius: 8.0.into(),
                 },
-            ))),
-            text_color: WHITE,
-            border: Border {
-                color: Color::WHITE.scale_alpha(0.85),
-                width: 2.0,
-                radius: 8.0.into(),
-            },
-            ..button::Style::default()
-        });
+                ..button::Style::default()
+            })
+            .into()
+        } else {
+            shaped(b, Bit::Skip, true)
+        };
         let b: Element<'a, Message> = if label == "Skip 85s" {
             iced::widget::tooltip(
                 b,
-                container(
-                    text("This episode has no chapter markers, so this skips 85 seconds (L)")
-                        .size(12)
-                        .color(WHITE),
-                )
-                .padding(8)
-                .style(|_| glass()),
+                on(
+                    container(
+                        text("This episode has no chapter markers, so this skips 85 seconds (L)")
+                            .size(12)
+                            .color(bright()),
+                    )
+                    .padding(8),
+                    Bit::Tip,
+                    glass,
+                ),
                 iced::widget::tooltip::Position::Top,
             )
             .into()
         } else {
-            b.into()
+            b
         };
         let gap = if show { 170.0 } else { 48.0 };
         Some(
@@ -771,16 +792,16 @@ impl Player {
                 .choices(kind)
                 .into_iter()
                 .map(|c: TrackChoice| {
-                    let on = c.index == chosen;
-                    let mark: Element<'a, Message> = if on {
+                    let picked = c.index == chosen;
+                    let mark: Element<'a, Message> = if picked {
                         icon(&CHECK, 16.0, accent())
                     } else {
                         space().width(16).into()
                     };
                     let label = text(c.label.clone())
                         .size(14)
-                        .font(if on { SEMI } else { MEDIUM })
-                        .color(if on { WHITE } else { DIM });
+                        .font(if picked { semi() } else { medium() })
+                        .color(if picked { bright() } else { dim() });
                     let msg = if kind == TrackKind::Audio {
                         Msg::Audio(c)
                     } else {
@@ -789,17 +810,22 @@ impl Player {
                     let b = button(row![mark, label].spacing(10).align_y(Alignment::Center))
                         .width(Fill)
                         .padding([7, 10])
-                        .on_press(m(msg.clone()))
-                        .style(|_, status| button::Style {
+                        .on_press(m(msg.clone()));
+                    let b: Element<'a, Message> = if studio() {
+                        b.style(|_, status| button::Style {
                             background: matches!(status, button::Status::Hovered)
                                 .then(|| fill_color(Color::WHITE.scale_alpha(0.08))),
                             border: rounded(8.0),
                             ..button::Style::default()
-                        });
+                        })
+                        .into()
+                    } else {
+                        shaped(b, Bit::Row, true)
+                    };
                     // (With a controller, the focus starts on the audio
                     // playing.)
                     let b = nav::target(b, Some(m(msg))).radius(8.0);
-                    if on && kind == TrackKind::Audio {
+                    if picked && kind == TrackKind::Audio {
                         nav::start(b)
                     } else {
                         b.into()
@@ -810,9 +836,9 @@ impl Player {
             let header: Element<'a, Message> = if kind == TrackKind::Sub {
                 let ms = self.sub_delay_ms;
                 row![
-                    text(title).size(12).font(BOLD).color(FAINT),
+                    text(title).size(12).font(bold()).color(weak()),
                     space::horizontal(),
-                    text("Delay").size(12).color(FAINT),
+                    text("Delay").size(12).color(weak()),
                     tool(&MINUS, 13.0, Some(Msg::SubDelay(-100)), false),
                     text(format!(
                         "{}{:.1} s",
@@ -820,15 +846,15 @@ impl Player {
                         ms as f64 / 1000.0
                     ))
                     .size(12)
-                    .font(SEMI)
-                    .color(if ms == 0 { DIM } else { WHITE }),
+                    .font(semi())
+                    .color(if ms == 0 { dim() } else { bright() }),
                     tool(&PLUS, 13.0, Some(Msg::SubDelay(100)), false),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center)
                 .into()
             } else {
-                text(title).size(12).font(BOLD).color(FAINT).into()
+                text(title).size(12).font(bold()).color(weak()).into()
             };
             let header = container(header).height(34).align_y(Alignment::Center);
             column![
@@ -847,7 +873,7 @@ impl Player {
             .spacing(10)
             .width(Fill)
         };
-        container(
+        let lists = container(
             row![
                 list("AUDIO", TrackKind::Audio),
                 list("SUBTITLES", TrackKind::Sub)
@@ -855,9 +881,8 @@ impl Player {
             .spacing(18),
         )
         .padding(18)
-        .width(760)
-        .style(|_| menu())
-        .into()
+        .width(760);
+        on(lists, Bit::Menu, menu)
     }
 }
 
@@ -872,7 +897,8 @@ fn settings_panel<'a>(
         let flip = m(Msg::Setting(which, !on));
         let t = toggler(on)
             .label(label)
-            .text_size(14)
+            .font(super::style::regular())
+            .text_size(14.0 * desk().scale)
             .size(20)
             .spacing(12)
             .on_toggle(move |v| m(Msg::Setting(which, v)))
@@ -890,18 +916,26 @@ fn settings_panel<'a>(
                 ),
                 background_border_width: 0.0,
                 background_border_color: Color::TRANSPARENT,
-                foreground: fill_color(WHITE),
+                foreground: fill_color(match status {
+                    toggler::Status::Active { is_toggled: true }
+                    | toggler::Status::Hovered { is_toggled: true }
+                        if !studio() =>
+                    {
+                        on_accent()
+                    }
+                    _ => WHITE,
+                }),
                 foreground_border_width: 0.0,
                 foreground_border_color: Color::TRANSPARENT,
-                text_color: Some(WHITE),
-                border_radius: None,
+                text_color: Some(bright()),
+                border_radius: player_skin::switch_corners(),
                 padding_ratio: 0.12,
             });
         nav::target(t, Some(flip)).radius(8.0)
     };
-    container(
+    let page = container(
         column![
-            text("PLAYBACK").size(12).font(BOLD).color(FAINT),
+            text("PLAYBACK").size(12).font(bold()).color(weak()),
             switch(
                 "Skip openings automatically",
                 s.skip_openings,
@@ -918,10 +952,10 @@ fn settings_panel<'a>(
                 Setting::Autoplay
             ),
             super::style::gap(6.0),
-            text("SPEED").size(12).font(BOLD).color(FAINT),
+            text("SPEED").size(12).font(bold()).color(weak()),
             speed_choices(speed, locked),
             super::style::gap(6.0),
-            text("LANGUAGES").size(12).font(BOLD).color(FAINT),
+            text("LANGUAGES").size(12).font(bold()).color(weak()),
             text(if own {
                 "Only for this series. Other series use the defaults in Settings."
             } else {
@@ -929,15 +963,14 @@ fn settings_panel<'a>(
                  button."
             })
             .size(12)
-            .color(WHITE.scale_alpha(0.6)),
+            .color(note()),
             super::series::lang_editor(prefs, |p| m(Msg::Languages(p))),
         ]
         .spacing(14),
     )
     .padding(20)
-    .width(420)
-    .style(|_| menu())
-    .into()
+    .width(420);
+    on(page, Bit::Menu, menu)
 }
 
 /// The speeds, the one playing lit; a party's member can't change it.
@@ -945,15 +978,27 @@ fn speed_choices<'a>(speed: f64, locked: bool) -> Element<'a, Message> {
     let chips = SPEEDS.iter().map(|&s| {
         let on = (s - speed).abs() < 1e-6;
         let press = (!locked).then_some(m(Msg::Speed(s)));
+        let piece = Piece::Chip(on);
         let b = button(
             text(speed_label(s))
                 .size(13)
-                .font(if on { BOLD } else { MEDIUM })
-                .color(if locked && !on { DIM } else { WHITE }),
+                .font(if on { bold() } else { medium() })
+                .color(if locked && !on {
+                    dim()
+                } else if studio() {
+                    WHITE
+                } else {
+                    skin::part_ink(piece)
+                }),
         )
         .padding([6, 10])
-        .on_press_maybe((!locked).then_some(m(Msg::Speed(s))))
-        .style(move |_, status| button::Style {
+        .on_press_maybe(press.clone());
+        if !studio() {
+            return nav::target(super::style::shaped(b, piece, !locked), press)
+                .radius(8.0)
+                .into();
+        }
+        let b = b.style(move |_, status| button::Style {
             background: Some(fill_color(if on {
                 accent()
             } else if status == button::Status::Hovered {
@@ -971,9 +1016,7 @@ fn speed_choices<'a>(speed: f64, locked: bool) -> Element<'a, Message> {
     if locked {
         column![
             row,
-            text("The host controls the speed")
-                .size(12)
-                .color(WHITE.scale_alpha(0.6))
+            text("The host controls the speed").size(12).color(note())
         ]
         .spacing(8)
         .into()
@@ -983,31 +1026,148 @@ fn speed_choices<'a>(speed: f64, locked: bool) -> Element<'a, Message> {
 }
 
 fn up_next<'a>(n: u32) -> Element<'a, Message> {
+    let c = if studio() {
+        Color::BLACK
+    } else {
+        skin::part_ink(Piece::Primary)
+    };
     let b = button(
         row![
-            icon(&PLAY, 16.0, Color::BLACK),
-            text(format!("Episode {n}"))
-                .size(17)
-                .font(BOLD)
-                .color(Color::BLACK)
+            icon(&PLAY, 16.0, c),
+            text(format!("Episode {n}")).size(17).font(bold()).color(c)
         ]
         .spacing(10)
         .align_y(Alignment::Center),
     )
     .padding([14, 26])
-    .on_press(m(Msg::Next))
-    .style(|_, _| button::Style {
-        background: Some(fill_color(WHITE)),
-        border: rounded(999.0),
-        ..button::Style::default()
-    });
+    .on_press(m(Msg::Next));
+    let b: Element<'a, Message> = if studio() {
+        b.style(|_, _| button::Style {
+            background: Some(fill_color(WHITE)),
+            border: rounded(999.0),
+            ..button::Style::default()
+        })
+        .into()
+    } else {
+        super::style::shaped(b, Piece::Primary, true)
+    };
     container(
-        column![text("Up next").size(13).font(SEMI).color(DIM), b]
+        column![text("Up next").size(13).font(semi()).color(dim_over()), b]
             .spacing(12)
             .align_x(Alignment::Center),
     )
     .center(Fill)
     .into()
+}
+
+/// Play and pause, `size` big, its icon `glyph`.
+fn play_button<'a>(playing: bool, glyph: f32, size: f32) -> Element<'a, Message> {
+    let sign = if playing { &PAUSE } else { &PLAY };
+    let c = if studio() {
+        Color::BLACK
+    } else {
+        player_skin::bit_ink(Bit::Play)
+    };
+    // (Where it has no box, it's bigger.)
+    let glyph = if look::now() == look::Look::LightsOut {
+        glyph * 1.5
+    } else {
+        glyph
+    };
+    let b = button(container(icon(sign, glyph, c)).center(size))
+        .padding(0)
+        .on_press(m(Msg::TogglePause));
+    if !studio() {
+        return shaped(b, Bit::Play, true);
+    }
+    // (The small window's has nothing under it to stand out from.)
+    let big = size > 45.0;
+    b.style(move |_, status| button::Style {
+        background: Some(fill_color(if big && status == button::Status::Hovered {
+            Color::from_rgb8(0xe6, 0xe6, 0xee)
+        } else {
+            WHITE
+        })),
+        border: rounded(999.0),
+        shadow: if big {
+            Shadow {
+                color: Color::BLACK.scale_alpha(0.35),
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 14.0,
+            }
+        } else {
+            Shadow::default()
+        },
+        ..button::Style::default()
+    })
+    .into()
+}
+
+/// A button on the bare picture: a little lighter than it (this much; and
+/// hovered) in Studio.
+fn over_picture<'a>(
+    b: button::Button<'a, Message>,
+    rest: f32,
+    hovered: f32,
+) -> Element<'a, Message> {
+    if !studio() {
+        return shaped(b, Bit::Over, true);
+    }
+    b.style(move |_, status| button::Style {
+        background: Some(fill_color(Color::WHITE.scale_alpha(
+            if status == button::Status::Hovered {
+                hovered
+            } else {
+                rest
+            },
+        ))),
+        text_color: WHITE,
+        border: rounded(999.0),
+        ..button::Style::default()
+    })
+    .into()
+}
+
+/// The series' name, in the theme's own letters for titles.
+fn title<'a>(name: String) -> Element<'a, Message> {
+    if studio() {
+        return text(name).size(18).font(bold()).color(WHITE).into();
+    }
+    iced::widget::text(name)
+        .size(desk().heading.max(18.0))
+        .line_height(iced::widget::text::LineHeight::Relative(desk().leading))
+        .font(display())
+        .color(ink())
+        .into()
+}
+
+/// What a menu says about itself.
+fn note() -> Color {
+    if studio() {
+        WHITE.scale_alpha(0.6)
+    } else {
+        muted()
+    }
+}
+
+/// A slider there's nothing of to see (what's under it shows it).
+fn unseen_slider() -> slider::Style {
+    slider::Style {
+        rail: slider::Rail {
+            backgrounds: (
+                Background::Color(Color::TRANSPARENT),
+                Background::Color(Color::TRANSPARENT),
+            ),
+            width: 5.0,
+            border: Border::default(),
+        },
+        handle: slider::Handle {
+            shape: slider::HandleShape::Circle { radius: 7.0 },
+            background: fill_color(Color::TRANSPARENT),
+            border_width: 0.0,
+            border_color: Color::TRANSPARENT,
+        },
+    }
 }
 
 fn bar_style(color: Color) -> container::Style {

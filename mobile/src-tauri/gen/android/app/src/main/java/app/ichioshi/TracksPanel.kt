@@ -69,7 +69,7 @@ class TracksPanel(context: Context, private val kit: Kit, private val control: T
       isScrollbarFadingEnabled = false
       scrollBarStyle = SCROLLBARS_OUTSIDE_OVERLAY
       scrollBarSize = kit.px(3)
-      verticalScrollbarThumbDrawable = kit.rounded(Colors.SCROLL, 1.5f)
+      verticalScrollbarThumbDrawable = kit.rounded(if (kit.theme.style == null) Colors.SCROLL else kit.theme.muted.at(0.4f), 1.5f)
       setPadding(0, 0, kit.px(6), 0)
       isVerticalFadingEdgeEnabled = true
       setFadingEdgeLength(kit.px(8))
@@ -184,7 +184,7 @@ class TracksPanel(context: Context, private val kit: Kit, private val control: T
     addView(catcher, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
     panel.orientation = LinearLayout.VERTICAL
-    panel.background = kit.rounded(Colors.SURFACE, 16f, 1f, Colors.LINE)
+    panel.background = kit.board(16f, true)
     panel.setPadding(kit.px(16), kit.px(12), kit.px(16), kit.px(12))
     // Takes the touches that miss a row (they'd reach the catcher and close it), but never focus.
     panel.isClickable = true
@@ -194,7 +194,8 @@ class TracksPanel(context: Context, private val kit: Kit, private val control: T
     subList.orientation = LinearLayout.VERTICAL
 
     footer.orientation = LinearLayout.VERTICAL
-    footer.addView(View(context).apply { setBackgroundColor(Colors.LINE) },
+    footer.clipChildren = kit.theme.style == null
+    footer.addView(View(context).apply { setBackgroundColor(kit.theme.line) },
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, kit.px(1)).apply {
         topMargin = kit.px(4)
         bottomMargin = kit.px(4)
@@ -215,7 +216,7 @@ class TracksPanel(context: Context, private val kit: Kit, private val control: T
     setSubsOff(true)
   }
 
-  private fun heading(text: String) = kit.text(11f, Colors.FAINT_T, kit.bold).apply {
+  private fun heading(text: String) = kit.text(11f, kit.theme.faint, kit.bold).apply {
     this.text = text
     letterSpacing = 0.06f
     gravity = Gravity.CENTER_VERTICAL
@@ -235,17 +236,19 @@ class TracksPanel(context: Context, private val kit: Kit, private val control: T
     val row = LinearLayout(context).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
+      // (A theme's focus ring goes around the button.)
+      clipChildren = kit.theme.style == null
     }
-    row.addView(kit.text(13f, Colors.MUTED, kit.medium).apply { text = label },
+    row.addView(kit.text(13f, kit.theme.muted, kit.medium).apply { text = label },
       LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-    fun button(icon: Int, desc: String, onClick: () -> Unit) = kit.round(48f, 40f, Colors.SURFACE2, 1f, Colors.LINE).also { r ->
-      r.disc.addView(kit.icon(icon, 18f, Colors.TEXT))
+    fun button(icon: Int, desc: String, onClick: () -> Unit) = kit.round(48f, 40f, Disc.STEP).also { r ->
+      r.disc.addView(kit.icon(icon, 18f, kit.ink(Disc.STEP)))
       r.view.contentDescription = desc
       r.view.setOnClickListener { onClick() }
       group += r.view
     }.view
     row.addView(button(R.drawable.ic_minus, less, onLess), LinearLayout.LayoutParams(kit.px(48), kit.px(48)))
-    val v = kit.text(14f, Colors.TEXT, kit.semibold, tnum = true).apply {
+    val v = kit.text(14f, kit.theme.text, kit.semibold, tnum = true).apply {
       gravity = Gravity.CENTER
       minWidth = kit.px(64)
       isLongClickable = true
@@ -413,8 +416,9 @@ class TracksPanel(context: Context, private val kit: Kit, private val control: T
   ) {
     val view = LinearLayout(context)
     private val fill = kit.rounded(Colors.TRANSPARENT, 10f)
-    private val check = kit.icon(R.drawable.ic_check, 18f, Colors.ACCENT)
-    private val name = kit.text(14f, Colors.MUTED, kit.medium).apply { text = line1 }
+    private val shape = if (kit.theme.style == null) fill else Plate(kit, 10f, kit.theme.accent10, bare = true)
+    private val check = kit.icon(R.drawable.ic_check, 18f, kit.theme.accent)
+    private val name = kit.text(14f, kit.theme.muted, kit.medium).apply { text = line1 }
 
     var chosen = false
       private set
@@ -425,7 +429,7 @@ class TracksPanel(context: Context, private val kit: Kit, private val control: T
         gravity = Gravity.CENTER_VERTICAL
         minimumHeight = kit.px(48)
         setPadding(kit.px(10), kit.px(6), kit.px(10), kit.px(6))
-        background = kit.pressable(fill, 10f, Colors.PRESS_ROW)
+        background = kit.pressable(shape, 10f, Colors.PRESS_ROW)
         isClickable = enabled
         isFocusable = enabled
         if (!enabled) alpha = 0.45f
@@ -451,7 +455,7 @@ class TracksPanel(context: Context, private val kit: Kit, private val control: T
       val lines = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
       lines.addView(name)
       if (line2.isNotEmpty()) {
-        lines.addView(kit.text(12f, Colors.FAINT_T, kit.medium).apply { text = line2 },
+        lines.addView(kit.text(12f, kit.theme.faint, kit.medium).apply { text = line2 },
           LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             topMargin = kit.px(2)
           })
@@ -472,9 +476,9 @@ class TracksPanel(context: Context, private val kit: Kit, private val control: T
     }
 
     private fun show() {
-      fill.setColor(if (chosen) Colors.ACCENT_10 else Colors.TRANSPARENT)
+      if (shape is Plate) shape.shown = chosen else fill.setColor(if (chosen) Colors.ACCENT_10 else Colors.TRANSPARENT)
       check.visibility = if (chosen) View.VISIBLE else View.INVISIBLE
-      name.setTextColor(if (chosen) Colors.TEXT else Colors.MUTED)
+      name.setTextColor(if (chosen) kit.theme.text else kit.theme.muted)
       name.typeface = if (chosen) kit.semibold else kit.medium
     }
   }

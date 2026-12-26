@@ -58,9 +58,9 @@ private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 /** A short message at the top (instead of a Toast): an icon, the text, maybe an action. */
 @SuppressLint("ViewConstructor")
 class MessagePill(context: Context, private val kit: Kit) : LinearLayout(context) {
-  private val icon = kit.icon(0, 16f, Colors.TEXT)
-  private val text = kit.text(13f, Colors.TEXT, kit.medium)
-  private val action = kit.text(13f, Colors.ACCENT, kit.semibold)
+  private val icon = kit.icon(0, 16f, kit.theme.text)
+  private val text = kit.text(13f, kit.theme.text, kit.medium)
+  private val action = kit.text(13f, kit.theme.accent, kit.semibold)
   private var onAction: (() -> Unit)? = null
   private val hideLater = Runnable { hide() }
   private var showing = false
@@ -73,7 +73,7 @@ class MessagePill(context: Context, private val kit: Kit) : LinearLayout(context
     gravity = Gravity.CENTER_VERTICAL
     minimumHeight = kit.px(48)
     // 40 dp you see; 48 dp for the action's touch.
-    background = InsetDrawable(kit.rounded(Colors.SURFACE2_94, 12f, 1f, Colors.LINE), 0, kit.px(4), 0, kit.px(4))
+    background = InsetDrawable(kit.board(12f, false), 0, kit.px(4), 0, kit.px(4))
     setPadding(kit.px(14), 0, kit.px(14), 0)
     accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
     visibility = INVISIBLE
@@ -182,24 +182,25 @@ class PlayerOverlay(
 
   // The top bar.
   private val topBar = LinearLayout(context)
-  private val backButton = kit.round(48f, 40f, Colors.BACK_FILL)
-  private val titleText = kit.text(16f, Colors.WHITE, kit.semibold, shadow = true).apply { text = title }
-  private val episodeText = kit.text(13f, Colors.DIM, kit.medium, shadow = true).apply { text = episode }
-  private val chapterText = kit.text(13f, Colors.DIM, kit.medium, shadow = true).apply {
+  private val theme = kit.theme
+  private val backButton = kit.round(48f, 40f, Disc.BACK)
+  private val titleText = kit.title(16f, theme.bright, shadow = true).apply { text = title }
+  private val episodeText = kit.text(13f, theme.dim, kit.medium, shadow = true).apply { text = episode }
+  private val chapterText = kit.text(13f, theme.dim, kit.medium, shadow = true).apply {
     maxWidth = kit.px(220)
     visibility = View.GONE
   }
   private val cluster = LinearLayout(context)
   private val prevTool = if (hasPrev && !member) tool(R.drawable.ic_skip_back, 20f, "Previous episode") { actions.previous() } else null
   private val nextTool = if (hasNext && !member) tool(R.drawable.ic_skip_forward, 20f, "Next episode") { actions.next() } else null
-  private val tracksIcon = kit.icon(R.drawable.ic_captions, 22f, Colors.WHITE)
+  private val tracksIcon = kit.icon(R.drawable.ic_captions, 22f, theme.bright)
   private val tracksTool = tool(0, 22f, "Audio and subtitles", tracksIcon) { actions.tracks() }
-  private val fitIcon = kit.icon(R.drawable.ic_expand, 22f, Colors.WHITE)
+  private val fitIcon = kit.icon(R.drawable.ic_expand, 22f, theme.bright)
   private val fitTool = tool(0, 22f, "Fill the screen", fitIcon) { actions.fitFill() }
   private val pipTool = tool(R.drawable.ic_pip, 22f, "Picture in picture") { actions.pip() }
   /** The speed, when it isn't 1×: a tap opens the panel, where it's changed. */
-  private val speedBadge = kit.text(13f, Colors.WHITE, kit.bold, tnum = true).apply {
-    background = kit.rounded(Colors.GLASS, 14f, 1f, Colors.GLASS_RING)
+  private val speedBadge = kit.text(13f, theme.bright, kit.bold, tnum = true).apply {
+    background = kit.badge()
     gravity = Gravity.CENTER
     setPadding(kit.px(10), 0, kit.px(10), 0)
     visibility = View.GONE
@@ -207,15 +208,15 @@ class PlayerOverlay(
   }
   /** Everything over the picture: picture in picture shows the picture alone. */
   private val chrome = FrameLayout(context)
-  private val chipDetail = kit.text(13f, Colors.ACCENT_SOFT, kit.medium).apply { text = " · The host controls playback" }
+  private val chipDetail = kit.text(13f, theme.chipText, kit.medium).apply { text = " · The host controls playback" }
   private val chip: View? = if (member) LinearLayout(context).apply {
     orientation = LinearLayout.HORIZONTAL
     gravity = Gravity.CENTER_VERTICAL
-    background = kit.rounded(Colors.CHIP, 16f)
+    background = kit.pill(theme.chip, 16f)
     setPadding(kit.px(12), 0, kit.px(12), 0)
-    addView(kit.icon(R.drawable.ic_users, 16f, Colors.ACCENT_SOFT),
+    addView(kit.icon(R.drawable.ic_users, 16f, theme.chipText),
       LinearLayout.LayoutParams(kit.px(16), kit.px(16)).apply { rightMargin = kit.px(8) })
-    addView(kit.text(13f, Colors.ACCENT_SOFT, kit.semibold).apply { text = "Watch party" })
+    addView(kit.text(13f, theme.chipText, kit.semibold).apply { text = "Watch party" })
     addView(chipDetail)
     contentDescription = "Watch party. The host controls playback."
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -226,12 +227,11 @@ class PlayerOverlay(
   private val transport = FrameLayout(context)
   private val back10 = if (!member) seekDisc(R.drawable.ic_rotate_ccw, "Back 10 seconds", -1) else null
   private val fwd10 = if (!member) seekDisc(R.drawable.ic_rotate_cw, "Forward 10 seconds", 1) else null
-  private val playIcon = kit.icon(R.drawable.ic_pause, 28f, if (member) Colors.WHITE else Colors.INK).apply { tag = R.drawable.ic_pause }
-  private val playSpinner = kit.spinner(28f, if (member) Colors.WHITE else Colors.INK).apply { visibility = View.INVISIBLE }
+  private val playIcon = kit.icon(R.drawable.ic_pause, 28f, kit.ink(if (member) Disc.ASK else Disc.PLAY)).apply { tag = R.drawable.ic_pause }
+  private val playSpinner = kit.spinner(28f, kit.ink(if (member) Disc.ASK else Disc.PLAY)).apply { visibility = View.INVISIBLE }
 
   /** The white play disc, or for a member, the Ask disc. */
-  val playDisc: Round = if (member) kit.round(72f, 64f, Colors.GLASS, 1.5f, Colors.ASK_RING)
-  else kit.round(72f, 64f, Colors.WHITE, ripple = Colors.PRESS_DARK)
+  val playDisc: Round = kit.round(72f, 64f, if (member) Disc.ASK else Disc.PLAY)
   private val askCaption = if (member) kit.caption(12f).apply {
     text = "Ask to pause"
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -239,12 +239,12 @@ class PlayerOverlay(
 
   // The bottom band.
   val band = LinearLayout(context)
-  private val elapsed = kit.text(13f, Colors.WHITE, kit.semibold, shadow = true, tnum = true).apply {
+  private val elapsed = kit.text(13f, theme.bright, kit.semibold, shadow = true, tnum = true).apply {
     gravity = Gravity.START or Gravity.CENTER_VERTICAL
     text = "0:00"
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
   }
-  private val remaining = kit.text(13f, Colors.DIM, kit.semibold, shadow = true, tnum = true).apply {
+  private val remaining = kit.text(13f, theme.dim, kit.semibold, shadow = true, tnum = true).apply {
     gravity = Gravity.END or Gravity.CENTER_VERTICAL
     text = "−0:00"
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -252,8 +252,8 @@ class PlayerOverlay(
   val timeline = Timeline(context, kit, member)
   private val spacer = View(context)
   private val bubble = LinearLayout(context)
-  private val bubbleTime = kit.text(16f, Colors.TEXT, kit.semibold, tnum = true).apply { gravity = Gravity.CENTER_HORIZONTAL }
-  private val bubbleChapter = kit.text(12f, Colors.DIM, kit.medium).apply {
+  private val bubbleTime = kit.text(16f, theme.text, kit.semibold, tnum = true).apply { gravity = Gravity.CENTER_HORIZONTAL }
+  private val bubbleChapter = kit.text(12f, theme.dim, kit.medium).apply {
     gravity = Gravity.CENTER_HORIZONTAL
     maxWidth = kit.px(180)
   }
@@ -267,10 +267,10 @@ class PlayerOverlay(
    * The caption's word: a live region, said when it appears or the word
    * changes. The percent beside it isn't, so TalkBack doesn't say every step.
    */
-  private val statusWord = kit.text(12f, Colors.WHITE, kit.medium).apply {
+  private val statusWord = kit.text(12f, theme.bright, kit.medium).apply {
     accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
   }
-  private val statusPct = kit.text(12f, Colors.WHITE, kit.medium, tnum = true).apply {
+  private val statusPct = kit.text(12f, theme.bright, kit.medium, tnum = true).apply {
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
   }
 
@@ -282,11 +282,11 @@ class PlayerOverlay(
   // The error card.
   private val cardLayer = FrameLayout(context)
   private val card = LinearLayout(context)
-  private val cardTitle = kit.text(17f, Colors.TEXT, kit.semibold).apply {
+  private val cardTitle = kit.title(17f, theme.text).apply {
     isSingleLine = false
     maxLines = 2
   }
-  private val cardDetail = kit.text(13f, Colors.MUTED, kit.medium).apply {
+  private val cardDetail = kit.text(13f, theme.muted, kit.medium).apply {
     isSingleLine = false
     maxLines = 3
   }
@@ -367,7 +367,7 @@ class PlayerOverlay(
     topBar.gravity = Gravity.CENTER_VERTICAL
     // 48 dp, or taller when large text needs it.
     topBar.minimumHeight = kit.px(48)
-    backButton.disc.addView(kit.icon(R.drawable.ic_arrow_left, 22f, Colors.WHITE))
+    backButton.disc.addView(kit.icon(R.drawable.ic_arrow_left, 22f, theme.bright))
     backButton.view.contentDescription = "Back"
     backButton.view.setOnClickListener { actions.back() }
     hold(backButton.view)
@@ -409,7 +409,8 @@ class PlayerOverlay(
     playDisc.view.contentDescription = if (member) "Ask the host to pause" else "Pause"
     playDisc.view.setOnClickListener { if (member) actions.ask() else actions.playPause() }
     hold(playDisc.view)
-    if (!member) {
+    // (A shape of the theme's stands out by itself.)
+    if (!member && theme.style == null) {
       playDisc.disc.elevation = kit.dp(6)
       playDisc.disc.outlineProvider = object : ViewOutlineProvider() {
         override fun getOutline(view: View, outline: Outline) = outline.setOval(0, 0, view.width, view.height)
@@ -435,7 +436,7 @@ class PlayerOverlay(
 
     bubble.orientation = LinearLayout.VERTICAL
     bubble.gravity = Gravity.CENTER_HORIZONTAL
-    bubble.background = kit.rounded(Colors.SURFACE2_94, 10f, 1f, Colors.LINE)
+    bubble.background = kit.board(10f, false)
     bubble.setPadding(kit.px(10), kit.px(6), kit.px(10), kit.px(6))
     bubble.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     bubble.addView(bubbleTime, LinearLayout.LayoutParams(WRAP, WRAP))
@@ -444,13 +445,13 @@ class PlayerOverlay(
     root.addView(controls, FrameLayout.LayoutParams(MATCH, MATCH))
 
     // Loading and buffering.
-    statusDisc.background = kit.oval(Colors.GLASS, 1f, Colors.GLASS_RING)
-    statusDisc.addView(kit.spinner(36f, Colors.WHITE))
+    statusDisc.background = kit.disc(Disc.BUSY)
+    statusDisc.addView(kit.spinner(36f, theme.bright))
     statusDisc.contentDescription = "Loading"
     status.addView(statusDisc, FrameLayout.LayoutParams(kit.px(64), kit.px(64)))
     statusCaption.orientation = LinearLayout.HORIZONTAL
     statusCaption.gravity = Gravity.CENTER_VERTICAL
-    statusCaption.background = kit.rounded(Colors.CAPTION, 100f)
+    statusCaption.background = kit.captionPill()
     statusCaption.setPadding(kit.px(10), kit.px(4), kit.px(10), kit.px(4))
     statusCaption.addView(statusWord, LinearLayout.LayoutParams(WRAP, WRAP))
     statusCaption.addView(statusPct, LinearLayout.LayoutParams(WRAP, WRAP))
@@ -491,8 +492,8 @@ class PlayerOverlay(
 
   /** A top-bar tool: a 22 dp icon in a 40 dp circle, 48 dp to touch. */
   private fun tool(icon: Int, size: Float, desc: String, image: ImageView? = null, onClick: () -> Unit): Round =
-    kit.round(48f, 40f, Colors.TRANSPARENT).apply {
-      disc.addView(image ?: kit.icon(icon, size, Colors.WHITE))
+    kit.round(48f, 40f, Disc.TOOL).apply {
+      disc.addView(image ?: kit.icon(icon, size, theme.bright))
       view.contentDescription = desc
       view.setOnClickListener { onClick() }
       hold(view)
@@ -500,10 +501,10 @@ class PlayerOverlay(
 
   /** A ±10 disc. */
   private fun seekDisc(icon: Int, desc: String, side: Int): Round =
-    kit.round(56f, 52f, Colors.GLASS, 1f, Colors.GLASS_RING).apply {
-      disc.addView(kit.icon(icon, 28f, Colors.WHITE))
+    kit.round(56f, 52f, Disc.SEEK).apply {
+      disc.addView(kit.icon(icon, 28f, theme.bright))
       // Part of the icon: dp, so large text doesn't push it over the arrow.
-      disc.addView(kit.text(10f, Colors.WHITE, kit.bold, fixed = true).apply {
+      disc.addView(kit.text(10f, theme.bright, kit.bold, fixed = true).apply {
         text = "10"
         gravity = Gravity.CENTER
         translationY = kit.dp(0.5f)
@@ -525,14 +526,10 @@ class PlayerOverlay(
     }
   }
 
-  private fun cardButton(text: String, primary: Boolean) = kit.text(14f, if (primary) Colors.WHITE else Colors.TEXT, kit.semibold).apply {
+  private fun cardButton(text: String, primary: Boolean) = kit.text(14f, if (primary) theme.primaryInk else theme.text, kit.semibold).apply {
     this.text = text
     gravity = Gravity.CENTER
-    val shape = if (primary) {
-      GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Colors.ACCENT, Colors.ACCENT_2)).apply { cornerRadius = kit.dp(10) }
-    } else {
-      kit.rounded(Colors.SURFACE2, 10f, 1f, Colors.LINE)
-    }
+    val shape = kit.button(primary)
     background = InsetDrawable(kit.pressable(shape, 10f), 0, kit.px(2), 0, kit.px(2))
     // After the background, whose insets would replace it.
     setPadding(kit.px(16), 0, kit.px(16), 0)
@@ -542,13 +539,13 @@ class PlayerOverlay(
 
   private fun buildCard(context: Context) {
     card.orientation = LinearLayout.VERTICAL
-    card.background = kit.rounded(Colors.SURFACE, 16f, 1f, Colors.LINE)
+    card.background = kit.board(16f, true)
     card.setPadding(kit.px(24), kit.px(24), kit.px(24), kit.px(24))
     // Takes the touches on it, but not focus: the D-pad goes to Close and Try again.
     card.isClickable = true
     card.isFocusable = false
     val top = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-    top.addView(kit.icon(R.drawable.ic_circle_x, 28f, Colors.RED), LinearLayout.LayoutParams(kit.px(28), kit.px(28)))
+    top.addView(kit.icon(R.drawable.ic_circle_x, 28f, theme.red), LinearLayout.LayoutParams(kit.px(28), kit.px(28)))
     val words = cardWords.apply {
       orientation = LinearLayout.VERTICAL
       // TalkBack reads the title and the detail together.
@@ -723,8 +720,11 @@ class PlayerOverlay(
   }
 
   private fun syncTracksTool() {
-    tracksTool.shape.setColor(if (panelOpen) Colors.ACCENT_16 else Colors.TRANSPARENT)
-    tracksIcon.imageTintList = ColorStateList.valueOf(if (panelOpen) Colors.ACCENT else Colors.WHITE)
+    when (val s = tracksTool.shape) {
+      is GradientDrawable -> s.setColor(if (panelOpen) Colors.ACCENT_16 else Colors.TRANSPARENT)
+      is Plate -> s.on = panelOpen
+    }
+    tracksIcon.imageTintList = ColorStateList.valueOf(if (panelOpen) theme.accent else theme.bright)
     tracksTool.view.contentDescription = if (panelOpen) "Close audio and subtitles" else "Audio and subtitles"
   }
 
@@ -1124,7 +1124,7 @@ class PlayerOverlay(
     } else {
       bubbleChapter.visibility = View.VISIBLE
       bubbleChapter.text = chapter
-      bubbleChapter.setTextColor(if (amber) Colors.AMBER else Colors.DIM)
+      bubbleChapter.setTextColor(if (amber) theme.marked else theme.dim)
     }
     bubble.measure(
       View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),

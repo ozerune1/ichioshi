@@ -2,9 +2,7 @@ package app.ichioshi
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.drawable.ClipDrawable
-import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.os.SystemClock
 import android.view.Gravity
@@ -52,14 +50,14 @@ class MomentLayer(context: Context, private val kit: Kit) : LinearLayout(context
   var onWatch: () -> Unit = {}
   var onDone: () -> Unit = {}
 
-  private val label = kit.text(15f, Colors.WHITE, kit.semibold)
-  private val fill = ClipDrawable(kit.rounded(Colors.COUNTDOWN, 8f), Gravity.LEFT, ClipDrawable.HORIZONTAL)
+  private val label = kit.text(15f, kit.theme.bright, kit.semibold)
+  private val fill = ClipDrawable(kit.box(Colors.COUNTDOWN, 8f), Gravity.LEFT, ClipDrawable.HORIZONTAL)
 
   /** The moment button. */
   val button = LinearLayout(context)
 
   /** "Watch opening": don't skip. */
-  val watch: TextView = kit.text(14f, Colors.WHITE, kit.medium)
+  val watch: TextView = kit.text(14f, kit.theme.bright, kit.medium)
 
   private var total = 0L
   private var elapsed = 0L
@@ -88,13 +86,7 @@ class MomentLayer(context: Context, private val kit: Kit) : LinearLayout(context
 
     watch.apply {
       gravity = Gravity.CENTER
-      val shape = kit.rounded(Colors.PILL_FILL, 8f)
-      shape.setColor(
-        ColorStateList(
-          arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf()),
-          intArrayOf(Colors.PILL_PRESSED, Colors.PILL_FILL),
-        ),
-      )
+      val shape = kit.moment(main = false)
       background = InsetDrawable(kit.pressable(shape, 8f), 0, kit.px(2), 0, kit.px(2))
       // After the background, whose insets would replace it.
       setPadding(kit.px(16), 0, kit.px(16), 0)
@@ -108,16 +100,8 @@ class MomentLayer(context: Context, private val kit: Kit) : LinearLayout(context
     button.apply {
       orientation = HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      val shape = GradientDrawable().apply {
-        cornerRadius = kit.dp(8)
-        setColor(
-          ColorStateList(
-            arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf()),
-            intArrayOf(Colors.PILL_PRESSED, Colors.PILL_FILL),
-          ),
-        )
-      }
-      val border = kit.rounded(Colors.TRANSPARENT, 8f, 2f, Colors.PILL_STROKE)
+      val shape = kit.moment(main = true)
+      val border = kit.momentBorder()
       // The focus ring over the border, which would hide it.
       background = InsetDrawable(kit.pressable(shape, 8f, over = listOf(fill, border)), 0, kit.px(2), 0, kit.px(2))
       setPadding(kit.px(18), 0, kit.px(18), 0)
@@ -126,7 +110,7 @@ class MomentLayer(context: Context, private val kit: Kit) : LinearLayout(context
       accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
       addView(label, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
       addView(
-        kit.icon(R.drawable.ic_skip_forward, 18f, Colors.WHITE),
+        kit.icon(R.drawable.ic_skip_forward, 18f, kit.theme.bright),
         LayoutParams(kit.px(18), kit.px(18)).apply { leftMargin = kit.px(10) },
       )
       setOnClickListener { onPress() }

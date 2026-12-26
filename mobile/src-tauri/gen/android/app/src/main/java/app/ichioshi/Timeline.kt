@@ -99,6 +99,8 @@ class Timeline(context: Context, private val kit: Kit, private val member: Boole
     strokeWidth = kit.dp(2)
     color = Colors.ACCENT
   }
+  private val rail = kit.theme.style?.let { Rail(kit, it) }
+  private val ring = Ring(kit, 12f)
   private val path = Path()
   private val rect = RectF()
   private val inset = kit.dp(9)
@@ -211,6 +213,26 @@ class Timeline(context: Context, private val kit: Kit, private val member: Boole
     val narrow = kit.dp(6)
     fun x(s: Double) = if (d > 0) xOf(s) else left + ((s / max(d, 1.0)).toFloat() * (right - left))
     val n = segments.size
+    if (rail != null) {
+      val parts = segments.mapIndexed { k, s ->
+        val x0 = if (d > 0) x(s.start) else left
+        val x1 = if (d > 0) x(s.end) else right
+        // A gap between chapters, where there's room for one.
+        fun wide(i: Int) = x(segments[i].end) - x(segments[i].start) >= narrow
+        Stretch(
+          if (k > 0 && wide(k) && wide(k - 1)) x0 + gap else x0,
+          if (k < n - 1 && wide(k) && wide(k + 1)) x1 - gap else x1,
+          s.amber,
+        )
+      }
+      rail.draw(c, parts, left, right, cy, px, cache, grow, member)
+      if (!member && thumb && d > 0) rail.knob(c, px, cy, grow)
+      if (isFocused) {
+        ring.setBounds((left - kit.dp(7)).toInt(), (cy - kit.dp(16)).toInt(), (right + kit.dp(7)).toInt(), (cy + kit.dp(16)).toInt())
+        ring.draw(c)
+      }
+      return
+    }
     for (k in 0 until n) {
       val seg = segments[k]
       var x0 = if (d > 0) x(seg.start) else left

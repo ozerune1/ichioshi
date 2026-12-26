@@ -1189,7 +1189,8 @@ fn plays_episodes() {
 }
 
 /// `PLAYER_SAMPLE=<episode>`: the player over a real episode (linked,
-/// not copied), paused at `PLAYER_AT`, with its panels.
+/// not copied), paused at `PLAYER_AT`, with its panels; in each of the
+/// themes `PLAYER_LOOKS` names ("studio,glass"; "all").
 #[test]
 #[ignore = "needs PLAYER_SAMPLE"]
 fn player_screens() {
@@ -1205,7 +1206,7 @@ fn player_screens() {
     let mut library = Library::load(state.join("library.json"), &base.path().join("library"));
     let new = NewSeries {
         anilist_id: 9,
-        english: Some("The Way of the Househusband".into()),
+        english: Some("Lamp Street".into()),
         ..Default::default()
     };
     let folder = library
@@ -1214,7 +1215,7 @@ fn player_screens() {
         .clone();
     std::fs::create_dir_all(&folder).unwrap();
     // A link, not a copy: the episode isn't touched.
-    std::os::unix::fs::symlink(&file, folder.join("The Way of the Househusband - 01.mkv")).unwrap();
+    std::os::unix::fs::symlink(&file, folder.join("Lamp Street - 01.mkv")).unwrap();
     library.save_or_warn();
     let out = screens_dir(base.path(), "player-design");
     let mut h = harness(base.path(), &state);
@@ -1222,7 +1223,7 @@ fn player_screens() {
     send(&mut h, [Message::Scale(2.0), play(9, 1)]);
     assert!(h.player.is_some(), "didn't play");
     load_subs(&mut h);
-    h.player.as_mut().unwrap().name = Some("Okay, not too shabby".into());
+    h.player.as_mut().unwrap().name = Some("The Long Way Home".into());
     h.player.as_mut().unwrap().seek_to(at, true);
     wait(&mut h, "there", |g| {
         g.player.as_ref().unwrap().position() >= at + 0.3
@@ -1230,40 +1231,49 @@ fn player_screens() {
     // Each snapshot is a new renderer, which only gets the picture from
     // a new frame: panels are shown playing.
     let frame = |h: &mut Harness| send(h, [Message::Player(player::Msg::Frame)]);
-    send(
-        &mut h,
-        [Message::Player(player::Msg::Panel(player::Panel::Tracks))],
-    );
-    frame(&mut h);
-    snapshot(&h, &out.join("2-tracks"));
-    send(
-        &mut h,
-        [Message::Player(player::Msg::Panel(player::Panel::Settings))],
-    );
-    frame(&mut h);
-    snapshot(&h, &out.join("3-settings"));
-    send(
-        &mut h,
-        [Message::Player(player::Msg::Panel(player::Panel::Settings))],
-    );
-    let back = h.player.as_ref().unwrap().position() - 1.2;
-    h.player.as_mut().unwrap().seek_to(back, true);
-    wait(&mut h, "back", |g| {
-        g.player.as_ref().unwrap().position() >= back + 0.3
-    });
-    send(&mut h, [Message::Player(player::Msg::TogglePause)]);
-    wait(&mut h, "paused", |g| g.player.as_ref().unwrap().paused());
-    frame(&mut h);
-    snapshot(&h, &out.join("1-paused"));
-    send(&mut h, [Message::Player(player::Msg::TogglePause)]);
-    std::thread::sleep(Duration::from_millis(400));
-    h.player.as_mut().unwrap().active = Instant::now() - Duration::from_secs(10);
-    frame(&mut h);
-    assert!(
-        !h.player.as_ref().unwrap().controls_shown(),
-        "frames don't count as activity"
-    );
-    snapshot(&h, &out.join("4-playing"));
+    let looks = std::env::var("PLAYER_LOOKS").unwrap_or("studio".into());
+    for look in crate::look::Look::ALL {
+        if looks != "all" && !looks.split(',').any(|l| l == look.key()) {
+            continue;
+        }
+        h.app.settings.theme = *look;
+        let out = out.join(look.key());
+        std::fs::create_dir_all(&out).unwrap();
+        send(
+            &mut h,
+            [Message::Player(player::Msg::Panel(player::Panel::Tracks))],
+        );
+        frame(&mut h);
+        snapshot(&h, &out.join("2-tracks"));
+        send(
+            &mut h,
+            [Message::Player(player::Msg::Panel(player::Panel::Settings))],
+        );
+        frame(&mut h);
+        snapshot(&h, &out.join("3-settings"));
+        send(
+            &mut h,
+            [Message::Player(player::Msg::Panel(player::Panel::Settings))],
+        );
+        let back = h.player.as_ref().unwrap().position() - 1.2;
+        h.player.as_mut().unwrap().seek_to(back, true);
+        wait(&mut h, "back", |g| {
+            g.player.as_ref().unwrap().position() >= back + 0.3
+        });
+        send(&mut h, [Message::Player(player::Msg::TogglePause)]);
+        wait(&mut h, "paused", |g| g.player.as_ref().unwrap().paused());
+        frame(&mut h);
+        snapshot(&h, &out.join("1-paused"));
+        send(&mut h, [Message::Player(player::Msg::TogglePause)]);
+        std::thread::sleep(Duration::from_millis(400));
+        h.player.as_mut().unwrap().active = Instant::now() - Duration::from_secs(10);
+        frame(&mut h);
+        assert!(
+            !h.player.as_ref().unwrap().controls_shown(),
+            "frames don't count as activity"
+        );
+        snapshot(&h, &out.join("4-playing"));
+    }
 }
 
 /// The real thing on this Linux computer, as you'd do it: Settings (on

@@ -79,6 +79,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    // The themes' letters (their licences with them), for the player.
+    sourceSets["main"].assets.srcDir("../../../../../assets/fonts/themes")
     buildFeatures {
         buildConfig = true
     }

@@ -108,6 +108,8 @@ fn open(
     let mal = app.mal_id(id);
     let (http, rt) = (app.http.clone(), core.rt.clone());
     let (web_title, web_name) = (title.clone(), name.clone());
+    // (The player's drawn in it too: its key and colors, as JSON.)
+    let theme = app.settings.theme.css().to_string();
     // `subs`: a stream's subtitle files (JSON: path, and language);
     // `styles`: where its subtitles' styles are read from, for small
     // dialogue to be made bigger.
@@ -130,6 +132,7 @@ fn open(
                 "party": role,
                 "paused": paused,
                 "speed": speed,
+                "theme": theme,
         });
         let deliver = deliver.clone();
         let http = http.clone();

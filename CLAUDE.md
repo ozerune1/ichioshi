@@ -15,7 +15,9 @@ macOS) and Android. Licence GPL-3.0.
   by libass into a GPU texture (`subs_overlay.rs`).
 - Themes: `src/look.rs` lists them (names, colours) for both apps. Drawn on
   the desktop by `src/app/gui/{look,paint,backdrop,skin,tiles}.rs`, on the
-  phone by `mobile/src/themes.css`. "Studio", the default, must look exactly
+  phone by `mobile/src/themes.css`; the video player by
+  `src/app/gui/player_skin.rs` and, on Android, `PlayerTheme.kt` and
+  `PlayerShapes.kt`. "Studio", the default, must look exactly
   as it would without them. After changing one, remake the phone picker's
   pictures: `scripts/theme-pictures.mjs`.
 - `src/app/bridge/`: the core as JSON views and commands, for the phone app.

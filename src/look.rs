@@ -202,6 +202,60 @@ impl Look {
         Look::ALL.iter().copied().find(|l| l.key() == key)
     }
 
+    /// Openings and endings on the player's timeline: told at a glance from
+    /// what's been played (`progress`; in Studio, `accent`).
+    pub fn marked(self) -> Rgba {
+        let c = self.colors();
+        match self {
+            Look::Studio => 0xffc4_5cff,
+            // (What's played is gold, orange or yellow there already; or
+            // blue's what suits it.)
+            Look::Theatre | Look::MangaNight | Look::BigType | Look::Festival => c.blue,
+            Look::Study | Look::Magazine | Look::Sakura => c.blue,
+            Look::Hifi => c.green,
+            Look::Neon | Look::Mochi => c.accent,
+            _ => c.gold,
+        }
+    }
+
+    /// What the player's controls and menus are on, over the picture (each
+    /// app makes it a little see-through, but no more than can be read on
+    /// over a white frame).
+    pub fn player(self) -> Rgba {
+        match self {
+            Look::Studio => 0x171b_24ff,
+            Look::Glass => 0x151b_27ff,
+            Look::Theatre => 0x1b08_0dff,
+            Look::Billboard => 0x0d0d_0fff,
+            Look::LightsOut => 0x0000_00ff,
+            Look::Neon => 0x0d08_19ff,
+            Look::Terminal => 0x1618_1dff,
+            Look::Sumi => 0x1715_0fff,
+            Look::MangaNight => 0x0a0a_0aff,
+            Look::Cockpit => 0x0d15_18ff,
+            Look::Quest => 0x161f_68ff,
+            Look::Aurora => 0x0c25_42ff,
+            // (Leather.)
+            Look::Study => 0x3a18_12ff,
+            Look::Hifi => 0x2628_2aff,
+            Look::Vhs => 0x0e0e_17ff,
+            Look::Mochi => 0x432e_58ff,
+            Look::BigType => 0x0b0b_0bff,
+            Look::Magazine => 0x1411_12ff,
+            Look::Console => 0x2c2f_35ff,
+            Look::Sakura => 0x2416_38ff,
+            Look::Festival => 0x1a25_58ff,
+        }
+    }
+
+    /// The color of what's been played on the player's timeline.
+    pub fn played(self) -> Rgba {
+        match self {
+            Look::Studio => self.colors().accent,
+            _ => self.colors().progress,
+        }
+    }
+
     /// The phone app's: which stylesheet, and its colours.
     pub fn css(self) -> serde_json::Value {
         let c = self.colors();
@@ -216,6 +270,8 @@ impl Look {
                 "--on-accent": css(c.on_accent), "--progress": css(c.progress),
                 "--green": css(c.green), "--blue": css(c.blue),
                 "--gold": css(c.gold), "--red": css(c.red),
+                "--played": css(self.played()), "--marked": css(self.marked()),
+                "--player": css(self.player()),
             },
         })
     }
@@ -315,6 +371,61 @@ mod tests {
                 let end = over(end, bg);
                 let got = contrast(over(c.on_accent, end), end);
                 assert!(got >= 3.0, "{name}: on its accent: {got:.2}");
+            }
+        }
+    }
+
+    /// The player's panels are read on over any frame, a white one too (and
+    /// its smaller text there no worse than Studio's).
+    #[test]
+    fn the_player_is_read_over_any_frame() {
+        for look in Look::ALL {
+            let (c, name) = (look.colors(), look.name());
+            let studio = *look == Look::Studio;
+            for frame in [0.0, 1.0] {
+                let panel = over(look.player() - 0x19, [frame; 3]);
+                for (what, color, least) in [
+                    ("text", c.text, 7.0),
+                    // (Studio's are as they've always been.)
+                    ("muted text", c.muted, if studio { 4.2 } else { 4.5 }),
+                    ("faint text", c.faint, if studio { 2.1 } else { 3.0 }),
+                    ("what's chosen", c.accent, 3.0),
+                ] {
+                    let got = contrast(over(color, panel), panel);
+                    assert!(got >= least, "{name}: {what} over {frame}: {got:.2}");
+                }
+            }
+        }
+    }
+
+    /// On the player's timeline, an opening is told from what's played
+    /// around it, played or not yet, and both from what isn't.
+    #[test]
+    fn openings_stand_out_on_the_timeline() {
+        for look in Look::ALL {
+            let name = look.name();
+            let black = [0.02; 3];
+            // (See-through: half in Studio, 64% in the others.)
+            let to_come = if *look == Look::Studio { 0x80 } else { 0x5c };
+            let shades = [
+                ("played", over(look.played(), black)),
+                ("an opening", over(look.marked(), black)),
+                ("an opening to come", over(look.marked() - to_come, black)),
+                ("the rest", over(0xffff_ff3d, black)),
+            ];
+            for (i, (a, x)) in shades.iter().enumerate() {
+                assert!(
+                    *a == "the rest" || contrast(*x, black) >= 3.0,
+                    "{name}: {a}"
+                );
+                for (b, y) in &shades[i + 1..] {
+                    let apart: f64 = x.iter().zip(y).map(|(x, y)| (x - y).powi(2)).sum();
+                    assert!(
+                        apart.sqrt() >= 0.24,
+                        "{name}: {a} and {b} look alike ({:.2})",
+                        apart.sqrt()
+                    );
+                }
             }
         }
     }

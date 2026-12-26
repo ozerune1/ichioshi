@@ -38,8 +38,9 @@ mod player;
 #[cfg(target_os = "android")]
 #[path = "player_android.rs"]
 mod player;
-mod player_types;
 #[cfg(not(target_os = "android"))]
+mod player_skin;
+mod player_types;
 mod player_view;
 mod playlist;
 mod reader;

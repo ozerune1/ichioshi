@@ -81,6 +81,8 @@ class PlayArgs {
   var paused: Boolean = false
   /** The party's speed (none: the speed you play at). */
   var speed: Double? = null
+  /** The app's theme: its key and colors (JSON: PlayerTheme.from). */
+  var theme: String = ""
 }
 
 /** A store's own sign-in page: its title, where it starts, what's in its
@@ -294,6 +296,7 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       putExtra("party", args.party)
       putExtra("paused", args.paused)
       args.speed?.let { putExtra("speed", it) }
+      putExtra("theme", args.theme)
     }
     Handler(Looper.getMainLooper()).post {
       // The player in picture in picture, at the end and waiting for the

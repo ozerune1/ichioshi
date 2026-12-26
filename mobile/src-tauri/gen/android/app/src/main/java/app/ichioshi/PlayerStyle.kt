@@ -114,20 +114,27 @@ private class NoFocusTint(d: Drawable) : DrawableWrapper(d) {
 }
 
 /** A round control: [view] takes the touches, [disc] is the circle you see, [shape] its fill. */
-class Round(val view: FrameLayout, val disc: FrameLayout, val shape: GradientDrawable)
+class Round(val view: FrameLayout, val disc: FrameLayout, val shape: Drawable)
 
-/** Sizes in dp, the Inter fonts, and the shapes and views the player's parts share. */
-class Kit(val context: Context) {
+/** Sizes in dp, the theme's fonts, and the shapes and views the player's parts share. */
+class Kit(val context: Context, val theme: PlayerTheme = PlayerTheme.STUDIO) {
   // Read each time: a display size change updates it while the player stays open.
   private val metrics get() = context.resources.displayMetrics
   private val access = context.getSystemService(AccessibilityManager::class.java)
 
-  val medium: Typeface = context.resources.getFont(R.font.inter_medium)
-  val semibold: Typeface = context.resources.getFont(R.font.inter_semibold)
-  val bold: Typeface = context.resources.getFont(R.font.inter_bold)
+  private val style = theme.style
+  val medium: Typeface = font(style?.medium, R.font.inter_medium)
+  val semibold: Typeface = font(style?.semibold, R.font.inter_semibold)
+  val bold: Typeface = font(style?.bold, R.font.inter_bold)
+  /** The series' name, a card's title. */
+  val display: Typeface = font(style?.display, R.font.inter_semibold)
 
   /** Every text made here and its size in sp, so a new text size setting reaches them. */
   private val texts = mutableListOf<Pair<WeakReference<TextView>, Float>>()
+
+  /** A theme's font (assets/fonts/themes, in the app's assets), or Inter. */
+  private fun font(name: String?, inter: Int): Typeface =
+    name?.let { runCatching { Typeface.createFromAsset(context.assets, "$it.ttf") }.getOrNull() } ?: context.resources.getFont(inter)
 
   /** [v] dp in pixels. */
   fun dp(v: Float): Float = v * metrics.density
@@ -152,11 +159,13 @@ class Kit(val context: Context) {
 
   /**
    * One line of text; shadowed over video; tabular digits for times.
-   * [fixed]: [sp] is dp, and the text size setting doesn't change it (a
-   * label that's part of an icon stays the icon's size).
+   * [fixed]: it's in dp, and the text size setting doesn't change it (a
+   * label that's part of an icon stays the icon's size). Sizes are Inter's:
+   * a theme's letters are set a little bigger or smaller, to look as big.
    */
-  fun text(sp: Float, color: Int, font: Typeface, shadow: Boolean = false, tnum: Boolean = false, fixed: Boolean = false) =
+  fun text(inter: Float, color: Int, font: Typeface, shadow: Boolean = false, tnum: Boolean = false, fixed: Boolean = false) =
     TextView(context).apply {
+      val sp = if (fixed || style == null) inter else inter * style.scale
       setTextSize(if (fixed) TypedValue.COMPLEX_UNIT_DIP else TypedValue.COMPLEX_UNIT_SP, sp)
       setTextColor(color)
       typeface = font
@@ -169,10 +178,21 @@ class Kit(val context: Context) {
     }
 
   /** A caption on the bare picture: white on a dark pill, so it reads on any frame. */
-  fun caption(sp: Float) = text(sp, Colors.WHITE, medium).apply {
+  fun caption(sp: Float) = text(sp, theme.bright, medium).apply {
     gravity = Gravity.CENTER
-    background = rounded(Colors.CAPTION, 100f)
+    background = captionPill()
     setPadding(px(10), px(4), px(10), px(4))
+  }
+
+  /** What a caption is on. */
+  fun captionPill(): Drawable =
+    if (style == null) rounded(Colors.CAPTION, 100f) else Plate(this, 100f, theme.solid.at(0.72f), pill = true, bare = true)
+
+  /** What the panel and the error card ([big]), messages and the scrub bubble are on. */
+  fun board(radiusDp: Float, big: Boolean): Drawable = when {
+    style != null -> Board(this, radiusDp, if (big) theme.surface else theme.floating, big)
+    big -> rounded(Colors.SURFACE, radiusDp, 1f, Colors.LINE)
+    else -> rounded(Colors.SURFACE2_94, radiusDp, 1f, Colors.LINE)
   }
 
   /** The text size setting changed (the player stayed open): every text takes it. */
@@ -200,24 +220,37 @@ class Kit(val context: Context) {
    * the ring always shows.
    */
   fun pressable(shape: Drawable, radiusDp: Float?, ripple: Int = Colors.PRESS, over: List<Drawable> = emptyList()): Drawable {
-    val mask = if (radiusDp == null) oval(Colors.BLACK) else rounded(Colors.BLACK, radiusDp)
-    val ring = if (radiusDp == null) oval(Colors.TRANSPARENT, 2f, Colors.ACCENT)
+    val mask = if (style != null) Plate(this, radiusDp, Colors.BLACK, bare = true)
+    else if (radiusDp == null) oval(Colors.BLACK) else rounded(Colors.BLACK, radiusDp)
+    val ring = if (style != null) Ring(this, radiusDp)
+    else if (radiusDp == null) oval(Colors.TRANSPARENT, 2f, Colors.ACCENT)
     else rounded(Colors.TRANSPARENT, radiusDp, 2f, Colors.ACCENT)
     val focus = StateListDrawable().apply { addState(intArrayOf(android.R.attr.state_focused), ring) }
     val press: Drawable = NoFocusTint(RippleDrawable(ColorStateList.valueOf(ripple), shape, mask))
     return LayerDrawable((listOf(press) + over + focus).toTypedArray())
   }
 
-  /** A [discDp] circle in a [targetDp] touch area; the circle shows the press and the focus. */
-  fun round(
-    targetDp: Float,
-    discDp: Float,
-    fill: Int,
-    strokeDp: Float = 0f,
-    stroke: Int = 0,
-    ripple: Int = Colors.PRESS,
-  ): Round {
-    val shape = oval(fill, strokeDp, stroke)
+  /** What [kind]'s circle is filled with. */
+  fun disc(kind: Disc): Drawable = if (style != null) themed(kind) else when (kind) {
+    Disc.BACK -> oval(Colors.BACK_FILL)
+    Disc.TOOL -> oval(Colors.TRANSPARENT)
+    Disc.SEEK, Disc.BUSY -> oval(Colors.GLASS, 1f, Colors.GLASS_RING)
+    Disc.PLAY -> oval(Colors.WHITE)
+    Disc.ASK -> oval(Colors.GLASS, 1.5f, Colors.ASK_RING)
+    Disc.STEP -> oval(Colors.SURFACE2, 1f, Colors.LINE)
+  }
+
+  /** What's drawn on [kind]'s circle. */
+  fun ink(kind: Disc): Int = when (kind) {
+    Disc.PLAY -> if (style == null) Colors.INK else if (theme.hollow) theme.bright else theme.onAccent
+    Disc.STEP -> theme.text
+    else -> theme.bright
+  }
+
+  /** A [discDp] circle (or the theme's shape) in a [targetDp] touch area; the circle shows the press and the focus. */
+  fun round(targetDp: Float, discDp: Float, kind: Disc): Round {
+    val shape = disc(kind)
+    val ripple = if (kind == Disc.PLAY && !theme.hollow) Colors.PRESS_DARK else Colors.PRESS
     val disc = FrameLayout(context).apply {
       background = pressable(shape, null, ripple)
       isDuplicateParentStateEnabled = true
@@ -233,6 +266,43 @@ class Kit(val context: Context) {
     }
     return Round(view, disc, shape)
   }
+
+  /** A small pill over the picture. */
+  fun pill(fill: Int, radiusDp: Float): Drawable =
+    if (style == null) rounded(fill, radiusDp) else Plate(this, radiusDp, fill, lineDp = 1f, line = theme.accent.at(0.4f), pill = true)
+
+  /** The speed's, in the top bar. */
+  fun badge(): Drawable =
+    if (style == null) rounded(Colors.GLASS, 14f, 1f, Colors.GLASS_RING)
+    else Plate(this, 14f, theme.solid.at(0.66f), lineDp = 1f, line = theme.bright.at(0.4f), pill = true)
+
+  /** A plain box, as round as [radiusDp] is in Studio. */
+  fun box(color: Int, radiusDp: Float): Drawable =
+    if (style == null) rounded(color, radiusDp) else Plate(this, radiusDp, color, bare = true)
+
+  /** An error card's button. */
+  fun button(primary: Boolean): Drawable = when {
+    style != null -> themedButton(primary)
+    primary -> GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Colors.ACCENT, Colors.ACCENT_2)).apply { cornerRadius = dp(10) }
+    else -> rounded(Colors.SURFACE2, 10f, 1f, Colors.LINE)
+  }
+
+  /** The moment button ([main]) and "Watch": darker while pressed. */
+  fun moment(main: Boolean): Drawable {
+    val (rest, down) = if (style == null) Colors.PILL_FILL to Colors.PILL_PRESSED else theme.solid.at(0.84f) to theme.solid
+    val fill = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf()), intArrayOf(down, rest))
+    return if (style == null) rounded(rest, 8f).apply { setColor(fill) }
+    else Plate(this, 8f, fill, lineDp = if (main) 0f else 1f, line = theme.bright.at(0.35f))
+  }
+
+  /** The moment button's line, over its countdown. */
+  fun momentBorder(): Drawable =
+    if (style == null) rounded(Colors.TRANSPARENT, 8f, 2f, Colors.PILL_STROKE)
+    else Plate(this, 8f, Colors.TRANSPARENT, lineDp = theme.momentLine, line = theme.edging)
+
+  /** The series' name or a card's title, in the theme's letters for it. */
+  fun title(sp: Float, color: Int, shadow: Boolean = false) =
+    if (style == null) text(sp, color, semibold, shadow) else text(style.title * sp / 16f / style.scale, color, display, shadow)
 
   /** An icon, [sizeDp] square, tinted. */
   fun icon(res: Int, sizeDp: Float, tint: Int) = ImageView(context).apply {

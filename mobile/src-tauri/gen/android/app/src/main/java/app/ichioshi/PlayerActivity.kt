@@ -275,7 +275,7 @@ class PlayerActivity : AppCompatActivity(), MPVLib.EventObserver, SurfaceHolder.
     val subScale = (pref { it.getInt("subScale", 100) } ?: 100).coerceIn(80, 150)
     current = this
 
-    kit = Kit(this)
+    kit = Kit(this, PlayerTheme.from(intent.getStringExtra("theme")))
     ui = PlayerOverlay(
       this, kit, this, member, hasPrev, hasNext,
       intent.getStringExtra("title") ?: "",

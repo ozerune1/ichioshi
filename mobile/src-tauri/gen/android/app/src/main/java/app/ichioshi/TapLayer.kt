@@ -112,12 +112,12 @@ class TapLayer(context: Context, private val kit: Kit, private val member: Boole
   private val oval = RectF()
   private val areaPaint = Paint(Paint.ANTI_ALIAS_FLAG)
   /** The dark pill behind the chevrons and the times, so they read on a bright frame. */
-  private val backPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Colors.CAPTION }
+  private val backPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = kit.theme.caption }
   private val back = RectF()
   private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     typeface = kit.semibold
     textSize = kit.sp(14f)
-    color = Colors.WHITE
+    color = kit.theme.bright
     textAlign = Paint.Align.CENTER
     fontFeatureSettings = "tnum"
     setShadowLayer(kit.dp(3), 0f, kit.dp(1), Colors.SHADOW)
@@ -125,12 +125,12 @@ class TapLayer(context: Context, private val kit: Kit, private val member: Boole
   private val targetPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     typeface = kit.medium
     textSize = kit.sp(12f)
-    color = Colors.WHITE
+    color = kit.theme.bright
     textAlign = Paint.Align.CENTER
     fontFeatureSettings = "tnum"
     setShadowLayer(kit.dp(3), 0f, kit.dp(1), Colors.SHADOW)
   }
-  private val chevron = context.getDrawable(R.drawable.ic_chevron_right)!!.mutate().apply { setTint(Colors.WHITE) }
+  private val chevron = context.getDrawable(R.drawable.ic_chevron_right)!!.mutate().apply { setTint(kit.theme.bright) }
 
   init {
     importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -297,8 +297,8 @@ class TapLayer(context: Context, private val kit: Kit, private val member: Boole
     // Wide enough for the label at the top of its pulse.
     val half = maxOf(total, labelPaint.measureText(fbLabel) * 1.08f, targetPaint.measureText(fbTarget)) / 2 + kit.dp(14)
     back.set(cx - half, cy - size / 2 - kit.dp(12), cx + half, targetBase + targetPaint.descent() + kit.dp(10))
-    backPaint.alpha = ((Colors.CAPTION ushr 24) * fbAlpha).toInt()
-    c.drawRoundRect(back, kit.dp(16), kit.dp(16), backPaint)
+    backPaint.alpha = ((kit.theme.caption ushr 24) * fbAlpha).toInt()
+    kit.theme.radius(16f).let { r -> c.drawRoundRect(back, kit.dp(r), kit.dp(r), backPaint) }
     val now = SystemClock.uptimeMillis() % 750
     for (j in 0..2) {
       // The pulse runs the way the seek goes.

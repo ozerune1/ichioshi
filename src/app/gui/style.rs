@@ -7,7 +7,7 @@ use iced::widget::{
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Fill, Font, Length, Shadow, Theme,
-    Vector, font,
+    Vector,
 };
 
 use super::look::{self, color, now};
@@ -59,18 +59,6 @@ pub(crate) const FONTS: [&[u8]; 6] = [
     include_bytes!("../../../assets/fonts/Symbols-DejaVu.ttf"),
     include_bytes!("../../../assets/fonts/Symbols-Noto.ttf"),
 ];
-pub(super) const MEDIUM: Font = Font {
-    weight: font::Weight::Medium,
-    ..INTER
-};
-pub(super) const SEMI: Font = Font {
-    weight: font::Weight::Semibold,
-    ..INTER
-};
-pub(super) const BOLD: Font = Font {
-    weight: font::Weight::Bold,
-    ..INTER
-};
 
 /// The theme's letters, by weight.
 pub(super) fn regular() -> Font {
@@ -140,7 +128,7 @@ pub(super) fn rounded(r: f32) -> Border {
     }
 }
 
-/// Rounded this much whatever the theme (the player's always the same).
+/// Rounded this much, whatever the theme.
 pub(super) fn exactly(r: f32) -> Border {
     Border {
         radius: r.into(),
