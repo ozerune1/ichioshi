@@ -1584,7 +1584,7 @@ impl std::fmt::Display for Opt {
 
 /// A dropdown of `labels`, the `now`th picked, `pick` making a choice's
 /// message.
-fn opts<'a>(
+pub(super) fn opts<'a>(
     labels: Vec<String>,
     now: usize,
     pick: impl Fn(usize) -> Message + 'a,
@@ -1604,7 +1604,7 @@ impl Gui {
     /// rating, development; length, platforms, tags (common ones, and found
     /// by typing), your VNDB list's labels.
     fn vn_narrowing(&self) -> Element<'_, Message> {
-        use crate::app::vn_ui::{DEVSTATUS, Narrow, ORIGINAL_LANGUAGES, RATINGS, vn_years};
+        use crate::app::vn_ui::{DEVSTATUS, Narrow, ORIGINAL_LANGUAGES, vn_years};
         use crate::vn::vndb::{ADULT_TAGS, COMMON_TAGS, LENGTHS, PLATFORMS};
         let s = &self.app.vn;
         let a = &s.ask;
@@ -1620,6 +1620,8 @@ impl Gui {
                 .map_or(0, |i| i + 1)
         };
         let (from_years, to_years) = (years.clone(), years.clone());
+        let [min_rating, max_rating] =
+            super::discover::score_menus(a.ratings, "rating", move |r| narrow(Narrow::Ratings(r)));
         let picks = row![
             chip("On sale", a.on_sale, Some(narrow(Narrow::OnSale))),
             opts(
@@ -1641,14 +1643,8 @@ impl Gui {
             opts(year_labels("To any year"), year_at(a.to_year), move |i| {
                 narrow(Narrow::ToYear(i.checked_sub(1).map(|i| to_years[i])))
             }),
-            opts(
-                RATINGS.iter().map(|(l, _)| (*l).to_owned()).collect(),
-                RATINGS
-                    .iter()
-                    .position(|(_, r)| *r == a.min_rating)
-                    .unwrap_or(0),
-                move |i| narrow(Narrow::Rating(RATINGS[i].1)),
-            ),
+            min_rating,
+            max_rating,
             opts(
                 DEVSTATUS.iter().map(|(l, _)| (*l).to_owned()).collect(),
                 DEVSTATUS

@@ -1,14 +1,14 @@
-//! Discover: AniList's anime, in any order, by season and year, narrowed by
-//! type, genre, tag and your lists.
+//! Discover: AniList's anime, in any order, by season, year and score,
+//! narrowed by type, genre, tag and your lists.
 
 use chrono::Datelike;
 use iced::widget::{Column, Row, column, container, row, space, stack};
 use iced::{Alignment, Color, Element};
 
 use super::{Gui, Message, act, edit, nav};
-use crate::app::discover_ui::{LIST_CHOICES, Loaded, list_choice_name};
+use crate::app::discover_ui::{LIST_CHOICES, Loaded, list_choice_name, score_name};
 use crate::app::{Action, Origin};
-use crate::browse::{self, COUNTRIES, Filter, GENRES, Media, Season, Sort};
+use crate::browse::{self, COUNTRIES, Filter, GENRES, Media, Scores, Season, Sort};
 use crate::tracking::{Service, Status};
 
 use super::style::*;
@@ -35,6 +35,32 @@ pub(super) fn when(at: i64, format: &str) -> String {
     chrono::DateTime::from_timestamp(at, 0)
         .map(|t| t.with_timezone(&chrono::Local).format(format).to_string())
         .unwrap_or_default()
+}
+
+/// The least and the most a score (`what`: a visual novel's is a "rating")
+/// may be: "Min score: 70%", "Max score: any". Picking one does `pick` with
+/// the two as they then are.
+pub(super) fn score_menus<'a>(
+    now: Scores,
+    what: &str,
+    pick: impl Fn(Scores) -> Message + Copy + 'a,
+) -> [Element<'a, Message>; 2] {
+    let menu = |name: &str, picks: Vec<u8>, with: fn(Scores, Option<u8>) -> Scores| {
+        let choices: Vec<Scores> = std::iter::once(None)
+            .chain(picks.iter().copied().map(Some))
+            .map(|s| with(now, s))
+            .collect();
+        let labels = std::iter::once(None)
+            .chain(picks.into_iter().map(Some))
+            .map(|s| format!("{name} {what}: {}", score_name(s).to_lowercase()))
+            .collect();
+        let at = choices.iter().position(|s| *s == now).unwrap_or(0);
+        super::vn::opts(labels, at, move |i| pick(choices[i]))
+    };
+    [
+        menu("Min", now.mins(), |s, min| Scores { min, ..s }),
+        menu("Max", now.maxes(), |s, max| Scores { max, ..s }),
+    ]
 }
 
 impl Gui {
@@ -273,6 +299,11 @@ impl Gui {
                 g.app.discover.filter.year = p.value.as_deref().and_then(|y| y.parse().ok())
             })
         }));
+        for menu in score_menus(f.scores, "score", |s| {
+            edit(move |g| g.app.discover.filter.scores = s)
+        }) {
+            controls = controls.push(menu);
+        }
         if f.sort == Sort::Random {
             controls = controls.push(secondary(
                 "Shuffle again",

@@ -427,6 +427,60 @@ fn second_card() -> Dir {
     }
 }
 
+/// Discover's scores, picked from their menus: the most isn't offered under
+/// the least picked. The focus is on the menu again once its list is gone,
+/// not back where the page starts.
+#[test]
+fn discovers_scores_are_picked() {
+    use crate::browse::Scores;
+    let _net = Offline::new();
+    let base = tempfile::tempdir().unwrap();
+    let mut h = deck(base.path());
+    let shots = screens_dir(base.path(), "controller");
+    let mut s = Screen::new(&h);
+    s.with_ui(&h, |_, _| ());
+    s.press(&mut h, Button::South);
+    while !matches!(h.app.page, Page::Discover) {
+        s.press(&mut h, Button::R1);
+        assert!(!matches!(h.app.page, Page::Home), "no Discover");
+    }
+    // A picks from the menu whose first choice is `menu`, along the row
+    // (B out of the others' lists), the `within`th from where it is.
+    let mut choose =
+        |h: &mut super::tests::Harness, menu: &str, pick: &str, within: usize| -> Vec<String> {
+            for _ in 0..within {
+                if h.pad.focus.as_ref().is_some_and(|f| f.choice) {
+                    s.press(h, Button::South);
+                    let list = h.pad.choosing.clone().expect("a menu's choices");
+                    let names: Vec<String> = list.options.iter().map(|(n, _)| n.clone()).collect();
+                    if names[0] == menu {
+                        let at = names.iter().position(|n| n == pick).expect(pick);
+                        for _ in list.chosen.unwrap_or(0)..at {
+                            s.go(h, Dir::Down);
+                        }
+                        s.shot(h, &shots.join("discover-scores.png"));
+                        s.press(h, Button::South);
+                        return names;
+                    }
+                    s.press(h, Button::East);
+                }
+                s.go(h, Dir::Right);
+            }
+            panic!("no menu {menu} within {within}");
+        };
+    choose(&mut h, "Min score: any", "Min score: 70%", 4);
+    assert_eq!(h.app.discover.filter.scores.min, Some(70));
+    // (Still on it; the other's the next.)
+    choose(&mut h, "Min score: any", "Min score: 70%", 1);
+    let most = choose(&mut h, "Max score: any", "Max score: 85%", 2);
+    assert_eq!(most.last().unwrap(), "Max score: 70%");
+    let both = Scores {
+        min: Some(70),
+        max: Some(85),
+    };
+    assert_eq!(h.app.discover.filter.scores, both);
+}
+
 /// A note in the corner (a download done, say) leaves the focus where it
 /// is, on a page as in a dropdown's list; so does its going.
 #[test]

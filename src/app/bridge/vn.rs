@@ -365,7 +365,7 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
 /// (original language, years, rating, development) and chips tapped round
 /// (length, platforms, tags, your VNDB list's labels).
 fn narrowing(ui: &mut Ui) -> Value {
-    use crate::app::vn_ui::{DEVSTATUS, Narrow, ORIGINAL_LANGUAGES, RATINGS, vn_years};
+    use crate::app::vn_ui::{DEVSTATUS, Narrow, ORIGINAL_LANGUAGES, vn_years};
     use crate::vn::vndb::{ADULT_TAGS, COMMON_TAGS, Choice, LENGTHS, PLATFORMS};
     let a = ui.app.vn.ask.clone();
     let adult = ui.app.adult_on();
@@ -416,13 +416,9 @@ fn narrowing(ui: &mut Ui) -> Value {
         year_items("From any year", a.from_year, Narrow::FromYear),
     );
     let to = select(ui, year_items("To any year", a.to_year, Narrow::ToYear));
-    let rating = select(
-        ui,
-        RATINGS
-            .iter()
-            .map(|(l, r)| ((*l).to_owned(), *r == a.min_rating, Narrow::Rating(*r)))
-            .collect(),
-    );
+    let ratings = super::browse::scores(ui, a.ratings, |app, r| {
+        app.vn_action(VnAction::Narrow(Narrow::Ratings(r)))
+    });
     let dev = select(
         ui,
         DEVSTATUS
@@ -510,11 +506,11 @@ fn narrowing(ui: &mut Ui) -> Value {
         + a.platforms.len()
         + a.tags.len()
         + a.labels.len()
+        + a.ratings.picked()
         + [
             a.olang.is_some(),
             a.from_year.is_some(),
             a.to_year.is_some(),
-            a.min_rating.is_some(),
             a.devstatus.is_some(),
             a.on_sale,
         ]
@@ -527,7 +523,7 @@ fn narrowing(ui: &mut Ui) -> Value {
         "olang": olang,
         "from": from,
         "to": to,
-        "rating": rating,
+        "ratings": ratings,
         "dev": dev,
         "lengths": lengths,
         "platforms": platforms,

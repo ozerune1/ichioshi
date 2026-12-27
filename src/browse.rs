@@ -192,6 +192,47 @@ impl Choice {
     }
 }
 
+/// The least and the most a score may be, in percent (both themselves
+/// included; None: any). One with no score has neither: narrowed by either,
+/// it isn't among them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Scores {
+    pub min: Option<u8>,
+    pub max: Option<u8>,
+}
+
+impl Scores {
+    /// Whether it narrows anything.
+    pub fn narrowed(self) -> bool {
+        self.min.is_some() || self.max.is_some()
+    }
+
+    /// How many of its two are picked.
+    pub fn picked(self) -> usize {
+        usize::from(self.min.is_some()) + usize::from(self.max.is_some())
+    }
+
+    /// Those to pick from, by fives, the highest first.
+    fn all() -> impl Iterator<Item = u8> {
+        (2..=19).rev().map(|n| n * 5)
+    }
+
+    /// The least scores to pick: none past the most picked (nothing has a
+    /// score of at least 80 and at most 70).
+    pub fn mins(self) -> Vec<u8> {
+        Self::all()
+            .filter(|s| self.max.is_none_or(|max| *s <= max))
+            .collect()
+    }
+
+    /// The most to pick: none under the least picked.
+    pub fn maxes(self) -> Vec<u8> {
+        Self::all()
+            .filter(|s| self.min.is_none_or(|min| *s >= min))
+            .collect()
+    }
+}
+
 /// What Discover asks AniList for.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Filter {
@@ -204,6 +245,8 @@ pub struct Filter {
     pub year: Option<i32>,
     /// Where it's from (AniList's "KR"), for manga: manhwa and manhua.
     pub country: Option<String>,
+    /// How it's scored (AniList's average).
+    pub scores: Scores,
     /// Types (AniList's names: "TV", "MOVIE"), each wanted or not.
     pub formats: BTreeMap<String, Choice>,
     /// Genres and tags (AniList's names), each wanted or not.
@@ -238,6 +281,7 @@ impl Default for Filter {
             season: None,
             year: None,
             country: None,
+            scores: Scores::default(),
             formats: BTreeMap::new(),
             tags: BTreeMap::new(),
             lists: Vec::new(),
@@ -469,7 +513,7 @@ async fn browse_page(
     let q = format!(
         "query ($page: Int, $type: MediaType, $sort: [MediaSort], $season: MediaSeason, \
          $year: Int, $startAfter: FuzzyDateInt, $startBefore: FuzzyDateInt, \
-         $country: CountryCode, \
+         $country: CountryCode, $scoreMin: Int, $scoreBelow: Int, \
          $genreIn: [String], $genreNotIn: [String], $tagIn: [String], $tagNotIn: [String], \
          $formatIn: [MediaFormat], $formatNotIn: [MediaFormat], $idIn: [Int], $idNotIn: [Int], \
          $idMalIn: [Int], \
@@ -477,6 +521,7 @@ async fn browse_page(
          pageInfo {{ hasNextPage lastPage }} media(type: $type, {adult_filter}sort: $sort, \
          season: $season, seasonYear: $year, startDate_greater: $startAfter, \
          startDate_lesser: $startBefore, countryOfOrigin: $country, \
+         averageScore_greater: $scoreMin, averageScore_lesser: $scoreBelow, \
          genre_in: $genreIn, genre_not_in: $genreNotIn, \
          tag_in: $tagIn, tag_not_in: $tagNotIn, format_in: $formatIn, \
          format_not_in: $formatNotIn, id_in: $idIn, \
@@ -502,6 +547,16 @@ async fn browse_page(
     }
     if let Some(c) = filter.country.as_ref().filter(|_| !filter.kind.airs()) {
         vars.insert("country".into(), json!(c));
+    }
+    // AniList's "greater" takes in the score itself, its "lesser" doesn't.
+    // Asked only for the most, it gives those without a score too: at least
+    // 1 leaves them out.
+    if filter.scores.narrowed() {
+        let min = filter.scores.min.unwrap_or(1);
+        vars.insert("scoreMin".into(), json!(min));
+    }
+    if let Some(max) = filter.scores.max {
+        vars.insert("scoreBelow".into(), json!(max + 1));
     }
     let names = ["genreIn", "genreNotIn", "tagIn", "tagNotIn"];
     for (name, list) in names.into_iter().zip(filter.tag_lists()) {
@@ -836,6 +891,22 @@ mod tests {
     use super::*;
     use crate::mock_http::{mock, reply};
 
+    /// The least and the most to pick: never the least past the most.
+    #[test]
+    fn scores_to_pick_from() {
+        let any = Scores::default();
+        assert!(!any.narrowed() && any.picked() == 0);
+        assert_eq!((any.mins(), any.mins().len()), (any.maxes(), 18));
+        assert_eq!((any.mins()[0], any.mins()[17]), (95, 10));
+        let s = Scores {
+            min: Some(70),
+            max: Some(80),
+        };
+        assert_eq!(s.maxes(), [95, 90, 85, 80, 75, 70]);
+        assert_eq!(s.mins()[..2], [80, 75]);
+        assert!(s.narrowed() && s.picked() == 2);
+    }
+
     #[test]
     fn seasons() {
         assert_eq!(season_name(("FALL", 2026)), "Fall 2026");
@@ -921,6 +992,67 @@ mod tests {
     /// The season's shelf asks for the season and genre; adult anime are
     /// left out; the schedule reads every page.
     /// The real AniList takes manga queries (counts and a title only).
+    /// AniList's (and VNDB's) scores as picked: both ends taken in, nothing
+    /// without a score. (VNDB's with ONLINE_QUERY set, as its other checks.)
+    #[test]
+    #[ignore = "network"]
+    fn live_scores() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("ichioshi/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap();
+        let picked = |min, max| Scores { min, max };
+        let within = |s: Scores, score: Option<f32>| {
+            let score = score.expect("a score");
+            s.min.is_none_or(|m| score >= f32::from(m))
+                && s.max.is_none_or(|m| score <= f32::from(m))
+        };
+        rt.block_on(async {
+            for (kind, sort, scores) in [
+                (MediaKind::Anime, Sort::Score, picked(None, Some(80))),
+                (
+                    MediaKind::Anime,
+                    Sort::Popularity,
+                    picked(Some(70), Some(75)),
+                ),
+                (MediaKind::Manga, Sort::Trending, picked(Some(85), None)),
+                (MediaKind::Novel, Sort::Random, picked(Some(60), Some(65))),
+                (MediaKind::Anime, Sort::Newest, picked(None, Some(40))),
+            ] {
+                let filter = Filter {
+                    kind,
+                    sort,
+                    scores,
+                    shuffle: 7,
+                    ..Filter::default()
+                };
+                let found = browse(&client, &filter, &ListIds::Any, false, 1, None)
+                    .await
+                    .unwrap();
+                let all: Vec<_> = found.items.iter().map(|m| m.score).collect();
+                println!("{kind:?} {sort:?} {scores:?}: {} {all:?}", all.len());
+                assert!(!all.is_empty());
+                assert!(all.iter().all(|s| within(scores, s.map(|s| s as f32))));
+                if sort == Sort::Score {
+                    assert_eq!(all[0], Some(80), "the most itself is in");
+                }
+            }
+            if std::env::var_os("ONLINE_QUERY").is_none() {
+                return;
+            }
+            let ratings = picked(Some(60), Some(65));
+            let ask = crate::vn::vndb::Ask {
+                ratings,
+                ..Default::default()
+            };
+            let (found, _) = crate::vn::vndb::find(&client, &ask, 1).await.unwrap();
+            println!("VNDB {ratings:?}: {}", found.len());
+            assert!(!found.is_empty());
+            assert!(found.iter().all(|v| within(ratings, v.rating)));
+        });
+    }
+
     #[test]
     #[ignore = "network"]
     fn live_manga() {

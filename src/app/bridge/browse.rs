@@ -5,9 +5,9 @@ use chrono::{Datelike, Local};
 use serde_json::{Value, json};
 
 use super::ui::Ui;
-use crate::app::discover_ui::{LIST_CHOICES, Loaded, More, list_choice_name};
+use crate::app::discover_ui::{LIST_CHOICES, Loaded, More, list_choice_name, score_name};
 use crate::app::{Action, App, FilesPage, Origin, Page, Picker, fmt_bytes, is_video};
-use crate::browse::{self, COUNTRIES, Choice, Filter, GENRES, Media, Season, Sort};
+use crate::browse::{self, COUNTRIES, Choice, Filter, GENRES, Media, Scores, Season, Sort};
 use crate::media::MediaKind;
 use crate::tracking::{Service, Status};
 
@@ -168,6 +168,29 @@ fn nhentai_discover(ui: &mut Ui) -> Value {
     })
 }
 
+/// The least and the most a score may be: what each can be, and how many of
+/// the two are picked. `set` puts the scores picked where they're kept.
+pub(super) fn scores(ui: &mut Ui, now: Scores, set: fn(&mut App, Scores)) -> Value {
+    let mut menu = |picks: Vec<u8>, with: fn(Scores, Option<u8>) -> Scores| -> Vec<Value> {
+        std::iter::once(None)
+            .chain(picks.into_iter().map(Some))
+            .map(|s| {
+                let picked = with(now, s);
+                json!({
+                    "label": score_name(s),
+                    "on": picked == now,
+                    "id": ui.edit(move |app| set(app, picked)),
+                })
+            })
+            .collect()
+    };
+    json!({
+        "min": menu(now.mins(), |s, min| Scores { min, ..s }),
+        "max": menu(now.maxes(), |s, max| Scores { max, ..s }),
+        "picked": now.picked(),
+    })
+}
+
 pub(super) fn discover(ui: &mut Ui) -> Value {
     if ui.app.vns_shown() {
         return super::vn::discover(ui);
@@ -321,6 +344,7 @@ pub(super) fn discover(ui: &mut Ui) -> Value {
         "seasons": anime.then_some(seasons),
         "countries": (!anime).then_some(countries),
         "years": years,
+        "scores": scores(ui, f.scores, |app, s| app.discover.filter.scores = s),
         "formats": formats,
         "shuffle": (f.sort == Sort::Random).then(|| ui.edit(|app| app.discover.reshuffle())),
         "genres": genres,

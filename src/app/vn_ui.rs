@@ -228,8 +228,8 @@ pub(super) struct StoreRow {
     pub(super) action: Option<VnAction>,
 }
 
-/// Discover's choices (for visual novels): original languages, least
-/// ratings, development, years (newest first).
+/// Discover's choices (for visual novels): original languages, development,
+/// years (newest first).
 pub(super) const ORIGINAL_LANGUAGES: [(&str, Option<&str>); 8] = [
     ("Any original language", None),
     ("Originally Japanese", Some("ja")),
@@ -239,14 +239,6 @@ pub(super) const ORIGINAL_LANGUAGES: [(&str, Option<&str>); 8] = [
     ("Originally Korean", Some("ko")),
     ("Originally Russian", Some("ru")),
     ("Originally Spanish", Some("es")),
-];
-pub(super) const RATINGS: [(&str, Option<u8>); 6] = [
-    ("Any rating", None),
-    ("Rated 60+", Some(60)),
-    ("Rated 70+", Some(70)),
-    ("Rated 75+", Some(75)),
-    ("Rated 80+", Some(80)),
-    ("Rated 90+", Some(90)),
 ];
 pub(super) const DEVSTATUS: [(&str, Option<u8>); 3] = [
     ("Any development status", None),
@@ -262,7 +254,7 @@ pub(super) fn vn_years() -> Vec<u16> {
 
 /// A way Discover's visual novels are narrowed: a length, a platform, a
 /// tag or a label of your list's tapped round (wanted, not, off); its
-/// original language, years, least rating, development picked; all let go.
+/// original language, years, ratings, development picked; all let go.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Narrow {
     Length(u8),
@@ -272,7 +264,7 @@ pub(super) enum Narrow {
     Olang(Option<String>),
     FromYear(Option<u16>),
     ToYear(Option<u16>),
-    Rating(Option<u8>),
+    Ratings(vndb::Scores),
     Devstatus(Option<u8>),
     /// Only those on sale, or not.
     OnSale,
@@ -3277,7 +3269,7 @@ impl App {
                     Narrow::Olang(l) => a.olang = l,
                     Narrow::FromYear(y) => a.from_year = y,
                     Narrow::ToYear(y) => a.to_year = y,
-                    Narrow::Rating(r) => a.min_rating = r,
+                    Narrow::Ratings(r) => a.ratings = r,
                     Narrow::Devstatus(d) => a.devstatus = d,
                     Narrow::OnSale => a.on_sale = !a.on_sale,
                     Narrow::Clear => a.clear_narrowing(),

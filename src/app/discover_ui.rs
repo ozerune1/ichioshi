@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use super::{App, Msg, Origin, Page};
-use crate::browse::{self, Choice, Filter, Media, Sort, Tag};
+use crate::browse::{self, Choice, Filter, Media, Scores, Sort, Tag};
 use crate::media::MediaKind;
 use crate::tracking::{Service, Status};
 
@@ -101,6 +101,11 @@ pub(crate) const LIST_CHOICES: [Option<Status>; 7] = [
     None,
 ];
 
+/// What a least or most score is called: "70%", or "Any".
+pub(crate) fn score_name(score: Option<u8>) -> String {
+    score.map_or_else(|| "Any".to_owned(), |s| format!("{s}%"))
+}
+
 /// What a list status is called in Discover's filter.
 pub(crate) fn list_choice_name(s: Option<Status>, kind: MediaKind) -> &'static str {
     s.map_or("Not on your lists", |s| s.label(kind))
@@ -180,15 +185,17 @@ impl DiscoverState {
             | 1;
     }
 
-    /// Whether any genre, tag, list status or format is chosen.
+    /// Whether any score, genre, tag, list status or format is chosen.
     pub(crate) fn narrowed(&self) -> bool {
-        !self.filter.tags.is_empty()
+        self.filter.scores.narrowed()
+            || !self.filter.tags.is_empty()
             || !self.filter.lists.is_empty()
             || !self.filter.formats.is_empty()
     }
 
-    /// Genres, tags, list statuses and format all unchosen.
+    /// Scores, genres, tags, list statuses and format all unchosen.
     pub(crate) fn clear_choices(&mut self) {
+        self.filter.scores = Scores::default();
         self.filter.tags.clear();
         self.filter.formats.clear();
         self.filter.lists.clear();
@@ -581,6 +588,10 @@ mod tests {
         assert!(d.narrowed());
         d.set_sort(Sort::Random);
         assert_ne!(d.filter.shuffle, 0, "a random order is shuffled");
+        d.clear_choices();
+        assert!(!d.narrowed());
+        d.filter.scores.max = Some(60);
+        assert!(d.narrowed(), "a score alone narrows it");
         d.clear_choices();
         assert!(!d.narrowed());
         d.set_sort(Sort::Score);

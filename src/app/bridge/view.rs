@@ -588,6 +588,90 @@ mod tests {
         );
     }
 
+    /// Discover's scores on the phone (and visual novels' ratings): each
+    /// picked, the other's choices those that go with it, both let go.
+    #[test]
+    fn discovers_scores_on_the_phone() {
+        use crate::browse::Scores;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        let mut core = Core {
+            handles: Handles::default(),
+            emit: Arc::new(|_, _| {}),
+            rt: rt.handle().clone(),
+        };
+        app.page = Page::Discover;
+        for kind in [
+            crate::media::MediaKind::Anime,
+            crate::media::MediaKind::Manga,
+            crate::media::MediaKind::VisualNovel,
+        ] {
+            let vns = kind == crate::media::MediaKind::VisualNovel;
+            app.settings.kind = kind;
+            app.discover.set_kind(kind);
+            let at = |v: &Value| {
+                if vns {
+                    (
+                        v["page"]["vn"]["ratings"].clone(),
+                        v["page"]["vn"]["clear"].clone(),
+                    )
+                } else {
+                    (v["page"]["scores"].clone(), v["page"]["clear"].clone())
+                }
+            };
+            let now = |app: &App| {
+                if vns {
+                    app.vn.ask.ratings
+                } else {
+                    app.discover.filter.scores
+                }
+            };
+            let labels = |menu: &Value| -> Vec<String> {
+                (menu.as_array().unwrap().iter())
+                    .map(|o| o["label"].as_str().unwrap().to_owned())
+                    .collect()
+            };
+            let press = |app: &mut App, core: &mut Core, id: &Value| {
+                let c = serde_json::from_value(json!({"do": "press", "id": id})).unwrap();
+                command(app, core, c);
+            };
+            for (menu, label) in [("max", "80%"), ("min", "65%")] {
+                let (scores, _) = at(&view(&app, &mut core.handles));
+                let i = labels(&scores[menu]).iter().position(|l| l == label);
+                press(&mut app, &mut core, &scores[menu][i.unwrap()]["id"]);
+            }
+            let both = Scores {
+                min: Some(65),
+                max: Some(80),
+            };
+            assert_eq!(now(&app), both, "{kind:?}");
+            let (scores, clear) = at(&view(&app, &mut core.handles));
+            assert_eq!(scores["picked"], 2);
+            assert_eq!(labels(&scores["min"])[..3], ["Any", "80%", "75%"]);
+            assert_eq!(labels(&scores["max"]).last().unwrap(), "65%");
+            let on = |menu: &Value| -> Vec<String> {
+                (menu.as_array().unwrap().iter())
+                    .filter(|o| o["on"] == true)
+                    .map(|o| o["label"].as_str().unwrap().to_owned())
+                    .collect()
+            };
+            assert_eq!(
+                (on(&scores["min"]), on(&scores["max"])),
+                (vec!["65%".into()], vec!["80%".into()])
+            );
+            press(&mut app, &mut core, &clear);
+            assert_eq!(now(&app), Scores::default());
+        }
+    }
+
     /// A game whose copy protection doesn't run under Wine (as the phone's
     /// runtime is), on its page on the phone: no Play, why said, its files
     /// to be deleted.
@@ -2120,5 +2204,9 @@ mod tests {
         }
         app.pages.languages = Some(app.settings.prefs.clone());
         save(&app, "dialog");
+        app.pages.languages = None;
+        app.settings.kind = crate::media::MediaKind::VisualNovel;
+        app.page = Page::Discover;
+        save(&app, "discover-vn");
     }
 }

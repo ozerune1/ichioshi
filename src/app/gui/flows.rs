@@ -6777,6 +6777,30 @@ fn discovers_schedules_and_discusses() {
             .any(|v| v["sort"] == json!(["POPULARITY_DESC"]) && v["season"] == "WINTER"),
         "a season asked for"
     );
+    // Scores: at least 70, at most 80 (AniList's "lesser" doesn't take in
+    // the score itself); only at most 80 leaves out those without one.
+    for (min, max, asked_for) in [
+        (Some(70), Some(80), (json!(70), json!(81))),
+        (Some(70), None, (json!(70), Value::Null)),
+        (None, Some(80), (json!(1), json!(81))),
+    ] {
+        send(
+            &mut h,
+            [edit(move |g| {
+                g.app.discover.filter.scores = crate::browse::Scores { min, max };
+            })],
+        );
+        wait(&mut h, "the scores' list", |g| {
+            matches!(
+                g.app.discover.cache.get(&g.app.discover.filter),
+                Some((crate::app::discover_ui::Loaded::Ready(_), _))
+            )
+        });
+        let v = asked.lock().unwrap().last().cloned().unwrap();
+        assert_eq!((v["scoreMin"].clone(), v["scoreBelow"].clone()), asked_for);
+    }
+    click(&mut h, "Clear choices");
+    assert!(!h.app.discover.filter.scores.narrowed());
     // A tag found by typing, a genre not wanted, a list's status: what
     // AniList is asked for (your Watching list: Show One, id 1).
     type_into(&mut h, "discover-tags", "ti", false);

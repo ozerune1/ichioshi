@@ -192,8 +192,8 @@ pub struct Ask {
     pub platforms: Vec<(String, Choice)>,
     /// Tags (VNDB's: "g96", with their names), each wanted or not.
     pub tags: Vec<(String, String, Choice)>,
-    /// Rated at least this (10 to 100).
-    pub min_rating: Option<u8>,
+    /// How it's rated (10 to 100).
+    pub ratings: Scores,
     /// Its development: 0 finished, 1 still being made.
     pub devstatus: Option<u8>,
     /// Your VNDB list's labels (their numbers), each wanted or not, and
@@ -205,7 +205,7 @@ pub struct Ask {
     pub sale_ids: Vec<u32>,
 }
 
-pub use crate::browse::Choice;
+pub use crate::browse::{Choice, Scores};
 
 /// Lengths, as VNDB has them (its numbers, their names).
 pub const LENGTHS: [(u8, &str); 5] = [
@@ -264,7 +264,7 @@ impl Ask {
             || !self.lengths.is_empty()
             || !self.platforms.is_empty()
             || !self.tags.is_empty()
-            || self.min_rating.is_some()
+            || self.ratings.narrowed()
             || self.devstatus.is_some()
             || !self.labels.is_empty()
             || self.on_sale
@@ -342,8 +342,12 @@ impl Ask {
             let op = if *c == Choice::Include { "=" } else { "!=" };
             out.push(json!(["tag", op, id]));
         }
-        if let Some(r) = self.min_rating {
+        // (Those not rated are left out by either.)
+        if let Some(r) = self.ratings.min {
             out.push(json!(["rating", ">=", r]));
+        }
+        if let Some(r) = self.ratings.max {
+            out.push(json!(["rating", "<=", r]));
         }
         if let Some(d) = self.devstatus {
             out.push(json!(["devstatus", "=", d]));
@@ -1441,7 +1445,10 @@ mod tests {
             olang: Some("ja".into()),
             from_year: Some(2010),
             to_year: Some(2015),
-            min_rating: Some(70),
+            ratings: Scores {
+                min: Some(70),
+                max: Some(85),
+            },
             devstatus: Some(0),
             user: Some("u7".into()),
             ..Default::default()
@@ -1469,6 +1476,7 @@ mod tests {
                 ["tag", "=", "g96"],
                 ["tag", "!=", "g7"],
                 ["rating", ">=", 70],
+                ["rating", "<=", 85],
                 ["devstatus", "=", 0],
                 ["label", "=", ["u7", 2]]
             ]))

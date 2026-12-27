@@ -14,7 +14,8 @@
   // Genres, tags and lists: folded away until opened.
   let choosing = $state(false);
   let chosen = $derived(
-    [...page.formats, ...page.genres, ...page.tags, ...page.lists].filter((c: any) => c.state).length,
+    (page.scores?.picked ?? 0) +
+      [...page.formats, ...page.genres, ...page.tags, ...page.lists].filter((c: any) => c.state).length,
   );
 </script>
 
@@ -40,7 +41,7 @@
     {#if page.vn}
       <!-- Visual novels: narrowed as anime are (dropdowns; chips tapped round). -->
       <button class="choose" class:open={choosing} onclick={() => (choosing = !choosing)}>
-        <span>Length, platforms, tags{page.vn.labels.length ? " & your list" : ""}, years…</span>
+        <span>Rating, length, tags{page.vn.labels.length ? ", your list" : ""} & more</span>
         {#if page.vn.chosen}<span class="count">{page.vn.chosen}</span>{/if}
         <span class="caret">{choosing ? "▴" : "▾"}</span>
       </button>
@@ -50,13 +51,14 @@
       {#if choosing}
         <div class="choices">
           <div class="filters">
+            <Select options={page.vn.ratings.min} label="Minimum rating" />
+            <Select options={page.vn.ratings.max} label="Maximum rating" />
             <Select options={page.vn.olang} label="Original language" />
-            <Select options={page.vn.rating} label="Rating" />
+            <Select options={page.vn.dev} label="Development" />
           </div>
           <div class="filters">
             <Select options={page.vn.from} label="From" />
             <Select options={page.vn.to} label="To" />
-            <Select options={page.vn.dev} label="Development" />
           </div>
           <p class="label">Length</p>
           <TriChips options={page.vn.lengths} />
@@ -86,12 +88,16 @@
   </div>
   {#if page.shuffle}<button class="link" onclick={() => press(page.shuffle)}>Shuffle again</button>{/if}
   <button class="choose" class:open={choosing} onclick={() => (choosing = !choosing)}>
-    <span>Types, genres, tags{page.lists.length ? " & your lists" : ""}</span>
+    <span>Score, types, genres, tags{page.lists.length ? " & your lists" : ""}</span>
     {#if chosen}<span class="count">{chosen}</span>{/if}
     <span class="caret">{choosing ? "▴" : "▾"}</span>
   </button>
   {#if choosing}
     <div class="choices">
+      <div class="filters">
+        <Select options={page.scores.min} label="Minimum score" />
+        <Select options={page.scores.max} label="Maximum score" />
+      </div>
       <p class="label">Types</p>
       <TriChips options={page.formats} />
       <p class="label">Genres</p>
