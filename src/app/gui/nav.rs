@@ -823,7 +823,8 @@ enum Goal {
     Also,
     /// Scroll what's around the focus (or the page) by this much.
     Scroll(Vector),
-    /// Focus something if nothing (in view) is: a dialog opened or closed.
+    /// Focus something if nothing (in view) is, and say what is: a dialog
+    /// opened or closed.
     Settle,
     /// See where the focus is; what it was on gone (a button that went
     /// away once pressed), focus the nearest to where that was.
@@ -1107,8 +1108,9 @@ impl Operation<Message> for Collect {
             None => Outcome::None,
         };
         match self.goal {
+            // (Under a dialog that's gone, the page kept its own: said.)
             Goal::Settle => match in_view {
-                Some(_) => Outcome::None,
+                Some(c) => Outcome::Some(said(Event::Focused(c.focus()))),
                 None => begin(None),
             },
             Goal::Hold => match (current, self.at) {

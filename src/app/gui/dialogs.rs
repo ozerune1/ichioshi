@@ -1,7 +1,7 @@
 //! Dialogs over the page: confirming deletes, the library's languages,
 //! Usenet providers, and choosing a Google Drive folder.
 
-use iced::widget::{Column, Row, column, container, row, space};
+use iced::widget::{Column, Row, column, container, row, space, stack};
 use iced::{Alignment, Element, Fill};
 
 use super::library::rule;
@@ -119,7 +119,10 @@ impl Gui {
                 act(Action::DriveCloseBrowser),
             );
         }
-        base
+        // (As a dialog has it, so the page is in the same place in the tree
+        // of widgets with one and without: else how far it's scrolled and
+        // the controller's focus would be lost as one opened or closed.)
+        stack![base].into()
     }
 
     fn confirm_delete<'a>(

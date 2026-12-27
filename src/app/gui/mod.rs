@@ -1921,7 +1921,7 @@ impl Gui {
             let view = self.chooser(view);
             return self.with_note(match &self.app.discussion {
                 Some(d) => self.discussion(view, d),
-                None => view,
+                None => stack![view].into(),
             });
         }
         let page: Element<'_, Message> = match &self.app.page {

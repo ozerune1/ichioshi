@@ -393,7 +393,7 @@ fn a_dialog_keeps_the_focus_and_gives_it_back() {
     let shots = screens_dir(base.path(), "controller-dialog");
     let mut s = Screen::new(&h);
     s.press(&mut h, Button::South);
-    s.go(&mut h, Dir::Right);
+    s.go(&mut h, second_card());
     let before = h.pad.focus.clone();
     // The languages dialog (from the library's "Change…").
     s.send(&mut h, act(Action::OpenLanguages));
@@ -410,6 +410,12 @@ fn a_dialog_keeps_the_focus_and_gives_it_back() {
     s.press(&mut h, Button::East);
     assert!(h.app.pages.languages.is_none());
     assert_eq!(h.pad.focus, before);
+    // (The second card, not the first: A opens it.)
+    s.press(&mut h, Button::South);
+    let Page::Anime(ap) = &h.app.page else {
+        panic!("nothing pressed");
+    };
+    assert_eq!(ap.anime.title, "Night Tide");
 }
 
 /// Where the second "continue watching" card is from the first.

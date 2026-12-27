@@ -12,7 +12,7 @@
 use std::sync::LazyLock;
 use std::time::Instant;
 
-use iced::widget::{Row, column, container, row, space, svg};
+use iced::widget::{Row, column, container, row, space, stack, svg};
 use iced::{Alignment, Color, Element, Fill, Length, Task, Vector};
 
 use super::nav::{self, Dir};
@@ -821,8 +821,10 @@ impl Gui {
     /// A dropdown's options as a list over the page, the one picked now
     /// first in focus.
     pub(super) fn chooser<'a>(&'a self, base: Element<'a, Message>) -> Element<'a, Message> {
+        // (In the same place in the tree of widgets as under the list: see
+        // `Gui::dialogs`.)
         let Some(c) = &self.pad.choosing else {
-            return base;
+            return stack![base].into();
         };
         let mut list = iced::widget::Column::new().spacing(4);
         for (i, (name, message)) in c.options.iter().enumerate() {
