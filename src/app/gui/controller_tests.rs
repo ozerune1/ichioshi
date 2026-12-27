@@ -223,9 +223,12 @@ fn deck(base: &Path) -> super::tests::Harness {
             )
             .unwrap();
         }
+        // (All added at once: the newest come first, and the clock's second
+        // may turn while they're added.)
+        let s = library.find_mut(id).unwrap();
+        s.added = 1_700_000_000;
         // The first two are being watched (the shelf on top).
         if i < 2 {
-            let s = library.find_mut(id).unwrap();
             s.watched.insert(
                 1,
                 Watch {
