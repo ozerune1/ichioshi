@@ -72,6 +72,10 @@ pub struct Details {
     pub country: Option<String>,
     /// Who made it, and what they did ("Story & Art"), most relevant first.
     pub staff: Vec<(String, String)>,
+    /// Where it is in its season (`None`: not known), when AniList has
+    /// the season in parts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split: Option<crate::numbering::Split>,
     /// Which of the app's questions to AniList these answer
     /// ([`Details::ASKED`] is the latest): details saved from an earlier
     /// one (before recommendations or trailers were asked for) aren't
@@ -92,8 +96,8 @@ pub struct EpisodeInfo {
 
 impl Details {
     /// The latest of the app's questions to AniList (1: recommendations
-    /// asked for; 2: its trailer too).
-    pub const ASKED: u32 = 2;
+    /// asked for; 2: its trailer too; 3: its season's other parts).
+    pub const ASKED: u32 = 3;
 
     pub fn episode(&self, number: u32) -> Option<&EpisodeInfo> {
         self.episode_list.iter().find(|e| e.number == number)
@@ -550,6 +554,20 @@ impl Series {
                 .as_deref()
                 .or(d.and_then(|d| d.format.as_deref()))
                 == Some("MOVIE")
+    }
+
+    /// How its files' episodes are numbered.
+    pub fn numbering(&self) -> crate::numbering::Numbering {
+        let d = self.details.as_ref();
+        crate::numbering::Numbering::new(
+            [&self.romaji, &self.english]
+                .into_iter()
+                .flatten()
+                .map(String::as_str),
+            self.one_episode(),
+            d.and_then(|d| d.episodes).or(self.episodes),
+            d.and_then(|d| d.split),
+        )
     }
 
     /// A folder of videos as a series no library has: named after its

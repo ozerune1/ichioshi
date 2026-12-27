@@ -690,6 +690,7 @@ use std::collections::{BTreeMap, HashMap};
 use super::{AnimePage, Origin, Page, ReleaseKind};
 use crate::engine::Listing;
 use crate::library::Details;
+use crate::numbering::{From, Numbering};
 use crate::nyaa::{NyaaItem, TorrentId};
 use crate::seadex::Anime;
 
@@ -722,24 +723,6 @@ pub(super) enum DownloadPlan {
     Files(Listing, Vec<usize>),
     Items(Vec<(u32, NyaaItem)>),
     Stream(Vec<crate::streams::StreamEpisode>),
-}
-
-/// Each episode's file in a torrent (`one`: the anime's one episode, a
-/// film).
-pub(super) fn episodes_in(listing: &Listing, one: bool) -> BTreeMap<u32, usize> {
-    let mut files = BTreeMap::new();
-    let named: Vec<(&str, u64)> = (listing.files.iter())
-        .map(|f| (f.path.as_str(), f.len))
-        .collect();
-    let eps = crate::title::episodes_of_files(&named, one);
-    for (f, ep) in listing.files.iter().zip(eps) {
-        if crate::remux::is_video(Path::new(&f.path))
-            && let Some(ep) = ep
-        {
-            files.entry(ep).or_insert(f.index);
-        }
-    }
-    files
 }
 
 /// What the chosen release has, episode by episode.
@@ -951,12 +934,12 @@ impl App {
                     Some((rel, std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)))
                 })
                 .collect();
-            let one = series.one_episode();
+            let numbering = series.numbering();
             let mut episodes = BTreeMap::new();
             let named: Vec<(&str, u64)> = files.iter().map(|(r, l)| (r.as_str(), *l)).collect();
             for (f, ep) in files
                 .iter()
-                .zip(crate::title::episodes_of_files(&named, one))
+                .zip(numbering.episodes_of_files(&named, From::Its))
             {
                 if let Some(ep) = ep {
                     episodes.entry(ep).or_insert_with(|| f.clone());
@@ -969,7 +952,7 @@ impl App {
                     list.iter().map(|(p, len, _)| (p.as_str(), *len)).collect();
                 for ((_, _, done), ep) in list
                     .iter()
-                    .zip(crate::title::episodes_of_files(&named, one))
+                    .zip(numbering.episodes_of_files(&named, From::Its))
                 {
                     if let Some(ep) = ep {
                         progress.insert(ep, done.clamp(0.0, 1.0));
@@ -1025,6 +1008,7 @@ impl App {
             if self.pages.details_loading.len() >= 2 {
                 break;
             }
+            let unknown = (self.library.find(id)).is_some_and(|s| s.numbering().unknown());
             // Airing shows change (new episodes, titles); finished ones rarely do.
             let fresh = self.details(id).is_some_and(|d| {
                 let max_age = if d.status.as_deref() == Some("RELEASING") {
@@ -1032,7 +1016,10 @@ impl App {
                 } else {
                     3 * 86_400
                 };
-                now - d.fetched < max_age && (d.asked >= Details::ASKED || !one_page)
+                // (A later part of a season: which episodes its files are
+                // isn't known without them.)
+                let enough = d.asked >= Details::ASKED || (!one_page && !unknown);
+                now - d.fetched < max_age && enough
             });
             let failed_lately = self
                 .pages
@@ -1085,6 +1072,7 @@ impl App {
 
     pub(super) fn handle_details(&mut self, id: u64, result: Result<Box<Details>, String>) {
         self.pages.details_loading.remove(&id);
+        let split = self.details(id).and_then(|d| d.split);
         match result {
             Ok(details) => {
                 if let Some(series) = self.library.find_mut(id) {
@@ -1101,11 +1089,32 @@ impl App {
                 } else {
                     self.pages.details.insert(id, *details);
                 }
+                if self.details(id).and_then(|d| d.split) != split {
+                    self.parts_known(id);
+                }
             }
             Err(e) => {
                 tracing::warn!("AniList details for {id}: {e}");
                 self.pages.details_failed.insert(id, Instant::now());
             }
+        }
+    }
+
+    /// Which part of its season an anime is, is known now: its files are
+    /// read again, and its page's releases looked for again if they were
+    /// without knowing it.
+    fn parts_known(&mut self, id: u64) {
+        self.pages.last_stats = None;
+        let Page::Anime(ap) = &self.page else { return };
+        if ap.anime.anilist_id != id {
+            return;
+        }
+        let numbering = self.numbering(&ap.anime);
+        let Some(search) = &ap.nyaa else { return };
+        // (A later part's search asks for itself.)
+        let asked = search.default_plan.numbering.part > 1 && search.error.is_none();
+        if numbering.in_parts() && !asked && search.default_plan.numbering != numbering {
+            self.search_nyaa();
         }
     }
 
@@ -1392,6 +1401,20 @@ impl App {
                 == Some("MOVIE")
     }
 
+    /// How an anime's releases and files are numbered.
+    pub(super) fn numbering(&self, anime: &Anime) -> Numbering {
+        let d = self.details(anime.anilist_id);
+        Numbering::new(
+            [&anime.romaji, &anime.english]
+                .into_iter()
+                .flatten()
+                .map(String::as_str),
+            self.one_episode(anime),
+            d.and_then(|d| d.episodes).or(anime.episodes),
+            d.and_then(|d| d.split),
+        )
+    }
+
     /// What the release chosen on a series page has, episode by episode.
     pub(super) fn coverage<'a>(&'a self, ap: &'a AnimePage) -> Coverage<'a> {
         if let Some(search) = &ap.nyaa
@@ -1415,11 +1438,25 @@ impl App {
                 "No release to download from"
             });
         };
+        let numbering = self.numbering(&ap.anime);
         match self.pages.release_files.get(&id) {
             None | Some(ReleaseFiles::Loading) => Coverage::Loading,
             Some(ReleaseFiles::Failed(e)) => Coverage::Failed(e),
+            // (The files might be the part's before it: not guessed.)
+            Some(ReleaseFiles::Ready(_)) if numbering.unknown() => {
+                Coverage::Nothing("Checking which part of the season this is…")
+            }
             Some(ReleaseFiles::Ready(listing)) => {
-                let files = episodes_in(listing, self.one_episode(&ap.anime));
+                // (SeaDex's pick is for this anime; a found one, for its
+                // show.)
+                let found = (ap.nyaa.as_ref())
+                    .and_then(|s| s.releases.get(s.chosen?))
+                    .map(|r| r.title());
+                let from = match found {
+                    Some(_) => From::Search,
+                    None => From::Its,
+                };
+                let files = listing.episodes(&numbering, from, found);
                 Coverage::Batch { listing, files }
             }
         }
@@ -1540,7 +1577,16 @@ impl App {
             _ => series.title().to_owned(),
         };
         let all: Vec<PathBuf> = series.video_files();
-        let titles = crate::remux::episode_titles(&title, &all);
+        let mut titles = crate::remux::episode_titles(&title, &all);
+        // (A later part of a season is counted from 1, whatever its files
+        // say.)
+        if series.numbering().in_parts() {
+            for (n, files) in super::watching::every_episode_file(series, &HashSet::new()) {
+                for i in all.iter().enumerate().filter(|(_, p)| files.contains(p)) {
+                    titles[i.0] = format!("{title} - {n:02}");
+                }
+            }
+        }
         let items: Vec<crate::playlist::Item> = files
             .into_iter()
             .map(|path| {

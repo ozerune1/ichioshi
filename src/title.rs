@@ -164,6 +164,8 @@ pub fn parse(title: &str) -> ParsedTitle {
     if seasons.is_none() {
         seasons = SEASON_RANGE
             .captures(title)
+            // ("S2 - 05": a season's episode, not seasons 2 to 5.)
+            .filter(|c| !c[0].contains(' ') || c[0].matches(['S', 's']).count() > 1)
             .map(|c| (c[1].parse().unwrap_or(1), c[2].parse().unwrap_or(1)))
             .or_else(|| {
                 [&*SEASON_ORDINAL, &*SEASON_WORD, &*SEASON_SHORT]
@@ -185,14 +187,7 @@ pub fn parse(title: &str) -> ParsedTitle {
         .iter()
         // A pattern whose match isn't a range of episodes (a span of years,
         // "(2016-2018)") lets the next one look.
-        .find_map(|re| {
-            re.captures_iter(title)
-                .map(|c| {
-                    let n = |i: usize| c[i].parse::<u32>().unwrap_or(0);
-                    (n(1), n(2))
-                })
-                .find(|&(a, b)| a < b && !(1900..=2100).contains(&a))
-        })
+        .find_map(|re| range_in(re, title).map(|(_, range)| range))
         .or_else(|| {
             [&*EP_SINGLE_DASH, &*EP_WORD]
                 .iter()
@@ -227,6 +222,54 @@ pub fn parse(title: &str) -> ParsedTitle {
         dub_only: !dual_audio && DUB.is_match(title),
         batch_word: BATCH.is_match(title),
     }
+}
+
+/// The first range of episodes `re` finds, and where it starts.
+fn range_in(re: &Regex, title: &str) -> Option<(usize, (u32, u32))> {
+    re.captures_iter(title)
+        .filter(|c| !is_one_episode(title, c))
+        .map(|c| {
+            let n = |i: usize| c[i].parse::<u32>().unwrap_or(0);
+            (c.get(0).map_or(0, |m| m.start()), (n(1), n(2)))
+        })
+        .find(|&(_, (a, b))| a < b && !(1900..=2100).contains(&a))
+}
+
+/// "Season 2 Part 2 - 11", "Show 2 - 05": the season's (or the show's)
+/// number, then one episode's; not a range.
+fn is_one_episode(title: &str, c: &regex::Captures) -> bool {
+    let (first, last) = (c.get(1).unwrap(), c.get(2).unwrap());
+    let spaced = title[first.end()..last.start()].contains(' ');
+    let padded = |n: &str| n.starts_with('0');
+    spaced
+        && (NOT_EPISODE_WORD.is_match(title[..first.start()].trim_end())
+            || (padded(last.as_str()) && !padded(first.as_str())))
+}
+
+/// Whether a name numbers its episode "S02E13".
+pub fn says_season_and_episode(name: &str) -> bool {
+    SXXEYY.is_match(name)
+}
+
+/// Where a name's episode number (or range) starts, as [`parse`] reads it.
+pub fn episode_marker(name: &str) -> Option<usize> {
+    if let Some(m) = SXXEYY.find(name) {
+        return Some(m.start());
+    }
+    [
+        &*EP_RANGE_PAREN,
+        &*EP_RANGE_DASH,
+        &*EP_RANGE_WORD,
+        &*EP_RANGE_BARE,
+    ]
+    .iter()
+    .find_map(|re| range_in(re, name).map(|(at, _)| at))
+    .or_else(|| {
+        [&*EP_SINGLE_DASH, &*EP_WORD]
+            .iter()
+            .find_map(|re| re.find(name))
+            .map(|m| m.start())
+    })
 }
 
 /// Whether a release's name says it has two languages' audio (Japanese and
@@ -308,8 +351,12 @@ pub fn split_season(title: &str) -> (String, Option<u32>) {
         .map(|p| Regex::new(p).unwrap())
         .collect()
     });
-    static PART: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\s*(?:\bPart\s*\d{1,2}|\bCour\s*\d{1,2})\s*$").unwrap());
+    static PART: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)[\s:,-]*\b(?:Part\s*\d{1,2}|Cour\s*\d{1,2}|\d(?:st|nd|rd|th)\s+(?:Part|Cour))\s*$",
+        )
+        .unwrap()
+    });
 
     let without_part = PART.replace(title.trim(), "").into_owned();
     for re in TRAILING.iter() {
@@ -355,6 +402,25 @@ mod tests {
         assert_eq!(eps("Show (2016-2018) [DVDRip]"), None);
         assert_eq!(eps("Show 1920x1080 [x264]"), None);
         assert_eq!(eps("[Group] Show S2 - 03 [1080p]"), Some((3, 3)));
+        // A season's (or a part's) number, then one episode's.
+        assert_eq!(
+            eps("[Group] Show 2nd Season Part 2 - 11 [1080p]"),
+            Some((11, 11))
+        );
+        assert_eq!(eps("[Group] Show 2 - 05 [1080p]"), Some((5, 5)));
+        assert_eq!(eps("[Group] Show Part 2 - 01 ~ 12 [1080p]"), Some((1, 12)));
+        assert_eq!(eps("[Group] Show 1 - 12 [1080p]"), Some((1, 12)));
+    }
+
+    /// "S2 - 05" is a season's episode, not seasons 2 to 5.
+    #[test]
+    fn a_dash_after_a_season_is_its_episodes() {
+        let seasons = |t: &str| parse(t).seasons;
+        assert_eq!(seasons("[Group] Show S2 - 01 (1080p)"), Some((2, 2)));
+        assert_eq!(seasons("[Group] Show S2 - 05 (1080p)"), Some((2, 2)));
+        assert_eq!(seasons("[Group] Show S01-S03 [BD]"), Some((1, 3)));
+        assert_eq!(seasons("[Group] Show S01 - S03 [BD]"), Some((1, 3)));
+        assert_eq!(seasons("[Group] Show S1-3 [BD]"), Some((1, 3)));
     }
 
     #[test]
@@ -496,6 +562,10 @@ mod tests {
             ("Dr. Stone: Science Future".into(), None)
         );
         assert_eq!(
+            split_season("Night Tide 2nd Season 2nd Cour"),
+            ("Night Tide".into(), Some(2))
+        );
+        assert_eq!(
             split_season("Sousou no Frieren"),
             ("Sousou no Frieren".into(), None)
         );
@@ -559,7 +629,7 @@ pub fn episode_of_file(name: &str) -> Option<u32> {
 pub fn episodes_of_files(files: &[(&str, u64)], one_episode: bool) -> Vec<Option<u32>> {
     let mut out: Vec<Option<u32>> = files
         .iter()
-        .map(|(n, _)| episode_of_file(n.rsplit('/').next().unwrap_or(n)))
+        .map(|(n, _)| episode_of_file(file_name(n)))
         .collect();
     // (A film's "Show 2 [BD]" is its sequel's number, not an episode's.)
     if !one_episode {

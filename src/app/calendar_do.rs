@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use super::library_ui::{DownloadPlan, episodes_in};
+use super::library_ui::DownloadPlan;
 use super::manga_ui::MangaAction;
 use super::offline_ui::{OfflineAction, Saving};
 use super::reader_ui::ReaderAction;
@@ -22,6 +22,7 @@ use crate::fallback::{self, ReleaseKind, SearchPlan};
 use crate::library::{ArrRef, Watch};
 use crate::manga::jobs::{Live, Phase};
 use crate::mangadex::Chapter;
+use crate::numbering::{self, From, Numbering};
 use crate::nyaa::{self, TorrentId};
 use crate::seadex::Anime;
 use crate::usenet::indexers::NzbLink;
@@ -103,8 +104,7 @@ pub(super) struct Found {
 struct Wanted {
     anime: Anime,
     episode: u32,
-    /// It's the anime's one episode (a film).
-    one: bool,
+    numbering: Numbering,
     dual_audio: bool,
     torrents: bool,
     servers: bool,
@@ -257,7 +257,7 @@ impl App {
         let anime = m.to_anime();
         let servers = self.servers_mode() && !(m.adult || self.is_adult(id));
         let wanted = Wanted {
-            one: self.one_episode(&anime),
+            numbering: self.numbering(&anime),
             dual_audio: self.prefer_dual_audio(id),
             torrents: self.settings.torrents,
             anime,
@@ -483,11 +483,22 @@ async fn find(http: &reqwest::Client, w: &Wanted) -> Result<Found, String> {
     let id = w.anime.anilist_id;
     let mut read = 0;
     let mut problem = None;
+    let mut numbering = w.numbering;
+    if numbering.unknown() && w.torrents {
+        let split = numbering::split(http, id).await;
+        numbering.split = Some(split.map_err(|e| format!("{e:#}"))?);
+    }
     // The torrent, if the episode's in it.
-    let in_torrent = async |torrent: TorrentId| {
+    // (`found`: by its show's name, this.)
+    let in_torrent = async |torrent: TorrentId, found: Option<&str>| {
         let bytes = nyaa::fetch_torrent(http, torrent).await?;
         let listing = crate::engine::listing_from_bytes(bytes)?;
-        let file = episodes_in(&listing, w.one).get(&w.episode).copied();
+        let from = match found {
+            Some(_) => From::Search,
+            None => From::Its,
+        };
+        let files = listing.episodes(&numbering, from, found);
+        let file = files.get(&w.episode).copied();
         anyhow::Ok(file.map(|f| (listing, vec![f])))
     };
     if w.torrents {
@@ -508,7 +519,7 @@ async fn find(http: &reqwest::Client, w: &Wanted) -> Result<Found, String> {
                     break;
                 }
                 read += 1;
-                match in_torrent(torrent).await {
+                match in_torrent(torrent, None).await {
                     Ok(Some((listing, files))) => {
                         let release = (
                             listing.name.clone(),
@@ -530,6 +541,7 @@ async fn find(http: &reqwest::Client, w: &Wanted) -> Result<Found, String> {
     }
     let mut plan = SearchPlan::for_anime(&w.anime);
     plan.torrents = w.torrents;
+    plan.numbering = numbering;
     let releases = fallback::find_releases(http, &plan, w.dual_audio)
         .await
         .map_err(|e| format!("{e:#}"))?;
@@ -554,7 +566,7 @@ async fn find(http: &reqwest::Client, w: &Wanted) -> Result<Found, String> {
                     continue;
                 }
                 read += 1;
-                match in_torrent(item.torrent()).await {
+                match in_torrent(item.torrent(), Some(&item.title)).await {
                     Ok(Some((listing, files))) => {
                         return Ok(Found {
                             release: pushed(&item),
@@ -580,4 +592,101 @@ async fn find(http: &reqwest::Client, w: &Wanted) -> Result<Found, String> {
         }
     }
     Err(problem.unwrap_or_else(|| "no release has it yet. Try again later".to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The twelfth episode of a season's second half, from a release that
+    /// counts the season through: its twenty-fourth.
+    #[tokio::test]
+    #[allow(
+        clippy::await_holding_lock,
+        reason = "the lock orders whole tests, each on its own runtime"
+    )]
+    async fn finds_a_later_parts_episode() {
+        use crate::debrid::jobs::tests::make_torrent;
+        use crate::mock_http::{Resp, mock, reply};
+        use serde_json::json;
+        let named: Vec<(String, u64)> = (1..=24)
+            .map(|n| (format!("Night Tide S02E{n:02}.mkv"), 1000))
+            .collect();
+        let files: Vec<(&str, u64)> = named.iter().map(|(n, l)| (n.as_str(), *l)).collect();
+        let whole = make_torrent("Night Tide S02", &files);
+        let base = mock(move |req| match req.target.split('?').next().unwrap() {
+            "/anilist" => reply(
+                200,
+                json!({"data": {"Media": {"format": "TV", "episodes": 12,
+                    "title": {"romaji": "Night Tide 2nd Season Part 2"},
+                    "relations": {"edges": [{"relationType": "PREQUEL", "node":
+                        {"id": 8, "type": "ANIME", "format": "TV", "episodes": 12,
+                         "title": {"romaji": "Night Tide 2nd Season"}}}]}}}}),
+            ),
+            "/download/5.torrent" => Resp::binary(200, whole.clone()),
+            p if p.starts_with("/nyaa") => Resp::html(
+                200,
+                r#"<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel>
+                <item><title>[Lamps] Night Tide S2 (01-24) [1080p]</title>
+                <guid>https://nyaa.si/view/5</guid><nyaa:seeders>9</nyaa:seeders>
+                <nyaa:infoHash>0000000000000000000000000000000000000005</nyaa:infoHash>
+                <nyaa:size>1 GiB</nyaa:size><nyaa:trusted>No</nyaa:trusted>
+                <nyaa:remake>No</nyaa:remake></item></channel></rss>"#,
+            ),
+            _ => reply(404, json!({})),
+        })
+        .await;
+        let _net = crate::mock_http::mocked();
+        let nowhere = || "http://127.0.0.1:9".to_owned();
+        *crate::reanime::BASE.lock().unwrap() = Some(nowhere());
+        *crate::ddl::anipm::BASES.lock().unwrap() = Some((nowhere(), nowhere()));
+        *crate::ddl::anizone::BASE.lock().unwrap() = Some(nowhere());
+        *crate::seadex::SEADEX_BASE.lock().unwrap() = Some(format!("{base}/seadex"));
+        *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(format!("{base}/anilist"));
+        *nyaa::SEARCH_BASE.lock().unwrap() = Some(format!("{base}/nyaa"));
+        *nyaa::DOWNLOAD_BASE.lock().unwrap() = Some(base.clone());
+        let title = "Night Tide 2nd Season Part 2".to_owned();
+        let anime = Anime {
+            anilist_id: 9,
+            title: title.clone(),
+            alt_title: None,
+            romaji: Some(title.clone()),
+            english: None,
+            format: Some("TV".into()),
+            year: None,
+            episodes: Some(12),
+            cover_small: None,
+            cover_large: None,
+            entry: None,
+            adult: false,
+        };
+        let wanted = Wanted {
+            numbering: Numbering::new([title.as_str()], false, Some(12), None),
+            anime,
+            episode: 12,
+            dual_audio: false,
+            torrents: true,
+            servers: false,
+        };
+        let found = find(&reqwest::Client::new(), &wanted).await;
+        *crate::reanime::BASE.lock().unwrap() = None;
+        *crate::ddl::anipm::BASES.lock().unwrap() = None;
+        *crate::ddl::anizone::BASE.lock().unwrap() = None;
+        *crate::seadex::SEADEX_BASE.lock().unwrap() = None;
+        *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+        *nyaa::SEARCH_BASE.lock().unwrap() = None;
+        *nyaa::DOWNLOAD_BASE.lock().unwrap() = None;
+        let Ok(Found {
+            plan: DownloadPlan::Files(listing, files),
+            ..
+        }) = found
+        else {
+            panic!("no torrent: {:?}", found.err())
+        };
+        let names: Vec<&str> = (listing.files.iter())
+            .filter(|f| files.contains(&f.index))
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(names, ["Night Tide S02E24.mkv"]);
+    }
 }

@@ -893,6 +893,7 @@ impl NyaaSearch {
             SearchPlan {
                 adult: self.default_plan.adult,
                 anilist: self.default_plan.anilist,
+                numbering: self.default_plan.numbering,
                 ..SearchPlan::custom(&self.query)
             }
         }
@@ -2309,12 +2310,14 @@ impl App {
     fn search_nyaa(&mut self) {
         let Page::Anime(ap) = &self.page else { return };
         let prefer_dual_audio = self.prefer_dual_audio(ap.anime.anilist_id);
+        let numbering = self.numbering(&ap.anime);
         let Page::Anime(AnimePage {
             nyaa: Some(search), ..
         }) = &mut self.page
         else {
             return;
         };
+        search.default_plan.numbering = numbering;
         if search.query.trim().is_empty() {
             return;
         }

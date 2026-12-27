@@ -4,12 +4,13 @@
 //! season, group per-episode torrents from the same group and quality into
 //! one release, and rank releases by TRaSH Guides release-group tier.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
-use crate::nyaa::{self, NyaaItem, Site};
+use crate::numbering::{self, Numbering};
+use crate::nyaa::{self, NyaaItem, Site, TorrentId};
 use crate::seadex::Anime;
 use crate::streams::{StreamEpisode, StreamSite};
 use crate::tiers::{Rank, tiers};
@@ -201,6 +202,8 @@ pub struct SearchPlan {
     pub year: Option<i32>,
     pub format: Option<String>,
     pub episodes: Option<u32>,
+    /// How its episodes are numbered, among its season's.
+    pub numbering: Numbering,
 }
 
 impl SearchPlan {
@@ -227,9 +230,20 @@ impl SearchPlan {
             anime.format.as_deref(),
             Some("TV" | "TV_SHORT" | "ONA") | None
         );
+        let one = anime.episodes == Some(1) || anime.format.as_deref() == Some("MOVIE");
+        let numbering = Numbering::new(
+            [&anime.romaji, &anime.english]
+                .into_iter()
+                .flatten()
+                .map(String::as_str),
+            one,
+            anime.episodes,
+            None,
+        );
         Self {
             queries: names.clone(),
             names,
+            numbering,
             season: is_series.then_some(season.unwrap_or(1)),
             adult: anime.adult,
             titles,
@@ -254,7 +268,13 @@ impl SearchPlan {
             year: None,
             format: None,
             episodes: None,
+            numbering: Numbering::default(),
         }
+    }
+
+    /// It's what someone typed: nothing it finds is left out.
+    fn is_typed(&self) -> bool {
+        self.names.is_empty()
     }
 
     pub fn display_query(&self) -> String {
@@ -273,6 +293,9 @@ impl SearchPlan {
 
 /// How many of the top per-episode releases get a follow-up search.
 const FILL_IN_GROUPS: usize = 6;
+/// How many releases' files are looked at, to tell which part of a season
+/// they have.
+const LOOKED_IN: usize = 8;
 
 /// Search Nyaa (Sukebei for 18+ anime) and rank what it finds, best first.
 pub async fn find_releases(
@@ -302,8 +325,23 @@ pub async fn find_releases(
                 None => bail!("No direct downloads found (torrents are off)"),
             }
         }
-        return Ok(rank_with(Vec::new(), streams, plan, prefer_dual_audio));
+        return Ok(rank_with(
+            Vec::new(),
+            streams,
+            plan,
+            prefer_dual_audio,
+            &Inside::new(),
+        ));
     }
+    // A later part of a season: which of the season's episodes are its?
+    let mut plan = plan.clone();
+    if plan.numbering.unknown() && plan.anilist != 0 {
+        let split = numbering::split(client, plan.anilist)
+            .await
+            .context("couldn't check which of its season's episodes these are")?;
+        plan.numbering.split = Some(split);
+    }
+    let plan = &plan;
     let mut items = Vec::new();
     let mut seen = HashSet::new();
     let mut last_error = None;
@@ -329,7 +367,15 @@ pub async fn find_releases(
     }
     // Direct downloads too (below torrents).
     streams.extend(direct_releases(client, plan).await.0);
-    let releases = rank_with(items.clone(), streams.clone(), plan, prefer_dual_audio);
+    let mut inside = Inside::new();
+    look_inside(client, &items, plan, &mut inside).await;
+    let releases = rank_with(
+        items.clone(),
+        streams.clone(),
+        plan,
+        prefer_dual_audio,
+        &inside,
+    );
 
     // Nyaa returns at most 75 results per search, most-seeded first, which
     // cuts off older episodes of per-episode releases. Search again for the
@@ -362,7 +408,68 @@ pub async fn find_releases(
     {
         items.extend(found.into_iter().filter(|i| seen.insert(i.torrent())));
     }
-    Ok(rank_with(items, streams, plan, prefer_dual_audio))
+    look_inside(client, &items, plan, &mut inside).await;
+    Ok(rank_with(items, streams, plan, prefer_dual_audio, &inside))
+}
+
+/// Which of the anime's episodes torrents whose names don't say have, by
+/// their files (none: none).
+type Inside = HashMap<TorrentId, Option<(u32, u32)>>;
+
+/// Look at the files of the releases that only say their season ("Night
+/// Tide S02 [BD]"), for a later part of it: some have the first part's
+/// alone. The most seeded ones, those not looked at yet.
+async fn look_inside(
+    client: &reqwest::Client,
+    items: &[NyaaItem],
+    plan: &SearchPlan,
+    inside: &mut Inside,
+) {
+    let mut unsure: Vec<&NyaaItem> = items
+        .iter()
+        .filter(|i| i.seeders > 0 && is_wanted(i, &title::parse(&i.title), plan))
+        .filter(|i| title::parse(&i.title).episodes.is_none())
+        .filter(|i| plan.numbering.has(&i.title).is_none())
+        .collect();
+    unsure.sort_by_key(|i| std::cmp::Reverse(i.seeders));
+    let limit = Arc::new(tokio::sync::Semaphore::new(3));
+    let left = LOOKED_IN.saturating_sub(inside.len());
+    let tasks: Vec<_> = unsure
+        .into_iter()
+        .filter(|i| !inside.contains_key(&i.torrent()))
+        .take(left)
+        .map(|i| {
+            let (client, limit) = (client.clone(), limit.clone());
+            let (torrent, title, numbering) = (i.torrent(), i.title.clone(), plan.numbering);
+            tokio::spawn(async move {
+                let _permit = limit.acquire_owned().await;
+                let bytes = nyaa::fetch_torrent(&client, torrent).await?;
+                let listing = crate::engine::listing_from_bytes(bytes)?;
+                let its = listing.episodes(&numbering, numbering::From::Search, Some(&title));
+                let (first, last) = (its.keys().next(), its.keys().next_back());
+                anyhow::Ok((torrent, first.copied().zip(last.copied())))
+            })
+        })
+        .collect();
+    for task in tasks {
+        match task.await {
+            Ok(Ok((torrent, its))) => {
+                inside.insert(torrent, its);
+            }
+            Ok(Err(e)) => tracing::warn!("couldn't look at a release's files: {e:#}"),
+            Err(e) => tracing::warn!("couldn't look at a release's files: {e}"),
+        }
+    }
+}
+
+/// Whether a result is the anime's show and season, by its name.
+fn is_wanted(item: &NyaaItem, parsed: &title::ParsedTitle, plan: &SearchPlan) -> bool {
+    !is_archive(&item.title)
+        && matches_plan(&item.title, plan)
+        && plan.season.is_none_or(|season| {
+            let (a, b) = parsed.seasons.unwrap_or((1, 1));
+            (a..=b).contains(&season)
+        })
 }
 
 /// The show on the streaming sites, a release per site that has it.
@@ -519,15 +626,17 @@ pub fn rank_items(
     plan: &SearchPlan,
     prefer_dual_audio: bool,
 ) -> Vec<NyaaRelease> {
-    rank_with(items, Vec::new(), plan, prefer_dual_audio)
+    rank_with(items, Vec::new(), plan, prefer_dual_audio, &Inside::new())
 }
 
-/// The same, with releases from streaming sites among them.
+/// The same, with releases from streaming sites among them, and what's
+/// been seen in the torrents whose names don't say their episodes.
 fn rank_with(
     items: Vec<NyaaItem>,
     streams: Vec<NyaaRelease>,
     plan: &SearchPlan,
     prefer_dual_audio: bool,
+    inside: &Inside,
 ) -> Vec<NyaaRelease> {
     let tiers = tiers();
     let mut releases = streams;
@@ -545,18 +654,29 @@ fn rank_with(
     let mut episodic: BTreeMap<Key, Vec<(u32, NyaaItem, Rank)>> = BTreeMap::new();
 
     for item in items {
-        if is_archive(&item.title) || !matches_plan(&item.title, plan) {
+        let parsed = title::parse(&item.title);
+        if !is_wanted(&item, &parsed, plan) {
             continue;
         }
-        let parsed = title::parse(&item.title);
-        if let Some(target) = plan.season {
-            let (a, b) = parsed.seasons.unwrap_or((1, 1));
-            if !(a..=b).contains(&target) {
-                continue;
-            }
-        }
+        // Its episodes, as the anime counts them: a season's other parts'
+        // aren't its (typed searches keep them, as torrents to pick files
+        // from).
+        let numbering = &plan.numbering;
+        let single = (parsed.single_episode()).and_then(|n| numbering.found(&item.title, n));
+        let episodes = match parsed.episodes {
+            Some(range) => numbering.found_range(&item.title, range).map(Some),
+            None => match numbering.has(&item.title) {
+                Some(has) => has.then_some(None),
+                None => inside.get(&item.torrent()).copied().flatten().map(Some),
+            },
+        };
+        let episodes = match episodes {
+            Some(episodes) => episodes,
+            None if plan.is_typed() => None,
+            None => continue,
+        };
         let rank = tiers.rank(&item.title, parsed.source);
-        if let Some(ep) = parsed.single_episode() {
+        if let Some(ep) = single {
             let key = (
                 parsed.group.clone().unwrap_or_default().to_lowercase(),
                 parsed.series.clone(),
@@ -581,10 +701,7 @@ fn rank_with(
                 remake: item.remake,
                 trusted: item.trusted,
                 incomplete: false,
-                kind: ReleaseKind::Torrent {
-                    episodes: parsed.episodes,
-                    item,
-                },
+                kind: ReleaseKind::Torrent { episodes, item },
             });
         }
     }
@@ -1010,7 +1127,7 @@ mod tests {
             site(crate::streams::StreamSite::Hentaimama, 8),
             site(crate::streams::StreamSite::HentaiHaven, 8),
         ];
-        let ranked = rank_with(items, streams, &plan, false);
+        let ranked = rank_with(items, streams, &plan, false, &Inside::new());
         let order: Vec<&str> = ranked.iter().map(|r| r.group.as_str()).collect();
         assert_eq!(
             order,
@@ -1039,6 +1156,173 @@ mod tests {
             vec!["sousou no frieren", "frieren beyond journeys end"]
         );
         assert_eq!(plan.season, Some(2));
+    }
+
+    /// A season in two halves, the second searched for: releases that go on
+    /// counting (13 to 24) and ones that start again, but none of the first
+    /// half's; as the anime counts them.
+    #[test]
+    fn finds_a_later_parts_episodes() {
+        let mut plan = SearchPlan::for_anime(&Anime {
+            episodes: Some(12),
+            ..anime("Night Tide 2nd Season Part 2", None)
+        });
+        assert_eq!(plan.queries, ["night tide"]);
+        assert!(plan.numbering.unknown());
+        plan.numbering.split = Some(numbering::Split {
+            before: 12,
+            more: false,
+        });
+        let mut items = vec![
+            item(100, "[Batches] Night Tide S02E01-E12 1080p [BATCH]", 90),
+            item(101, "[Batches] Night Tide S02E13-E24 1080p [BATCH]", 20),
+            item(102, "[Whole] Night Tide S2 (01-24) [BD 1080p]", 20),
+            item(103, "[Unsaid] Night Tide S02 [BD 1080p]", 80),
+            item(104, "[Looked] Night Tide S02 [BD 1080p]", 80),
+        ];
+        for n in 1..=24 {
+            items.push(item(
+                n,
+                &format!("[Through] Night Tide S2 - {n:02} (1080p)"),
+                50,
+            ));
+        }
+        for n in 1..=12 {
+            let first = format!("[Again] Night Tide 2nd Season - {n:02} [1080p]");
+            let second = format!("[Again] Night Tide 2nd Season Part 2 - {n:02} [1080p]");
+            items.push(item(30 + n, &first, 50));
+            items.push(item(60 + n, &second, 50));
+        }
+        let looked = items[4].torrent();
+        let inside = Inside::from([(looked, Some((1, 12)))]);
+        let releases = rank_with(items.clone(), Vec::new(), &plan, false, &inside);
+        let mut has: Vec<(&str, u64, String)> = releases
+            .iter()
+            .map(|r| {
+                let first = match &r.kind {
+                    ReleaseKind::Episodes(eps) => eps[0].1.id,
+                    ReleaseKind::Torrent { item, .. } => item.id,
+                    ReleaseKind::Stream { .. } => 0,
+                };
+                (r.group.as_str(), first, r.episodes_label())
+            })
+            .collect();
+        has.sort();
+        let whole = || "01–12".to_owned();
+        let each = || "12 episodes (01–12)".to_owned();
+        assert_eq!(
+            has,
+            [
+                ("Again", 61, each()),
+                ("Batches", 101, whole()),
+                ("Looked", 104, whole()),
+                ("Through", 13, each()),
+                ("Whole", 102, whole()),
+            ]
+        );
+
+        // Typed: the first half's are there to pick files from, but aren't
+        // taken for the second's episodes.
+        let typed = SearchPlan {
+            numbering: plan.numbering,
+            ..SearchPlan::custom("night tide")
+        };
+        let releases = rank_with(items, Vec::new(), &typed, false, &inside);
+        let first = releases
+            .iter()
+            .find(|r| r.title().contains("S02E01-E12"))
+            .expect("it's listed");
+        assert!(matches!(
+            first.kind,
+            ReleaseKind::Torrent { episodes: None, .. }
+        ));
+    }
+
+    /// The whole search for a later part: AniList says what came before
+    /// it, and a release that only says its season is looked at.
+    #[tokio::test]
+    #[allow(
+        clippy::await_holding_lock,
+        reason = "the lock orders whole tests, each on its own runtime"
+    )]
+    async fn looks_inside_a_seasons_releases_for_its_part() {
+        use crate::debrid::jobs::tests::make_torrent;
+        use crate::mock_http::{Resp, mock, reply};
+        use serde_json::json;
+        let named = |from: u32, to: u32| -> Vec<(String, u64)> {
+            (from..=to)
+                .map(|n| (format!("Night Tide S02E{n:02}.mkv"), 1000))
+                .collect()
+        };
+        let torrent = |name: &str, files: &[(String, u64)]| {
+            let files: Vec<(&str, u64)> = files.iter().map(|(n, l)| (n.as_str(), *l)).collect();
+            make_torrent(name, &files)
+        };
+        let half = torrent("Night Tide S02", &named(1, 12));
+        let whole = torrent("Night Tide S02", &named(1, 24));
+        let base = mock(move |req| {
+            let path = req.target.split('?').next().unwrap();
+            match path {
+                "/anilist" => reply(
+                    200,
+                    json!({"data": {"Media": {"format": "TV", "episodes": 12,
+                        "title": {"romaji": "Night Tide 2nd Season Part 2"},
+                        "relations": {"edges": [{"relationType": "PREQUEL", "node":
+                            {"id": 8, "type": "ANIME", "format": "TV", "episodes": 12,
+                             "title": {"romaji": "Night Tide 2nd Season"}}}]}}}}),
+                ),
+                "/download/1.torrent" => Resp::binary(200, half.clone()),
+                "/download/2.torrent" => Resp::binary(200, whole.clone()),
+                "/download/3.torrent" => reply(500, json!({})),
+                p if p.starts_with("/nyaa") => {
+                    let item = |id: u32, title: &str| {
+                        format!(
+                            "<item><title>{title}</title><guid>https://nyaa.si/view/{id}</guid>\
+                             <nyaa:seeders>{}</nyaa:seeders><nyaa:infoHash>{id:040x}</nyaa:infoHash>\
+                             <nyaa:size>1 GiB</nyaa:size><nyaa:trusted>No</nyaa:trusted>\
+                             <nyaa:remake>No</nyaa:remake></item>",
+                            90 - id
+                        )
+                    };
+                    Resp::html(
+                        200,
+                        &format!(
+                            r#"<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel>{}{}{}</channel></rss>"#,
+                            item(1, "[Half] Night Tide S02 [1080p]"),
+                            item(2, "[Whole] Night Tide S02 [1080p]"),
+                            item(3, "[Gone] Night Tide S02 [1080p]"),
+                        ),
+                    )
+                }
+                _ => reply(404, json!({})),
+            }
+        })
+        .await;
+        let _net = crate::mock_http::mocked();
+        *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(format!("{base}/anilist"));
+        *nyaa::SEARCH_BASE.lock().unwrap() = Some(format!("{base}/nyaa"));
+        *nyaa::DOWNLOAD_BASE.lock().unwrap() = Some(base.clone());
+        let plan = SearchPlan {
+            anilist: 0,
+            ..SearchPlan::for_anime(&Anime {
+                episodes: Some(12),
+                ..anime("Night Tide 2nd Season Part 2", None)
+            })
+        };
+        let client = reqwest::Client::new();
+        // (Its direct downloads aren't asked for here: no ID, once its part
+        // is known.)
+        let split = numbering::split(&client, 9).await;
+        let mut plan = plan;
+        plan.numbering.split = split.ok();
+        let found = find_releases(&client, &plan, false).await;
+        *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+        *nyaa::SEARCH_BASE.lock().unwrap() = None;
+        *nyaa::DOWNLOAD_BASE.lock().unwrap() = None;
+        let found = found.unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].group, "Whole");
+        assert_eq!(found[0].episodes_label(), "01–12");
     }
 
     #[test]

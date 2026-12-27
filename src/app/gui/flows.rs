@@ -6040,6 +6040,122 @@ fn downloads_from_a_batch_named_without_dashes() {
     assert!(shows(&h, "↓  Download 3 missing"));
 }
 
+/// The second half of a season, as AniList counts it (1 to 12), from
+/// releases that count the season through (S02E01 to E24): its twelfth is
+/// their twenty-fourth. The first half's files, downloaded for it once, are
+/// none of its episodes.
+#[test]
+fn a_later_part_of_a_season_has_its_own_episodes() {
+    let _nowhere = Nowhere::new();
+    use crate::app::library_ui::Coverage;
+    use crate::mock_http::{Resp, mock, reply};
+    use serde_json::json;
+
+    let _direct = NoDirectDownloads::new();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(mock(move |req| {
+        let path = req.target.split('?').next().unwrap();
+        if path == "/anilist" {
+            return reply(
+                200,
+                json!({"data": {"Media": {"status": "FINISHED", "format": "TV", "episodes": 12,
+                    "genres": ["Comedy"], "studios": {"nodes": []}, "startDate": {}, "endDate": {},
+                    "title": {"romaji": "Night Tide 2nd Season Part 2",
+                              "english": "Night Tide Season 2 Part 2"},
+                    "relations": {"edges": [{"relationType": "PREQUEL", "node":
+                        {"id": 61, "type": "ANIME", "format": "TV", "episodes": 12,
+                         "title": {"romaji": "Night Tide 2nd Season",
+                                   "english": "Night Tide Season 2"}}}]}}}}),
+            );
+        }
+        if let Some(r) = details_reply(req) {
+            return r;
+        }
+        if !path.starts_with("/nyaa") {
+            return reply(404, json!({}));
+        }
+        let items: String = (1..=24)
+            .map(|n| {
+                format!(
+                    "<item><title>[Lamps] Night Tide S02E{n:02} 1080p WEB-DL</title>\
+                     <guid>https://nyaa.si/view/{}</guid><nyaa:seeders>{}</nyaa:seeders>\
+                     <nyaa:infoHash>{n:040x}</nyaa:infoHash><nyaa:size>1 GiB</nyaa:size>\
+                     <nyaa:trusted>No</nyaa:trusted><nyaa:remake>No</nyaa:remake></item>",
+                    700 + n,
+                    60 - n
+                )
+            })
+            .collect();
+        Resp::html(
+            200,
+            &format!(
+                r#"<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel>{items}</channel></rss>"#
+            ),
+        )
+    }));
+    *crate::nyaa::SEARCH_BASE.lock().unwrap() = Some(format!("{server}/nyaa"));
+    let _details = DetailsMocked::at(&server);
+    let base = tempfile::tempdir().unwrap();
+    let mut h = app_harness(base.path());
+    let anime = crate::seadex::Anime {
+        anilist_id: 62,
+        title: "Night Tide Season 2 Part 2".into(),
+        alt_title: None,
+        romaji: Some("Night Tide 2nd Season Part 2".into()),
+        english: Some("Night Tide Season 2 Part 2".into()),
+        format: Some("TV".into()),
+        year: Some(2026),
+        episodes: Some(12),
+        cover_small: None,
+        cover_large: None,
+        entry: None,
+        adult: false,
+    };
+    let root = h.app.library_dir();
+    let folder = (h.app.library.add(&crate::app::new_series(&anime), &root))
+        .folder
+        .clone();
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in [
+        "Night Tide S02E05.mkv",
+        "Night Tide S02E12.mkv",
+        "Night Tide S02E13.mkv",
+    ] {
+        std::fs::write(folder.join(name), b"video").unwrap();
+    }
+    h.app.show_anime(anime, crate::app::Origin::Library);
+    wait_until(&mut h, "its releases found, and its files read", |g| {
+        let Page::Anime(ap) = &g.app.page else {
+            return false;
+        };
+        matches!(g.app.coverage(ap), Coverage::PerEpisode(_)) && g.app.on_disk(62).len() == 1
+    });
+    assert_eq!(h.app.on_disk(62).into_iter().collect::<Vec<_>>(), [1]);
+    let Page::Anime(ap) = &h.app.page else {
+        unreachable!()
+    };
+    let Coverage::PerEpisode(items) = h.app.coverage(ap) else {
+        unreachable!()
+    };
+    let ids: Vec<(u32, u64)> = items.iter().map(|(n, i)| (*n, i.id)).collect();
+    let wanted: Vec<(u32, u64)> = (1..=12).map(|n| (n, 712 + u64::from(n))).collect();
+    assert_eq!(ids, wanted, "S02E13 to E24, as 1 to 12");
+    let (rows, extras) = h.app.episode_rows(ap);
+    assert_eq!(rows.len(), 12);
+    assert_eq!(rows[0].file.as_ref().unwrap().0, "Night Tide S02E13.mkv");
+    let extras: Vec<&str> = extras.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(extras, ["Night Tide S02E05.mkv", "Night Tide S02E12.mkv"]);
+    assert!(shows(&h, "↓  Download 11 missing"));
+    // What plays is what's counted.
+    let series = h.app.library.find(62).unwrap();
+    let files = crate::app::watching::episode_files(series, &Default::default());
+    let files: Vec<(u32, String)> = files
+        .into_iter()
+        .map(|(n, p)| (n, p.file_name().unwrap().to_string_lossy().into_owned()))
+        .collect();
+    assert_eq!(files, [(1, "Night Tide S02E13.mkv".to_owned())]);
+}
+
 /// A torrent holding a manga's volume and the chapters after it, picked
 /// for both: one download of it, with every file wanted (not two, the
 /// second's files replacing the first's).

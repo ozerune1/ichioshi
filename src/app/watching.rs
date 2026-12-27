@@ -57,8 +57,8 @@ pub(super) fn every_episode_file(
         .filter(|p| !busy.contains(p))
         .map(|p| {
             let name = p
-                .file_name()
-                .unwrap_or_default()
+                .strip_prefix(&series.folder)
+                .unwrap_or(&p)
                 .to_string_lossy()
                 .into_owned();
             let len = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
@@ -66,7 +66,9 @@ pub(super) fn every_episode_file(
         })
         .collect();
     let named: Vec<(&str, u64)> = files.iter().map(|(_, n, l)| (n.as_str(), *l)).collect();
-    let eps = crate::title::episodes_of_files(&named, series.one_episode());
+    let eps = series
+        .numbering()
+        .episodes_of_files(&named, crate::numbering::From::Its);
     for ((path, _, _), ep) in files.into_iter().zip(eps) {
         if let Some(ep) = ep {
             out.entry(ep).or_default().push(path);

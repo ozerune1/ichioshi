@@ -77,6 +77,41 @@ pub struct Existing {
 }
 
 impl Listing {
+    /// Each of an anime's episodes' file in it (its index), as the anime
+    /// numbers them. `release`: the name it was found by, which may say
+    /// more than its files' (which part of a season it is).
+    pub fn episodes(
+        &self,
+        numbering: &crate::numbering::Numbering,
+        from: crate::numbering::From,
+        release: Option<&str>,
+    ) -> std::collections::BTreeMap<u32, usize> {
+        // (Slashes in a name aren't folders'.)
+        let folder = |name: &str| name.replace(['/', '\\'], " ");
+        let named: Vec<(String, u64)> = (self.files.iter())
+            .map(|f| {
+                let mut path = f.path.clone();
+                if self.multi_file {
+                    path = format!("{}/{path}", folder(&self.name));
+                }
+                if let Some(release) = release {
+                    path = format!("{}/{path}", folder(release));
+                }
+                (path, f.len)
+            })
+            .collect();
+        let refs: Vec<(&str, u64)> = named.iter().map(|(n, l)| (n.as_str(), *l)).collect();
+        let mut files = std::collections::BTreeMap::new();
+        for (f, ep) in (self.files.iter()).zip(numbering.episodes_of_files(&refs, from)) {
+            if crate::remux::is_video(Path::new(&f.path))
+                && let Some(ep) = ep
+            {
+                files.entry(ep).or_insert(f.index);
+            }
+        }
+        files
+    }
+
     /// Where a fresh download of this torrent goes: multi-file torrents get
     /// their own folder named after the torrent, like most clients do.
     pub fn output_folder(&self, download_dir: &Path) -> PathBuf {

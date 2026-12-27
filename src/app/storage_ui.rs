@@ -327,10 +327,10 @@ fn measure(p: Plan) -> Option<Kept> {
                 })
                 .collect();
             let refs: Vec<(&str, u64)> = named.iter().map(|(n, l)| (n.as_str(), *l)).collect();
-            let mut episodes: Vec<u32> = (crate::title::episodes_of_files(&refs, s.one_episode())
-                .into_iter())
-            .flatten()
-            .collect();
+            let its = crate::numbering::From::Its;
+            let mut episodes: Vec<u32> = (s.numbering().episodes_of_files(&refs, its).into_iter())
+                .flatten()
+                .collect();
             episodes.sort_unstable();
             episodes.dedup();
             here = episodes;

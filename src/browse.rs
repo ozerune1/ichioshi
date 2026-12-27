@@ -771,7 +771,7 @@ pub async fn by_ids(client: &reqwest::Client, ids: &[u64]) -> Result<Vec<Media>>
     Ok(out)
 }
 
-async fn query(client: &reqwest::Client, q: &str, variables: Value) -> Result<Value> {
+pub(crate) async fn query(client: &reqwest::Client, q: &str, variables: Value) -> Result<Value> {
     let resp = client
         .post(crate::seadex::anilist_url())
         .json(&crate::seadex::anilist_body(q, variables))

@@ -342,6 +342,12 @@ query ($id: Int) {
     trailer { id site thumbnail }
     streamingEpisodes { title }
     airingSchedule(perPage: 50) { nodes { episode airingAt } }
+    relations {
+      edges {
+        relationType
+        node { id type format episodes title { romaji english } }
+      }
+    }
     recommendations(sort: RATING_DESC, perPage: 16) {
       nodes {
         rating
@@ -582,6 +588,9 @@ pub async fn anilist_details(client: &reqwest::Client, id: u64) -> Result<crate:
                 .filter(|r| r.id != 0 && seen.insert(r.id))
                 .collect()
         },
+        // (Without it, a later part's files can't be told from the parts'
+        // before: asked again, then, like the rest.)
+        split: Some(crate::numbering::split_of(client, m).await?),
         asked: crate::library::Details::ASKED,
         fetched: chrono::Utc::now().timestamp(),
     })

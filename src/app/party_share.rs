@@ -85,7 +85,9 @@ impl App {
                 .filter(|f| only.as_ref().is_none_or(|o| o.contains(&f.index)))
                 .collect();
             let named: Vec<(&str, u64)> = files.iter().map(|f| (f.path.as_str(), f.len)).collect();
-            let eps = crate::title::episodes_of_files(&named, s.one_episode());
+            let eps = s
+                .numbering()
+                .episodes_of_files(&named, crate::numbering::From::Its);
             if let Some((f, _)) = files.iter().zip(eps).find(|(_, ep)| *ep == Some(episode)) {
                 return Some((hash, listing.torrent_bytes.clone(), f.index));
             }
