@@ -4,6 +4,7 @@
   import Poster from "../lib/Poster.svelte";
   import LibrarySwitch from "../lib/LibrarySwitch.svelte";
   import { press } from "../lib/api";
+  import { showing } from "../lib/pick";
 
   let { page }: { page: any } = $props();
 
@@ -28,6 +29,7 @@
       {#if picking}
         <select
           class="pick"
+          {@attach showing(picking.choices)}
           onchange={(e) => {
             const id = picking.choices[(e.target as HTMLSelectElement).selectedIndex]?.id;
             if (id) press(id);

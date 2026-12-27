@@ -1,12 +1,14 @@
 <script lang="ts">
   // A choice from a list (from the view: label, on, handle).
   import { press } from "./api";
+  import { showing } from "./pick";
   let { options, label = "" }: { options: { label: string; on: boolean; id: string | null }[]; label?: string } = $props();
 </script>
 
 <label class="select">
   {#if label}<span class="name">{label}</span>{/if}
   <select
+    {@attach showing(options)}
     onchange={(e) => {
       const id = options[(e.target as HTMLSelectElement).selectedIndex]?.id;
       if (id) press(id);

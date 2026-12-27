@@ -6,6 +6,7 @@
   import Self from "./Form.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { press, typed } from "./api";
+  import { showing } from "./pick";
   import { say } from "./store.svelte";
 
   let { items }: { items: any[] } = $props();
@@ -63,7 +64,7 @@
     {:else if it.t === "select"}
       <label class="select">
         <span class="name">{it.label}</span>
-        <select onchange={(e) => press(it.options[(e.target as HTMLSelectElement).selectedIndex].id)}>
+        <select {@attach showing(it.options)} onchange={(e) => press(it.options[(e.target as HTMLSelectElement).selectedIndex].id)}>
           {#each it.options as o}
             <option selected={o.on}>{o.label}</option>
           {/each}
