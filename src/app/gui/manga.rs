@@ -665,9 +665,7 @@ impl Gui {
         // Manga, or novels: each its own of the library.
         let kind = a.kind();
         let noun = kind.name().to_lowercase();
-        let mut order: Vec<&MangaSeries> = (a.manga.library.series.iter())
-            .filter(|s| s.kind() == kind)
-            .collect();
+        let mut order: Vec<&MangaSeries> = a.shown_books(kind).collect();
         order.sort_by(|x, y| y.added.cmp(&x.added).then(x.title().cmp(y.title())));
         let title = page_title("Library", format!("{} {noun}", order.len()));
         if order.is_empty() {
@@ -712,7 +710,8 @@ impl Gui {
 
         // Your lists' statuses; 18+ manga, kept off them; a type.
         let status_of = |s: &MangaSeries| a.tracking.shown_of(kind, s.anilist_id).map(|e| e.status);
-        let adult_tab = a.adult_on() && !a.settings.adult_lists && order.iter().any(|s| s.adult);
+        let adult_tab =
+            a.adult_on() && !a.settings.adult_lists && order.iter().any(|s| s.is_adult());
         let filter = match self.manga_filter {
             MangaFilter::Adult if !adult_tab => MangaFilter::All,
             MangaFilter::Only(_) if !a.tracking.any() => MangaFilter::All,
@@ -757,7 +756,7 @@ impl Gui {
             }
         }
         if adult_tab {
-            let n = order.iter().filter(|s| s.adult).count();
+            let n = order.iter().filter(|s| s.is_adult()).count();
             chips = chips.push(chip(
                 format!("Hentai  {n}"),
                 filter == MangaFilter::Adult,
@@ -786,7 +785,7 @@ impl Gui {
             .filter(|s| match filter {
                 MangaFilter::All => true,
                 MangaFilter::Only(st) => status_of(s) == Some(st),
-                MangaFilter::Adult => s.adult,
+                MangaFilter::Adult => s.is_adult(),
             })
             .filter(|s| manga_type.is_none() || Some(s.kind_name()) == manga_type)
             .filter(|s| search.is_empty() || s.title().to_lowercase().contains(&search));

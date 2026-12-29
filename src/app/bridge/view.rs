@@ -2153,6 +2153,116 @@ mod tests {
         assert!(matches!(app.page, Page::Settings));
     }
 
+    /// With 18+ off, the phone's libraries leave out what's 18+ (their
+    /// counts and tabs too), and Storage says only how much it takes; with
+    /// it on, it's back.
+    #[test]
+    fn libraries_hide_adult_titles_when_theyre_off() {
+        use crate::app::storage_ui::StorageAction;
+        use crate::media::MediaKind;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        app.settings.library_dir = dir.path().join("Anime");
+        app.settings.manga_dir = dir.path().join("Manga");
+        // One of each kind that's 18+, one that isn't (the 18+ anime half
+        // watched, and an episode of each here).
+        let root = app.library_dir();
+        for (id, title, adult) in [
+            (990_311, "Lamp Street", false),
+            (990_312, "Plum Lantern", true),
+        ] {
+            let new = crate::library::NewSeries {
+                anilist_id: id,
+                english: Some(title.into()),
+                adult,
+                ..Default::default()
+            };
+            let folder = app.library.add(&new, &root).folder.clone();
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(format!("{title} - 01.mkv")), [0u8; 2048]).unwrap();
+        }
+        app.save_watch(990_312, 1, 300.0, 1420.0, false);
+        for (id, title, adult) in [(30_311, "Ink Road", false), (30_312, "Silk Road", true)] {
+            let media = crate::browse::Media {
+                id,
+                kind: MediaKind::Manga,
+                english: Some(title.into()),
+                adult,
+                ..Default::default()
+            };
+            let root = app.book_root(MediaKind::Manga);
+            app.manga.library.add(&media, &root);
+        }
+        let root = app.vn_root();
+        for (id, title, adult) in [(311, "Wisteria Gate", false), (312, "Crimson Gate", true)] {
+            let vn = crate::vn::vndb::Vn {
+                id,
+                title: title.into(),
+                adults_only: Some(adult),
+                ..Default::default()
+            };
+            app.vn.library.add(&vn, Vec::new(), &root);
+        }
+        let mut handles = Handles::default();
+        let titles = |list: &Value| -> Vec<String> {
+            let mut t: Vec<String> = (list.as_array().unwrap().iter())
+                .map(|x| x["title"].as_str().unwrap().to_owned())
+                .collect();
+            t.sort();
+            t
+        };
+        for adult in [false, true] {
+            app.set_adult(adult);
+            let all = |plain: &str, other: &str| -> Vec<String> {
+                let mut t = vec![plain.to_owned()];
+                t.extend(adult.then(|| other.to_owned()));
+                t.sort();
+                t
+            };
+            let mut page = |app: &mut App, kind| {
+                app.settings.kind = kind;
+                app.page = Page::Home;
+                view(app, &mut handles)["page"].clone()
+            };
+            let p = page(&mut app, MediaKind::Anime);
+            assert_eq!(titles(&p["series"]), all("Lamp Street", "Plum Lantern"));
+            assert_eq!(p["continue"].as_array().unwrap().len(), adult as usize);
+            assert_eq!(p["adult_tab"], adult);
+            let n = if adult { "2 series" } else { "1 series" };
+            assert!(p["summary"].as_str().unwrap().starts_with(n), "{p}");
+            let p = page(&mut app, MediaKind::Manga);
+            assert_eq!(titles(&p["series"]), all("Ink Road", "Silk Road"));
+            assert_eq!(p["adult_tab"], adult);
+            let p = page(&mut app, MediaKind::VisualNovel);
+            assert_eq!(titles(&p["list"]), all("Wisteria Gate", "Crimson Gate"));
+
+            app.settings.kind = MediaKind::Anime;
+            app.perform(Action::Storage(StorageAction::Open));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !matches!(&app.page, Page::Storage(sp) if sp.kept.is_some() && !sp.measuring) {
+                app.duties();
+                assert!(std::time::Instant::now() < deadline, "never measured");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let p = view(&app, &mut handles)["page"].clone();
+            assert_eq!(titles(&p["rows"]), all("Lamp Street", "Plum Lantern"));
+            let said = "18+ titles use 2.0 KiB and are hidden. Turn on Show 18+ (More › Library) \
+                        to see them.";
+            assert_eq!(p["hidden"], if adult { Value::Null } else { json!(said) });
+        }
+        // Only an 18+ one: an empty library, and not nothing in Storage.
+        app.set_adult(false);
+        app.library.series.retain(|s| s.adult);
+        app.page = Page::Home;
+        let p = view(&app, &mut handles)["page"].clone();
+        assert_eq!((&p["empty"], &p["series"]), (&json!(true), &json!([])));
+    }
+
     /// `LIVE_TEST_DIR=<folder>`: the themes' colours as the phone app gets
     /// them (looks.json: scripts/theme-pictures.mjs draws with them), and
     /// with `DEMO_DIR=<demo library>` what it's shown on a few pages, to

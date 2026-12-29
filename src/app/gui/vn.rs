@@ -908,7 +908,7 @@ impl Gui {
                 vn(VnAction::SetFilter(filters[i]))
             }));
         }
-        let shown = s.shown();
+        let shown = s.shown(self.app.adult_on());
         let small = compact();
         let body: Element<'_, Message> = if shown.is_empty() {
             weak(s.library_empty("Settings › Lists")).into()
@@ -938,8 +938,11 @@ impl Gui {
             page_title(
                 "Library",
                 format!(
-                    "{} visual novels · stored in {}",
-                    s.library.items.len(),
+                    "{} · stored in {}",
+                    crate::app::counted(
+                        s.shown_library(self.app.adult_on()).count(),
+                        "visual novel"
+                    ),
                     self.app.vn_root().display()
                 )
             ),

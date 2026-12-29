@@ -182,7 +182,7 @@ impl Gui {
     fn sample_page(&self) -> Element<'_, Message> {
         let nothing = || edit(|_| {});
         let own: Vec<&crate::library::Series> = (self.app.library.series.iter())
-            .filter(|s| !s.adult && (s.cover.is_some() || s.details.is_some()))
+            .filter(|s| !s.is_adult() && (s.cover.is_some() || s.details.is_some()))
             .take(8)
             .collect();
         let states = ["Watching", "Completed", "Plan to watch"];

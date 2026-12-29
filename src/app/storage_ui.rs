@@ -15,6 +15,9 @@
 //! out of the library altogether is its page's). Not while it's playing,
 //! open in the reader, or still downloading.
 //!
+//! With 18+ off, what's 18+ isn't listed: only how much it takes is said
+//! (else nobody could tell where the space went).
+//!
 //! The folders are measured away from the UI thread (a phone's shared
 //! storage is slow to walk): when the page opens, and after a deletion.
 
@@ -76,6 +79,8 @@ pub(super) struct Kept {
     pub(super) episodes: Vec<u32>,
     /// The chapters and volumes here, to read (a manga's, a novel's).
     pub(super) books: Vec<crate::manga::files::LocalBook>,
+    /// It's 18+.
+    adult: bool,
 }
 
 /// What the page says it's for, on `here` ("this computer", "this
@@ -151,6 +156,8 @@ impl Sort {
 pub(super) struct StoragePage {
     /// What's kept here, once measured (none: being measured).
     pub(super) kept: Option<Vec<Kept>>,
+    /// How much what's left out takes (18+ titles', with 18+ off).
+    hidden: u64,
     /// Being measured again (after a deletion): what was there is shown
     /// meanwhile.
     pub(super) measuring: bool,
@@ -200,6 +207,7 @@ impl StoragePage {
         }
         let (bytes, n) = self.total();
         let mut s = match n {
+            0 if self.hidden > 0 => "Nothing to show".to_owned(),
             0 => "Nothing stored".to_owned(),
             1 => format!("{} used by 1 item", fmt_bytes(bytes)),
             n => format!("{} used by {n} items", fmt_bytes(bytes)),
@@ -208,6 +216,22 @@ impl StoragePage {
             s.push_str(&format!(" · {} free", fmt_bytes(free)));
         }
         s
+    }
+
+    /// The line saying how much 18+ titles take, when they aren't listed
+    /// (`settings`: where Show 18+ is).
+    pub(super) fn hidden_said(&self, settings: &str) -> Option<String> {
+        (self.hidden > 0).then(|| {
+            format!(
+                "18+ titles use {} and are hidden. Turn on Show 18+ ({settings}) to see them.",
+                fmt_bytes(self.hidden)
+            )
+        })
+    }
+
+    /// Nothing at all is stored here.
+    pub(super) fn nothing(&self) -> bool {
+        self.kept.as_ref().is_some_and(Vec::is_empty) && self.hidden == 0
     }
 }
 
@@ -240,6 +264,8 @@ struct Plan {
     count: Count,
     /// Whose it is, after what's there (nothing: the library's shown).
     whose: &'static str,
+    /// It's 18+.
+    adult: bool,
 }
 
 enum Count {
@@ -405,6 +431,7 @@ fn measure(p: Plan) -> Option<Kept> {
         dirs: p.dirs,
         episodes: here,
         books,
+        adult: p.adult,
     })
 }
 
@@ -504,6 +531,7 @@ impl App {
         self.cancel_listing();
         self.page = Page::Storage(StoragePage {
             kept: None,
+            hidden: 0,
             measuring: false,
             sort: Sort::default(),
             kind: None,
@@ -542,6 +570,7 @@ impl App {
     }
 
     pub(super) fn storage_measured(&mut self, seq: u64, kept: Vec<Kept>, free: Option<u64>) {
+        let adult = self.adult_on();
         if let Page::Storage(sp) = &mut self.page
             && sp.seq == seq
         {
@@ -551,6 +580,9 @@ impl App {
                     self.manga.know_local(id, k.books.clone());
                 }
             }
+            let (kept, hidden): (Vec<Kept>, Vec<Kept>) =
+                kept.into_iter().partition(|k| adult || !k.adult);
+            sp.hidden = hidden.iter().map(|k| k.bytes).sum();
             sp.kept = Some(kept);
             sp.free = free;
             sp.measuring = false;
@@ -638,6 +670,7 @@ impl App {
                     (false, true) => " from your servers",
                     (false, false) => " in your local library",
                 },
+                adult: s.is_adult(),
             });
         }
         // Offline copies of what's in neither library now (taken off your
@@ -658,6 +691,7 @@ impl App {
                     cover: None,
                     last: 0,
                     added: 0,
+                    adult: self.adult_folder(other, &dir),
                     dirs: vec![dir],
                     count: Count::Videos("offline copy", "offline copies"),
                     whose: "",
@@ -677,6 +711,7 @@ impl App {
                 dirs: self.book_dirs(s.anilist_id),
                 count: Count::Books,
                 whose: "",
+                adult: s.is_adult(),
             });
         }
         for e in &self.vn.library.items {
@@ -695,6 +730,7 @@ impl App {
                     installed: e.installed.is_some(),
                 },
                 whose: "",
+                adult: e.is_adult(),
             });
         }
         for r in super::playlist_page::scan_remuxes(&self.remux_root()) {
@@ -705,6 +741,7 @@ impl App {
                 cover: None,
                 last: 0,
                 added: 0,
+                adult: self.adult_folder(other, &r.dir),
                 dirs: vec![r.dir],
                 count: Count::Videos("remuxed episode", "remuxed episodes"),
                 whose: "",

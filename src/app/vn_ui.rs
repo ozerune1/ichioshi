@@ -1374,12 +1374,31 @@ impl VnState {
         }
     }
 
+    /// The library's visual novels: all of them with 18+ on, else those
+    /// that aren't 18+ (the rest stay in the library, back with it on).
+    pub(super) fn shown_library(
+        &self,
+        adult_on: bool,
+    ) -> impl Iterator<Item = &crate::vn::library::VnEntry> {
+        (self.library.items.iter()).filter(move |e| adult_on || !e.is_adult())
+    }
+
+    /// Whether a visual novel of yours (the library's, or on your list) is
+    /// 18+, as far as it's known.
+    pub(super) fn is_adult(&self, id: u32) -> bool {
+        match self.library.find(id) {
+            Some(e) => e.is_adult(),
+            None => self.vn(id).is_some_and(Vn::is_adult),
+        }
+    }
+
     /// The visual novels the library page shows, as its filter says:
     /// Library, what you've added yourself; All, every game you own (at any
     /// store, or downloaded here: the library's first); a store's, All's
-    /// from that store; a VNDB label's, your list's with that label.
-    pub(super) fn shown(&self) -> Vec<(u32, &Vn)> {
-        let library = self.library.items.iter().map(|e| (e.vn.id, &e.vn));
+    /// from that store; a VNDB label's, your list's with that label. 18+
+    /// ones only with 18+ on (`adult_on`).
+    pub(super) fn shown(&self, adult_on: bool) -> Vec<(u32, &Vn)> {
+        let library = self.shown_library(adult_on).map(|e| (e.vn.id, &e.vn));
         if self.filter == VnFilter::Library {
             return library.collect();
         }
@@ -1387,6 +1406,7 @@ impl VnState {
             let mut extra: Vec<(u32, &Vn)> = ids
                 .filter(|id| self.library.find(**id).is_none())
                 .filter_map(|id| self.known.get(id).map(|v| (*id, v)))
+                .filter(|(_, v)| adult_on || !v.is_adult())
                 .collect();
             extra.sort_by(|a, b| a.1.title.cmp(&b.1.title));
             extra.dedup_by_key(|e| e.0);
@@ -2559,19 +2579,21 @@ impl App {
         let wanted: Vec<u32> = (self.vn.list.keys().chain(self.vn.owned_vns.iter()))
             .chain(demos.iter())
             .filter(|id| self.vn.library.find(**id).is_none())
-            .filter(|id| !self.vn.known.contains_key(id) && !self.vn.known_asked.contains(id))
+            // (Kept from before it was asked whether they're 18+: asked.)
+            .filter(|id| (self.vn.known.get(id)).is_none_or(|v| v.adults_only.is_none()))
+            .filter(|id| !self.vn.known_asked.contains(id))
             .copied()
             .collect();
         // (The library's titles read an older way: its visual novels read
-        // again, once.)
+        // again, once. And those not known to be 18+ or not.)
         let mut wanted = wanted;
-        if !self.vn.library.titles_current {
-            wanted.extend(
-                (self.vn.library.items.iter())
-                    .map(|e| e.vn.id)
-                    .filter(|id| !self.vn.known_asked.contains(id)),
-            );
-        }
+        let titles_current = self.vn.library.titles_current;
+        wanted.extend(
+            (self.vn.library.items.iter())
+                .filter(|e| !titles_current || e.vn.adults_only.is_none())
+                .map(|e| e.vn.id)
+                .filter(|id| !self.vn.known_asked.contains(id)),
+        );
         if wanted.is_empty() {
             return;
         }
@@ -2626,20 +2648,22 @@ impl App {
                 // (Those not read: asked again in two minutes.)
                 let unanswered = match result {
                     Ok((list, unanswered)) => {
-                        // (The library's own, read again for their titles:
-                        // theirs updated, the rest kept.)
+                        // (The library's own, read again for their titles
+                        // and whether they're 18+: those updated, the rest
+                        // kept.)
                         let mut library = false;
                         for v in list {
                             if let Some(e) = self.vn.library.find_mut(v.id) {
                                 e.vn.title = v.title.clone();
                                 e.vn.romaji = v.romaji.clone();
+                                e.vn.adults_only = v.adults_only.or(e.vn.adults_only);
                                 library = true;
                                 continue;
                             }
                             self.vn.known.insert(v.id, v);
                         }
                         if library || !self.vn.library.titles_current {
-                            self.vn.library.titles_current = unanswered.is_empty();
+                            self.vn.library.titles_current |= unanswered.is_empty();
                             self.vn.save_library();
                         }
                         self.vn.save_owned();
@@ -6890,7 +6914,7 @@ mod store_filters {
         );
         app.vn.owned_more = [19].into();
         app.vn.derive_owned();
-        let ids = |s: &VnState| s.shown().iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        let ids = |s: &VnState| s.shown(true).iter().map(|(id, _)| *id).collect::<Vec<_>>();
         app.vn.filter = VnFilter::Shop(Shop::Denpasoft);
         assert_eq!(ids(&app.vn), [18, 19], "the demo's listed too");
         app.vn.filter = VnFilter::All;
@@ -6964,6 +6988,62 @@ mod store_filters {
         );
     }
 
+    /// The library's and your games' visual novels kept from before it was
+    /// asked whether they're 18+: marked once VNDB says, nothing else of
+    /// the library's changed, and an 18+ store's games no longer the filter
+    /// with 18+ off.
+    #[test]
+    fn learns_which_are_for_adults() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        let vn = |id: u32, title: &str, adults_only| Vn {
+            id,
+            title: title.into(),
+            adults_only,
+            ..Default::default()
+        };
+        let root = dir.path().join("vns");
+        (app.vn.library).add(&vn(18, "Lamp Street", None), Vec::new(), &root);
+        app.vn.library.items[0].played = 90;
+        app.vn.known.insert(19, vn(19, "Night Tide", None));
+        app.vn.owned_more = [19].into();
+        app.vn.derive_owned();
+        app.vn.filter = VnFilter::All;
+        app.vn.library.items[0].installed = Some(Installed::default());
+        let shown = |app: &App| -> Vec<u32> {
+            let list = app.vn.shown(app.adult_on());
+            list.into_iter().map(|(id, _)| id).collect()
+        };
+        assert!(!app.adult_on());
+        assert_eq!(shown(&app), [18, 19], "not known yet");
+        app.request_known();
+        assert!(app.vn.known_asked.contains(&18) && app.vn.known_asked.contains(&19));
+        let said = vec![
+            vn(18, "Lamp Street", Some(true)),
+            vn(19, "Night Tide", Some(true)),
+        ];
+        app.handle_vn_msg(VnMsg::Known(Ok((said, Vec::new()))));
+        assert!(shown(&app).is_empty(), "18+ ones, both");
+        assert_eq!(app.vn.library.items[0].played, 90);
+        // Kept so.
+        let kept = VnLibrary::load(dir.path().join("state").join("vn-library.json"));
+        assert_eq!(kept.items[0].vn.adults_only, Some(true));
+        app.set_adult(true);
+        assert_eq!(shown(&app), [18, 19]);
+        let adult = Shop::ALL.into_iter().find(|s| s.adult()).unwrap();
+        app.vn.filter = VnFilter::Shop(adult);
+        app.set_adult(false);
+        assert_eq!(app.vn.filter, VnFilter::All);
+    }
+
     /// A store's filter narrows All: those you own there found by VNDB's
     /// lists, not only the library's (whose releases are read).
     #[test]
@@ -6985,7 +7065,7 @@ mod store_filters {
         s.catalogue.gog.insert("night_tide".into(), vec![18]);
         s.catalogue.steam.insert(700, vec![19]);
         s.derive_owned();
-        let ids = |s: &VnState| s.shown().iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        let ids = |s: &VnState| s.shown(true).iter().map(|(id, _)| *id).collect::<Vec<_>>();
         s.filter = VnFilter::All;
         assert_eq!(ids(&s), [18, 19]);
         s.filter = VnFilter::Gog;

@@ -195,7 +195,7 @@ fn status(app: &App) -> Vec<Value> {
             EngineState::Failed(_) => ("error", "The torrent engine failed".into()),
         }
     };
-    let episodes: usize = app.pages.stats.values().map(|s| s.files.len()).sum();
+    let (episodes, _) = app.shown_episodes();
     let mut lines = vec![json!({"text": line, "tone": tone})];
     if let Some(run) = super::drive::running(app) {
         lines.push(json!({
@@ -234,10 +234,7 @@ fn library(ui: &mut Ui) -> Vec<Value> {
         |app, on| app.settings.delete_finished = on,
     ));
     items.push(said(crate::app::DELETE_FINISHED_NOTE, "muted"));
-    items.push(heading(
-        "18+",
-        Some("18+ titles are hidden unless you turn this on.".into()),
-    ));
+    items.push(heading("18+", Some(crate::app::ADULT_NOTE.into())));
     items.push(check(ui, "Show 18+", app.settings.adult, |app, on| {
         app.set_adult(on)
     }));

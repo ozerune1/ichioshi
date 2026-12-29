@@ -115,8 +115,18 @@ impl App {
             out_dir: self.download_dir().display().to_string(),
             export: None,
             adding: false,
-            remuxes: scan_remuxes(&self.remux_root()),
+            remuxes: self.shown_remuxes(),
         });
+    }
+
+    /// The remuxed copies the page lists: with 18+ off, not 18+ series'.
+    fn shown_remuxes(&self) -> Vec<Remuxed> {
+        let mut all = scan_remuxes(&self.remux_root());
+        if !self.adult_on() && !all.is_empty() {
+            let other = self.other_library();
+            all.retain(|r| !self.adult_folder(&other, &r.dir));
+        }
+        all
     }
 
     /// Where remuxed copies are kept.
@@ -160,8 +170,11 @@ impl App {
             }
             Err(e) => self.set_error(format!("Couldn't delete {}: {e}", path.display())),
         }
-        if let Page::Playlist(pp) = &mut self.page {
-            pp.remuxes = scan_remuxes(&root);
+        if matches!(self.page, Page::Playlist(_)) {
+            let remuxes = self.shown_remuxes();
+            if let Page::Playlist(pp) = &mut self.page {
+                pp.remuxes = remuxes;
+            }
         }
     }
 

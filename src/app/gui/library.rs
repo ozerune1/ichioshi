@@ -120,7 +120,7 @@ impl Gui {
             (
                 "▦",
                 "Library",
-                anime.then(|| self.app.library.series.len().to_string()),
+                anime.then(|| self.app.shown_series().count().to_string()),
                 on_library,
                 act(Action::GoLibrary),
             ),
@@ -635,7 +635,7 @@ impl Gui {
                 );
             }
         }
-        let episodes: usize = self.app.pages.stats.values().map(|s| s.files.len()).sum();
+        let (episodes, _) = self.app.shown_episodes();
         let (color, state) = self.engine_line();
         let mut lines = column![
             row![dot(color), text(state).size(12).color(muted())]
@@ -754,8 +754,8 @@ impl Gui {
 
     fn anime_library_page(&self) -> Element<'_, Message> {
         let a = &self.app;
-        let episodes: usize = a.pages.stats.values().map(|s| s.files.len()).sum();
-        let bytes: u64 = a.pages.stats.values().map(|s| s.bytes).sum();
+        let mut order: Vec<&Series> = a.shown_series().collect();
+        let (episodes, bytes) = a.shown_episodes();
         let top_line: Element<'_, Message> = if a.servers_mode() {
             self.servers_line()
         } else {
@@ -775,7 +775,7 @@ impl Gui {
             "Library",
             format!(
                 "{} series · {} · {}",
-                a.library.series.len(),
+                order.len(),
                 crate::app::counted(episodes, "episode"),
                 fmt_bytes(bytes)
             ),
@@ -797,7 +797,7 @@ impl Gui {
             .into()
         };
 
-        if a.library.series.is_empty() && a.servers_mode() {
+        if order.is_empty() && a.servers_mode() {
             return page(column![
                 header,
                 iced::widget::container(self.servers_empty())
@@ -805,7 +805,7 @@ impl Gui {
                     .padding([120, 0])
             ]);
         }
-        if a.library.series.is_empty() {
+        if order.is_empty() {
             let empty = column![
                 text("Your library is empty")
                     .size(22)
@@ -830,12 +830,12 @@ impl Gui {
             ]);
         }
 
-        let mut order: Vec<&Series> = a.library.series.iter().collect();
         order.sort_by(|x, y| y.added.cmp(&x.added).then(x.title().cmp(y.title())));
 
         // Filters by list status, when there are lists; 18+ series, when
         // they're kept off them; and by type.
-        let adult_tab = a.adult_on() && !a.settings.adult_lists && order.iter().any(|s| s.adult);
+        let adult_tab =
+            a.adult_on() && !a.settings.adult_lists && order.iter().any(|s| s.is_adult());
         let filter = match self.filter {
             Filter::Adult if !adult_tab => Filter::All,
             Filter::Only(_) if !a.tracking.any() => Filter::All,
@@ -895,7 +895,7 @@ impl Gui {
             }
         }
         if adult_tab {
-            let n = order.iter().filter(|s| s.adult).count();
+            let n = order.iter().filter(|s| s.is_adult()).count();
             chips = chips.push(chip(
                 format!("Hentai  {n}"),
                 filter == Filter::Adult,
@@ -950,7 +950,7 @@ impl Gui {
             .filter(|s| match filter {
                 Filter::All => true,
                 Filter::Only(st) => a.tracking.shown(s.anilist_id).map(|e| e.status) == Some(st),
-                Filter::Adult => s.adult,
+                Filter::Adult => s.is_adult(),
             })
             .filter(|s| lib_type.is_none() || type_of(s) == lib_type)
             .filter(|s| search.is_empty() || s.title().to_lowercase().contains(&search));

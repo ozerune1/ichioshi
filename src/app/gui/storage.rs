@@ -60,14 +60,16 @@ impl Gui {
         }
         c = c.push(line(choices));
 
-        match &sp.kept {
-            None => c = c.push(weak("Calculating…")),
-            Some(kept) if kept.is_empty() => {
-                c = c.push(weak(format!(
-                    "Nothing is stored on {HERE} yet. Your downloads will show up here."
-                )));
-            }
-            Some(_) => {}
+        if sp.kept.is_none() {
+            c = c.push(weak("Calculating…"));
+        }
+        if sp.nothing() {
+            c = c.push(weak(format!(
+                "Nothing is stored on {HERE} yet. Your downloads will show up here."
+            )));
+        }
+        if let Some(line) = sp.hidden_said("Settings › Library") {
+            c = c.push(weak(line));
         }
         let mut list = Column::new().spacing(8);
         for k in sp.shown() {

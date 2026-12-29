@@ -274,12 +274,8 @@ pub(super) fn storage(ui: &mut Ui, sp: &StoragePage) -> Value {
             })
         })
         .collect();
-    let empty = match &sp.kept {
-        Some(kept) if kept.is_empty() => {
-            Some("Nothing is stored on this phone yet. Your downloads will show up here.")
-        }
-        _ => None,
-    };
+    let empty = (sp.nothing())
+        .then_some("Nothing is stored on this phone yet. Your downloads will show up here.");
     json!({
         "kind": "storage",
         "summary": sp.summary(),
@@ -289,6 +285,7 @@ pub(super) fn storage(ui: &mut Ui, sp: &StoragePage) -> Value {
         "kinds": kinds,
         "rows": rows,
         "empty": empty,
+        "hidden": sp.hidden_said("More › Library"),
     })
 }
 

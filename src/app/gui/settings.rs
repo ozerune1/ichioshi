@@ -209,7 +209,7 @@ impl Gui {
     fn adult_settings(&self) -> Element<'_, Message> {
         group(
             "18+",
-            "18+ titles are hidden unless you turn this on.",
+            crate::app::ADULT_NOTE,
             column![
                 check("Show 18+", self.app.settings.adult, |on| edit(move |g| g
                     .app

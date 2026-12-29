@@ -498,6 +498,7 @@ pub async fn build(
                         s.format = m.format.clone();
                         s.year = m.year;
                         s.episodes = m.episodes;
+                        s.adult_there = m.adult;
                     }
                 }
             }
@@ -606,6 +607,7 @@ fn remote_series(
         releases: Default::default(),
         offline: Default::default(),
         adult: false,
+        adult_there: false,
     }
 }
 
@@ -639,6 +641,7 @@ pub fn merge(
             s.year = o.year;
             s.episodes = o.episodes;
         }
+        s.adult_there |= o.adult_there;
         s.added = o.added;
         s.details = o.details.clone();
         s.prefs = o.prefs.clone();
@@ -784,6 +787,8 @@ mod tests {
                     );
                 }
                 json!({"data": {"Page": {"media": ids.iter().map(|id| json!({
+                    // (One of them 18+.)
+                    "isAdult": id == 176301,
                     "id": id, "title": {"romaji": format!("Anime {id}")},
                     "coverImage": {"large": format!("cover{id}")}, "format": "TV"})).collect::<Vec<_>>()}}})
             }
@@ -919,6 +924,10 @@ mod tests {
         assert_eq!(built.progress[&161645][&2], 0.6);
         let s2 = get(176301);
         assert!(!s2.remote.as_ref().unwrap().monitored);
+        assert!(
+            s2.is_adult() && !s2.adult && !s1.is_adult(),
+            "18+ on AniList: said, still the servers'"
+        );
         assert_eq!(
             s2.remote.as_ref().unwrap().episodes[&1].jellyfin.as_deref(),
             Some("je2")
@@ -975,7 +984,9 @@ mod tests {
                 at: 5,
             },
         );
+        old[0].adult_there = true;
         let merged = merge(&old, fresh, true, &Unread::default());
+        assert!(merged[0].is_adult(), "18+ still");
         assert!(
             !merged[0].watched.contains_key(&9),
             "not one of its episodes now"

@@ -1268,15 +1268,17 @@ impl App {
         folder: Option<&Path>,
         manga: Option<u64>,
     ) -> Option<String> {
+        // (An 18+ one's: only with 18+ on.)
+        let adult = self.adult_on();
         let of_manga = |s: &crate::manga::MangaSeries| {
-            s.cover
-                .clone()
+            (s.cover.clone())
                 .or(s.details.as_ref().and_then(|d| d.cover.clone()))
+                .filter(|_| adult || !s.is_adult())
         };
         let of_anime = |s: &Series| {
-            s.cover
-                .clone()
+            (s.cover.clone())
                 .or(s.details.as_ref().and_then(|d| d.cover.clone()))
+                .filter(|_| adult || !s.is_adult())
         };
         if let Some(s) = manga.and_then(|id| self.manga.library.find(id)) {
             return of_manga(s);

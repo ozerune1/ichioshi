@@ -564,12 +564,9 @@ impl App {
     /// (not its novels, nhentai's galleries, or 18+ ones with 18+ off),
     /// those dropped on a list left out.
     fn calendar_manga(&self) -> Vec<&MangaSeries> {
-        let adult = self.adult_on();
         let t = &self.tracking;
-        (self.manga.library.series.iter())
-            .filter(|s| s.kind() == MediaKind::Manga)
+        self.shown_books(MediaKind::Manga)
             .filter(|s| crate::manga::online::nhentai_gallery_of(s.anilist_id).is_none())
-            .filter(|s| adult || !s.adult)
             .filter(|s| {
                 !t.services().into_iter().any(|svc| {
                     t.entry_of(MediaKind::Manga, svc, s.anilist_id)
@@ -799,12 +796,15 @@ impl App {
     // ── Visual novels ─────────────────────────────────────────────────
 
     /// The visual novels whose releases the calendar shows: your
-    /// library's and your VNDB list's, those dropped on it left out.
+    /// library's and your VNDB list's, those dropped on it left out (and
+    /// 18+ ones, with 18+ off).
     fn calendar_vns(&self) -> Vec<u32> {
         let s = &self.vn;
+        let adult = self.adult_on();
         let mut ids: Vec<u32> = (s.library.items.iter().map(|e| e.vn.id))
             .chain(s.list.keys().copied())
             .filter(|id| s.list.get(id).and_then(|e| e.label) != Some(Label::Dropped))
+            .filter(|id| adult || !s.is_adult(*id))
             .collect();
         ids.sort_unstable();
         ids.dedup();
@@ -942,8 +942,8 @@ impl App {
                 continue;
             };
             let mine = yours.contains(&of.id);
-            // (Everything's: 18+ releases only with 18+ on.)
-            if !mine && !adult && r.minage == Some(18) {
+            // (18+ releases only with 18+ on.)
+            if !adult && r.minage == Some(18) {
                 continue;
             }
             let known = self.vn.vn(of.id);
@@ -1303,6 +1303,12 @@ mod tests {
             Some("Upcoming"),
         );
         assert_eq!(seen(&app), [coming]);
+        // One only for adults: not with 18+ off.
+        app.vn.library.items[0].vn.adults_only = Some(true);
+        let id = app.vn.library.items[0].vn.id;
+        assert!(!app.calendar_vns().contains(&id), "18+ off");
+        app.set_adult(true);
+        assert_eq!(app.calendar_vns(), [17, 18]);
     }
 
     /// The sites' dates, however they write them.

@@ -3490,6 +3490,194 @@ fn library_has_an_adult_tab_and_types() {
     assert!(shows(&h, "Plain Film") && !shows(&h, "Plain Show") && !shows(&h, "Grown Show"));
 }
 
+/// With 18+ off, nothing 18+ in the libraries, nor counted: anime (your
+/// servers' too), manga, novels and visual novels; Storage says only how
+/// much they take. With it on again, they're back.
+#[test]
+fn libraries_hide_adult_titles_when_theyre_off() {
+    use crate::app::counted;
+    use crate::app::storage_ui::StorageAction;
+    use crate::media::MediaKind;
+    let _net = Nowhere::new();
+    let (base, out) = dir("library-adult-off");
+    let mut h = app_harness(base.path());
+    engine_settled(&mut h);
+    set_size(1440.0, 1200.0);
+    h.app.settings.manga_dir = base.path().join("Manga");
+
+    // Anime: one marked 18+ (half watched), one 18+ by its genres (as one
+    // on your servers is), one neither.
+    series_with(&mut h, 990_601, "Lamp Street", &["Lamp Street - 01.mkv"]);
+    let plum = ["Plum Lantern - 01.mkv", "Plum Lantern - 02.mkv"];
+    let plum = series_with(&mut h, 990_602, "Plum Lantern", &plum);
+    h.app.library.find_mut(990_602).unwrap().adult = true;
+    h.app.save_watch(990_602, 1, 300.0, 1420.0, false);
+    series_with(&mut h, 990_603, "Velvet Hour", &["Velvet Hour - 01.mkv"]);
+    h.app.library.find_mut(990_603).unwrap().details = Some(crate::library::Details {
+        genres: vec!["Drama".into(), "Hentai".into()],
+        ..Default::default()
+    });
+    // Remuxed copies of one of each.
+    for name in ["Lamp Street", "Plum Lantern"] {
+        let copies = h.app.remux_root().join(name);
+        std::fs::create_dir_all(&copies).unwrap();
+        std::fs::write(copies.join(format!("{name} - 01.mkv")), [0u8; 100]).unwrap();
+    }
+    // Manga and novels: an 18+ one and another of each.
+    for (id, title, novel, adult) in [
+        (30_601, "Ink Road", false, false),
+        (30_602, "Silk Road", false, true),
+        (30_603, "Quiet Harbor", true, false),
+        (30_604, "Warm Harbor", true, true),
+    ] {
+        let media = crate::browse::Media {
+            id,
+            kind: if novel {
+                MediaKind::Novel
+            } else {
+                MediaKind::Manga
+            },
+            format: Some(if novel { "NOVEL" } else { "MANGA" }.into()),
+            english: Some(title.into()),
+            adult,
+            ..Default::default()
+        };
+        let root = h.app.book_root(media.kind);
+        h.app.manga.library.add(&media, &root);
+    }
+    // Visual novels: one only released for adults; one with an all-ages
+    // release too.
+    let release = |id, minage| crate::vn::vndb::Release {
+        id,
+        minage: Some(minage),
+        ..Default::default()
+    };
+    let vn = |id, title: &str| crate::vn::vndb::Vn {
+        id,
+        title: title.into(),
+        ..Default::default()
+    };
+    let root = h.app.vn_root();
+    for (id, title, releases) in [
+        (601, "Wisteria Gate", vec![release(1, 18), release(2, 15)]),
+        (602, "Crimson Gate", vec![release(3, 18), release(4, 18)]),
+    ] {
+        h.app.vn.library.add(&vn(id, title), releases, &root);
+    }
+    // (Their episodes, counted.)
+    h.app.page = Page::Home;
+    wait_until(&mut h, "the episodes, counted", |g| {
+        (g.app
+            .pages
+            .stats
+            .values()
+            .map(|s| s.files.len())
+            .sum::<usize>())
+            == 4
+    });
+
+    let library = |h: &mut Harness, kind: MediaKind| {
+        h.app.settings.kind = kind;
+        h.app.page = Page::Home;
+        let _ = h.update(Message::Tick);
+    };
+    for adult in [false, true] {
+        h.app.set_adult(adult);
+        let when = if adult { "on" } else { "off" };
+        // (`all` with 18+ on, `plain` with it off.)
+        let count = |all: usize, plain: usize| if adult { all } else { plain };
+
+        library(&mut h, MediaKind::Anime);
+        save(&h, &out, &format!("anime-{when}.png"));
+        assert!(shows(&h, "Lamp Street"));
+        assert_eq!(shows(&h, "Plum Lantern"), adult, "{when}: marked 18+");
+        assert_eq!(shows(&h, "Velvet Hour"), adult, "{when}: by its genres");
+        assert_eq!(shows(&h, "Continue watching"), adult, "{when}");
+        assert_eq!(shows(&h, "Hentai  2"), adult, "{when}: their tab");
+        assert!(
+            shows_containing(
+                &h,
+                &format!("{} series · {} episode", count(3, 1), count(4, 1))
+            ),
+            "{when}: counted"
+        );
+        assert!(shows(&h, &count(3, 1).to_string()), "{when}: the sidebar's");
+        let foot = format!("{} in your library", counted(count(4, 1), "episode"));
+        assert!(shows(&h, &foot), "{when}: at its bottom");
+
+        library(&mut h, MediaKind::Manga);
+        save(&h, &out, &format!("manga-{when}.png"));
+        assert!(shows(&h, "Ink Road") && !shows(&h, "Quiet Harbor"));
+        assert_eq!(shows(&h, "Silk Road"), adult, "{when}");
+        assert!(shows(&h, &format!("{} manga", count(2, 1))), "{when}");
+        library(&mut h, MediaKind::Novel);
+        assert!(shows(&h, "Quiet Harbor") && !shows(&h, "Ink Road"));
+        assert_eq!(shows(&h, "Warm Harbor"), adult, "{when}");
+
+        library(&mut h, MediaKind::VisualNovel);
+        save(&h, &out, &format!("vns-{when}.png"));
+        assert!(shows(&h, "Wisteria Gate"), "all-ages too");
+        assert_eq!(shows(&h, "Crimson Gate"), adult, "{when}");
+        assert!(
+            shows_containing(&h, &counted(count(2, 1), "visual novel")),
+            "{when}"
+        );
+        h.app.settings.kind = MediaKind::Anime;
+
+        // What they take: listed, or only said.
+        send(&mut h, [act(Action::Storage(StorageAction::Open))]);
+        wait_until(
+            &mut h,
+            "what's stored, measured",
+            |g| matches!(&g.app.page, Page::Storage(sp) if sp.kept.is_some() && !sp.measuring),
+        );
+        save(&h, &out, &format!("storage-{when}.png"));
+        let stored: Vec<(String, &str)> = match &h.app.page {
+            Page::Storage(sp) => {
+                let mut rows: Vec<_> = (sp.shown().iter())
+                    .map(|k| (k.title.clone(), k.label()))
+                    .collect();
+                rows.sort();
+                rows
+            }
+            _ => Vec::new(),
+        };
+        let row = |title: &str, label| (title.to_owned(), label);
+        let mut want = vec![
+            row("Lamp Street", "Anime"),
+            row("Lamp Street", "Remuxed copies"),
+        ];
+        if adult {
+            want.extend([
+                row("Plum Lantern", "Anime"),
+                row("Plum Lantern", "Remuxed copies"),
+                row("Velvet Hour", "Anime"),
+            ]);
+        }
+        assert_eq!(stored, want, "{when}");
+        assert_eq!(
+            shows(
+                &h,
+                "18+ titles use 121 B and are hidden. Turn on Show 18+ (Settings › Library) to \
+                 see them."
+            ),
+            !adult,
+            "{when}: how much they take"
+        );
+        // Nor among the remuxed copies the playlist lists.
+        h.app.open_playlist();
+        match &h.app.page {
+            Page::Playlist(pp) => assert_eq!(pp.remuxes.len(), count(2, 1), "{when}"),
+            _ => panic!("not the playlist"),
+        }
+    }
+    assert!(
+        plum.join("Plum Lantern - 01.mkv").is_file(),
+        "all still there"
+    );
+    assert_eq!(h.app.library.series.len(), 3);
+}
+
 /// Anime or manga, from the sidebar: Discover asks AniList for that kind
 /// (each keeping its own choices), each kind's library has its calendar
 /// (but novels', which have no dates to go by), and searching finds that
@@ -8658,6 +8846,8 @@ fn visual_novels_from_vndb_and_gog() {
             "image": {"url": "https://t.vndb.org/cv/2.jpg", "sexual": 0.0}, "rating": 74.0,
             "votecount": 300, "released": "2019-07-01", "developers": [{"name": "Harbor"}]});
         match (req.method.as_str(), path.as_str()) {
+            // (Which are only for adults: neither.)
+            ("POST", "/vndb/vn") if body["fields"] == "id" => Resp::html(200, r#"{"results":[]}"#),
             ("POST", "/vndb/vn") => Resp::html(200, &json!({"more": false, "results": [lamp, tide]}).to_string()),
             // (Your games' visual novels: each game matched.)
             ("POST", "/vndb/release") if body["fields"] == "vns.id, extlinks.name, extlinks.id"
@@ -9203,6 +9393,7 @@ impl Nowhere {
         *crate::mangadex::BASE.lock().unwrap() = nowhere();
         *crate::nyaa::SEARCH_BASE.lock().unwrap() = nowhere();
         *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = nowhere();
+        *crate::vn::vndb::BASE.lock().unwrap() = nowhere();
         Nowhere { _net }
     }
 }
@@ -9216,6 +9407,7 @@ impl Drop for Nowhere {
         *crate::mangadex::BASE.lock().unwrap() = None;
         *crate::nyaa::SEARCH_BASE.lock().unwrap() = None;
         *crate::nyaa::DOWNLOAD_BASE.lock().unwrap() = None;
+        *crate::vn::vndb::BASE.lock().unwrap() = None;
     }
 }
 

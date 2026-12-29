@@ -68,9 +68,7 @@ pub(super) fn library(ui: &mut Ui) -> Value {
     // Manga, or novels: each its own of the library.
     let kind = app.kind();
     let noun = kind.name().to_lowercase();
-    let mut order: Vec<&crate::manga::MangaSeries> = (app.manga.library.series.iter())
-        .filter(|s| s.kind() == kind)
-        .collect();
+    let mut order: Vec<&crate::manga::MangaSeries> = app.shown_books(kind).collect();
     order.sort_by(|x, y| y.added.cmp(&x.added).then(x.title().cmp(y.title())));
     let cards: Vec<Value> = order
         .iter()
@@ -94,7 +92,7 @@ pub(super) fn library(ui: &mut Ui) -> Value {
                 "cover": s.cover.clone().or(s.details.as_ref().and_then(|d| d.cover.clone())),
                 "line": line,
                 "type": s.kind_name(),
-                "adult": s.adult,
+                "adult": s.is_adult(),
                 "status": entry.map(|e| json!({
                     "name": e.status.label(MediaKind::Manga),
                     "key": format!("{:?}", e.status).to_lowercase(),
@@ -103,7 +101,8 @@ pub(super) fn library(ui: &mut Ui) -> Value {
             })
         })
         .collect();
-    let adult_tab = app.adult_on() && !app.settings.adult_lists && order.iter().any(|s| s.adult);
+    let adult_tab =
+        app.adult_on() && !app.settings.adult_lists && order.iter().any(|s| s.is_adult());
     json!({
         "kind": "manga_library",
         "noun": noun,

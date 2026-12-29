@@ -41,6 +41,15 @@ pub struct VnEntry {
     pub last_played: i64,
 }
 
+impl VnEntry {
+    /// Whether it's 18+, as far as it's known (not asked of VNDB yet: by
+    /// its releases, as last looked up).
+    pub fn is_adult(&self) -> bool {
+        self.vn.is_adult()
+            || self.vn.adults_only.is_none() && super::vndb::adults_only(&self.releases)
+    }
+}
+
 /// A game downloaded (from GOG, Steam or JAST) into a visual novel's folder.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

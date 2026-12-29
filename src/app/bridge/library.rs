@@ -17,12 +17,12 @@ pub(super) fn page(ui: &mut Ui) -> Value {
     if app.kind() != crate::media::MediaKind::Anime {
         return super::manga::library(ui);
     }
-    let stats = &app.pages.stats;
-    let episodes: usize = stats.values().map(|s| s.files.len()).sum();
-    let bytes: u64 = stats.values().map(|s| s.bytes).sum();
+    let mut order: Vec<&Series> = app.shown_series().collect();
+    order.sort_by(|x, y| y.added.cmp(&x.added).then(x.title().cmp(y.title())));
+    let (episodes, bytes) = app.shown_episodes();
     let summary = format!(
         "{} series · {} · {}",
-        app.library.series.len(),
+        order.len(),
         crate::app::counted(episodes, "episode"),
         fmt_bytes(bytes)
     );
@@ -62,9 +62,6 @@ pub(super) fn page(ui: &mut Ui) -> Value {
         let change = ui.button("Change", Some(Action::OpenLanguages));
         json!({"languages": app.settings.prefs.summary(), "change": change})
     };
-
-    let mut order: Vec<&Series> = app.library.series.iter().collect();
-    order.sort_by(|x, y| y.added.cmp(&x.added).then(x.title().cmp(y.title())));
 
     // Continue watching: series being watched, with what's next.
     let mut shelf = Vec::new();
@@ -112,7 +109,8 @@ pub(super) fn page(ui: &mut Ui) -> Value {
 
     let cards: Vec<Value> = order.iter().map(|s| card(ui, s)).collect();
     // 18+ series kept off your lists have a tab of their own.
-    let adult_tab = app.adult_on() && !app.settings.adult_lists && order.iter().any(|s| s.adult);
+    let adult_tab =
+        app.adult_on() && !app.settings.adult_lists && order.iter().any(|s| s.is_adult());
     json!({
         "kind": "library",
         "adult_tab": adult_tab,
@@ -127,7 +125,7 @@ pub(super) fn page(ui: &mut Ui) -> Value {
             .any(|s| !app.tracking.lists.contains_key(s)),
         "continue": shelf,
         "series": cards,
-        "empty": app.library.series.is_empty(),
+        "empty": order.is_empty(),
     })
 }
 
@@ -162,7 +160,7 @@ fn card(ui: &mut Ui, s: &Series) -> Value {
         },
         "airing": details.and_then(crate::app::library_ui::airing_line),
         "status": status.map(|s| json!({"name": s.name(), "key": format!("{s:?}").to_lowercase()})),
-        "adult": s.adult,
+        "adult": s.is_adult(),
         "type": s
             .format
             .clone()

@@ -100,6 +100,11 @@ impl MangaSeries {
             .unwrap_or("Untitled")
     }
 
+    /// Whether it's 18+: marked as one, or one by AniList's genres.
+    pub fn is_adult(&self) -> bool {
+        self.adult || self.details.as_ref().is_some_and(Details::is_adult)
+    }
+
     /// How many chapters it has, as far as anyone knows.
     pub fn chapter_count(&self) -> Option<u32> {
         self.chapters

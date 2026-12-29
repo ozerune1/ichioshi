@@ -2008,7 +2008,7 @@ impl Gui {
                 };
                 let newest = |list: Vec<&crate::library::Series>| {
                     (list.into_iter())
-                        .filter(|s| !s.adult)
+                        .filter(|s| !s.is_adult())
                         .max_by(|x, y| x.added.cmp(&y.added))
                         .and_then(|s| art(s.details.as_ref()).or_else(|| s.cover.clone()))
                 };

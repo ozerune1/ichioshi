@@ -83,6 +83,10 @@ use vpn_ui::VpnState;
 /// How many Nyaa releases to list.
 const MAX_NYAA_ROWS: usize = 40;
 
+/// What Show 18+ does, as Settings says it.
+const ADULT_NOTE: &str = "18+ titles are hidden unless you turn this on, including those in your \
+                          library. Hiding them doesn't delete anything.";
+
 /// What deleting what you've finished does, as Settings says it.
 const DELETE_FINISHED_NOTE: &str = "Off unless you turn it on. Episodes are deleted once you've \
                                     watched them to the end and closed the player or moved on. \
@@ -2077,12 +2081,38 @@ impl App {
         self.settings.prefer_dual_audio || prefs.wants_dub()
     }
 
-    /// Whether 18+ anime are shown (search, Discover, the calendar).
+    /// Whether 18+ titles are shown (search, Discover, the calendar, the
+    /// library, Storage).
     pub(super) fn adult_on(&self) -> bool {
         self.settings.adult
     }
 
-    /// Turn 18+ anime on or off. Lists fetched the other way are fetched
+    /// The library's anime as its page shows them: with 18+ off, not the
+    /// 18+ ones (they stay in the library, back with it on).
+    pub(super) fn shown_series(&self) -> impl Iterator<Item = &crate::library::Series> {
+        let adult = self.adult_on();
+        (self.library.series.iter()).filter(move |s| adult || !s.is_adult())
+    }
+
+    /// How many episodes those have, and how big they are.
+    pub(super) fn shown_episodes(&self) -> (usize, u64) {
+        self.shown_series()
+            .filter_map(|s| self.pages.stats.get(&s.anilist_id))
+            .fold((0, 0), |(n, bytes), s| (n + s.files.len(), bytes + s.bytes))
+    }
+
+    /// The library's manga, or its novels, as its page shows them (see
+    /// shown_series).
+    pub(super) fn shown_books(
+        &self,
+        kind: crate::media::MediaKind,
+    ) -> impl Iterator<Item = &crate::manga::MangaSeries> {
+        let adult = self.adult_on();
+        (self.manga.library.series.iter())
+            .filter(move |s| s.kind() == kind && (adult || !s.is_adult()))
+    }
+
+    /// Turn 18+ titles on or off. Lists fetched the other way are fetched
     /// again.
     pub(super) fn set_adult(&mut self, on: bool) {
         if self.settings.adult == on {
@@ -2092,6 +2122,10 @@ impl App {
         self.discover.cache.clear();
         self.calendar.forget();
         if !on {
+            // (An 18+ store's games: no longer a choice.)
+            if matches!(self.vn.filter, vn_ui::VnFilter::Shop(s) if s.adult()) {
+                self.vn.filter = vn_ui::VnFilter::All;
+            }
             // Adult genres and tags aren't offered without 18+ anime.
             let adult_tags: Vec<String> = match &self.discover.tags {
                 Some((discover_ui::Loaded::Ready(tags), _)) => tags

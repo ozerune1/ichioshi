@@ -6,6 +6,7 @@
 //! and vote, read and changed). Asked politely (its limit is 200 requests
 //! in 5 minutes).
 
+use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
@@ -75,6 +76,8 @@ pub struct Vn {
     pub platforms: Vec<String>,
     /// The language it was made in.
     pub olang: Option<String>,
+    /// Whether it's only released for adults (none: not asked of VNDB).
+    pub adults_only: Option<bool>,
 }
 
 impl Vn {
@@ -86,6 +89,12 @@ impl Vn {
     /// Its cover may be shown with 18+ off (not explicit).
     pub fn cover_safe(&self) -> bool {
         self.cover_sexual < 1.0
+    }
+
+    /// Whether it's 18+, as far as it's known: only released for adults, or
+    /// with an explicit cover (what Discover leaves out with 18+ off).
+    pub fn is_adult(&self) -> bool {
+        self.adults_only == Some(true) || !self.cover_safe()
     }
 
     /// Its year ("2009").
@@ -139,6 +148,13 @@ pub struct Release {
     /// Its links (a patch's page, its stores): their labels ("Official
     /// website") and addresses.
     pub links: Vec<(String, String)>,
+}
+
+/// Whether a visual novel's only released for adults, by its releases: one
+/// for 18 and up, none for anyone younger. (As Discover asks VNDB.)
+pub fn adults_only(releases: &[Release]) -> bool {
+    let any = |f: fn(u8) -> bool| releases.iter().any(|r| r.minage.is_some_and(f));
+    any(|m| m == 18) && !any(|m| m < 18)
 }
 
 /// How a list of visual novels is ordered.
@@ -517,6 +533,7 @@ fn vn_of(v: &Value) -> Option<Vn> {
         languages: strings("languages"),
         platforms: strings("platforms"),
         olang: v["olang"].as_str().map(str::to_owned),
+        adults_only: None,
     })
 }
 
@@ -561,11 +578,36 @@ pub async fn find(http: &reqwest::Client, a: &Ask, page: u32) -> Result<(Vec<Vn>
     let list = (v["results"].as_array().into_iter().flatten())
         .filter_map(vn_of)
         .filter(|vn| a.adult || vn.cover_safe())
+        .map(|vn| Vn {
+            adults_only: (!a.adult).then_some(false),
+            ..vn
+        })
         .collect();
     Ok((list, v["more"].as_bool().unwrap_or(false)))
 }
 
-/// Visual novels by their numbers (your list's, the library's).
+/// Those only released for adults, of up to 100 visual novels (`these`:
+/// the filter that picks them).
+async fn only_for_adults(http: &reqwest::Client, these: &Value) -> Result<HashSet<u32>> {
+    let body = json!({
+        "filters": [
+            "and",
+            these,
+            ["release", "=", ["minage", "=", 18]],
+            ["release", "!=", ["minage", "<", 18]],
+        ],
+        "fields": "id",
+        "results": 100,
+    });
+    let v = ask(http, reqwest::Method::POST, "/vn", Some(body), None).await?;
+    Ok((v["results"].as_array().into_iter().flatten())
+        .filter_map(|r| r["id"].as_str()?.strip_prefix('v')?.parse().ok())
+        .collect())
+}
+
+/// Visual novels by their numbers (your list's, the library's), and whether
+/// each is only released for adults. And those to ask of again: VNDB didn't
+/// answer, or not whether they are.
 pub async fn by_ids(http: &reqwest::Client, ids: &[u32]) -> Result<(Vec<Vn>, Vec<u32>)> {
     let mut out = Vec::new();
     // (A part VNDB didn't answer: said, to be asked again; the rest kept.)
@@ -574,13 +616,30 @@ pub async fn by_ids(http: &reqwest::Client, ids: &[u32]) -> Result<(Vec<Vn>, Vec
     for chunk in ids.chunks(100) {
         let mut filters = vec![json!("or")];
         filters.extend(chunk.iter().map(|id| json!(["id", "=", format!("v{id}")])));
-        let body = json!({
-            "filters": if chunk.len() == 1 { filters[1].clone() } else { json!(filters) },
-            "fields": VN_FIELDS,
-            "results": 100,
-        });
+        let these = match chunk.len() {
+            1 => filters.remove(1),
+            _ => json!(filters),
+        };
+        let body = json!({"filters": these, "fields": VN_FIELDS, "results": 100});
         match ask(http, reqwest::Method::POST, "/vn", Some(body), None).await {
-            Ok(v) => out.extend((v["results"].as_array().into_iter().flatten()).filter_map(vn_of)),
+            Ok(v) => {
+                let adults = match only_for_adults(http, &these).await {
+                    Ok(ids) => Some(ids),
+                    Err(e) => {
+                        tracing::warn!("VNDB: which visual novels are 18+: {e:#}");
+                        unanswered.extend_from_slice(chunk);
+                        None
+                    }
+                };
+                out.extend(
+                    (v["results"].as_array().into_iter().flatten())
+                        .filter_map(vn_of)
+                        .map(|vn| Vn {
+                            adults_only: adults.as_ref().map(|a| a.contains(&vn.id)),
+                            ..vn
+                        }),
+                );
+            }
             Err(e) => {
                 tracing::warn!("VNDB: visual novels' details, a part: {e:#}");
                 unanswered.extend_from_slice(chunk);
@@ -659,9 +718,13 @@ pub async fn details(http: &reqwest::Client, id: u32) -> Result<(Vn, Vec<Release
         "results": 100,
     });
     let r = ask(http, reqwest::Method::POST, "/release", Some(body), None).await?;
-    let releases = (r["results"].as_array().into_iter().flatten())
+    let releases: Vec<Release> = (r["results"].as_array().into_iter().flatten())
         .filter_map(release_of)
         .collect();
+    let vn = Vn {
+        adults_only: Some(adults_only(&releases)),
+        ..vn
+    };
     Ok((vn, releases))
 }
 
@@ -1434,6 +1497,105 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, 1);
         assert_eq!(unanswered, (101..=150).collect::<Vec<u32>>());
+    }
+
+    /// Read by their numbers, visual novels are marked as only for adults
+    /// or not, as VNDB answers; not answered: read all the same, to be
+    /// asked of again.
+    #[test]
+    fn by_ids_says_which_are_for_adults() {
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let server = rt.block_on(mock({
+            let busy = busy.clone();
+            move |req| {
+                let body: Value = serde_json::from_slice(&req.body).unwrap();
+                if body["filters"][0] == "and" {
+                    if busy.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Resp::html(500, "busy");
+                    }
+                    assert_eq!(
+                        body["filters"],
+                        json!([
+                            "and",
+                            ["or", ["id", "=", "v17"], ["id", "=", "v18"]],
+                            ["release", "=", ["minage", "=", 18]],
+                            ["release", "!=", ["minage", "<", 18]]
+                        ])
+                    );
+                    return Resp::html(200, &json!({"results": [{"id": "v18"}]}).to_string());
+                }
+                let of = |id: &str, title: &str| json!({"id": id, "title": title});
+                Resp::html(
+                    200,
+                    &json!({"results": [of("v17", "Lamp Street"), of("v18", "Night Tide")]})
+                        .to_string(),
+                )
+            }
+        }));
+        *BASE.lock().unwrap() = Some(server);
+        let _reset = Reset;
+        let http = reqwest::Client::new();
+        let marks = |found: &[Vn]| -> Vec<(u32, Option<bool>, bool)> {
+            (found.iter())
+                .map(|v| (v.id, v.adults_only, v.is_adult()))
+                .collect()
+        };
+        let (found, unanswered) = rt.block_on(by_ids(&http, &[17, 18])).unwrap();
+        assert_eq!(
+            marks(&found),
+            [(17, Some(false), false), (18, Some(true), true)]
+        );
+        assert!(unanswered.is_empty());
+        busy.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (found, unanswered) = rt.block_on(by_ids(&http, &[17, 18])).unwrap();
+        assert_eq!(marks(&found), [(17, None, false), (18, None, false)]);
+        assert_eq!(unanswered, [17, 18]);
+
+        // By its releases, the same; and an explicit cover is 18+ too.
+        let of = |ages: &[Option<u8>]| {
+            let all: Vec<Release> = (ages.iter())
+                .map(|&minage| Release {
+                    minage,
+                    ..Default::default()
+                })
+                .collect();
+            adults_only(&all)
+        };
+        assert!(of(&[Some(18), None]) && !of(&[Some(18), Some(17)]));
+        assert!(!of(&[]) && !of(&[None, Some(12)]));
+        let vn = Vn {
+            cover_sexual: 1.5,
+            adults_only: Some(false),
+            ..Default::default()
+        };
+        assert!(vn.is_adult());
+    }
+
+    /// VNDB's own answer (its API, over the network): of its visual novels
+    /// by number, some only for adults, some not, as their releases say.
+    /// With ONLINE_QUERY set (any), as `live_vndb`.
+    #[test]
+    #[ignore = "network"]
+    fn live_only_for_adults() {
+        if std::env::var_os("ONLINE_QUERY").is_none() {
+            return;
+        }
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let http = reqwest::Client::new();
+        let ids: Vec<u32> = (1..=30).collect();
+        let (found, unanswered) = rt.block_on(by_ids(&http, &ids)).unwrap();
+        assert!(unanswered.is_empty());
+        let (adults, others): (Vec<&Vn>, Vec<&Vn>) =
+            found.iter().partition(|v| v.adults_only == Some(true));
+        println!("{} only for adults, {} not", adults.len(), others.len());
+        assert!(adults.len() > 3 && others.len() > 3);
+        for v in [adults[0], adults[1], others[0], others[1]] {
+            let (read, _) = rt.block_on(details(&http, v.id)).unwrap();
+            assert_eq!(read.adults_only, v.adults_only, "v{}", v.id);
+        }
     }
 
     /// Discover narrowed: each choice as VNDB's filter (lengths and

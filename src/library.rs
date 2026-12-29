@@ -111,6 +111,11 @@ impl Details {
             _ => self.episodes,
         }
     }
+
+    /// Whether it's 18+ by its genres (AniList's for 18+ titles).
+    pub fn is_adult(&self) -> bool {
+        self.genres.iter().any(|g| g == crate::browse::ADULT_GENRE)
+    }
 }
 
 /// A trailer, as AniList links it: a video on YouTube or Dailymotion (or
@@ -309,6 +314,10 @@ pub struct Series {
     /// on your servers (it's never sent to Sonarr or Jellyfin).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub adult: bool,
+    /// AniList has it as 18+, but it's on your servers (so `adult`, which
+    /// keeps a series here, isn't set).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adult_there: bool,
 }
 
 /// Who released an episode's file, and how: its group, BD or WEB, dual
@@ -594,7 +603,14 @@ impl Series {
             releases: BTreeMap::new(),
             offline: BTreeMap::new(),
             adult: false,
+            adult_there: false,
         }
+    }
+
+    /// Whether it's 18+, kept here or on your servers: marked as one, or
+    /// one by AniList's genres (a server's, read before it was marked).
+    pub fn is_adult(&self) -> bool {
+        self.adult || self.adult_there || self.details.as_ref().is_some_and(Details::is_adult)
     }
 
     /// The video files in its folder (and folders inside it), sorted.
@@ -894,6 +910,7 @@ impl Library {
             releases: BTreeMap::new(),
             offline: BTreeMap::new(),
             adult: new.adult,
+            adult_there: false,
         });
         self.save_or_warn();
         self.series.last_mut().unwrap()

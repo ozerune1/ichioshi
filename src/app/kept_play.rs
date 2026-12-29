@@ -73,6 +73,13 @@ pub(super) fn called(title: &str, dir: &Path) -> bool {
 }
 
 impl App {
+    /// Whether a folder of remuxed (or offline) copies is of an 18+ series
+    /// of either library (`other`: the one that isn't shown).
+    pub(super) fn adult_folder(&self, other: &crate::library::Library, dir: &Path) -> bool {
+        (self.library.series.iter().chain(&other.series))
+            .any(|s| s.is_adult() && named_after(s, dir))
+    }
+
     /// The other library's mode.
     pub(super) fn other_mode(&self) -> LibraryMode {
         match self.servers.config.mode {

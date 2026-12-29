@@ -904,7 +904,7 @@ pub(super) fn library(ui: &mut Ui) -> Value {
         })
         .collect();
     let shown: Vec<(u32, Vn)> = s
-        .shown()
+        .shown(app.adult_on())
         .into_iter()
         .map(|(id, v)| (id, v.clone()))
         .collect();
