@@ -165,7 +165,7 @@ impl App {
 
     /// Whether the library shown can play an episode: it's here, or on
     /// Jellyfin.
-    fn has_itself(&self, id: u64, episode: u32) -> bool {
+    pub(super) fn has_itself(&self, id: u64, episode: u32) -> bool {
         if self.on_servers(id) {
             return self.offline_copy(id, episode).is_some() || self.on_jellyfin(id, episode);
         }

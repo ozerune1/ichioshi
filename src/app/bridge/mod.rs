@@ -20,6 +20,7 @@ mod library;
 mod manage;
 mod manga;
 mod pages;
+mod party;
 mod play;
 mod series;
 mod settings;

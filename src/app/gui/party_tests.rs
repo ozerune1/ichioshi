@@ -59,6 +59,159 @@ fn party_of_two(host: &mut Gui, member: &mut Gui) {
     });
 }
 
+/// AniList standing in: what it knows of "Show" (9) and "Night Tide" (5),
+/// until dropped.
+struct Known(#[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>);
+
+impl Known {
+    fn new(rt: &tokio::runtime::Runtime) -> Self {
+        use crate::mock_http::{mock, reply};
+        use serde_json::json;
+        let guard = crate::mock_http::mocked();
+        let server = rt.block_on(mock(|req| {
+            let asked: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            let Some(ids) = asked["variables"]["ids"].as_array() else {
+                return reply(404, json!({}));
+            };
+            let all = [(9, "Show", 2), (5, "Night Tide", 12)];
+            let media: Vec<_> = (all.iter().filter(|m| ids.contains(&json!(m.0))))
+                .map(|(id, title, episodes)| {
+                    json!({"id": id, "type": "ANIME", "format": "TV", "episodes": episodes,
+                           "status": "FINISHED", "title": {"english": title}})
+                })
+                .collect();
+            let page = json!({"pageInfo": {"hasNextPage": false}, "media": media});
+            reply(200, json!({"data": {"Page": page}}))
+        }));
+        *crate::seadex::ANILIST_BASE.lock().unwrap() = Some(server.clone());
+        *crate::seadex::KITSU_BASE.lock().unwrap() = Some(server);
+        Known(guard)
+    }
+}
+
+impl Drop for Known {
+    fn drop(&mut self) {
+        *crate::seadex::ANILIST_BASE.lock().unwrap() = None;
+        *crate::seadex::KITSU_BASE.lock().unwrap() = None;
+    }
+}
+
+/// The waiting room, before anything's played: they talk; the member asks
+/// for an episode, and the host adds it; both see it's next, and who has
+/// it, as the member's copy comes.
+#[test]
+fn a_waiting_room_to_talk_and_queue_in() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _known = Known::new(&rt);
+    let base = tempfile::tempdir().unwrap();
+    let file = base.path().join("episode.mkv");
+    std::fs::write(&file, b"an episode").unwrap();
+    let (hb, mb) = (base.path().join("host"), base.path().join("member"));
+    let both_files: [(&str, &Path); 2] = [("Show - 01.mkv", &file), ("Show - 02.mkv", &file)];
+    let mut host = harness(&hb, &one_series(&hb, &both_files));
+    let mut member = harness(&mb, &one_series(&mb, &[]));
+    party_of_two(&mut host, &mut member);
+    let screens = screens_dir(base.path(), "party-room");
+
+    // What's said goes to both, and the news with it.
+    type_into(&mut member, "party-chat", "hello! what's on?", true);
+    assert_eq!(member.app.party.room.draft, "", "said");
+    both(&mut host, &mut member, "the host to hear it", |h, m| {
+        shows(h, "hello! what's on?") && shows(m, "hello! what's on?")
+    });
+    assert!(shows(&member, "Mai joined"), "the news too");
+    // On another page: said in a note, and counted beside the party.
+    send(&mut member, [edit(|g| g.app.page = Page::Home)]);
+    let _ = member.update(Message::Tick);
+    type_into(&mut host, "party-chat", "you choose", false);
+    click(&mut host, "Send");
+    both(&mut host, &mut member, "the member to hear it", |_, m| {
+        note(m) == "Ren: you choose" && shows(m, "1 new")
+    });
+
+    // The member asks for an episode, on its page.
+    send(&mut member, [act(Action::OpenSeries(9))]);
+    wait_for(&mut member, "+ Queue");
+    snapshot(&member, &screens.join("episodes"));
+    click_nth(&mut member, "+ Queue", 1);
+    assert!(
+        note(&member).contains("Asked Ren to add Show · Episode 2"),
+        "{}",
+        note(&member)
+    );
+    both(&mut host, &mut member, "the host to be asked", |h, m| {
+        shows(h, "Mai asks for this") && shows(m, "Asked for")
+    });
+    assert!(host.app.party_up_next().is_none(), "not queued yet");
+    snapshot(&host, &screens.join("host-asked"));
+    click(&mut host, "Add");
+    both(&mut host, &mut member, "it to be queued", |h, m| {
+        shows(h, "Asked for by Mai") && shows(m, "Queued")
+    });
+    assert!(note(&member).contains("Show · Episode 2: added to the queue"));
+
+    // Both see who has it: the host does, the member's to download it.
+    send(
+        &mut member,
+        [edit(|g| g.app.page = Page::Party), Message::Tick],
+    );
+    both(&mut host, &mut member, "who has it to be seen", |h, m| {
+        shows(h, "1 of 2 have it") && shows(m, "1 of 2 have it") && shows(m, "↓ Download")
+    });
+    assert!(shows(&host, "✓ You have it"));
+    assert_eq!(member.app.party_unread(), 0, "read, on the party's page");
+    snapshot(&host, &screens.join("host"));
+    snapshot(&member, &screens.join("member"));
+    // Started now, it waits for the member.
+    click(&mut host, "Start");
+    both(&mut host, &mut member, "it to be chosen", |h, m| {
+        shows(h, "Starts once Mai has it") && shows(m, "Ren chose Show · Episode 2")
+    });
+    assert!(host.app.party.room.queue.is_empty() && host.player.is_none());
+    assert!(shows(&member, "You don't have this yet."));
+    snapshot(&member, &screens.join("member-chosen"));
+    click(&mut host, "Cancel");
+
+    // The host's own goes in at once; the member's copy comes, and it's
+    // ready for both.
+    send(
+        &mut host,
+        [act(Action::Party(PartyAction::Add(vec![(9, 1)])))],
+    );
+    both(&mut host, &mut member, "the host's to be queued", |_, m| {
+        shows(m, "Added by Ren") && shows(m, "1 of 2 have it")
+    });
+    let folder = member.app.library.find(9).unwrap().folder.clone();
+    std::fs::copy(&file, folder.join("Show - 01.mkv")).unwrap();
+    both(&mut host, &mut member, "both to have it", |h, m| {
+        shows(h, "Everyone has it") && shows(m, "Everyone has it")
+    });
+
+    // Someone who comes later sees what's been said, and what's queued.
+    let lb = base.path().join("late");
+    let mut late = harness(&lb, &one_series(&lb, &[]));
+    let code = match &host.app.party.role {
+        Some(Role::Host(h)) => h.code.clone(),
+        _ => unreachable!(),
+    };
+    let join = [
+        PartyAction::SetName("Sora".into()),
+        PartyAction::SetCode(code),
+        PartyAction::Join,
+    ];
+    send(&mut late, join.map(|a| act(Action::Party(a))));
+    send(&mut late, [edit(|g| g.app.page = Page::Party)]);
+    both(&mut host, &mut late, "them to be told", |h, l| {
+        shows(l, "you choose") && shows(l, "Added by Ren") && shows(h, "2 of 3 have it")
+    });
+    assert_eq!(late.app.party_unread(), 0, "it isn't new");
+    send(&mut host, [act(Action::Party(PartyAction::Leave))]);
+    both(&mut host, &mut member, "the member to hear", |_, m| {
+        m.app.party.role.is_none()
+    });
+    assert!(member.app.party.room.lines.is_empty(), "it's over");
+}
+
 /// Reading together: the member's reader goes where the host is (a
 /// novel's chapter and how far down it; a manga's page) whenever the host
 /// moves; closed, it stays closed until they read along again; a volume
@@ -411,10 +564,7 @@ fn it_waits_for_everyone_to_have_the_episode() {
         |h, m| m.app.party_episode().is_some() && !h.app.party_waiting_for().is_empty(),
     );
     send(&mut member, [edit(|g| g.app.page = Page::Party)]);
-    wait_for(
-        &mut member,
-        "You don't have this yet. Download it from its page.",
-    );
+    wait_for(&mut member, "You don't have this yet.");
     send(&mut host, [edit(|g| g.app.page = Page::Party)]);
     assert!(shows_containing(&host, "Starts once"));
 
@@ -425,6 +575,118 @@ fn it_waits_for_everyone_to_have_the_episode() {
         position(h) > 0.5 && position(m) > 0.5
     });
     send(&mut host, [act(Action::Party(PartyAction::Leave))]);
+}
+
+/// What's queued plays next, at once if everyone has it, for everyone; if
+/// someone hasn't, the players close, and it's waited for; and at the end
+/// of the last, everyone's back in the waiting room.
+#[test]
+#[ignore = "needs GStreamer and ffmpeg"]
+fn what_is_queued_plays_next() {
+    if !crate::gst_video::available() {
+        eprintln!("skipping: no GStreamer");
+        return;
+    }
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _known = Known::new(&rt);
+    let base = tempfile::tempdir().unwrap();
+    let Some(sample) = crate::gst_video::tests::plain_sample(&base.path().join("sample"), 30)
+    else {
+        return;
+    };
+    let (hb, mb) = (base.path().join("host"), base.path().join("member"));
+    let files: [(&str, &Path); 3] = [
+        ("Show - 01.mkv", &sample),
+        ("Show - 02.mkv", &sample),
+        ("Show - 03.mkv", &sample),
+    ];
+    let mut host = harness(&hb, &one_series(&hb, &files));
+    let mut member = harness(&mb, &one_series(&mb, &files[1..]));
+    party_of_two(&mut host, &mut member);
+    let on = |g: &Gui, n: u32| g.player.as_ref().is_some_and(|p| p.episode == n);
+
+    // Episode 3 first (the series' own next would be another).
+    let add = |all: Vec<(u64, u32)>| act(Action::Party(PartyAction::Add(all)));
+    send(&mut host, [add(vec![(9, 3), (9, 1)])]);
+    both(&mut host, &mut member, "both to have it", |h, _| {
+        shows(h, "Everyone has it")
+    });
+    send(&mut host, [play(9, 2)]);
+    both(&mut host, &mut member, "both to play", |h, m| {
+        on(h, 2) && on(m, 2) && position(h) > 1.0 && position(m) > 1.0
+    });
+    assert_eq!(host.next_label().as_deref(), Some("Episode 3"));
+    // The chat, beside the player: closed, what's said is a note.
+    type_chat(&mut member, "nice");
+    both(&mut host, &mut member, "the host to hear it", |h, _| {
+        note(h) == "Mai: nice" && h.app.party_unread() == 1
+    });
+    let full = host.player.as_ref().unwrap().view_px;
+    send(&mut host, [edit(|g| g.show_chat(true)), Message::Tick]);
+    assert_eq!(host.app.party_unread(), 0);
+    assert!(shows(&host, "nice"));
+    assert!(host.player.as_ref().unwrap().view_px.0 < full.0, "narrower");
+    let screens = screens_dir(base.path(), "party-player");
+    snapshot(&host, &screens.join("host"));
+    send(&mut host, [edit(|g| g.show_chat(false))]);
+
+    // Next: the queue's, from its start, with nobody waiting.
+    host.player.as_mut().unwrap().seek_to(20.0, true);
+    both(&mut host, &mut member, "the member to seek", |_, m| {
+        position(m) > 18.0
+    });
+    send(&mut host, [Message::Player(player::Msg::Next)]);
+    let t = Instant::now();
+    both(&mut host, &mut member, "both to be on the next", |h, m| {
+        assert!(h.player.is_some(), "the host's never closes");
+        on(h, 3) && on(m, 3) && position(m) > 0.5
+    });
+    assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
+    assert!(position(&member) < 8.0, "from its start");
+
+    // The next one, the member hasn't: both players close, and it's waited
+    // for in the waiting room.
+    send(&mut host, [Message::Player(player::Msg::Next)]);
+    both(&mut host, &mut member, "both to be waiting", |h, m| {
+        h.player.is_none() && m.player.is_none() && shows(h, "Starts once Mai has it")
+    });
+    assert!(matches!(member.app.page, Page::Party));
+    assert_eq!(
+        host.app.party_episode().unwrap().episode,
+        1,
+        "still the one"
+    );
+    let folder = member.app.library.find(9).unwrap().folder.clone();
+    std::fs::copy(&sample, folder.join("Show - 01.mkv")).unwrap();
+    both(&mut host, &mut member, "both to play it", |h, m| {
+        on(h, 1) && on(m, 1) && position(m) > 0.5
+    });
+
+    // Its end, with nothing queued (and the series' next not played by
+    // itself, as set): the next one's offered. After the last, everyone's
+    // back.
+    host.app.settings.player.autoplay = false;
+    host.player.as_mut().unwrap().seek_to(27.0, true);
+    both(&mut host, &mut member, "its end", |h, _| {
+        h.player.as_ref().is_some_and(|p| p.ended)
+    });
+    assert_eq!(host.next_label().as_deref(), Some("Episode 2"));
+    send(&mut host, [play(9, 3)]);
+    both(&mut host, &mut member, "the last to play", |h, m| {
+        on(h, 3) && on(m, 3) && position(m) > 0.5
+    });
+    host.player.as_mut().unwrap().seek_to(27.0, true);
+    both(&mut host, &mut member, "everyone back", |h, m| {
+        h.player.is_none() && m.player.is_none()
+    });
+    assert!(matches!(host.app.page, Page::Party) && matches!(member.app.page, Page::Party));
+    send(&mut host, [act(Action::Party(PartyAction::Leave))]);
+}
+
+/// Say something in the party.
+fn type_chat(g: &mut Gui, text: &str) {
+    let say = [PartyAction::SetDraft(text.into()), PartyAction::Say];
+    send(g, say.map(|a| act(Action::Party(a))));
 }
 
 /// Host a party for a phone (by hand: `ICHIOSHI_PARTY_RELAY=1`, over

@@ -34,6 +34,8 @@ export type View = {
   kind: { key: string; name: string; choices: { key: string; name: string; on: boolean; id: string }[] };
   servers: boolean;
   downloading: number;
+  /** Lines said in the watch party's chat since you looked. */
+  said: number;
   note: Note;
 };
 

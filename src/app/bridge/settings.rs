@@ -11,7 +11,7 @@ use super::ui::Ui;
 use crate::app::servers_ui::{ServersAction, ago};
 use crate::app::storage_ui::StorageAction;
 use crate::app::tracking_ui::TrackingAction;
-use crate::app::{Action, App, EngineState};
+use crate::app::{Action, App, EngineState, Page};
 use crate::debrid::Provider as DebridProvider;
 use crate::prefs::LangPrefs;
 use crate::servers::LibraryMode;
@@ -82,18 +82,6 @@ pub(super) fn page(ui: &mut Ui) -> Value {
             list_settings(ui),
         ),
         section(
-            "party",
-            "◎",
-            "Watch party",
-            match (app.party_size(), app.party_host_name()) {
-                (Some(n), Some(host)) => format!("In {host}'s party · {n} people"),
-                (Some(1), None) => "Hosting · waiting for friends".to_owned(),
-                (Some(n), None) => format!("Hosting · {n} people"),
-                (None, _) => "Watch or read together".to_owned(),
-            },
-            party(ui),
-        ),
-        section(
             "devices",
             "↔",
             "Other devices",
@@ -140,6 +128,11 @@ pub(super) fn page(ui: &mut Ui) -> Value {
                 n => format!("{n} episodes"),
             },
             "id": ui.act(Action::OpenPlaylist),
+        },
+        "party": {
+            "note": super::party::note(app),
+            "new": app.party_unread(),
+            "id": ui.edit(|app| app.page = Page::Party),
         },
         "storage": {
             "note": "What's stored on this phone to watch, read or play offline",
@@ -914,265 +907,6 @@ fn player(ui: &mut Ui) -> Vec<Value> {
         Some("How Windows games run on this phone. You can change this on a game's page.".into()),
     ));
     items.extend(super::vn::runtime_options(ui, None));
-    items
-}
-
-/// The watch party: host one or join one; who's there, whether they have
-/// the episode, and starting it.
-fn party(ui: &mut Ui) -> Vec<Value> {
-    use crate::app::party_ui::{PartyAction as P, Role, have_text};
-    use crate::party::{HOST, Have};
-    let app = ui.app;
-    let go = |a: P| Some(Action::Party(a));
-    let mut items = Vec::new();
-    let people = |ui: &mut Ui| -> Value {
-        let chosen = ui.app.party_episode().is_some();
-        let lines: Vec<Value> = ui
-            .app
-            .party_people()
-            .into_iter()
-            .map(|(id, name, have, you)| {
-                let who = match (you, id == HOST) {
-                    (true, true) => format!("{name} (you, hosting)"),
-                    (true, false) => format!("{name} (you)"),
-                    (false, true) => format!("{name} (hosting)"),
-                    (false, false) => name,
-                };
-                let tone = match have {
-                    Have::Ready => "good",
-                    Have::Downloading(_) => "warn",
-                    Have::Missing => "muted",
-                };
-                if chosen {
-                    said(format!("● {who} · {}", have_text(have)), tone)
-                } else {
-                    text(format!("● {who}"))
-                }
-            })
-            .collect();
-        let mut all = vec![heading(
-            format!("People ({})", ui.app.party_size().unwrap_or(1)),
-            None,
-        )];
-        all.extend(lines);
-        boxed(all)
-    };
-    let watching = |ui: &mut Ui| -> Value {
-        let app = ui.app;
-        let mut box_items = vec![heading("Watching", None)];
-        let host = matches!(app.party.role, Some(Role::Host(_)));
-        let Some(e) = app.party_episode().cloned() else {
-            box_items.push(said(
-                if host {
-                    "Nothing yet. Play an episode from your library, and it starts once everyone \
-                     has it."
-                } else {
-                    "Nothing yet. The host chooses what to watch."
-                },
-                "muted",
-            ));
-            return boxed(box_items);
-        };
-        box_items.push(text(app.episode_label(&e)));
-        match &app.party.role {
-            Some(Role::Host(h)) => {
-                let waiting = app.party_waiting_for();
-                if h.starting {
-                    box_items.push(said(
-                        format!(
-                            "Starts once {} {} it",
-                            waiting.join(", "),
-                            if waiting.len() == 1 { "has" } else { "have" }
-                        ),
-                        "muted",
-                    ));
-                    box_items.push(buttons(vec![ui.button("Cancel", go(P::Cancel))], false));
-                } else {
-                    box_items.push(said(
-                        if waiting.is_empty() {
-                            "Everyone has it.".to_owned()
-                        } else {
-                            format!("Waiting for {}.", waiting.join(", "))
-                        },
-                        "muted",
-                    ));
-                    box_items.push(buttons(
-                        vec![ui.button("Start for everyone", go(P::Start))],
-                        true,
-                    ));
-                }
-            }
-            Some(Role::Member(m)) => match m.me {
-                Have::Ready => box_items.push(said(
-                    if m.host_playing() {
-                        "Playing now."
-                    } else {
-                        "You have this. It'll play when the host starts it."
-                    },
-                    "good",
-                )),
-                Have::Downloading(_) => box_items.push(said(have_text(m.me), "warn")),
-                // (A phone can't get a trailer: there's no yt-dlp here.)
-                Have::Missing if e.episode == crate::app::TRAILER => box_items.push(said(
-                    "Trailers can only be played in a watch party on a computer. You can watch \
-                     this one from its page.",
-                    "warn",
-                )),
-                Have::Missing => {
-                    box_items.push(said(
-                        "You don't have this yet. Download it from its page.",
-                        "warn",
-                    ));
-                    if app.library.find(e.series).is_some() {
-                        box_items.push(buttons(
-                            vec![ui.button("Open page", Some(Action::OpenSeries(e.series)))],
-                            false,
-                        ));
-                    }
-                }
-            },
-            None => {}
-        }
-        for line in app.share_lines() {
-            box_items.push(said(line, "muted"));
-        }
-        boxed(box_items)
-    };
-    // What's read together: the host's place; who hasn't got it.
-    let reading = |ui: &mut Ui| -> Value {
-        let app = ui.app;
-        let host = matches!(app.party.role, Some(Role::Host(_)));
-        let mut box_items = vec![heading("Reading", None)];
-        match app.party_reading_label() {
-            None => box_items.push(said(
-                if host {
-                    "Nothing yet. Open a manga chapter or a novel, and everyone will follow \
-                     along."
-                } else {
-                    "Nothing yet. When the host opens something to read, you'll follow along."
-                },
-                "muted",
-            )),
-            Some(label) => {
-                box_items.push(text(label));
-                let without = app.party_reading_without();
-                if !without.is_empty() {
-                    box_items.push(said(
-                        format!(
-                            "Not available for {}. This is a saved chapter or volume, so everyone \
-                             needs a copy",
-                            without.join(", ")
-                        ),
-                        "warn",
-                    ));
-                }
-            }
-        }
-        let _ = ui;
-        boxed(box_items)
-    };
-    match &app.party.role {
-        None => {
-            items.push(said(
-                "Watch an episode together (everyone needs a copy), or read a manga or novel \
-                 together. The host controls playback and turns the pages for everyone.",
-                "muted",
-            ));
-            items.push(field(
-                ui,
-                "Your name",
-                &app.party_name(),
-                &app.settings.party_name,
-                false,
-                |app, v| app.party_action(P::SetName(v)),
-            ));
-            items.push(boxed(vec![
-                heading("Host a party", None),
-                said(
-                    "You'll get a code to send your friends. Then play an episode. It starts once \
-                     everyone has it.",
-                    "muted",
-                ),
-                buttons(
-                    vec![ui.button(
-                        if app.party.busy {
-                            "Starting…"
-                        } else {
-                            "Start a party"
-                        },
-                        (!app.party.busy).then_some(Action::Party(P::Host)),
-                    )],
-                    true,
-                ),
-            ]));
-            let code = app.party.code.clone();
-            let busy = app.party.busy;
-            items.push(boxed(vec![
-                heading("Join a party", None),
-                field(
-                    ui,
-                    "Party code",
-                    "4 letters and numbers",
-                    &code,
-                    false,
-                    |app, v| app.party_action(P::SetCode(v)),
-                ),
-                buttons(
-                    vec![ui.button(
-                        if busy { "Joining…" } else { "Join" },
-                        (!busy && !code.trim().is_empty()).then_some(Action::Party(P::Join)),
-                    )],
-                    true,
-                ),
-            ]));
-            if let Some(e) = &app.party.error {
-                items.push(said(e.clone(), "error"));
-            }
-        }
-        Some(Role::Host(h)) => {
-            let code = h.code.clone();
-            items.push(boxed(vec![
-                heading("Your party's code", None),
-                super::form::big_code(code),
-                said(
-                    "Share this code with your friends. Anyone with it can join under More › Watch \
-                     party.",
-                    "muted",
-                ),
-            ]));
-            items.push(watching(ui));
-            items.push(reading(ui));
-            items.push(people(ui));
-            items.push(buttons(
-                vec![ui.button("End the party", go(P::Leave))],
-                false,
-            ));
-        }
-        Some(Role::Member(m)) => {
-            let host = app.party_host_name().unwrap_or("the host".into());
-            let follow = !m.following && m.host_playing();
-            items.push(said(
-                format!(
-                    "You're in {host}'s party. Your player and reader follow theirs. If you \
-                     pause, {host} is asked to pause for everyone."
-                ),
-                "muted",
-            ));
-            if follow {
-                items.push(buttons(vec![ui.button("Watch along", go(P::Follow))], true));
-            }
-            if !m.read_following && m.reading.is_some() {
-                items.push(buttons(vec![ui.button("Read along", go(P::Follow))], true));
-            }
-            items.push(watching(ui));
-            items.push(reading(ui));
-            items.push(people(ui));
-            items.push(buttons(
-                vec![ui.button("Leave the party", go(P::Leave))],
-                false,
-            ));
-        }
-    }
     items
 }
 

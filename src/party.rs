@@ -3,12 +3,14 @@
 //!
 //! Members reach the host over iroh (it finds a way through home routers,
 //! through a relay if it must). Only the party's own small messages go that
-//! way: who's there, whether they have the episode, and where the host's
-//! player is. Never the video: everyone has the episode before it starts,
-//! and a member who's downloading it can get it from the party over
-//! BitTorrent (`party_seed`), never through iroh.
+//! way: who's there, what they say, what's queued, whether they have the
+//! episode, and where the host's player is. Never the video: everyone has
+//! the episode before it starts, and a member who's downloading it can get
+//! it from the party over BitTorrent (`party_seed`), never through iroh.
 //!
-//! Messages are JSON, a line each, on one QUIC stream per member.
+//! Messages are JSON, a line each, on one QUIC stream per member. Apps of
+//! different ages are in parties together: each end says which `VERSION`
+//! it is, is sent only what it knows, and passes over what it doesn't.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -25,6 +27,12 @@ use tokio::sync::mpsc;
 /// The protocol, in the connection's handshake (a different version doesn't
 /// connect).
 pub const ALPN: &[u8] = b"ichioshi/party/1";
+
+/// What this app knows how to say in a party: 1 added the chat and the
+/// queue. (An app from before versions says nothing: 0.)
+pub const VERSION: u32 = 1;
+/// The first version with the chat and the queue.
+pub const ROOM: u32 = 1;
 
 /// The longest message read.
 const MAX_LINE: u64 = 1 << 20;
@@ -160,6 +168,38 @@ pub struct Member {
     /// Whether they have what the party's reading.
     #[serde(default)]
     pub reads: Have,
+    /// Their app's (`VERSION`).
+    #[serde(default)]
+    pub version: u32,
+}
+
+/// A line of the party's chat.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Line {
+    /// Its number: later lines have higher ones.
+    pub id: u64,
+    /// Who said it (none: it's the party's news, "Mai joined").
+    pub from: Option<MemberId>,
+    /// Their name when they said it.
+    pub name: String,
+    pub text: String,
+    /// When (Unix time, by the host's clock).
+    pub at: u64,
+}
+
+/// An episode in the queue, or asked to be.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Queued {
+    pub id: u64,
+    pub episode: Episode,
+    /// Who added it, or asked to.
+    pub by: MemberId,
+    pub by_name: String,
+    /// Asked for: the host hasn't said yes yet.
+    pub asked: bool,
+    /// Who has it already, or is getting it (the rest don't).
+    #[serde(default)]
+    pub have: Vec<(MemberId, Have)>,
 }
 
 /// What the party's reading: the host's place in a manga's chapter (its
@@ -232,9 +272,11 @@ pub enum Ask {
 /// From the host to a member.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToMember {
-    /// You're in (as member `you`).
+    /// You're in (as member `you`); the host's app is this `VERSION`.
     Welcome {
         you: MemberId,
+        #[serde(default)]
+        version: u32,
     },
     Members(Vec<Member>),
     /// The episode chosen (none yet).
@@ -258,16 +300,34 @@ pub enum ToMember {
         nonce: u64,
         at: u64,
     },
+    /// Lines of the chat: what's been said so far when you join, then each
+    /// as it's said.
+    Chat(Vec<Line>),
+    /// What's queued, in order, and what's been asked for.
+    Queue(Vec<Queued>),
     /// The party's over.
     Ended(String),
+}
+
+impl ToMember {
+    /// The first version that knows it.
+    fn since(&self) -> u32 {
+        match self {
+            Self::Chat(_) | Self::Queue(_) => ROOM,
+            _ => 0,
+        }
+    }
 }
 
 /// From a member to the host.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToHost {
+    /// You, and which `VERSION` your app is.
     Hello {
         secret: [u8; 16],
         name: String,
+        #[serde(default)]
+        version: u32,
     },
     /// Whether you have an episode (the one chosen, unless it's just
     /// changed).
@@ -293,6 +353,24 @@ pub enum ToHost {
         to: MemberId,
         addrs: Vec<std::net::SocketAddr>,
     },
+    /// Something for the chat.
+    Say(String),
+    /// Episodes you'd like queued.
+    Request(Vec<Episode>),
+    /// You don't want one of those (by its number) after all.
+    TakeBack(u64),
+    /// Whether you have what's queued (by number): those that changed.
+    HaveQueued(Vec<(u64, Have)>),
+}
+
+impl ToHost {
+    /// The first version that knows it.
+    fn since(&self) -> u32 {
+        match self {
+            Self::Say(_) | Self::Request(_) | Self::TakeBack(_) | Self::HaveQueued(_) => ROOM,
+            _ => 0,
+        }
+    }
 }
 
 /// Tests stay on this machine (unless one says to use the relays).
@@ -396,36 +474,57 @@ async fn send_line<T: Serialize>(send: &mut SendStream, msg: &T) -> anyhow::Resu
     Ok(())
 }
 
-/// The next message (none: the stream ended).
+/// The next message (none: the stream ended). One this app doesn't know (a
+/// newer app's) is passed over.
 async fn read_line<T: for<'de> Deserialize<'de>>(
     recv: &mut BufReader<RecvStream>,
 ) -> anyhow::Result<Option<T>> {
-    let mut line = Vec::new();
-    let n = recv.take(MAX_LINE).read_until(b'\n', &mut line).await?;
-    if n == 0 {
-        return Ok(None);
+    loop {
+        let mut line = Vec::new();
+        let n = (&mut *recv)
+            .take(MAX_LINE)
+            .read_until(b'\n', &mut line)
+            .await?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if line.last() != Some(&b'\n') {
+            bail!("a message too long, or cut off");
+        }
+        match serde_json::from_slice(&line) {
+            Ok(msg) => return Ok(Some(msg)),
+            Err(e) if e.is_data() => tracing::debug!("a party message it doesn't know: {e}"),
+            Err(e) => return Err(e).context("a message it couldn't read"),
+        }
     }
-    if line.last() != Some(&b'\n') {
-        bail!("a message too long, or cut off");
-    }
-    Ok(Some(
-        serde_json::from_slice(&line).context("a message it couldn't read")?,
-    ))
 }
 
 /// What happens at the host's end.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HostEvent {
-    Joined { id: MemberId, name: String },
-    Said { id: MemberId, msg: ToHost },
-    Left { id: MemberId },
+    Joined {
+        id: MemberId,
+        name: String,
+        /// Their app's.
+        version: u32,
+    },
+    Said {
+        id: MemberId,
+        msg: ToHost,
+    },
+    Left {
+        id: MemberId,
+    },
 }
+
+/// Everyone who's joined: the way to each, and their app's version.
+type Members = Mutex<HashMap<MemberId, (mpsc::UnboundedSender<ToMember>, u32)>>;
 
 /// A party being hosted.
 pub struct Hosting {
     pub invite: Invite,
     endpoint: Endpoint,
-    members: Arc<Mutex<HashMap<MemberId, mpsc::UnboundedSender<ToMember>>>>,
+    members: Arc<Members>,
 }
 
 impl Hosting {
@@ -440,8 +539,7 @@ impl Hosting {
             // On a relay, and published, before the code's given out.
             let _ = tokio::time::timeout(Duration::from_secs(8), endpoint.online()).await;
         }
-        let members: Arc<Mutex<HashMap<MemberId, mpsc::UnboundedSender<ToMember>>>> =
-            Arc::default();
+        let members: Arc<Members> = Arc::default();
         let events = Arc::new(events);
         let next = Arc::new(AtomicU32::new(HOST + 1));
         let accepting = endpoint.clone();
@@ -464,15 +562,21 @@ impl Hosting {
         })
     }
 
+    /// Tell a member (one whose app doesn't know what: not).
     pub fn send(&self, to: MemberId, msg: ToMember) {
-        if let Some(tx) = self.members.lock().unwrap().get(&to) {
+        if let Some((tx, version)) = self.members.lock().unwrap().get(&to)
+            && *version >= msg.since()
+        {
             let _ = tx.send(msg);
         }
     }
 
+    /// Tell everyone (whose app knows what).
     pub fn send_all(&self, msg: ToMember) {
-        for tx in self.members.lock().unwrap().values() {
-            let _ = tx.send(msg.clone());
+        for (tx, version) in self.members.lock().unwrap().values() {
+            if *version >= msg.since() {
+                let _ = tx.send(msg.clone());
+            }
         }
     }
 
@@ -494,7 +598,7 @@ async fn serve(
     conn: Connection,
     secret: [u8; 16],
     next: &AtomicU32,
-    members: &Mutex<HashMap<MemberId, mpsc::UnboundedSender<ToMember>>>,
+    members: &Members,
     events: &(dyn Fn(HostEvent) + Send + Sync),
 ) -> anyhow::Result<()> {
     let (mut send, recv) = conn.accept_bi().await?;
@@ -502,8 +606,12 @@ async fn serve(
     let hello = tokio::time::timeout(Duration::from_secs(15), read_line::<ToHost>(&mut recv))
         .await
         .map_err(|_| anyhow!("said nothing"))??;
-    let name = match hello {
-        Some(ToHost::Hello { secret: s, name }) if same_secret(&s, &secret) => name,
+    let (name, version) = match hello {
+        Some(ToHost::Hello {
+            secret: s,
+            name,
+            version,
+        }) if same_secret(&s, &secret) => (name, version),
         _ => {
             conn.close(1u32.into(), b"not invited");
             bail!("wasn't invited");
@@ -511,11 +619,15 @@ async fn serve(
     };
     let id = next.fetch_add(1, Ordering::Relaxed);
     let (tx, mut rx) = mpsc::unbounded_channel::<ToMember>();
-    let _ = tx.send(ToMember::Welcome { you: id });
-    members.lock().unwrap().insert(id, tx.clone());
+    let _ = tx.send(ToMember::Welcome {
+        you: id,
+        version: VERSION,
+    });
+    members.lock().unwrap().insert(id, (tx.clone(), version));
     events(HostEvent::Joined {
         id,
         name: clean_name(&name),
+        version,
     });
     let writer = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
@@ -560,6 +672,39 @@ pub fn clean_name(name: &str) -> String {
     }
 }
 
+/// The longest line of chat (characters).
+pub const LINE_LEN: usize = 500;
+/// The longest title of something queued.
+const TITLE_LEN: usize = 200;
+
+/// Something said, as it's shown: one line, `LINE_LEN` at most (none:
+/// there's nothing in it).
+pub fn clean_text(text: &str) -> Option<String> {
+    one_line(text, LINE_LEN)
+}
+
+fn one_line(text: &str, len: usize) -> Option<String> {
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let text: String = text.trim().chars().take(len).collect();
+    (!text.is_empty()).then(|| text.trim_end().to_owned())
+}
+
+/// An episode someone asked for, as it's queued (none: not one that can
+/// be; a trailer can't).
+pub fn clean_request(e: Episode) -> Option<Episode> {
+    if e.series == 0 || e.episode == crate::app::TRAILER {
+        return None;
+    }
+    Some(Episode {
+        title: one_line(&e.title, TITLE_LEN)?,
+        trailer: None,
+        ..e
+    })
+}
+
 /// What happens at a member's end.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MemberEvent {
@@ -573,6 +718,8 @@ pub enum MemberEvent {
 /// In someone's party.
 pub struct Joined {
     pub you: MemberId,
+    /// The host's app's.
+    pub version: u32,
     endpoint: Endpoint,
     out: mpsc::UnboundedSender<ToHost>,
 }
@@ -617,11 +764,13 @@ impl Joined {
             &ToHost::Hello {
                 secret: invite.secret,
                 name: name.to_owned(),
+                version: VERSION,
             },
         )
         .await?;
-        let you = match tokio::time::timeout(Duration::from_secs(15), read_line(&mut recv)).await {
-            Ok(Ok(Some(ToMember::Welcome { you }))) => you,
+        let hello = tokio::time::timeout(Duration::from_secs(15), read_line(&mut recv)).await;
+        let (you, version) = match hello {
+            Ok(Ok(Some(ToMember::Welcome { you, version }))) => (you, version),
             Ok(Ok(Some(ToMember::Ended(why)))) => bail!("{why}"),
             Ok(Err(_) | Ok(None)) => bail!("the host refused the connection (the code may be old)"),
             Ok(Ok(Some(_))) => bail!("the host sent an unexpected response"),
@@ -680,11 +829,19 @@ impl Joined {
             };
             events(MemberEvent::Lost(why));
         });
-        Ok(Self { you, endpoint, out })
+        Ok(Self {
+            you,
+            version,
+            endpoint,
+            out,
+        })
     }
 
+    /// Tell the host (one whose app doesn't know what: not).
     pub fn send(&self, msg: ToHost) {
-        let _ = self.out.send(msg);
+        if self.version >= msg.since() {
+            let _ = self.out.send(msg);
+        }
     }
 
     pub async fn leave(self) {
@@ -845,7 +1002,8 @@ mod tests {
             ev,
             HostEvent::Joined {
                 id: 1,
-                name: "Mai".into()
+                name: "Mai".into(),
+                version: VERSION,
             }
         );
 
@@ -913,6 +1071,118 @@ mod tests {
             *e == MemberEvent::Lost("The host ended the party".into())
         })
         .await;
+    }
+
+    #[test]
+    fn what_is_said_and_asked_for_is_cleaned() {
+        assert_eq!(clean_text(" hello\r\nthere\t").unwrap(), "hello  there");
+        assert_eq!(clean_text(" \n"), None);
+        assert_eq!(clean_text(&"é".repeat(600)).unwrap().chars().count(), 500);
+        let asked = |series, episode, title: &str| Episode {
+            series,
+            episode,
+            title: title.into(),
+            trailer: Some(Default::default()),
+        };
+        let clean = clean_request(asked(5, 3, "Night\nTide")).unwrap();
+        assert_eq!((&*clean.title, clean.trailer), ("Night Tide", None));
+        for bad in [
+            asked(0, 3, "Night Tide"),
+            asked(5, crate::app::TRAILER, "Night Tide"),
+            asked(5, 3, " "),
+        ] {
+            assert_eq!(clean_request(bad), None);
+        }
+    }
+
+    /// Both ends of a connection to `invite`'s host, made by hand: what an
+    /// app from before versions says and reads.
+    async fn by_hand(invite: &Invite) -> (Endpoint, SendStream, BufReader<RecvStream>) {
+        let endpoint = endpoint(None, false).await.unwrap();
+        let host = EndpointAddr::new(invite.host_id());
+        let conn = endpoint.connect(host, ALPN).await.unwrap();
+        let (send, recv) = conn.open_bi().await.unwrap();
+        (endpoint, send, BufReader::new(recv))
+    }
+
+    /// An app from before the chat and the queue joins: it's told only what
+    /// it knows. A newer one's news is passed over, not a lost connection.
+    #[tokio::test]
+    async fn a_member_from_before_the_chat() {
+        let (host_got, host_events) = collect::<HostEvent>();
+        let hosting = Hosting::start(host_events).await.unwrap();
+        let (endpoint, mut send, mut recv) = by_hand(&hosting.invite).await;
+        let hello = serde_json::json!({
+            "Hello": {"secret": hosting.invite.secret, "name": "Mai"}
+        });
+        send_line(&mut send, &hello).await.unwrap();
+        let joined = HostEvent::Joined {
+            id: 1,
+            name: "Mai".into(),
+            version: 0,
+        };
+        until(&host_got, |e| *e == joined).await;
+        let new = serde_json::json!({"Wave": {"at": "everyone"}});
+        send_line(&mut send, &new).await.unwrap();
+        send_line(&mut send, &ToHost::Ask(Ask::Pause))
+            .await
+            .unwrap();
+        let asked = HostEvent::Said {
+            id: 1,
+            msg: ToHost::Ask(Ask::Pause),
+        };
+        until(&host_got, |e| *e == asked).await;
+
+        hosting.send(1, ToMember::Queue(Vec::new()));
+        hosting.send_all(ToMember::Chat(Vec::new()));
+        hosting.send_all(ToMember::Episode(None));
+        let first: serde_json::Value = read_line(&mut recv).await.unwrap().unwrap();
+        assert_eq!(first["Welcome"]["you"], 1);
+        let next: ToMember = read_line(&mut recv).await.unwrap().unwrap();
+        assert_eq!(next, ToMember::Episode(None));
+        endpoint.close().await;
+        hosting.end("Bye").await;
+    }
+
+    /// The other way: a host from before them isn't sent what it would
+    /// drop the connection for.
+    #[tokio::test]
+    async fn a_host_from_before_the_chat() {
+        let invite = Invite::random();
+        let host = endpoint(Some(invite.host_key()), true).await.unwrap();
+        local_lookup().add_endpoint_info(host.addr());
+        let accepting = host.clone();
+        let heard = tokio::spawn(async move {
+            let conn = accepting.accept().await.unwrap().await.unwrap();
+            let (mut send, recv) = conn.accept_bi().await.unwrap();
+            let mut recv = BufReader::new(recv);
+            let hello: ToHost = read_line(&mut recv).await.unwrap().unwrap();
+            assert!(matches!(
+                hello,
+                ToHost::Hello {
+                    version: VERSION,
+                    ..
+                }
+            ));
+            let welcome = serde_json::json!({"Welcome": {"you": 1}});
+            send_line(&mut send, &welcome).await.unwrap();
+            loop {
+                match read_line::<ToHost>(&mut recv).await.unwrap().unwrap() {
+                    ToHost::Ping { .. } => {}
+                    other => return other,
+                }
+            }
+        });
+        let (_got, events) = collect::<MemberEvent>();
+        let joined = Joined::join(&invite, "Mai", events).await.unwrap();
+        assert_eq!(joined.version, 0);
+        joined.send(ToHost::Say("hello".into()));
+        joined.send(ToHost::HaveQueued(Vec::new()));
+        joined.send(ToHost::Ask(Ask::Play));
+        assert_eq!(heard.await.unwrap(), ToHost::Ask(Ask::Play));
+        joined.leave().await;
+        local_lookup().remove_endpoint_info(host.id());
+        host.close().await;
     }
 
     /// Join a party by its code (by hand: `ICHIOSHI_PARTY_RELAY=1

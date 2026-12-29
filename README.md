@@ -120,14 +120,18 @@ Discover and Search; Downloads, Settings and the watch party are shared.
   score and progress update as you watch and read. VNDB signs in with a
   token of yours.
 - **Watches and reads together.** Start a watch party and give friends its
-  4-character code. When you play an episode, it starts for everyone once
-  they all have it, and their players follow yours: play, pause, seek and
-  speed. Only the host controls playback; a member's pause button asks
-  the host. Manga and novels work the same way, everyone's reader going
-  where the host is.
+  4-character code. Everyone waits in the same room: chat, see who's there,
+  and see what's up next. Members ask for episodes, the host adds them to
+  the queue, and everyone sees who has what, so they can download it
+  beforehand (automatically, if they like). An episode starts for everyone
+  once they all have it, and their players follow the host's: play, pause,
+  seek and speed. Only the host controls playback; a member's pause button
+  asks the host. Manga and novels work the same way, everyone's reader
+  going where the host is.
   - Members connect over [iroh](https://iroh.computer), through its public
     relays when a direct connection isn't possible. Only the party's own
-    small messages go that way, never video.
+    small messages (the chat's too) go that way, never video. The chat
+    isn't saved: it's gone once the party's over.
   - A member whose only way to download is BitTorrent can get the episode
     from members who already have it. This is the one time Ichioshi seeds:
     only to that member, on a port of its own that nothing announces, and

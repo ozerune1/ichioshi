@@ -57,6 +57,13 @@ icons! {
     PIP = "picture-in-picture-2";
 }
 
+/// The watch party's chat, as its button says: whether it's beside the
+/// player, and how many lines are new.
+pub(super) struct Chat {
+    pub open: bool,
+    pub unread: usize,
+}
+
 const WHITE: Color = Color::WHITE;
 const DIM: Color = Color {
     r: 1.0,
@@ -218,12 +225,12 @@ fn scrim(top: bool, height: f32) -> Element<'static, Message> {
 impl Player {
     pub fn view<'a>(
         &'a self,
-        next: Option<u32>,
-        prev: Option<u32>,
+        (next, prev): (Option<String>, Option<u32>),
         fullscreen: bool,
         settings: &crate::player::Settings,
         (prefs, own): (&crate::prefs::LangPrefs, bool),
         locked: bool,
+        chat: Option<Chat>,
     ) -> Element<'a, Message> {
         let picture = VideoPlayer::new(&self.video)
             .width(Fill)
@@ -254,7 +261,7 @@ impl Player {
         let mut layers: Vec<Element<'a, Message>> = vec![base.into()];
         if show {
             layers.push(column![scrim(true, 140.0), space::vertical(), scrim(false, 220.0)].into());
-            layers.push(self.top_bar());
+            layers.push(self.top_bar(chat));
         }
         // Subtitles (libass), drawn at the picture's size so they sit on it;
         // above the shading, under the controls.
@@ -283,15 +290,15 @@ impl Player {
         }
         // Out of the way while a panel is open (as Netflix does).
         if let Some(skip) = self
-            .skip_button(next, show)
+            .skip_button(next.is_some(), show)
             .filter(|_| self.panel.is_none())
         {
             layers.push(skip);
         }
         if self.ended
-            && let Some(n) = next
+            && let Some(next) = next.clone()
         {
-            layers.push(up_next(n));
+            layers.push(up_next(next));
         }
         if show {
             if let Some(panel) = self.panel {
@@ -314,7 +321,7 @@ impl Player {
                         }),
                 ));
             }
-            layers.push(self.controls(next, prev, fullscreen));
+            layers.push(self.controls(next.is_some(), prev.is_some(), fullscreen));
         }
         iced::widget::stack(layers).width(Fill).height(Fill).into()
     }
@@ -408,7 +415,7 @@ impl Player {
         iced::widget::stack(layers).width(Fill).height(Fill).into()
     }
 
-    fn top_bar<'a>(&'a self) -> Element<'a, Message> {
+    fn top_bar<'a>(&'a self, chat: Option<Chat>) -> Element<'a, Message> {
         let back = button(container(icon(&ARROW_LEFT, 20.0, bright())).center(40))
             .padding(0)
             .on_press(m(Msg::Back));
@@ -454,16 +461,23 @@ impl Player {
         if !trailer {
             bar = bar.push(discuss);
         }
+        // The watch party's chat, beside the player.
+        if let Some(chat) = chat {
+            let label = match (chat.open, chat.unread) {
+                (true, _) => "Hide chat".to_owned(),
+                (false, 0) => "Chat".to_owned(),
+                (false, n) => format!("Chat ({n})"),
+            };
+            let b = button(text(label).size(13).font(semi()).color(bright()))
+                .padding([8, 14])
+                .on_press(super::edit(|g| g.show_chat(!g.chat_open)));
+            bar = bar.push(over_picture(b, 0.1, 0.2));
+        }
         container(bar).padding([22, 28]).into()
     }
 
     /// The floating controls: volume, transport, tools; the timeline.
-    fn controls<'a>(
-        &'a self,
-        next: Option<u32>,
-        prev: Option<u32>,
-        fullscreen: bool,
-    ) -> Element<'a, Message> {
+    fn controls<'a>(&'a self, next: bool, prev: bool, fullscreen: bool) -> Element<'a, Message> {
         let muted = self.video.muted() || self.volume <= 0.0;
         let speaker = if muted {
             &*MUTED
@@ -487,11 +501,11 @@ impl Player {
         let playing = !(self.paused() || self.ended);
         let play = play_button(playing, 22.0, 52.0);
         let transport = row![
-            tool(&PREV, 18.0, prev.map(|_| Msg::Prev), false),
+            tool(&PREV, 18.0, prev.then_some(Msg::Prev), false),
             tool(&BACK10, 19.0, Some(Msg::SeekBy(-10.0)), false),
             play,
             tool(&FWD10, 19.0, Some(Msg::SeekBy(10.0)), false),
-            tool(&NEXT, 18.0, next.map(|_| Msg::Next), false),
+            tool(&NEXT, 18.0, next.then_some(Msg::Next), false),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
@@ -694,7 +708,7 @@ impl Player {
 
     /// "Skip opening" (and so on) when chapters say where it is; else
     /// 85 seconds, an opening's usual length.
-    fn skip_button<'a>(&'a self, next: Option<u32>, show: bool) -> Option<Element<'a, Message>> {
+    fn skip_button<'a>(&'a self, next: bool, show: bool) -> Option<Element<'a, Message>> {
         let named = self
             .chapters
             .iter()
@@ -704,7 +718,7 @@ impl Player {
                 let last = (end - self.duration()).abs() < 0.5;
                 match chapter.part {
                     Part::Opening => ("Skip opening", Msg::SkipPart),
-                    Part::Ending if last && next.is_some() => ("Next episode", Msg::Next),
+                    Part::Ending if last && next => ("Next episode", Msg::Next),
                     Part::Ending => ("Skip ending", Msg::SkipPart),
                     _ => return None,
                 }
@@ -1025,7 +1039,8 @@ fn speed_choices<'a>(speed: f64, locked: bool) -> Element<'a, Message> {
     }
 }
 
-fn up_next<'a>(n: u32) -> Element<'a, Message> {
+/// What's next (`next`: "Episode 4"), once this one's over.
+fn up_next<'a>(next: String) -> Element<'a, Message> {
     let c = if studio() {
         Color::BLACK
     } else {
@@ -1034,7 +1049,7 @@ fn up_next<'a>(n: u32) -> Element<'a, Message> {
     let b = button(
         row![
             icon(&PLAY, 16.0, c),
-            text(format!("Episode {n}")).size(17).font(bold()).color(c)
+            text(next).size(17).font(bold()).color(c)
         ]
         .spacing(10)
         .align_y(Alignment::Center),

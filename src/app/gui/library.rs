@@ -145,7 +145,11 @@ impl Gui {
             (
                 "◎",
                 "Watch party",
-                self.app.party_size().map(|n| n.to_string()),
+                // (How many are in it; or what's been said since you looked.)
+                match self.app.party_unread() {
+                    0 => self.app.party_size().map(|n| n.to_string()),
+                    n => Some(format!("{n} new")),
+                },
                 matches!(page, Page::Party),
                 edit(|g| {
                     g.app.cancel_listing();

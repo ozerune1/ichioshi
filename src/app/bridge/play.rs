@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use super::Core;
-use crate::app::App;
+use crate::app::party_ui::{PartyAction, PlayerCmd, Role, Watching};
 use crate::app::watching::episode_files;
+use crate::app::{App, Page};
 use crate::ddl::youtube;
 
 /// Play episode `episode` of series `id`: the UI gets "play" with where
@@ -77,9 +78,7 @@ fn open(
     let paused = party.is_some_and(|(_, playing, _)| !playing);
     let speed = party.and_then(|(_, _, speed)| speed);
     // Following the host's player, only the host controls it.
-    let role = if party.is_some()
-        && !matches!(app.party.role, Some(crate::app::party_ui::Role::Host(_)))
-    {
+    let role = if party.is_some() && !matches!(app.party.role, Some(Role::Host(_))) {
         "member"
     } else {
         ""
@@ -100,7 +99,8 @@ fn open(
     let slang = prefs.subtitles.as_deref().map(mpv_lang).unwrap_or_default();
     let p = &app.settings.player;
     let (skip_openings, skip_endings) = (p.skip_openings, p.skip_endings);
-    let next = neighbour(app, id, episode, true);
+    // (What's queued in your watch party comes first.)
+    let next = app.party_up_next().is_some() || neighbour(app, id, episode, true).is_some();
     let prev = neighbour(app, id, episode, false);
     // AniSkip's marks of where its opening and ending are (by its
     // MyAnimeList ID), for the player to skip by when the file doesn't
@@ -127,7 +127,7 @@ fn open(
                 "slang": slang,
                 "skipOpenings": skip_openings,
                 "skipEndings": skip_endings,
-                "hasNext": next.is_some(),
+                "hasNext": next,
                 "hasPrev": prev.is_some(),
                 "party": role,
                 "paused": paused,
@@ -365,7 +365,9 @@ impl Styles {
 }
 
 /// How far the player got with an episode; then the next or previous one
-/// (`then`: "next", "prev", or "auto": it ended, and autoplay's on).
+/// (`then`: "next", "prev", or "auto": it ended, and there's another, if
+/// autoplay's on). `ended`: it was played to its end.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn played(
     app: &mut App,
     core: &mut Core,
@@ -374,11 +376,22 @@ pub(super) fn played(
     position: f64,
     duration: f64,
     then: Option<&str>,
+    ended: bool,
 ) {
     if duration > 0.0 {
         let done = position >= duration * 0.9;
         app.save_watch(id, episode, position, duration, done);
     }
+    let ended = ended || then == Some("auto");
+    let on = then == Some("next") || (ended && app.settings.player.autoplay);
+    // In your watch party, what's queued is next (it may have been queued
+    // while this played: the player didn't know). It's waited for in the
+    // waiting room, if someone hasn't got it yet.
+    if let Some(id) = app.party_up_next().map(|q| q.id).filter(|_| on) {
+        app.party_action(PartyAction::StartQueued(id));
+        return to_party(app);
+    }
+    let partys = (app.party_episode()).is_some_and(|e| (e.series, e.episode) == (id, episode));
     let go = match then {
         Some("next") => neighbour(app, id, episode, true),
         Some("prev") => neighbour(app, id, episode, false),
@@ -388,6 +401,17 @@ pub(super) fn played(
     if let Some(n) = go {
         play(app, core, id, n);
     }
+    // Over, with nothing after it, or the next one waits for someone.
+    let waits = matches!(&app.party.role, Some(Role::Host(h)) if h.starting);
+    if partys && (waits || (ended && go.is_none())) {
+        to_party(app);
+    }
+}
+
+/// Back to the watch party's waiting room.
+fn to_party(app: &mut App) {
+    app.cancel_listing();
+    app.page = Page::Party;
 }
 
 /// The next (or previous) episode there is to play: on disk, or on
@@ -481,7 +505,6 @@ fn mpv_lang(code: &str) -> String {
 /// what it's to do ("control", for "partyControl"). `active`: there's a
 /// party (else it's asked less often).
 pub(super) fn party_poll(app: &mut App, core: &mut Core, player: Option<Value>) -> Value {
-    use crate::app::party_ui::{PartyAction, PlayerCmd, Watching};
     let watching = player
         .as_ref()
         .filter(|p| p["open"] == true)
@@ -501,7 +524,14 @@ pub(super) fn party_poll(app: &mut App, core: &mut Core, player: Option<Value>) 
         };
         app.party_action(PartyAction::Ask(ask));
     }
-    let control = match app.party_player(watching) {
+    // The chat's lines and the party's news, over the player if it's open
+    // (else the app's page says them); the chat isn't on screen then.
+    super::party::look(app, watching.is_some());
+    // (The last few, if they came all at once.)
+    let mut notes = app.party_notes();
+    notes.drain(..notes.len().saturating_sub(3));
+    let say = (watching.is_some() && !notes.is_empty()).then(|| notes.join("\n"));
+    let mut control = match app.party_player(watching) {
         Some(PlayerCmd::Open {
             series,
             episode,
@@ -540,8 +570,17 @@ pub(super) fn party_poll(app: &mut App, core: &mut Core, player: Option<Value>) 
         Some(PlayerCmd::Speed(speed)) => json!({"speed": speed}),
         Some(PlayerCmd::Pause) => json!({"paused": true}),
         Some(PlayerCmd::Play) => json!({"paused": false}),
-        Some(PlayerCmd::Close) => json!({"close": true}),
+        Some(PlayerCmd::Close) => {
+            to_party(app);
+            json!({"close": true})
+        }
         None => Value::Null,
     };
+    if let Some(say) = say {
+        if control.is_null() {
+            control = json!({});
+        }
+        control["say"] = json!(say);
+    }
     json!({"active": app.party.role.is_some(), "control": control})
 }

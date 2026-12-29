@@ -10,6 +10,7 @@ use iced::{Alignment, Background, Color, Element, Fill, Length, gradient};
 use super::library::{change, rule};
 use super::{Gui, Message, act, edit, nav};
 use crate::app::library_ui::{Coverage, EpisodeRow as Episode};
+use crate::app::party_ui::PartyAction;
 use crate::app::watching::{PlayerAction, clock, up_next};
 use crate::app::{
     Action, AnimePage, MAX_NYAA_ROWS, NyaaSearch, Page, chosen_release, fmt_bytes,
@@ -675,6 +676,14 @@ impl Gui {
                 ));
             }
         }
+        // In a watch party: what you haven't seen, queued.
+        let unseen: Vec<u32> = (episodes.iter())
+            .filter(|e| (e.out || e.here()) && !self.app.episode_seen(id, e.n))
+            .map(|e| e.n)
+            .collect();
+        if let Some((label, queue)) = self.app.queue_all(id, &unseen) {
+            tools = tools.push(small(label, Some(act(queue))));
+        }
         // A phone's: the tools under the title.
         let header: Element<'_, Message> = if compact() {
             column![
@@ -1029,6 +1038,18 @@ impl Gui {
             Some((w, r)) => (w, r),
             None => (space().width(0).into(), space().width(0).into()),
         };
+        // In a watch party: queued, to be watched in it.
+        let queue: Element<'_, Message> = match self.app.queue_button(id, n) {
+            Some((label, true)) => {
+                let add = PartyAction::Add(vec![(id, n)]);
+                with_tip(
+                    small(label, Some(act(Action::Party(add)))),
+                    "Add this to your watch party's queue (its host chooses what's added)".into(),
+                )
+            }
+            Some((label, false)) => text(label).size(12).color(faint()).into(),
+            None => space().width(0).into(),
+        };
         // (With a controller: its name plays it, beside its buttons.)
         let play = act(Action::Player(PlayerAction::Play { id, episode: n }));
         let middle: Element<'_, Message> = container(middle).width(Fill).into();
@@ -1043,7 +1064,7 @@ impl Gui {
                 row![watch, seen, number, middle, score]
                     .spacing(10)
                     .align_y(Alignment::Center),
-                row![airs, discuss, releases, right]
+                row![airs, queue, discuss, releases, right]
                     .spacing(10)
                     .align_y(Alignment::Center)
                     .wrap()
@@ -1053,7 +1074,7 @@ impl Gui {
             .into()
         } else {
             row![
-                watch, seen, number, middle, score, airs, discuss, releases, right
+                watch, seen, number, middle, score, airs, queue, discuss, releases, right
             ]
             .spacing(16)
             .align_y(Alignment::Center)

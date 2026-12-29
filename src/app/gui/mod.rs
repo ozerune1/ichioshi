@@ -360,6 +360,8 @@ pub(super) struct Gui {
     /// Where the next episode opened starts, whether it plays, and at
     /// what speed (the party's player, not where you left it).
     party_start: Option<(Option<f64>, bool, Option<f64>)>,
+    /// The watch party's chat is open beside the player.
+    chat_open: bool,
     /// The speed you play at (this session's: each episode starts at it).
     speed: f64,
     /// The main window, and the player's picture-in-picture one.
@@ -414,6 +416,7 @@ impl Gui {
             copy: None,
             note_since: None,
             party_start: None,
+            chat_open: false,
             speed: 1.0,
             main_window: None,
             pip: None,
@@ -814,7 +817,13 @@ impl Gui {
                 self.save_progress();
             }
         }
-        // The watch party: what this player's doing, and what it's to do.
+        // The watch party: its chat read, if it's on screen; what this
+        // player's doing, and what it's to do.
+        let looking = self.chat_shown();
+        self.app.party_look(looking);
+        if self.chat_open && !self.app.party_has_room() {
+            self.show_chat(false);
+        }
         let watching = self
             .player
             .as_ref()
@@ -857,7 +866,7 @@ impl Gui {
         // are bigger, its pixels the same.)
         let (size, scale) = match &self.pip {
             Some(pip) => (pip.size, pip.scale),
-            None => (self.window, self.scale * self.pad.scale),
+            None => (self.player_size(), self.scale * self.pad.scale),
         };
         let px = (
             (size.width * scale).round() as u32,
@@ -868,6 +877,39 @@ impl Gui {
             p.scale = scale;
             p.draw_subs(None);
         }
+    }
+
+    /// The player's part of the main window: all of it, but for the watch
+    /// party's chat beside it (a phone's: under it).
+    fn player_size(&self) -> iced::Size {
+        let mut size = self.window;
+        if self.chat_open && self.app.party_has_room() {
+            match style::compact() {
+                true => size.height = (size.height - party::CHAT_BOX).max(1.0),
+                false => size.width = (size.width - party::CHAT).max(1.0),
+            }
+        }
+        size
+    }
+
+    /// The watch party's chat, beside the player (or not).
+    fn show_chat(&mut self, open: bool) {
+        self.chat_open = open;
+        self.size_player();
+    }
+
+    /// Whether the watch party's chat is on screen: beside the player, or
+    /// on the party's page.
+    fn chat_shown(&self) -> bool {
+        if !self.app.party_has_room() {
+            return false;
+        }
+        if self.player.is_some() && self.pip.is_none() {
+            return self.chat_open;
+        }
+        matches!(self.app.page, Page::Party)
+            && self.app.reader.novel.is_none()
+            && self.app.reader.reading.is_none()
     }
 
     /// Remember how far the episode playing got; a newly finished one goes
@@ -901,6 +943,42 @@ impl Gui {
             return Task::batch([pip, self.set_fullscreen(false)]);
         }
         pip
+    }
+
+    /// What's played after the one playing, as the player says it: what's
+    /// queued in your watch party, else its series' next episode.
+    fn next_label(&self) -> Option<String> {
+        let p = self.player.as_ref()?;
+        if let Some(q) = self.app.party_up_next() {
+            return Some(match q.episode.series == p.series {
+                true => format!("Episode {}", q.episode.episode),
+                false => self.app.episode_label(&q.episode),
+            });
+        }
+        (self.neighbour(true)).map(|n| format!("Episode {n}"))
+    }
+
+    /// Play what's after the one playing (none: there's nothing).
+    fn play_next(&mut self) -> Option<Task<Message>> {
+        // (The party starts it, once everyone has it.)
+        if let Some(id) = self.app.party_up_next().map(|q| q.id) {
+            let start = crate::app::party_ui::PartyAction::StartQueued(id);
+            self.app.perform(Action::Party(start));
+            return Some(Task::none());
+        }
+        let id = self.player.as_ref()?.series;
+        let next = self.neighbour(true)?;
+        Some(self.play(id, next))
+    }
+
+    /// Close the player, for the watch party: back to its waiting room.
+    fn back_to_party(&mut self) -> Task<Message> {
+        // (In its own window: the page you're on stays.)
+        if self.pip.is_none() {
+            self.app.cancel_listing();
+            self.app.page = Page::Party;
+        }
+        self.close_player()
     }
 
     /// The next (or previous) episode of the one playing, on disk (or in
@@ -1679,16 +1757,14 @@ impl Gui {
                 }
                 Task::none()
             }
-            Msg::Next | Msg::Prev => {
-                let forward = matches!(msg, Msg::Next);
-                match (
-                    self.neighbour(forward),
-                    self.player.as_ref().map(|p| p.series),
-                ) {
-                    (Some(ep), Some(id)) => self.play(id, ep),
-                    _ => Task::none(),
-                }
-            }
+            Msg::Next => self.play_next().unwrap_or_else(Task::none),
+            Msg::Prev => match (
+                self.neighbour(false),
+                self.player.as_ref().map(|p| p.series),
+            ) {
+                (Some(ep), Some(id)) => self.play(id, ep),
+                _ => Task::none(),
+            },
             Msg::Ended => {
                 // Once (the widget and the tick may both see it).
                 match &mut self.player {
@@ -1697,10 +1773,14 @@ impl Gui {
                 }
                 self.save_progress();
                 if self.app.settings.player.autoplay
-                    && let (Some(ep), Some(id)) =
-                        (self.neighbour(true), self.player.as_ref().map(|p| p.series))
+                    && let Some(task) = self.play_next()
                 {
-                    return self.play(id, ep);
+                    return task;
+                }
+                // Your party, with nothing more to watch: everyone's back
+                // in its waiting room, to choose.
+                if self.app.party_hosting() && self.next_label().is_none() {
+                    return self.back_to_party();
                 }
                 Task::none()
             }
@@ -1778,7 +1858,7 @@ impl Gui {
                 }
                 Task::none()
             }
-            PlayerCmd::Close => self.player_message(player::Msg::Back),
+            PlayerCmd::Close => self.back_to_party(),
         }
     }
 
@@ -1836,6 +1916,14 @@ impl Gui {
             Key::Character("m") => Msg::Mute,
             Key::Character("f") => Msg::Fullscreen,
             Key::Character("i") => Msg::Pip,
+            // The watch party's chat, to type in it right away.
+            Key::Character("c") if self.app.party_has_room() => {
+                self.show_chat(!self.chat_open);
+                return match self.chat_open {
+                    true => iced::widget::operation::focus(party::TYPED),
+                    false => Task::none(),
+                };
+            }
             Key::Character("s") => Msg::SkipPart,
             Key::Character("n") => Msg::Next,
             Key::Character("p") => Msg::Prev,
@@ -1906,17 +1994,29 @@ impl Gui {
                 .library
                 .find(p.series)
                 .and_then(|s| s.prefs.as_ref());
+            let room = self.app.party_has_room();
             let view = p.view(
-                self.neighbour(true),
-                self.neighbour(false),
+                (self.next_label(), self.neighbour(false)),
                 self.fullscreen,
                 &self.app.settings.player,
                 (own.unwrap_or(&self.app.settings.prefs), own.is_some()),
                 self.app.party_locked(),
+                room.then(|| player_view::Chat {
+                    open: self.chat_open,
+                    unread: self.app.party_unread(),
+                }),
             );
             let view = match self.player_hints() {
                 Some(hints) => stack![view, hints].into(),
                 None => view,
+            };
+            // The party's chat beside it (a phone's: under it).
+            let chat = (room && self.chat_open)
+                .then(|| self.chat_panel(Some(edit(|g| g.show_chat(false)))));
+            let view = match (chat, style::compact()) {
+                (None, _) => view,
+                (Some(chat), true) => iced::widget::column![view, chat].into(),
+                (Some(chat), false) => row![view, chat].into(),
             };
             let view = self.chooser(view);
             return self.with_note(match &self.app.discussion {
@@ -2072,8 +2172,13 @@ impl Gui {
             ]
             .into();
         }
-        // (Over the controller UI's hints.)
+        // (Over the controller UI's hints; clear of the party's chat, where
+        // it's typed.)
         let bottom = if self.controller_ui() { 64.0 } else { 20.0 };
+        let beside = match self.player.is_some() && self.pip.is_none() {
+            true => self.chat_shown(),
+            false => self.chat_shown() && self.chat_beside(),
+        };
         stack![
             page,
             container(container(toast).max_width(560))
@@ -2083,7 +2188,7 @@ impl Gui {
                 .align_y(Alignment::End)
                 .padding(iced::Padding {
                     top: 20.0,
-                    right: 20.0,
+                    right: if beside { 20.0 + party::CHAT } else { 20.0 },
                     bottom,
                     left: 20.0,
                 })

@@ -435,6 +435,7 @@ fn play_now(app: tauri::AppHandle, bridge: Bridge, request: serde_json::Value) {
             "position": r["position"].as_f64().unwrap_or(0.0),
             "duration": r["duration"].as_f64().unwrap_or(0.0),
             "then": r["then"],
+            "ended": r["ended"] == true,
         });
         if let Ok(c) = serde_json::from_value::<Command>(played) {
             let _ = bridge.command(c).await;
