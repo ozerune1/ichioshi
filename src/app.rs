@@ -43,6 +43,7 @@ mod handover;
 mod import_ui;
 mod kept_play;
 mod library_ui;
+mod list_changes;
 mod manage_ui;
 mod manga_ui;
 mod nhentai_ui;
@@ -769,6 +770,10 @@ enum DeleteTarget {
     /// Everything something has here, from the Storage page (it stays in
     /// its library).
     Stored(storage_ui::Held),
+    /// A title's entries on your AniList and MyAnimeList lists.
+    Listed(u64),
+    /// The other list's entries, replaced with this one's where they differ.
+    ListCopies(crate::tracking::Service),
 }
 
 enum EngineState {

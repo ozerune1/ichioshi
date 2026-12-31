@@ -4,6 +4,7 @@
   import Button from "../lib/Button.svelte";
   import Poster from "../lib/Poster.svelte";
   import LibrarySwitch from "../lib/LibrarySwitch.svelte";
+  import ListTrouble from "../lib/ListTrouble.svelte";
   import { press } from "../lib/api";
 
   let { page }: { page: any } = $props();
@@ -61,6 +62,7 @@
 
 <div class="page">
   <LibrarySwitch to_calendar={page.to_calendar} />
+  <ListTrouble trouble={page.trouble} />
   <p class="muted small">{page.summary}</p>
   {#if !page.series.length}
     <div class="empty">

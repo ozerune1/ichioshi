@@ -3,14 +3,16 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Endpoints, Entry, SignedOut, Status, callback};
+use super::queue::{Fields, Kept};
+use super::{About, Endpoints, Entry, Listing, Service, SignedOut, SiteError, Status, callback};
+use crate::media::MediaKind;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct User {
@@ -218,10 +220,11 @@ impl Session {
         Ok(d.viewer)
     }
 
-    /// The whole anime (or manga) list, by AniList ID.
-    pub async fn list(&self, kind: crate::media::MediaKind) -> Result<HashMap<u64, Entry>> {
+    /// The whole anime (or manga) list, by AniList ID, and what's on it.
+    pub async fn list(&self, kind: MediaKind) -> Result<Listing> {
         const QUERY: &str = "query ($user: Int, $chunk: Int, $type: MediaType) { MediaListCollection(userId: $user, type: $type, chunk: $chunk, perChunk: 500) \
-            { hasNextChunk lists { entries { mediaId status progress progressVolumes score(format: POINT_10_DECIMAL) } } } }";
+            { hasNextChunk lists { entries { mediaId status progress progressVolumes score(format: POINT_10_DECIMAL) \
+            media { idMal isAdult episodes chapters title { romaji english } } } } } }";
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Collection {
@@ -233,14 +236,35 @@ impl Session {
         #[derive(Deserialize)]
         struct List {
             #[serde(default)]
-            entries: Vec<RawEntry>,
+            entries: Vec<Item>,
+        }
+        #[derive(Deserialize)]
+        struct Item {
+            #[serde(flatten)]
+            entry: RawEntry,
+            media: Option<Media>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Media {
+            id_mal: Option<u64>,
+            #[serde(default)]
+            is_adult: Option<bool>,
+            episodes: Option<u32>,
+            chapters: Option<u32>,
+            title: Option<Title>,
+        }
+        #[derive(Deserialize)]
+        struct Title {
+            romaji: Option<String>,
+            english: Option<String>,
         }
         #[derive(Deserialize)]
         struct Data {
             #[serde(rename = "MediaListCollection")]
             collection: Collection,
         }
-        let mut out = HashMap::new();
+        let mut out = Listing::default();
         for chunk in 1..=200 {
             let d: Data = crate::net::retrying(|| {
                 self.graphql(
@@ -249,9 +273,22 @@ impl Session {
                 )
             })
             .await?;
-            for e in d.collection.lists.iter().flat_map(|l| &l.entries) {
-                if let (Some(id), Some(entry)) = (e.media_id, e.entry()) {
-                    out.insert(id, entry);
+            for item in d.collection.lists.into_iter().flat_map(|l| l.entries) {
+                let (Some(id), Some(entry)) = (item.entry.media_id, item.entry.entry()) else {
+                    continue;
+                };
+                out.entries.insert(id, entry);
+                if let Some(m) = item.media {
+                    let title = m.title.and_then(|t| t.english.or(t.romaji));
+                    out.about.insert(
+                        id,
+                        About {
+                            title: title.unwrap_or_default(),
+                            episodes: m.episodes.or(m.chapters),
+                            mal: m.id_mal,
+                            adult: m.is_adult.unwrap_or(false),
+                        },
+                    );
                 }
             }
             if !d.collection.has_next_chunk {
@@ -261,8 +298,10 @@ impl Session {
         Ok(out)
     }
 
-    /// Save an entry (adding the anime to the list if it isn't on it).
-    pub async fn save(&self, media_id: u64, e: &Entry) -> Result<Entry> {
+    /// Save what changed of an entry (adding the title to the list if it
+    /// isn't on it): the entry as AniList has it now.
+    pub async fn save(&self, kind: MediaKind, media_id: u64, f: &Fields) -> Result<Entry> {
+        // (Variables left out are left as they are.)
         const MUTATION: &str = "mutation ($media: Int, $status: MediaListStatus, $score: Int, $progress: Int, \
             $volumes: Int) { SaveMediaListEntry(mediaId: $media, status: $status, scoreRaw: $score, \
             progress: $progress, progressVolumes: $volumes) \
@@ -272,21 +311,86 @@ impl Session {
             #[serde(rename = "SaveMediaListEntry")]
             saved: RawEntry,
         }
-        let mut vars = json!({
-            "media": media_id,
-            "status": status_name(e.status),
-            "score": (e.score * 10.0).round() as i64,
-            "progress": e.progress,
-        });
-        // A manga's volumes read (left out, AniList keeps what it has).
-        if e.volumes > 0 {
-            vars["volumes"] = json!(e.volumes);
+        let mut vars = json!({ "media": media_id });
+        if let Some(s) = f.status {
+            vars["status"] = json!(status_name(s));
+        }
+        if let Some(s) = f.score {
+            vars["score"] = json!((s * 10.0).round() as i64);
+        }
+        if let Some(n) = f.progress {
+            vars["progress"] = json!(n);
+        }
+        if let Some(n) = f.volumes {
+            vars["volumes"] = json!(n);
         }
         let d: Data = self.graphql(MUTATION, vars).await?;
-        d.saved
+        let entry = d
+            .saved
             .entry()
-            .ok_or_else(|| anyhow!("AniList didn't confirm what it saved"))
+            .ok_or_else(|| anyhow!("AniList didn't confirm the change"))?;
+        match f.missed(&entry, kind) {
+            Some(says) => Err(Kept {
+                service: Service::AniList,
+                entry,
+                says,
+            }
+            .into()),
+            None => Ok(entry),
+        }
     }
+
+    /// Take a title off the list (fine if it isn't on it).
+    pub async fn remove(&self, media_id: u64) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Id {
+            id: u64,
+        }
+        #[derive(Deserialize)]
+        struct Found {
+            #[serde(rename = "MediaList")]
+            entry: Option<Id>,
+        }
+        #[derive(Deserialize)]
+        struct Deleted {
+            deleted: Option<bool>,
+        }
+        #[derive(Deserialize)]
+        struct Done {
+            #[serde(rename = "DeleteMediaListEntry")]
+            done: Option<Deleted>,
+        }
+        // Entries are deleted by their own ID, not the title's.
+        let found: Result<Found> = self
+            .graphql(
+                "query ($user: Int, $media: Int) { MediaList(userId: $user, mediaId: $media) { id } }",
+                json!({"user": self.user_id, "media": media_id}),
+            )
+            .await;
+        let id = match found {
+            Ok(Found { entry: Some(e) }) => e.id,
+            Ok(Found { entry: None }) => return Ok(()),
+            Err(e) if not_found(&e) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let done: Result<Done> = self
+            .graphql(
+                "mutation ($id: Int) { DeleteMediaListEntry(id: $id) { deleted } }",
+                json!({ "id": id }),
+            )
+            .await;
+        match done {
+            Ok(d) if d.done.as_ref().and_then(|d| d.deleted) == Some(true) => Ok(()),
+            Ok(_) => Err(anyhow!("AniList didn't confirm the change")),
+            Err(e) if not_found(&e) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+fn not_found(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<SiteError>()
+        .is_some_and(|e| e.status == 404)
 }
 
 /// MyAnimeList's IDs for AniList's (no sign-in needed).
@@ -338,13 +442,25 @@ async fn graphql<T: DeserializeOwned>(
     }
     let resp = req.send().await.context("couldn't reach AniList")?;
     let status = resp.status();
+    let failed = |said: String, wait| SiteError {
+        service: Service::AniList,
+        status: status.as_u16(),
+        said,
+        wait,
+    };
+    let wait = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok()?.parse().ok())
+        .map(Duration::from_secs);
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        bail!("AniList is busy; try again in a minute");
+        return Err(failed(String::new(), Some(wait.unwrap_or(Duration::from_secs(60)))).into());
     }
-    let body: Value = resp
-        .json()
-        .await
-        .with_context(|| format!("AniList returned HTTP {status}"))?;
+    let body: Value = match resp.json().await {
+        Ok(b) => b,
+        Err(_) if !status.is_success() => return Err(failed(String::new(), wait).into()),
+        Err(e) => return Err(e).context("unexpected response from AniList"),
+    };
     let errors: Vec<&str> = body
         .get("errors")
         .and_then(Value::as_array)
@@ -361,11 +477,8 @@ async fn graphql<T: DeserializeOwned>(
     if status == reqwest::StatusCode::UNAUTHORIZED || (token.is_some() && auth) {
         return Err(SignedOut.into());
     }
-    if !errors.is_empty() {
-        bail!("AniList: {}", errors.join("; "));
-    }
-    if !status.is_success() {
-        bail!("AniList returned HTTP {status}");
+    if !errors.is_empty() || !status.is_success() {
+        return Err(failed(errors.join("; "), wait).into());
     }
     serde_json::from_value(body.get("data").cloned().unwrap_or(Value::Null))
         .context("unexpected response from AniList")

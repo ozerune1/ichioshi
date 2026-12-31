@@ -18,13 +18,21 @@ use super::style::*;
 use super::tiles::{self, Next, Poster};
 
 /// A list status to pick (or "Add to list"), named for its kind ("Plan
-/// to read").
+/// to read"); or taking it off the lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct StatusChoice(pub Option<Status>, pub MediaKind);
+pub(super) enum StatusChoice {
+    Add,
+    Is(Status, MediaKind),
+    Remove(&'static str),
+}
 
 impl std::fmt::Display for StatusChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0.map_or("Add to list", |s| s.label(self.1)))
+        f.write_str(match self {
+            Self::Add => "Add to list",
+            Self::Is(s, kind) => s.label(*kind),
+            Self::Remove(label) => label,
+        })
     }
 }
 
@@ -749,7 +757,51 @@ impl Gui {
             MediaKind::Manga | MediaKind::Novel => self.manga_library_page(),
             MediaKind::Anime => self.anime_library_page(),
         };
+        let library = match self.list_trouble_line() {
+            Some(line) if self.app.kind() != MediaKind::VisualNovel => {
+                let margin = iced::Padding {
+                    top: 12.0,
+                    right: side(),
+                    bottom: 0.0,
+                    left: side(),
+                };
+                column![container(line).padding(margin).width(Fill), library].into()
+            }
+            _ => library,
+        };
         self.under_library_switch(library, false)
+    }
+
+    /// Changes that haven't got to your lists: what's wrong, and trying
+    /// again.
+    fn list_trouble_line(&self) -> Option<Element<'_, Message>> {
+        let said = self.app.list_trouble()?;
+        let buttons = row![
+            small(
+                "Try again",
+                Some(act(Action::Tracking(
+                    crate::app::tracking_ui::TrackingAction::Retry(None)
+                )))
+            ),
+            link(
+                "Details",
+                Some(edit(|g| {
+                    g.app.page = Page::Settings;
+                    g.settings_section = Some(super::phone::Section::Lists);
+                }))
+            ),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        let said = text(format!("⚠ {said}")).size(13).color(gold());
+        Some(if compact() {
+            column![said, buttons].spacing(8).into()
+        } else {
+            row![said, buttons]
+                .spacing(14)
+                .align_y(Alignment::Center)
+                .into()
+        })
     }
 
     fn anime_library_page(&self) -> Element<'_, Message> {
@@ -1201,15 +1253,20 @@ impl Gui {
         let kind = self.app.kind_of(id);
         let shown = t.shown_of(kind, id);
         let ready = !t.pending_of(kind, id);
+        // (A page has a button for taking it off.)
+        let removal = self.app.list_removal(id).filter(|_| compact);
         let statuses: Vec<StatusChoice> = Status::ALL
             .into_iter()
-            .map(|s| StatusChoice(Some(s), kind))
+            .map(|s| StatusChoice::Is(s, kind))
+            .chain(removal.iter().map(|(label, _)| StatusChoice::Remove(label)))
             .collect();
-        let pick = move |c: StatusChoice| match c.0 {
-            Some(s) if ready => change(id, Change::Status(s)),
+        let removal = removal.map(|(_, action)| act(Action::Tracking(action)));
+        let pick = move |c: StatusChoice| match (c, &removal) {
+            (StatusChoice::Is(s, _), _) if ready => change(id, Change::Status(s)),
+            (StatusChoice::Remove(_), Some(m)) => m.clone(),
             _ => Message::Wake,
         };
-        let now = StatusChoice(shown.map(|e| e.status), kind);
+        let now = shown.map_or(StatusChoice::Add, |e| StatusChoice::Is(e.status, kind));
         let status_choices = statuses.iter().map(|c| (c.to_string(), pick(*c))).collect();
         let status_now = statuses.iter().position(|c| *c == now);
         let status = iced::widget::pick_list(statuses, Some(now), pick)

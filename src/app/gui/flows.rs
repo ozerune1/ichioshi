@@ -2809,7 +2809,7 @@ fn tracks_lists_on_anilist_and_mal() {
                     body["query"].as_str().unwrap().to_owned(),
                     body["variables"].clone(),
                 );
-                if q.contains("idMal") {
+                if q.contains("idMal") && !q.contains("MediaListCollection") {
                     return reply(
                         200,
                         json!({"data": {"Page": {"media": [{"id": 1, "idMal": 52991}]}}}),
@@ -2826,13 +2826,21 @@ fn tracks_lists_on_anilist_and_mal() {
                             "score": 7.5}]}]}}}),
                     )
                 } else {
-                    log.lock().unwrap().anilist_saves.push(vars.clone());
-                    let score = vars["score"].as_f64().unwrap() / 10.0;
+                    let mut sites = log.lock().unwrap();
+                    sites.anilist_saves.push(vars.clone());
+                    // (What isn't sent stays.)
+                    let last = |k: &str, before: Value| {
+                        (sites.anilist_saves.iter().rev())
+                            .map(|v| v[k].clone())
+                            .find(|v| !v.is_null())
+                            .unwrap_or(before)
+                    };
+                    let score = last("score", json!(75)).as_f64().unwrap() / 10.0;
                     reply(
                         200,
                         json!({"data": {"SaveMediaListEntry": {"mediaId": 1,
-                            "status": vars["status"], "progress": vars["progress"],
-                            "score": score}}}),
+                            "status": last("status", json!("CURRENT")),
+                            "progress": last("progress", json!(2)), "score": score}}}),
                     )
                 }
             }
@@ -2862,14 +2870,20 @@ fn tracks_lists_on_anilist_and_mal() {
                 let f = req.form();
                 let mut sites = log.lock().unwrap();
                 sites.mal_patches.push(f.clone());
-                if std::mem::take(&mut sites.fail_mal) {
+                if sites.fail_mal {
                     return reply(500, json!({"error": "oops"}));
                 }
+                let last = |k: &str, before: &str| {
+                    (sites.mal_patches.iter().rev())
+                        .find_map(|f| f.get(k).cloned())
+                        .unwrap_or(before.to_owned())
+                };
+                let number = |k: &str, before: &str| last(k, before).parse::<u32>().unwrap();
                 reply(
                     200,
-                    json!({"status": f["status"], "score": f["score"].parse::<u32>().unwrap(),
-                    "num_episodes_watched": f["num_watched_episodes"].parse::<u32>().unwrap(),
-                    "is_rewatching": f["is_rewatching"] == "true"}),
+                    json!({"status": last("status", "watching"), "score": number("score", "8"),
+                    "num_episodes_watched": number("num_watched_episodes", "2"),
+                    "is_rewatching": last("is_rewatching", "false") == "true"}),
                 )
             }
             _ => reply(404, json!({})),
@@ -2893,7 +2907,7 @@ fn tracks_lists_on_anilist_and_mal() {
     let library = base.join("downloads");
     let new = NewSeries {
         anilist_id: 1,
-        english: Some("Frieren".into()),
+        english: Some("Lamp Street".into()),
         format: Some("TV".into()),
         episodes: Some(3),
         ..Default::default()
@@ -2902,7 +2916,7 @@ fn tracks_lists_on_anilist_and_mal() {
     // Its episodes, on disk (none watched here).
     std::fs::create_dir_all(&folder).unwrap();
     for n in 1..=3 {
-        std::fs::write(folder.join(format!("Frieren - {n:02}.mkv")), b"video").unwrap();
+        std::fs::write(folder.join(format!("Lamp Street - {n:02}.mkv")), b"video").unwrap();
     }
     send(&mut h, [Message::Tick]);
     assert!(!h.app.tracking.any(), "nothing to show before signing in");
@@ -2983,7 +2997,8 @@ fn tracks_lists_on_anilist_and_mal() {
     assert!(shows_containing(&h, "Up next · Episode 3"));
     send(&mut h, [change(1, Change::Score(9.0))]);
     wait_until(&mut h, "saved", |g| {
-        g.app.tracking.saving.is_empty() && entry(g, Service::Mal).is_some_and(|e| e.score == 9.0)
+        g.app.tracking.queue.jobs.is_empty()
+            && entry(g, Service::Mal).is_some_and(|e| e.score == 9.0)
     });
     assert_eq!(entry(&h, Service::AniList).unwrap().score, 9.0);
     assert_eq!(
@@ -2997,14 +3012,14 @@ fn tracks_lists_on_anilist_and_mal() {
 
     // The series page: episodes 1 and 2 marked watched, as both lists say,
     // and the 3rd plays next (though none were watched here).
-    click(&mut h, "Frieren");
+    click(&mut h, "Lamp Street");
     wait_until(&mut h, "details", |g| g.app.details(1).is_some());
     assert_eq!(count(&h, "✓ AniList · MAL"), 2);
     assert!(shows(&h, "▶  Play episode 3"));
     // Completed, on both (all 3 episodes watched).
     send(&mut h, [change(1, Change::Status(Status::Completed))]);
     wait_until(&mut h, "completed", |g| {
-        g.app.tracking.saving.is_empty()
+        g.app.tracking.queue.jobs.is_empty()
             && entry(g, Service::Mal).is_some_and(|e| e.status == Status::Completed)
     });
     let a = entry(&h, Service::AniList).unwrap();
@@ -3021,23 +3036,50 @@ fn tracks_lists_on_anilist_and_mal() {
     assert_eq!(count(&h, "✓ AniList · MAL"), 3);
     save(&h, &out, "tracking-4-series");
 
-    // MyAnimeList fails to save: its entry is put back, and it says so.
+    // MyAnimeList fails to save: it says so, here and in the library, and
+    // it's sent again when you say so.
     sites.lock().unwrap().fail_mal = true;
     send(&mut h, [change(1, Change::Status(Status::Rewatching))]);
-    wait_until(&mut h, "saved and failed", |g| {
-        g.app.tracking.saving.is_empty() && g.app.tracking.errors.contains_key(&Service::Mal)
+    wait_until(&mut h, "being told it failed", |g| {
+        (g.app.tracking.queue.jobs.iter()).any(|j| j.told)
     });
     assert_eq!(
         entry(&h, Service::AniList).unwrap().status,
         Status::Rewatching
     );
-    assert_eq!(
-        entry(&h, Service::Mal).unwrap().status,
-        Status::Completed,
-        "put back"
-    );
-    assert!(shows(&h, "⚠ Your lists don't match"));
-    save(&h, &out, "tracking-5-mismatch");
+    assert!(shows_containing(
+        &h,
+        "not saved: MyAnimeList is having trouble (HTTP 500)"
+    ));
+    save(&h, &out, "tracking-5-not-saved");
+    click(&mut h, "Library");
+    assert!(shows_containing(
+        &h,
+        "Lamp Street isn't up to date on MyAnimeList"
+    ));
+    save(&h, &out, "tracking-6-library");
+    click(&mut h, "Settings");
+    assert!(shows(&h, "Changes not saved yet"));
+    assert!(shows(&h, "MyAnimeList: Rewatching · 3/3"));
+    save(&h, &out, "tracking-7-settings");
+    sites.lock().unwrap().fail_mal = false;
+    click(&mut h, "Try again");
+    wait_until(&mut h, "saved after all", |g| {
+        g.app.tracking.queue.jobs.is_empty()
+    });
+    assert!(!shows(&h, "Changes not saved yet"));
+    assert!(shows(&h, "Your MyAnimeList list is up to date"));
+    let sent = sites.lock().unwrap().mal_patches.last().unwrap().clone();
+    assert_eq!(sent["is_rewatching"], "true");
+
+    // Off the lists, from the library card's menu or its page.
+    click(&mut h, "Library");
+    assert!(!shows_containing(&h, "isn't up to date"));
+    click(&mut h, "Lamp Street");
+    click(&mut h, "Remove from my lists");
+    assert!(shows(&h, "Remove Lamp Street from your lists?"));
+    save(&h, &out, "tracking-8-remove");
+    click(&mut h, "Cancel");
 }
 
 /// Episodes finished in the player go on the lists (mock AniList and
@@ -3099,7 +3141,7 @@ fn syncs_watched_episodes_to_the_lists() {
                     body["query"].as_str().unwrap().to_owned(),
                     body["variables"].clone(),
                 );
-                if q.contains("idMal") {
+                if q.contains("idMal") && !q.contains("MediaListCollection") {
                     reply(
                         200,
                         json!({"data": {"Page": {"media": [{"id": 9, "idMal": 909}]}}}),
@@ -3116,8 +3158,7 @@ fn syncs_watched_episodes_to_the_lists() {
                     reply(
                         200,
                         json!({"data": {"SaveMediaListEntry": {"mediaId": 9,
-                        "status": vars["status"], "progress": vars["progress"],
-                        "score": vars["score"].as_f64().unwrap() / 10.0}}}),
+                        "status": vars["status"], "progress": vars["progress"], "score": 8}}}),
                     )
                 }
             }
@@ -3132,7 +3173,7 @@ fn syncs_watched_episodes_to_the_lists() {
                 log.lock().unwrap().mal.push(f.clone());
                 reply(
                     200,
-                    json!({"status": f["status"], "score": f["score"].parse::<u32>().unwrap(),
+                    json!({"status": f["status"], "score": 8,
                     "num_episodes_watched": f["num_watched_episodes"].parse::<u32>().unwrap(),
                     "is_rewatching": false}),
                 )
@@ -3209,7 +3250,7 @@ fn syncs_watched_episodes_to_the_lists() {
     // Episode 1 done: watching, 1 of 2, score kept; then episode 2 plays.
     near_end(&mut h);
     wait_until(&mut h, "episode 1 on both lists", |g| {
-        g.app.tracking.saving.is_empty()
+        g.app.tracking.queue.jobs.is_empty()
             && entry(g, Service::Mal).is_some_and(|e| e.progress == 1)
             && entry(g, Service::AniList).is_some_and(|e| e.progress == 1)
     });
@@ -3217,21 +3258,22 @@ fn syncs_watched_episodes_to_the_lists() {
         let s = sites.lock().unwrap();
         assert_eq!(
             s.anilist.last().unwrap(),
-            &json!({"media": 9, "status": "CURRENT", "score": 80, "progress": 1})
+            &json!({"media": 9, "status": "CURRENT", "progress": 1}),
+            "the score left alone"
         );
         let m = s.mal.last().unwrap();
         assert_eq!(
             (
                 m["status"].as_str(),
-                m["score"].as_str(),
+                m.get("score"),
                 m["num_watched_episodes"].as_str()
             ),
-            ("watching", "8", "1")
+            ("watching", None, "1")
         );
     }
     assert!(shows_containing(
         &h,
-        "Episode 1 watched: updated AniList and MyAnimeList"
+        "Episode 1 watched. Updated AniList and MyAnimeList"
     ));
     save(&h, &out, "sync-1-episode-1");
 
@@ -3241,7 +3283,7 @@ fn syncs_watched_episodes_to_the_lists() {
     });
     near_end(&mut h);
     wait_until(&mut h, "completed on both", |g| {
-        g.app.tracking.saving.is_empty()
+        g.app.tracking.queue.jobs.is_empty()
             && entry(g, Service::Mal).is_some_and(|e| e.status == Status::Completed)
             && entry(g, Service::AniList).is_some_and(|e| e.status == Status::Completed)
     });
@@ -3249,7 +3291,7 @@ fn syncs_watched_episodes_to_the_lists() {
     assert_eq!(s.anilist.len(), 2, "one save per episode");
     assert_eq!(
         s.anilist[1],
-        json!({"media": 9, "status": "COMPLETED", "score": 80, "progress": 2})
+        json!({"media": 9, "status": "COMPLETED", "progress": 2})
     );
     assert_eq!(s.mal[1]["status"], "completed");
     assert_eq!(s.mal[1]["num_watched_episodes"], "2");
@@ -4039,7 +4081,7 @@ fn manga_pages_library_and_lists() {
         ))],
     );
     wait_until(&mut h, "saved to AniList", |g| {
-        g.app.tracking.saving.is_empty() && !saves.lock().unwrap().is_empty()
+        g.app.tracking.queue.jobs.is_empty() && !saves.lock().unwrap().is_empty()
     });
     assert_eq!(saves.lock().unwrap()[0]["status"], "CURRENT");
     let e = h
@@ -4222,7 +4264,7 @@ fn reads_manga_chapters() {
     let mark = h.app.manga.library.find(30001).unwrap().read["1"].clone();
     assert!(mark.done && mark.pages == 3);
     wait_until(&mut h, "chapter 1 on the list", |g| {
-        !saves.lock().unwrap().is_empty() && g.app.tracking.saving.is_empty()
+        !saves.lock().unwrap().is_empty() && g.app.tracking.queue.jobs.is_empty()
     });
     assert_eq!(saves.lock().unwrap()[0]["progress"], 1);
     // Past the end: what's next; then on, the next chapter.

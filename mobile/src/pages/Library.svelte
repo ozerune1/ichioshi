@@ -3,6 +3,7 @@
   import Button from "../lib/Button.svelte";
   import Poster from "../lib/Poster.svelte";
   import LibrarySwitch from "../lib/LibrarySwitch.svelte";
+  import ListTrouble from "../lib/ListTrouble.svelte";
   import { goTab, press } from "../lib/api";
   import { app } from "../lib/store.svelte";
 
@@ -65,6 +66,7 @@
 
 <div class="page">
   <LibrarySwitch to_calendar={page.to_calendar} />
+  <ListTrouble trouble={page.trouble} />
   <p class="muted small">{page.summary}</p>
   {#if page.about.servers}
     <p class="small about">

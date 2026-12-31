@@ -154,6 +154,19 @@ impl Gui {
             ];
             return dialog(base, content.into(), 520.0, cancel);
         }
+        // A title leaving your lists, or one list copied to the other.
+        if let Some((title, note, label, confirm)) = self.app.lists_question(&target, name) {
+            let confirm = Some(act(Action::Tracking(confirm)));
+            let content = column![
+                dialog_title(title, Some(note)),
+                gap(20.0),
+                buttons(vec![
+                    secondary("Cancel", Some(cancel.clone())),
+                    danger(label, confirm),
+                ]),
+            ];
+            return dialog(base, content.into(), 520.0, cancel);
+        }
         // One episode, chapter or volume: its files.
         let one = match &target {
             DeleteTarget::Episode(id, episode) => Some(Action::DeleteEpisode {
@@ -379,7 +392,9 @@ impl Gui {
             | DeleteTarget::Many(_)
             | DeleteTarget::ArrFiles(_)
             | DeleteTarget::ArrOwner
-            | DeleteTarget::Stored(_) => unreachable!("asked above"),
+            | DeleteTarget::Stored(_)
+            | DeleteTarget::Listed(_)
+            | DeleteTarget::ListCopies(_) => unreachable!("asked above"),
         };
         let content = column![
             dialog_title(title.into(), Some(note)),

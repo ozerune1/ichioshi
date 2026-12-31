@@ -1082,13 +1082,7 @@ impl App {
         }
         match (c.number.as_ref(), c.volume_number()) {
             (None, Some(v)) => {
-                if self.tracking.config.sync_watched
-                    && self.tracking.any()
-                    && self.may_list(id)
-                    && !self.tracking.pending_of(MediaKind::Manga, id)
-                {
-                    self.change_list_entry(id, crate::tracking::Change::Volumes(v));
-                }
+                self.sync_volumes(id, v);
             }
             _ => {
                 if let Some(n) = c.whole() {

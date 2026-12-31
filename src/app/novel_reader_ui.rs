@@ -13,7 +13,6 @@ use super::App;
 use crate::manga::ReadMark;
 use crate::manga::epub::{self, Block, Book};
 use crate::manga::pages::PageSrc;
-use crate::media::MediaKind;
 
 /// A volume being read.
 pub(super) struct NovelReading {
@@ -336,14 +335,8 @@ impl App {
             self.sync_watched(id, n);
             return;
         }
-        if newly
-            && let Some(v) = volume
-            && self.tracking.config.sync_watched
-            && self.tracking.any()
-            && self.may_list(id)
-            && !self.tracking.pending_of(MediaKind::Manga, id)
-        {
-            self.change_list_entry(id, crate::tracking::Change::Volumes(v));
+        if newly && let Some(v) = volume {
+            self.sync_volumes(id, v);
         }
     }
 

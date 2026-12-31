@@ -2716,7 +2716,7 @@ impl App {
                             self.vn.list.remove(&id);
                         }
                     },
-                    Err(e) => self.set_error(format!("VNDB rejected the change: {e}")),
+                    Err(e) => self.set_error(format!("{e}. Your VNDB list wasn't updated")),
                 }
             }
             VnMsg::SteamSignedIn(result) => {
@@ -3717,7 +3717,10 @@ impl App {
         let http = self.http.clone();
         self.spawn(async move {
             let (entry, result) = match label {
-                Some(None) => (None, vndb::remove(&http, &a.token, id).await),
+                Some(None) => {
+                    let r = crate::net::retrying(|| vndb::remove(&http, &a.token, id)).await;
+                    (None, r)
+                }
                 _ => {
                     let mut e = now.unwrap_or_default();
                     if let Some(Some(l)) = label {
@@ -3730,14 +3733,17 @@ impl App {
                     if e.label.is_none() {
                         e.label = Some(Label::Wishlist);
                     }
-                    let r = vndb::set(&http, &a.token, id, e.label, vote).await;
-                    (Some(e), r)
+                    let r = crate::net::retrying(|| vndb::set(&http, &a.token, id, e.label, vote));
+                    (Some(e.clone()), r.await)
                 }
             };
             Msg::Vn(VnMsg::Saved {
                 id,
                 entry,
-                result: result.map_err(|e| format!("{e:#}")),
+                result: result.map_err(|e| match crate::net::dropped(&e) {
+                    true => "Couldn't reach VNDB".to_owned(),
+                    false => format!("{e:#}"),
+                }),
             })
         });
     }

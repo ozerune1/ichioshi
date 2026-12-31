@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
+use super::queue::{Fields, Kept};
 use super::*;
+use crate::media::MediaKind;
 use crate::mock_http::{Req, mock, reply};
 
 fn endpoints(server: &str) -> Endpoints {
@@ -35,7 +37,9 @@ fn changes_entries() {
         progress: 3,
         volumes: 0,
     };
-    let done = Change::Status(Status::Completed).apply(Some(&watching), Some(12));
+    let done = Change::Status(Status::Completed)
+        .apply(Some(&watching), Some(12))
+        .unwrap();
     assert_eq!(
         done,
         Entry {
@@ -48,15 +52,29 @@ fn changes_entries() {
     assert_eq!(
         Change::Progress(40)
             .apply(Some(&watching), Some(12))
+            .unwrap()
             .progress,
         12
     );
     assert_eq!(
-        Change::Progress(40).apply(Some(&watching), None).progress,
-        40
+        Change::Progress(40).apply(Some(&watching), None).unwrap(),
+        Entry {
+            progress: 40,
+            ..watching.clone()
+        }
     );
-    assert_eq!(Change::Score(7.5).apply(Some(&watching), None).score, 7.5);
-    let new = Change::Status(Status::Planning).apply(None, Some(12));
+    // Counted up to the last episode: completed, as on both sites.
+    let last = Change::Progress(12).apply(Some(&watching), Some(12));
+    assert_eq!(last.unwrap().status, Status::Completed);
+    // (Counting down from it isn't finishing it.)
+    let back = Change::Progress(11).apply(Some(&done), Some(12)).unwrap();
+    assert_eq!((back.status, back.progress), (Status::Completed, 11));
+    assert_eq!(Change::Remove.apply(Some(&watching), Some(12)), None);
+    let scored = Change::Score(7.5).apply(Some(&watching), None).unwrap();
+    assert_eq!(scored.score, 7.5);
+    let new = Change::Status(Status::Planning)
+        .apply(None, Some(12))
+        .unwrap();
     assert_eq!(
         new,
         Entry {
@@ -80,7 +98,8 @@ fn watched_episodes_move_entries_along() {
         progress,
         volumes: 0,
     };
-    let watched = |entry: Option<Entry>, n, total| Change::Watched(n).apply(entry.as_ref(), total);
+    let watched =
+        |entry: Option<Entry>, n, total| Change::Watched(n).apply(entry.as_ref(), total).unwrap();
     use Status::*;
     // Plan to watch, on hold or dropped: watching now; the score stays.
     assert_eq!(
@@ -111,6 +130,11 @@ fn watched_episodes_move_entries_along() {
     );
     assert_eq!(
         watched(Some(e(Rewatching, 8.0, 5)), 12, Some(12)),
+        e(Completed, 8.0, 12)
+    );
+    // The last one was watched before it was known to be the last.
+    assert_eq!(
+        watched(Some(e(Watching, 8.0, 12)), 12, Some(12)),
         e(Completed, 8.0, 12)
     );
     // Not on the list: added, watching.
@@ -165,7 +189,9 @@ async fn anilist_signs_in_reads_and_saves() {
             assert_eq!(vars["user"], 77);
             return match vars["chunk"].as_u64() {
                 Some(1) => reply(200, json!({"data": {"MediaListCollection": {"hasNextChunk": true, "lists": [
-                    {"entries": [{"mediaId": 1, "status": "CURRENT", "progress": 3, "score": 7.5}]}]}}})),
+                    {"entries": [{"mediaId": 1, "status": "CURRENT", "progress": 3, "score": 7.5, "media": {
+                        "idMal": 52991, "isAdult": false, "episodes": 12, "chapters": null,
+                        "title": {"romaji": "Ranpu-dori", "english": "Lamp Street"}}}]}]}}})),
                 _ => reply(200, json!({"data": {"MediaListCollection": {"hasNextChunk": false, "lists": [
                     {"entries": [{"mediaId": 2, "status": "COMPLETED", "progress": 12, "score": 9}]},
                     {"entries": [{"mediaId": 3, "status": "REPEATING", "progress": 1, "score": 0}]}]}}})),
@@ -208,8 +234,18 @@ async fn anilist_signs_in_reads_and_saves() {
 
     // The list, in two chunks.
     let session = anilist::Session::new(http.clone(), ep.anilist_api.clone(), "tok".into(), 77);
-    let list = session.list(crate::media::MediaKind::Anime).await.unwrap();
+    let listing = session.list(MediaKind::Anime).await.unwrap();
+    let list = listing.entries;
     assert_eq!(list.len(), 3);
+    assert_eq!(
+        listing.about[&1],
+        About {
+            title: "Lamp Street".into(),
+            episodes: Some(12),
+            mal: Some(52991),
+            adult: false,
+        }
+    );
     assert_eq!(
         list[&1],
         Entry {
@@ -225,12 +261,13 @@ async fn anilist_signs_in_reads_and_saves() {
     // Saving: the score goes as 0–100.
     let saved = session
         .save(
+            MediaKind::Anime,
             1,
-            &Entry {
-                status: Status::Paused,
-                score: 8.5,
-                progress: 4,
-                volumes: 0,
+            &Fields {
+                status: Some(Status::Paused),
+                score: Some(8.5),
+                progress: Some(4),
+                volumes: None,
             },
         )
         .await
@@ -424,7 +461,7 @@ async fn mal_signs_in_with_pkce_refreshes_and_saves() {
         String::new(),
         tokens,
     );
-    let list = session.list(crate::media::MediaKind::Anime).await.unwrap();
+    let list = session.list(MediaKind::Anime).await.unwrap().entries;
     assert_eq!(
         list[&52991],
         Entry {
@@ -446,13 +483,13 @@ async fn mal_signs_in_with_pkce_refreshes_and_saves() {
     // Saving: whole-number scores; rewatching is "completed" + rewatching.
     let saved = session
         .save(
-            crate::media::MediaKind::Anime,
+            MediaKind::Anime,
             52991,
-            &Entry {
-                status: Status::Rewatching,
-                score: 7.5,
-                progress: 2,
-                volumes: 0,
+            &Fields {
+                status: Some(Status::Rewatching),
+                score: Some(7.5),
+                progress: Some(2),
+                volumes: None,
             },
         )
         .await
@@ -492,10 +529,7 @@ async fn mal_signs_out_when_the_tokens_are_dead() {
         String::new(),
         tokens,
     );
-    let err = session
-        .list(crate::media::MediaKind::Anime)
-        .await
-        .unwrap_err();
+    let err = session.list(MediaKind::Anime).await.unwrap_err();
     assert!(err.is::<SignedOut>(), "{err:#}");
 }
 
@@ -555,7 +589,7 @@ async fn manga_lists_read_and_save() {
     let ep = endpoints(&server);
     let http = reqwest::Client::new();
     let anilist = anilist::Session::new(http.clone(), ep.anilist_api.clone(), "tok".into(), 77);
-    let list = anilist.list(crate::media::MediaKind::Manga).await.unwrap();
+    let list = anilist.list(MediaKind::Manga).await.unwrap().entries;
     assert_eq!(list[&30001].progress, 12);
     assert_eq!(asked.lock().unwrap()[0]["type"], "MANGA");
 
@@ -570,7 +604,7 @@ async fn manga_lists_read_and_save() {
             expires_at: chrono::Utc::now().timestamp() + 86_400,
         },
     );
-    let list = mal.list(crate::media::MediaKind::Manga).await.unwrap();
+    let list = mal.list(MediaKind::Manga).await.unwrap().entries;
     assert_eq!(
         list[&5],
         Entry {
@@ -590,13 +624,13 @@ async fn manga_lists_read_and_save() {
 
     let saved = mal
         .save(
-            crate::media::MediaKind::Manga,
+            MediaKind::Manga,
             5,
-            &Entry {
-                status: Status::Planning,
-                score: 0.0,
-                progress: 41,
-                volumes: 0,
+            &Fields {
+                status: Some(Status::Planning),
+                score: Some(0.0),
+                progress: Some(41),
+                volumes: None,
             },
         )
         .await
@@ -618,7 +652,180 @@ fn volumes_read_move_entries_along() {
         progress: 0,
         volumes: 1,
     };
-    let e = Change::Volumes(3).apply(Some(&planned), None);
+    let e = Change::Volumes(3).apply(Some(&planned), None).unwrap();
     assert_eq!((e.status, e.volumes, e.progress), (Status::Watching, 3, 0));
-    assert_eq!(Change::Volumes(2).apply(Some(&e), None), e, "never back");
+    assert_eq!(
+        Change::Volumes(2).apply(Some(&e), None),
+        Some(e),
+        "never back"
+    );
+}
+
+/// A site that keeps its list, as MyAnimeList does: what's left out of a
+/// change stays, a title it won't complete stays as it was, and deleting
+/// what isn't there is "not found".
+#[tokio::test]
+async fn mal_changes_are_partial_checked_and_removed() {
+    type List = HashMap<u64, HashMap<String, String>>;
+    let entry = |status: &str, n: &str, score: &str| {
+        HashMap::from([
+            ("status".to_owned(), status.to_owned()),
+            ("num_watched_episodes".to_owned(), n.to_owned()),
+            ("score".to_owned(), score.to_owned()),
+        ])
+    };
+    let list: Arc<Mutex<List>> = Arc::new(Mutex::new(HashMap::from([
+        (1, entry("watching", "11", "8")),
+        // Still airing, say: it won't be completed.
+        (2, entry("watching", "5", "0")),
+        // Counted with fewer episodes there.
+        (3, entry("watching", "1", "0")),
+    ])));
+    let site = list.clone();
+    let server = mock(move |req: &Req| {
+        let path = req.target.split('?').next().unwrap().to_owned();
+        let Some(id) = path.split('/').nth(4).and_then(|s| s.parse::<u64>().ok()) else {
+            return reply(404, json!({}));
+        };
+        let mut list = site.lock().unwrap();
+        let said = |e: &HashMap<String, String>| {
+            json!({"status": e["status"], "is_rewatching": false,
+                "score": e["score"].parse::<u32>().unwrap(),
+                "num_episodes_watched": e["num_watched_episodes"].parse::<u32>().unwrap()})
+        };
+        match req.method.as_str() {
+            "PATCH" if id == 9 => reply(
+                400,
+                json!({"message": "invalid status", "error": "bad_request"}),
+            ),
+            "PATCH" if id == 8 => reply(504, json!("<html>Gateway</html>")),
+            "PATCH" => {
+                let e = list.entry(id).or_default();
+                for (k, v) in req.form() {
+                    if (id, k.as_str(), v.as_str()) == (2, "status", "completed") {
+                        continue;
+                    }
+                    e.insert(k, v);
+                }
+                if id == 3 {
+                    e.insert("num_watched_episodes".into(), "10".into());
+                }
+                reply(200, said(e))
+            }
+            "GET" => reply(
+                200,
+                json!({"id": id, "num_episodes": 10, "my_list_status": said(&list[&id])}),
+            ),
+            "DELETE" if list.remove(&id).is_some() => reply(200, json!([])),
+            _ => reply(404, json!({"error": "not_found", "message": ""})),
+        }
+    })
+    .await;
+    let s = mal::Session::new(
+        reqwest::Client::new(),
+        endpoints(&server),
+        "abc".into(),
+        String::new(),
+        mal::Tokens {
+            access: "a".into(),
+            refresh: "r".into(),
+            expires_at: chrono::Utc::now().timestamp() + 86_400 * 20,
+        },
+    );
+    let done = |n| Fields {
+        status: Some(Status::Completed),
+        progress: Some(n),
+        ..Default::default()
+    };
+    // The score, not sent, stays.
+    let e = s.save(MediaKind::Anime, 1, &done(12)).await.unwrap();
+    assert_eq!(
+        (e.status, e.progress, e.score),
+        (Status::Completed, 12, 8.0)
+    );
+    assert!(!list.lock().unwrap()[&1].contains_key("num_volumes_read"));
+    // It answered, but didn't do it: said, with what it has.
+    let err = s.save(MediaKind::Anime, 2, &done(12)).await.unwrap_err();
+    let kept = err.downcast_ref::<Kept>().expect("kept");
+    assert_eq!(kept.entry.status, Status::Watching);
+    assert_eq!(
+        trouble(Service::Mal, &err),
+        "MyAnimeList still says Watching"
+    );
+    // All it has of them: as good as asked.
+    let all = Fields {
+        progress: Some(12),
+        ..Default::default()
+    };
+    assert_eq!(
+        s.save(MediaKind::Anime, 3, &all).await.unwrap().progress,
+        10
+    );
+    // Refused, or in trouble.
+    let err = s.save(MediaKind::Anime, 9, &done(1)).await.unwrap_err();
+    assert!(!err.downcast_ref::<SiteError>().unwrap().passing());
+    assert_eq!(
+        trouble(Service::Mal, &err),
+        "MyAnimeList refused: invalid status"
+    );
+    let err = s.save(MediaKind::Anime, 8, &done(1)).await.unwrap_err();
+    assert!(err.downcast_ref::<SiteError>().unwrap().passing());
+    assert_eq!(
+        trouble(Service::Mal, &err),
+        "MyAnimeList is having trouble (HTTP 504)"
+    );
+    // Off the list, twice: fine.
+    s.remove(MediaKind::Anime, 1).await.unwrap();
+    assert!(!list.lock().unwrap().contains_key(&1));
+    s.remove(MediaKind::Anime, 1).await.unwrap();
+}
+
+/// AniList deletes entries by their own IDs, and says when to come back.
+#[tokio::test]
+async fn anilist_removes_entries_and_asks_to_wait() {
+    let gone: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let log = gone.clone();
+    let server = mock(move |req: &Req| {
+        let body: Value = serde_json::from_slice(&req.body).unwrap();
+        let (q, vars) = (body["query"].as_str().unwrap(), &body["variables"]);
+        if q.contains("DeleteMediaListEntry") {
+            log.lock().unwrap().push(vars["id"].clone());
+            reply(
+                200,
+                json!({"data": {"DeleteMediaListEntry": {"deleted": true}}}),
+            )
+        } else if q.contains("MediaList(") && vars["media"] == 5 {
+            assert_eq!(vars["user"], 77);
+            reply(200, json!({"data": {"MediaList": {"id": 5550}}}))
+        } else if q.contains("MediaList(") {
+            reply(
+                404,
+                json!({"errors": [{"message": "Not Found.", "status": 404}], "data": null}),
+            )
+        } else {
+            reply(429, json!({"errors": [{"message": "Too Many Requests."}]}))
+        }
+    })
+    .await;
+    let s = anilist::Session::new(
+        reqwest::Client::new(),
+        format!("{server}/graphql"),
+        "tok".into(),
+        77,
+    );
+    s.remove(5).await.unwrap();
+    assert_eq!(*gone.lock().unwrap(), [json!(5550)]);
+    s.remove(6).await.expect("not on the list: nothing to do");
+    assert_eq!(gone.lock().unwrap().len(), 1);
+    let f = Fields {
+        score: Some(8.0),
+        ..Default::default()
+    };
+    let err = s.save(MediaKind::Anime, 5, &f).await.unwrap_err();
+    let e = err.downcast_ref::<SiteError>().unwrap();
+    assert!(e.passing() && e.wait == Some(Duration::from_secs(60)));
+    assert_eq!(
+        trouble(Service::AniList, &err),
+        "AniList is getting too many requests"
+    );
 }

@@ -619,13 +619,8 @@ impl App {
             self.sync_watched(id, chapter);
         }
         // A whole volume read: your lists' volumes (when lists are synced).
-        if newly
-            && let Some(v) = volume
-            && self.tracking.config.sync_watched
-            && self.tracking.any()
-            && !self.tracking.pending_of(MediaKind::Manga, id)
-        {
-            self.change_list_entry(id, crate::tracking::Change::Volumes(v));
+        if newly && let Some(v) = volume {
+            self.sync_volumes(id, v);
         }
     }
 

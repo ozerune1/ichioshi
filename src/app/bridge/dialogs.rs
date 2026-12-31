@@ -93,6 +93,12 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
             close,
         );
     }
+    // A title leaving your lists, or one list copied to the other.
+    if let Some((title, note, label, confirm)) = app.lists_question(&target, &name) {
+        let confirm = Some(Action::Tracking(confirm));
+        let buttons = vec![cancel, button(ui, label, "danger", confirm)];
+        return sheet(ui, title, Some(note), Vec::new(), buttons, close);
+    }
     // One episode, chapter or volume: its files.
     let one = match &target {
         DeleteTarget::Episode(id, episode) => Some(Action::DeleteEpisode {
@@ -307,7 +313,9 @@ fn confirm_delete(ui: &mut Ui, target: DeleteTarget, name: String) -> Value {
         | DeleteTarget::Many(_)
         | DeleteTarget::ArrFiles(_)
         | DeleteTarget::ArrOwner
-        | DeleteTarget::Stored(_) => {
+        | DeleteTarget::Stored(_)
+        | DeleteTarget::Listed(_)
+        | DeleteTarget::ListCopies(_) => {
             unreachable!("asked above")
         }
     };

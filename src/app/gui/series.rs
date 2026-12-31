@@ -551,52 +551,24 @@ impl Gui {
                 crate::app::tracking_ui::TrackingAction::Refresh,
             ))),
         ));
-        // What each list says.
-        let mut says: Vec<Element<'_, Message>> = Vec::new();
-        let mut entries = Vec::new();
-        for service in t.services() {
-            let line = match (t.entry_of(kind, service, id), t.key(service, id)) {
-                _ if !t.lists_of(kind).contains_key(&service) => "loading your list…".to_owned(),
-                (Some(e), _) => {
-                    entries.push(e);
-                    let progress = match episodes {
-                        Some(n) => format!("{}/{n}", e.progress),
-                        None => format!("{} {done}", e.progress),
-                    };
-                    format!(
-                        "{} · ★ {} · {progress}",
-                        e.status.label(kind),
-                        e.score_text()
-                    )
-                }
-                (None, None) if t.no_mal.contains(&id) => "not on MyAnimeList".to_owned(),
-                (None, None) => "searching…".to_owned(),
-                (None, Some(_)) => "not on your list".to_owned(),
-            };
-            let saving = t
-                .key(service, id)
-                .is_some_and(|k| t.saving.contains(&(service, k)));
-            says.push(
-                text(format!(
-                    "{}: {line}{}",
-                    service.name(),
-                    if saving { " · saving…" } else { "" }
-                ))
-                .size(12)
-                .color(faint())
-                .into(),
-            );
+        // What each list says, and what to do about it.
+        let b = self.app.list_box(id);
+        if let Some((label, action)) = b.remove {
+            top = top.push(link(label, Some(act(Action::Tracking(action)))));
         }
-        if let [a, b] = entries.as_slice()
-            && !crate::app::tracking_ui::same(a, b)
-        {
-            says.push(
-                text("⚠ Your lists don't match")
-                    .size(12)
-                    .color(gold())
-                    .into(),
-            );
-        }
+        let mut says: Vec<Element<'_, Message>> = (b.lines.into_iter())
+            .map(|l| {
+                let color = if l.missing { gold() } else { faint() };
+                text(l.text).size(12).color(color).into()
+            })
+            .collect();
+        says.extend(b.note.map(|n| text(n).size(12).color(faint()).into()));
+        says.extend((b.warning).map(|w| text(format!("⚠ {w}")).size(12).color(gold()).into()));
+        let fixes: Vec<Element<'_, Message>> = (b.fixes.into_iter())
+            .map(|(label, action)| small(label, Some(act(Action::Tracking(action)))))
+            .collect();
+        let any_fixes = !fixes.is_empty();
+        let fixes = Row::with_children(fixes).spacing(8).wrap();
         // A phone's: wrapped, a list a line.
         let (top, says): (Element<'_, Message>, Element<'_, Message>) = if compact() {
             (
@@ -604,9 +576,20 @@ impl Gui {
                 Column::with_children(says).spacing(4).into(),
             )
         } else {
-            (top.into(), Row::with_children(says).spacing(14).into())
+            (
+                top.into(),
+                Row::with_children(says)
+                    .spacing(14)
+                    .wrap()
+                    .vertical_spacing(4)
+                    .into(),
+            )
         };
-        container(column![top, says].spacing(8))
+        let mut c = column![top, says].spacing(8);
+        if any_fixes {
+            c = c.push(fixes);
+        }
+        container(c)
             .padding([10, 14])
             .width(if compact() {
                 Fill

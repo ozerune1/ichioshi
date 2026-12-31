@@ -645,6 +645,7 @@ fn list_settings(ui: &mut Ui) -> Vec<Value> {
     )];
     items.push(boxed(account(ui, Service::AniList)));
     items.push(boxed(account(ui, Service::Mal)));
+    items.extend(lists_health(ui));
     let on = ui.app.tracking.config.sync_watched;
     items.push(check(
         ui,
@@ -660,6 +661,68 @@ fn list_settings(ui: &mut Ui) -> Vec<Value> {
         items.push(boxed(b));
     }
     items
+}
+
+/// Changes that haven't got to your lists, and what the lists say
+/// differently.
+fn lists_health(ui: &mut Ui) -> Vec<Value> {
+    use crate::app::list_changes::{CHECKS_NOTE, checks_title, copy_all};
+    const SHOWN: usize = 25;
+    let mut out = Vec::new();
+    let waiting = ui.app.waiting_changes();
+    if !waiting.is_empty() {
+        out.push(heading("Changes not saved yet", None));
+        out.push(said(
+            "Kept on this phone until each site has them.",
+            "muted",
+        ));
+        for j in waiting {
+            let mut items = vec![
+                heading(j.title, None),
+                text(j.change),
+                said(j.why, if j.late { "warn" } else { "muted" }),
+            ];
+            if j.late {
+                let (again, forget) = (
+                    TrackingAction::Retry(Some(j.id)),
+                    TrackingAction::Discard(j.id),
+                );
+                let list = vec![
+                    ui.button("Try again", Some(Action::Tracking(again))),
+                    ui.button("Discard", Some(Action::Tracking(forget))),
+                ];
+                items.push(buttons(list, false));
+            }
+            out.push(boxed(items));
+        }
+    }
+    let checks = ui.app.list_checks();
+    if checks.is_empty() {
+        return out;
+    }
+    out.push(heading(checks_title(checks.len()), None));
+    out.push(said(CHECKS_NOTE, "muted"));
+    let mut press = |list: Vec<(String, TrackingAction)>| {
+        let list = (list.into_iter())
+            .map(|(label, action)| ui.button(label, Some(Action::Tracking(action))))
+            .collect();
+        buttons(list, false)
+    };
+    let all = copy_all(&checks);
+    if !all.is_empty() {
+        out.push(press(all));
+    }
+    let more = checks.len().saturating_sub(SHOWN);
+    for c in checks.into_iter().take(SHOWN) {
+        let mut items = vec![heading(c.title, None)];
+        items.extend(c.says.into_iter().map(|s| said(s, "muted")));
+        items.push(press(c.fixes));
+        out.push(boxed(items));
+    }
+    if more > 0 {
+        out.push(said(format!("And {more} more."), "muted"));
+    }
+    out
 }
 
 /// Signed in, signing in, or how to.

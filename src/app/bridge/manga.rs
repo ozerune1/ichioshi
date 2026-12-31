@@ -109,6 +109,7 @@ pub(super) fn library(ui: &mut Ui) -> Value {
         "summary": format!("{} {noun}", order.len()),
         "series": cards,
         "lists": app.tracking.any(),
+        "trouble": super::series::list_trouble(ui),
         "adult_tab": adult_tab,
         "discover": ui.button(format!("✦  Discover {noun}"), Some(Action::GoDiscover)),
     })

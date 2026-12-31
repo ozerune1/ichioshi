@@ -4,7 +4,7 @@
   import Button from "../lib/Button.svelte";
   import Field from "../lib/Field.svelte";
   import Poster from "../lib/Poster.svelte";
-  import Select from "../lib/Select.svelte";
+  import ListPanel from "../lib/ListPanel.svelte";
   import { press } from "../lib/api";
 
   let { page }: { page: any } = $props();
@@ -47,24 +47,7 @@
     {/if}
   </div>
 
-  {#if page.lists}
-    <div class="box lists">
-      <div class="row2">
-        <Select options={page.lists.status.length ? [{ label: "Add to list", on: !page.lists.key, id: null }, ...page.lists.status] : []} />
-        {#if page.lists.score}<Select options={page.lists.score} />{/if}
-      </div>
-      {#if page.lists.progress}
-        <div class="progress">
-          <Button b={page.lists.progress.minus} small />
-          <b>{page.lists.progress.text}</b>
-          <Button b={page.lists.progress.plus} small />
-          <span class="grow"></span>
-          <Button b={page.lists.refresh} kind="link" small />
-        </div>
-      {/if}
-      {#each page.lists.says as s}<p class="faint small">{s}</p>{/each}
-    </div>
-  {/if}
+  {#if page.lists}<ListPanel lists={page.lists} />{/if}
 
   {#if page.description}
     <div class="desc" class:more role="button" tabindex="0" onclick={() => (more = !more)} onkeydown={() => (more = !more)}>{page.description}</div>
@@ -159,10 +142,6 @@
   .link { background: none; border: none; color: var(--accent); font: inherit; font-size: 13px; padding: 2px 4px; }
   .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
   .in { font-size: 12px; font-weight: 600; color: var(--on-status); background: var(--green); padding: 4px 10px; border-radius: var(--pill, 999px); }
-  .box { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r12, 12px); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
-  .box p { margin: 0; }
-  .lists .row2 { display: grid; grid-template-columns: 3fr 2fr; gap: 8px; }
-  .progress { display: flex; align-items: center; gap: 10px; }
   .grow { flex: 1; }
   .desc { color: var(--muted); font-size: 14px; line-height: 1.55; white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 4; line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
   .desc.more { display: block; }

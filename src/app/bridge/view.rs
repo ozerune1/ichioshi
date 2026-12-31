@@ -385,7 +385,10 @@ pub(super) fn view(app: &App, handles: &mut Handles) -> Value {
         },
         "servers": app.servers_mode(),
         "downloading": app.active_downloads(),
-        "note": app.status.as_ref().map(|s| json!({"text": s.text, "error": s.error})),
+        // (Settings are under More here.)
+        "note": app.status.as_ref().map(|s| {
+            json!({"text": s.text.replace("Settings › ", "More › "), "error": s.error})
+        }),
     })
 }
 
@@ -586,6 +589,175 @@ mod tests {
             app.status.as_ref().map(|s| s.text.clone()),
             Some("notes.txt isn't a zip, 7z, RAR or installer".into())
         );
+    }
+
+    /// Your lists on the phone: a change that hasn't got to MyAnimeList says
+    /// so on the title's page, in the library and in More › Lists, where it's
+    /// sent again; titles the two lists disagree on are put right; and a
+    /// title comes off them.
+    #[test]
+    fn list_changes_are_said_retried_and_removed() {
+        use crate::tracking::pretend;
+        use crate::tracking::{Change, Status};
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let sites = pretend::Shared::new(std::sync::Mutex::new(pretend::Sites {
+            titles: vec![(1, 11, "Lamp Street", 12), (2, 22, "Night Tide", 24)],
+            anilist: [
+                (1, ("CURRENT".into(), 10, 8.0)),
+                (2, ("COMPLETED".into(), 24, 0.0)),
+            ]
+            .into(),
+            mal: [
+                (11, ("watching".into(), 10, 8)),
+                (22, ("watching".into(), 23, 0)),
+            ]
+            .into(),
+            mal_down: Some(503),
+            ..Default::default()
+        }));
+        let server = rt.block_on(pretend::serve(sites.clone()));
+        let _offline = pretend::offline(&server);
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        (app.tracking.config, app.tracking.endpoints) = pretend::signed_in(&server);
+        app.settings.library_dir = dir.path().join("Anime");
+        let root = app.library_dir();
+        for (id, title, episodes) in [(1, "Lamp Street", 12), (2, "Night Tide", 24)] {
+            let new = crate::library::NewSeries {
+                anilist_id: id,
+                english: Some(title.into()),
+                episodes: Some(episodes),
+                ..Default::default()
+            };
+            app.library.add(&new, &root);
+        }
+        let mut core = Core {
+            handles: Handles::default(),
+            emit: Arc::new(|_, _| {}),
+            rt: rt.handle().clone(),
+        };
+        let until = |app: &mut App, what: &str, done: &dyn Fn(&App) -> bool| {
+            let start = std::time::Instant::now();
+            while !done(app) {
+                assert!(start.elapsed().as_secs() < 20, "waiting for {what}");
+                // (Sent again without the wait.)
+                app.tracking
+                    .queue
+                    .jobs
+                    .iter_mut()
+                    .for_each(|j| j.again_at = None);
+                app.tracking.hold.clear();
+                app.duties();
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+        };
+        let press = |app: &mut App, core: &mut Core, button: &Value| {
+            let id = button["id"].clone();
+            assert!(
+                id.is_string() || id.is_number(),
+                "can't be pressed: {button}"
+            );
+            command(
+                app,
+                core,
+                serde_json::from_value(json!({"do": "press", "id": id})).unwrap(),
+            );
+        };
+        let all_text = |v: &Value| v.to_string();
+        until(&mut app, "the lists", &|a| a.tracking.lists.len() == 2);
+
+        // The library says nothing while all's well.
+        app.page = Page::Home;
+        let v = view(&app, &mut core.handles);
+        assert_eq!(v["page"]["trouble"], Value::Null);
+
+        app.change_list_entry(1, Change::Status(Status::Completed));
+        until(&mut app, "being told", &|a| {
+            a.tracking.queue.jobs.iter().any(|j| j.told)
+        });
+        let v = view(&app, &mut core.handles);
+        let trouble = v["page"]["trouble"].clone();
+        assert_eq!(
+            trouble["text"],
+            "Lamp Street isn't up to date on MyAnimeList. MyAnimeList is having trouble (HTTP 503)"
+        );
+        app.open_series(1);
+        let v = view(&app, &mut core.handles);
+        let lists = v["page"]["lists"].clone();
+        assert_eq!(lists["says"][0]["missing"], false);
+        assert_eq!(lists["says"][1]["missing"], true);
+        assert_eq!(lists["fixes"][0]["label"], "Try again");
+        assert_eq!(lists["remove"]["label"], "Remove from my lists");
+
+        // More › Lists has it too, and the one that was lost before.
+        app.page = Page::Settings;
+        let v = view(&app, &mut core.handles);
+        if let Some(d) = std::env::var_os("LIVE_TEST_DIR") {
+            let file = std::path::Path::new(&d).join("lists-page.json");
+            std::fs::write(file, v.to_string()).unwrap();
+        }
+        let more = all_text(&v["page"]);
+        for said in [
+            "Changes not saved yet",
+            "1 title to check on your lists",
+            "Night Tide",
+            "Update MyAnimeList",
+        ] {
+            assert!(more.contains(said), "{said}: {more}");
+        }
+
+        // The site's back: sent again.
+        sites.lock().unwrap().mal_down = None;
+        app.open_series(1);
+        let v = view(&app, &mut core.handles);
+        press(&mut app, &mut core, &v["page"]["lists"]["fixes"][0]);
+        until(&mut app, "it to be saved", &|a| {
+            a.tracking.queue.jobs.is_empty()
+        });
+        assert_eq!(sites.lock().unwrap().mal[&11].0, "completed");
+
+        // The other, from its page.
+        app.open_series(2);
+        let v = view(&app, &mut core.handles);
+        let lists = v["page"]["lists"].clone();
+        assert_eq!(lists["warning"], "Your lists don't match");
+        assert_eq!(lists["fixes"][0]["label"], "Update MyAnimeList");
+        press(&mut app, &mut core, &lists["fixes"][0]);
+        until(&mut app, "it to be saved", &|a| {
+            a.tracking.queue.jobs.is_empty()
+        });
+        assert_eq!(sites.lock().unwrap().mal[&22], ("completed".into(), 24, 0));
+
+        // Off the lists, asked first.
+        let v = view(&app, &mut core.handles);
+        press(&mut app, &mut core, &v["page"]["lists"]["remove"]);
+        let v = view(&app, &mut core.handles);
+        let asked = all_text(&v["dialog"]);
+        assert!(asked.contains("Remove Night Tide from your lists?"), "{v}");
+        let buttons = v["dialog"]["buttons"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let yes = (buttons.iter())
+            .find(|b| b["label"] == "Remove")
+            .unwrap_or_else(|| panic!("{}", v["dialog"]));
+        press(&mut app, &mut core, yes);
+        until(&mut app, "it to be off", &|a| {
+            a.tracking.queue.jobs.is_empty()
+        });
+        assert!(!sites.lock().unwrap().mal.contains_key(&22));
+        assert!(!sites.lock().unwrap().anilist.contains_key(&2));
+        let v = view(&app, &mut core.handles);
+        let lists = &v["page"]["lists"];
+        assert_eq!(
+            lists["note"],
+            "Kept off your lists. Watching it won't add it."
+        );
+        assert_eq!(lists["remove"]["label"], "Allow on my lists");
     }
 
     /// Discover's scores on the phone (and visual novels' ratings): each

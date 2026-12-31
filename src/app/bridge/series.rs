@@ -283,34 +283,35 @@ pub(super) fn lists(ui: &mut Ui, id: u64) -> Value {
             "plus": ui.button("+1", (p < max).then(|| change(Change::Progress(p + 1)))),
         });
     }
-    // What each list says.
-    let episodes = app.episode_count(id);
-    let says: Vec<String> = t
-        .services()
-        .into_iter()
-        .map(|service| {
-            let line = match (t.entry_of(kind, service, id), t.key(service, id)) {
-                _ if !t.lists_of(kind).contains_key(&service) => "loading your list…".to_owned(),
-                (Some(e), _) => {
-                    let progress = match episodes {
-                        Some(n) => format!("{}/{n}", e.progress),
-                        None => format!("{} {done}", e.progress),
-                    };
-                    format!(
-                        "{} · ★ {} · {progress}",
-                        e.status.label(kind),
-                        e.score_text()
-                    )
-                }
-                (None, None) if t.no_mal.contains(&id) => "not on MyAnimeList".to_owned(),
-                (None, None) => "searching…".to_owned(),
-                (None, Some(_)) => "not on your list".to_owned(),
-            };
-            format!("{}: {line}", service.name())
-        })
+    // What each list says, and what to do about it.
+    let b = app.list_box(id);
+    let says: Vec<Value> = (b.lines.iter())
+        .map(|l| json!({"text": l.text, "missing": l.missing}))
         .collect();
     panel["says"] = json!(says);
+    panel["note"] = json!(b.note);
+    panel["warning"] = json!(b.warning);
+    let fixes: Vec<Value> = (b.fixes.into_iter())
+        .map(|(label, action)| ui.button(label, Some(Action::Tracking(action))))
+        .collect();
+    panel["fixes"] = json!(fixes);
+    panel["remove"] = match b.remove {
+        Some((label, action)) => ui.button(label, Some(Action::Tracking(action))),
+        None => Value::Null,
+    };
     panel
+}
+
+/// Changes that haven't got to your lists, for the library's page: what's
+/// wrong, and trying again.
+pub(super) fn list_trouble(ui: &mut Ui) -> Value {
+    match ui.app.list_trouble() {
+        Some(said) => json!({
+            "text": said,
+            "again": ui.button("Try again", Some(Action::Tracking(TrackingAction::Retry(None)))),
+        }),
+        None => Value::Null,
+    }
 }
 
 /// Where it is: in the library (and its languages), not yet, on your

@@ -9,9 +9,11 @@
 pub mod anilist;
 pub(crate) mod callback;
 pub mod mal;
+pub mod queue;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -165,7 +167,7 @@ pub fn score_word(score: u32) -> &'static str {
 }
 
 /// One change to an entry.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Change {
     Status(Status),
     Score(f32),
@@ -176,12 +178,21 @@ pub enum Change {
     /// A manga's volume n was read: its volumes up to it (never back), and
     /// it's being read.
     Volumes(u32),
+    /// Off the list.
+    Remove,
 }
 
 impl Change {
-    /// The entry after the change. Completing sets progress to the episode
-    /// count (when known), as both sites do.
-    pub fn apply(&self, entry: Option<&Entry>, episodes: Option<u32>) -> Entry {
+    /// Made by you on a list, not by watching or reading.
+    pub fn by_hand(&self) -> bool {
+        !matches!(self, Change::Watched(_) | Change::Volumes(_))
+    }
+
+    /// The entry after the change (none: it's off the list). Completing
+    /// sets progress to the episode count (when known), and reaching that
+    /// completes it, as on both sites.
+    pub fn apply(&self, entry: Option<&Entry>, episodes: Option<u32>) -> Option<Entry> {
+        let total = episodes.filter(|n| *n > 0);
         let mut e = entry.cloned().unwrap_or(Entry {
             status: Status::Watching,
             score: 0.0,
@@ -189,19 +200,26 @@ impl Change {
             volumes: 0,
         });
         match *self {
+            Change::Remove => return None,
             Change::Status(s) => {
                 e.status = s;
                 if s == Status::Completed
-                    && let Some(n) = episodes.filter(|n| *n > 0)
+                    && let Some(n) = total
                 {
                     e.progress = n;
                 }
             }
             Change::Score(s) => e.score = s.clamp(0.0, 10.0),
-            Change::Progress(p) => e.progress = episodes.filter(|n| *n > 0).map_or(p, |n| p.min(n)),
+            Change::Progress(p) => {
+                let p = total.map_or(p, |n| p.min(n));
+                if total == Some(p) && p > e.progress {
+                    e.status = Status::Completed;
+                }
+                e.progress = p;
+            }
             Change::Volumes(n) => {
                 if n <= e.volumes && entry.is_some() {
-                    return e;
+                    return Some(e);
                 }
                 e.volumes = n;
                 if matches!(
@@ -212,20 +230,91 @@ impl Change {
                 }
             }
             Change::Watched(n) => {
-                let n = episodes.filter(|t| *t > 0).map_or(n, |t| n.min(t));
-                if n <= e.progress && entry.is_some() {
-                    return e;
+                let n = total.map_or(n, |t| n.min(t));
+                // (All of them watched before how many there are was known:
+                // completed by the last one, though it's counted already.)
+                let last = total == Some(n);
+                let finishes = last && e.status != Status::Completed;
+                if n <= e.progress && entry.is_some() && !finishes {
+                    return Some(e);
                 }
-                e.progress = n;
-                let last = episodes.is_some_and(|t| t > 0 && n >= t);
+                e.progress = n.max(e.progress);
                 e.status = match e.status {
-                    _ if last && e.status != Status::Completed => Status::Completed,
+                    _ if last => Status::Completed,
                     Status::Planning | Status::Paused | Status::Dropped => Status::Watching,
                     other => other,
                 };
             }
         }
-        e
+        Some(e)
+    }
+}
+
+/// A list as a site gave it, by the site's IDs.
+#[derive(Debug, Default)]
+pub struct Listing {
+    pub entries: HashMap<u64, Entry>,
+    /// What it says of the titles themselves (AniList's lists).
+    pub about: HashMap<u64, About>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct About {
+    pub title: String,
+    /// Episodes, or chapters.
+    pub episodes: Option<u32>,
+    pub mal: Option<u64>,
+    pub adult: bool,
+}
+
+/// A site answered, but with an error.
+#[derive(Debug)]
+pub struct SiteError {
+    pub service: Service,
+    /// HTTP's.
+    pub status: u16,
+    /// In its words, if it said.
+    pub said: String,
+    /// How long it asks to be left alone.
+    pub wait: Option<Duration>,
+}
+
+impl SiteError {
+    /// It may well work later: too many requests, or the site's trouble
+    /// (both say 403 when they're overwhelmed).
+    pub fn passing(&self) -> bool {
+        matches!(self.status, 403 | 408 | 425 | 429 | 500..)
+    }
+}
+
+impl std::fmt::Display for SiteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = self.service.name();
+        match self.status {
+            429 => write!(f, "{name} is getting too many requests"),
+            s if self.passing() => write!(f, "{name} is having trouble (HTTP {s})"),
+            s if self.said.is_empty() => write!(f, "{name} refused (HTTP {s})"),
+            _ => write!(f, "{name} refused: {}", self.said),
+        }
+    }
+}
+
+impl std::error::Error for SiteError {}
+
+/// Why a change didn't get through, in a few words ("MyAnimeList couldn't
+/// be reached").
+pub fn trouble(service: Service, e: &anyhow::Error) -> String {
+    let name = service.name();
+    let timed_out = e.chain().any(|c| {
+        c.downcast_ref::<reqwest::Error>()
+            .is_some_and(|r| r.is_timeout())
+    });
+    if timed_out {
+        format!("{name} took too long to answer")
+    } else if crate::net::dropped(e) {
+        format!("{name} couldn't be reached")
+    } else {
+        e.to_string()
     }
 }
 
@@ -283,6 +372,9 @@ pub struct Config {
     pub mal_ids: BTreeMap<u64, u64>,
     /// Update the lists when an episode is finished in the player.
     pub sync_watched: bool,
+    /// Titles kept off the lists (AniList's IDs): watching them doesn't
+    /// add them.
+    pub off_lists: BTreeSet<u64>,
 }
 
 impl Default for Config {
@@ -292,6 +384,7 @@ impl Default for Config {
             mal: Default::default(),
             mal_ids: BTreeMap::new(),
             sync_watched: true,
+            off_lists: BTreeSet::new(),
         }
     }
 }
@@ -343,5 +436,7 @@ impl Config {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod pretend;
 #[cfg(test)]
 mod tests;

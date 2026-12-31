@@ -117,6 +117,7 @@ pub(super) fn page(ui: &mut Ui) -> Value {
         "summary": summary,
         "about": about,
         "lists": app.tracking.any(),
+        "trouble": super::series::list_trouble(ui),
         // Signed in, but a list isn't read yet: statuses are still to come.
         "listsLoading": app
             .tracking

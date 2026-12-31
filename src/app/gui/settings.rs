@@ -563,6 +563,7 @@ impl Gui {
                 rule(),
                 self.account_box(Service::Mal),
                 rule(),
+                self.lists_health(),
                 with_tip(
                     check(
                         "Update my progress when I finish an episode in the player",
@@ -579,6 +580,75 @@ impl Gui {
             ]
             .spacing(16),
         )
+    }
+
+    /// Changes that haven't got to your lists, and what the lists say
+    /// differently.
+    fn lists_health(&self) -> Element<'_, Message> {
+        let a = &self.app;
+        let mut c = Column::new().spacing(16);
+        let waiting = a.waiting_changes();
+        if !waiting.is_empty() {
+            let mut w = column![
+                text("Changes not saved yet")
+                    .size(15)
+                    .font(semi())
+                    .color(ink()),
+                weak("Kept on this device until each site has them."),
+            ]
+            .spacing(8);
+            for j in &waiting {
+                let mut buttons = Row::new().spacing(8).align_y(Alignment::Center);
+                if j.late {
+                    let id = j.id;
+                    let press = |action| Some(act(Action::Tracking(action)));
+                    buttons = buttons
+                        .push(small("Try again", press(TrackingAction::Retry(Some(id)))))
+                        .push(link("Discard", press(TrackingAction::Discard(id))));
+                }
+                let color = if j.late { gold() } else { faint() };
+                w = w.push(list_row(
+                    j.title.clone(),
+                    vec![
+                        weak(j.change.clone()).into(),
+                        text(j.why.clone()).size(13).color(color).into(),
+                    ],
+                    buttons.into(),
+                ));
+            }
+            c = c.push(w).push(rule());
+        }
+        let checks = a.list_checks();
+        if !checks.is_empty() {
+            let mut d = column![
+                text(crate::app::list_changes::checks_title(checks.len()))
+                    .size(15)
+                    .font(semi())
+                    .color(ink()),
+                weak(crate::app::list_changes::CHECKS_NOTE),
+            ]
+            .spacing(8);
+            let mut all = Row::new().spacing(8);
+            for (label, action) in crate::app::list_changes::copy_all(&checks) {
+                all = all.push(secondary(label, Some(act(Action::Tracking(action)))));
+            }
+            d = d.push(all.wrap().vertical_spacing(8));
+            let more = checks.len().saturating_sub(CHECKS_SHOWN);
+            for k in checks.into_iter().take(CHECKS_SHOWN) {
+                let buttons = (k.fixes.into_iter())
+                    .map(|(label, action)| small(label, Some(act(Action::Tracking(action)))));
+                d = d.push(list_row(
+                    k.title,
+                    k.says.into_iter().map(|s| weak(s).into()).collect(),
+                    Row::with_children(buttons).spacing(8).into(),
+                ));
+            }
+            if more > 0 {
+                d = d.push(weak(format!("And {more} more.")));
+            }
+            c = c.push(d).push(rule());
+        }
+        c.into()
     }
 
     /// Signed in, signing in, or how to.
@@ -1188,4 +1258,28 @@ fn vpn_status<'a>(status: &Status) -> Element<'a, Message> {
 /// Put `s` on the clipboard.
 fn copy(s: String) -> Message {
     edit(move |g| g.copy = Some(s.clone()))
+}
+
+/// How many titles that differ are listed one by one.
+const CHECKS_SHOWN: usize = 25;
+
+/// A title, what's said of it, and its buttons (a phone's: underneath).
+fn list_row<'a>(
+    title: String,
+    says: Vec<Element<'a, Message>>,
+    buttons: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let said = column![
+        text(title).size(14).font(semi()).color(ink()),
+        Column::with_children(says).spacing(2),
+    ]
+    .spacing(2);
+    if compact() {
+        column![said, buttons].spacing(8).into()
+    } else {
+        row![said.width(Fill), buttons]
+            .spacing(14)
+            .align_y(Alignment::Center)
+            .into()
+    }
 }

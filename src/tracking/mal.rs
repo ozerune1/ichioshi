@@ -1,16 +1,16 @@
 //! MyAnimeList: sign-in (OAuth with PKCE, which MyAnimeList only does
 //! "plain"), the list, and saving entries, through its v2 API.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 
-use super::{Endpoints, Entry, SignedOut, Status, callback};
+use super::queue::{Fields, Kept};
+use super::{Endpoints, Entry, Listing, Service, SignedOut, SiteError, Status, callback};
 use crate::media::MediaKind;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -125,6 +125,35 @@ pub async fn sign_in(
     Ok((tokens, name))
 }
 
+/// What an error's body says: MyAnimeList's `message` (or `error`), if it's
+/// one of its own, not a page for a browser.
+fn said(body: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    ["message", "error"]
+        .iter()
+        .filter_map(|k| v[k].as_str())
+        .find(|s| !s.trim().is_empty())
+        .unwrap_or_default()
+        .chars()
+        .take(200)
+        .collect()
+}
+
+async fn refused(resp: reqwest::Response) -> SiteError {
+    let status = resp.status().as_u16();
+    let wait = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok()?.parse().ok())
+        .map(Duration::from_secs);
+    SiteError {
+        service: Service::Mal,
+        status,
+        said: said(&resp.text().await.unwrap_or_default()),
+        wait,
+    }
+}
+
 async fn token_request(http: &reqwest::Client, url: &str, form: &[(&str, &str)]) -> Result<Tokens> {
     let resp = http
         .post(url)
@@ -138,10 +167,13 @@ async fn token_request(http: &reqwest::Client, url: &str, form: &[(&str, &str)])
         if text.contains("invalid_grant") || status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(SignedOut.into());
         }
-        bail!(
-            "MyAnimeList returned HTTP {status}: {}",
-            text.chars().take(200).collect::<String>()
-        );
+        return Err(SiteError {
+            service: Service::Mal,
+            status: status.as_u16(),
+            said: said(&text),
+            wait: None,
+        }
+        .into());
     }
     let r: TokenReply = resp
         .json()
@@ -272,8 +304,15 @@ impl Session {
         build: impl Fn(&str) -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response> {
         let mut tokens = self.tokens.lock().await;
-        if tokens.expires_at - chrono::Utc::now().timestamp() < 24 * 3600 {
-            self.refresh(&mut tokens).await?;
+        let left = tokens.expires_at - chrono::Utc::now().timestamp();
+        if left < 24 * 3600
+            && let Err(e) = self.refresh(&mut tokens).await
+        {
+            // (Still good for now: refreshed another time.)
+            if left < 60 {
+                return Err(e);
+            }
+            tracing::warn!("refreshing MyAnimeList's sign-in: {e:#}");
         }
         let resp = build(&tokens.access)
             .send()
@@ -296,11 +335,7 @@ impl Session {
     async fn json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> Result<T> {
         let status = resp.status();
         if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            bail!(
-                "MyAnimeList returned HTTP {status}: {}",
-                text.chars().take(200).collect::<String>()
-            );
+            return Err(refused(resp).await.into());
         }
         resp.json()
             .await
@@ -320,7 +355,7 @@ impl Session {
 
     /// The whole anime (or manga) list, by MyAnimeList ID (anime and manga
     /// are numbered apart: the same number can be both).
-    pub async fn list(&self, kind: MediaKind) -> Result<HashMap<u64, Entry>> {
+    pub async fn list(&self, kind: MediaKind) -> Result<Listing> {
         #[derive(Deserialize)]
         struct Node {
             id: u64,
@@ -340,7 +375,7 @@ impl Session {
             #[serde(default)]
             paging: Paging,
         }
-        let mut out = HashMap::new();
+        let mut out = Listing::default();
         let mut next = Some(format!(
             "{}/users/@me/{}list?fields=list_status&limit=1000&nsfw=true",
             self.ep.mal_api,
@@ -358,7 +393,7 @@ impl Session {
             .await?;
             for item in page.data {
                 if let Some(entry) = item.list_status.entry() {
-                    out.insert(item.node.id, entry);
+                    out.entries.insert(item.node.id, entry);
                 }
             }
             next = page.paging.next;
@@ -366,39 +401,108 @@ impl Session {
         Ok(out)
     }
 
-    /// Save an entry (adding the anime, or manga, to the list if it isn't
-    /// on it).
-    pub async fn save(&self, kind: MediaKind, mal_id: u64, e: &Entry) -> Result<Entry> {
-        let url = format!("{}/{}/{mal_id}/my_list_status", self.ep.mal_api, kind.key());
-        let score = (e.score.round() as u32).min(10).to_string();
-        let progress = e.progress.to_string();
-        let again = if e.status == Status::Rewatching {
-            "true"
-        } else {
-            "false"
-        };
+    /// Save what changed of an entry (adding the anime, or manga, to the
+    /// list if it isn't on it): the entry as MyAnimeList has it now.
+    pub async fn save(&self, kind: MediaKind, mal_id: u64, f: &Fields) -> Result<Entry> {
+        let url = self.entry_url(kind, mal_id);
         let (again_field, progress_field) = if kind.is_book() {
             ("is_rereading", "num_chapters_read")
         } else {
             ("is_rewatching", "num_watched_episodes")
         };
-        let volumes = e.volumes.to_string();
-        let mut form = vec![
-            ("status", status_name(e.status, kind)),
-            (again_field, again),
-            ("score", score.as_str()),
-            (progress_field, progress.as_str()),
-        ];
-        if kind.is_book() {
-            form.push(("num_volumes_read", volumes.as_str()));
+        // (What's left out is left as it is.)
+        let mut form: Vec<(&str, String)> = Vec::new();
+        if let Some(s) = f.status {
+            form.push(("status", status_name(s, kind).to_owned()));
+            form.push((again_field, (s == Status::Rewatching).to_string()));
+        }
+        if let Some(s) = f.score {
+            form.push(("score", (s.round() as u32).min(10).to_string()));
+        }
+        if let Some(n) = f.progress {
+            form.push((progress_field, n.to_string()));
+        }
+        if let Some(n) = f.volumes {
+            form.push(("num_volumes_read", n.to_string()));
         }
         let saved: ListStatus = Self::json(
             self.send(|t| self.http.patch(&url).bearer_auth(t).form(&form))
                 .await?,
         )
         .await?;
-        saved
-            .entry()
-            .ok_or_else(|| anyhow!("MyAnimeList didn't confirm what it saved"))
+        let entry = saved.entry();
+        if let Some(e) = &entry
+            && f.missed(e, kind).is_none()
+        {
+            return Ok(e.clone());
+        }
+        // Not what was asked for: what's on the list, then? (And whether
+        // it's only that MyAnimeList counts fewer episodes.)
+        let (entry, total) = match self.entry(kind, mal_id).await {
+            Ok((Some(e), total)) => (e, total),
+            read => match entry {
+                Some(e) => (e, None),
+                None => {
+                    read?;
+                    return Err(anyhow!("MyAnimeList didn't confirm the change"));
+                }
+            },
+        };
+        let f = Fields {
+            progress: f.progress.map(|p| p.min(total.unwrap_or(p))),
+            ..f.clone()
+        };
+        match f.missed(&entry, kind) {
+            Some(says) => Err(Kept {
+                service: Service::Mal,
+                entry,
+                says,
+            }
+            .into()),
+            None => Ok(entry),
+        }
+    }
+
+    /// An entry as it is on the list now (none: it isn't on it), and how
+    /// many episodes (or chapters) MyAnimeList counts.
+    async fn entry(&self, kind: MediaKind, mal_id: u64) -> Result<(Option<Entry>, Option<u32>)> {
+        #[derive(Deserialize)]
+        struct Title {
+            my_list_status: Option<ListStatus>,
+            #[serde(default)]
+            num_episodes: u32,
+            #[serde(default)]
+            num_chapters: u32,
+        }
+        let count = if kind.is_book() {
+            "num_chapters"
+        } else {
+            "num_episodes"
+        };
+        let url = format!(
+            "{}/{}/{mal_id}?fields=my_list_status,{count}",
+            self.ep.mal_api,
+            kind.key()
+        );
+        let t: Title = Self::json(self.send(|t| self.http.get(&url).bearer_auth(t)).await?).await?;
+        let total = t.num_episodes.max(t.num_chapters);
+        Ok((
+            t.my_list_status.and_then(|s| s.entry()),
+            (total > 0).then_some(total),
+        ))
+    }
+
+    /// Take a title off the list (fine if it isn't on it).
+    pub async fn remove(&self, kind: MediaKind, mal_id: u64) -> Result<()> {
+        let url = self.entry_url(kind, mal_id);
+        let resp = self.send(|t| self.http.delete(&url).bearer_auth(t)).await?;
+        if resp.status().is_success() || resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Err(refused(resp).await.into())
+    }
+
+    fn entry_url(&self, kind: MediaKind, mal_id: u64) -> String {
+        format!("{}/{}/{mal_id}/my_list_status", self.ep.mal_api, kind.key())
     }
 }

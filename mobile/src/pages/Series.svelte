@@ -4,7 +4,7 @@
   import Button from "../lib/Button.svelte";
   import Field from "../lib/Field.svelte";
   import Poster from "../lib/Poster.svelte";
-  import Select from "../lib/Select.svelte";
+  import ListPanel from "../lib/ListPanel.svelte";
   import Chips from "../lib/Chips.svelte";
   import Form from "../lib/Form.svelte";
   import { press } from "../lib/api";
@@ -65,24 +65,7 @@
     {#each page.actions as b, i}<Button {b} kind={i === 0 ? "primary" : "secondary"} />{/each}
   </div>
 
-  {#if page.lists}
-    <div class="box lists">
-      <div class="row2">
-        <Select options={page.lists.status.length ? [{ label: "Add to list", on: !page.lists.key, id: null }, ...page.lists.status] : []} />
-        {#if page.lists.score}<Select options={page.lists.score} />{/if}
-      </div>
-      {#if page.lists.progress}
-        <div class="progress">
-          <Button b={page.lists.progress.minus} small />
-          <b>{page.lists.progress.text}</b>
-          <Button b={page.lists.progress.plus} small />
-          <span class="grow"></span>
-          <Button b={page.lists.refresh} kind="link" small />
-        </div>
-      {/if}
-      {#each page.lists.says as s}<p class="faint small">{s}</p>{/each}
-    </div>
-  {/if}
+  {#if page.lists}<ListPanel lists={page.lists} />{/if}
 
   {#if page.description}
     <div class="desc" class:more role="button" tabindex="0" onclick={() => (more = !more)} onkeydown={() => (more = !more)}>{@html page.description}</div>
@@ -281,7 +264,6 @@
   .mhead b { font-size: 16px; }
   .kind { font-size: 11px; font-weight: 600; color: var(--on-status); background: var(--green); padding: 2px 8px; border-radius: var(--pill, 999px); }
   .details { background: var(--surface2); border-radius: var(--r10, 10px); padding: 12px; }
-  .lists .row2 { display: grid; grid-template-columns: 3fr 2fr; gap: 8px; }
   .progress { display: flex; align-items: center; gap: 10px; }
   .grow { flex: 1; }
   .desc { color: var(--muted); font-size: 14px; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 4; line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }

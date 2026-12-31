@@ -1,6 +1,7 @@
 //! Signing in to AniList and MyAnimeList, and changing your list entries
 //! (status, score, episodes watched) from the library: on each series card
-//! and each series page. A change goes to every list you're signed in to.
+//! and each series page. A change goes to every list you're signed in to
+//! (`list_changes`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -10,7 +11,10 @@ use std::time::{Duration, Instant};
 
 use super::{App, Msg, Page};
 use crate::media::MediaKind;
-use crate::tracking::{Change, Config, Endpoints, Entry, Service, SignedOut, anilist, mal};
+use crate::tracking::queue::{Kept, Queue};
+use crate::tracking::{
+    About, Change, Config, Endpoints, Entry, Listing, Service, SignedOut, SiteError, anilist, mal,
+};
 
 /// How often the lists are read again (changes made on the sites show up).
 const REFRESH: Duration = Duration::from_secs(15 * 60);
@@ -29,31 +33,59 @@ pub(super) struct TrackingState {
     file: PathBuf,
     pub(super) endpoints: Endpoints,
     pub(super) anilist: Option<Arc<anilist::Session>>,
-    mal: Option<Arc<mal::Session>>,
+    pub(super) mal: Option<Arc<mal::Session>>,
     /// The anime lists: AniList's by AniList ID, MyAnimeList's by its own.
+    /// (With the changes on their way made: `queue`.)
     pub(super) lists: HashMap<Service, HashMap<u64, Entry>>,
     /// The manga lists, the same way (MyAnimeList numbers manga apart from
     /// anime: its manga 5 isn't its anime 5).
     pub(super) manga_lists: HashMap<Service, HashMap<u64, Entry>>,
     fetching: HashSet<(Service, MediaKind)>,
-    fetched: HashMap<(Service, MediaKind), Instant>,
+    pub(super) fetched: HashMap<(Service, MediaKind), Instant>,
     /// Lists that couldn't be read: when to try again.
-    retry_at: HashMap<(Service, MediaKind), Instant>,
+    pub(super) retry_at: HashMap<(Service, MediaKind), Instant>,
     /// AniList IDs being looked up for MyAnimeList's, and ones it hasn't got.
     looking_up: HashSet<u64>,
     pub(super) no_mal: HashSet<u64>,
-    lookup_failed: Option<Instant>,
-    pub(super) saving: HashSet<(Service, u64)>,
+    pub(super) lookup_failed: Option<Instant>,
+    /// Changes the sites haven't confirmed yet.
+    pub(super) queue: Queue,
+    /// Services that asked to be left alone until then.
+    pub(super) hold: HashMap<Service, Instant>,
+    /// Entries just confirmed: a list asked for before then doesn't have
+    /// them yet.
+    pub(super) confirmed: Vec<Confirmed>,
+    /// Episodes finished in the player, to say when they're on the lists.
+    pub(super) finished: BTreeMap<u64, Finished>,
+    /// The titles on your AniList lists, as AniList has them.
+    pub(super) about: HashMap<(MediaKind, u64), About>,
     pub(super) errors: HashMap<Service, String>,
     pub(super) signing_in: Option<SignIn>,
     seq: u64,
-    /// Episodes finished in the player, to put on the lists once they're
-    /// read (by AniList ID: the latest episode).
-    pub(super) to_sync: BTreeMap<u64, u32>,
     /// The API clients this build carries (`crate::tracking::built_in`).
     pub(crate) built_in: HashMap<Service, crate::tracking::Client>,
     /// Services whose own-client form is open, though one's built in.
     pub(crate) own_client: HashSet<Service>,
+}
+
+/// An entry as a site confirmed it (none: taken off the list).
+pub(super) struct Confirmed {
+    pub(super) service: Service,
+    pub(super) kind: MediaKind,
+    pub(super) key: u64,
+    pub(super) at: Instant,
+    pub(super) entry: Option<Entry>,
+}
+
+/// An episode finished in the player: what to say ("Episode 5 watched"),
+/// the lists still to hear from, and those updated.
+#[derive(Default)]
+pub(super) struct Finished {
+    pub(super) what: String,
+    pub(super) left: HashSet<Service>,
+    pub(super) updated: Vec<Service>,
+    /// What kept the others from it.
+    pub(super) trouble: Vec<String>,
 }
 
 pub(super) enum Account {
@@ -62,18 +94,28 @@ pub(super) enum Account {
 }
 
 pub(super) struct Failure {
-    message: String,
+    pub(super) message: String,
     /// What went wrong at bottom ("connection aborted").
-    cause: String,
-    signed_out: bool,
+    pub(super) cause: String,
+    pub(super) signed_out: bool,
+    /// It may well work later.
+    pub(super) passing: bool,
+    /// How long the site asks to be left alone.
+    pub(super) wait: Option<Duration>,
+    /// The site has this instead of what was asked for.
+    pub(super) kept: Option<Entry>,
 }
 
 impl From<anyhow::Error> for Failure {
     fn from(e: anyhow::Error) -> Self {
+        let site = e.downcast_ref::<SiteError>();
         Failure {
             signed_out: e.is::<SignedOut>(),
             message: format!("{e:#}"),
             cause: e.root_cause().to_string(),
+            passing: crate::net::dropped(&e) || site.is_some_and(SiteError::passing),
+            wait: site.and_then(|s| s.wait),
+            kept: e.downcast_ref::<Kept>().map(|k| k.entry.clone()),
         }
     }
 }
@@ -90,14 +132,16 @@ pub(super) enum TrackingMsg {
     Listed {
         service: Service,
         kind: MediaKind,
-        result: Result<HashMap<u64, Entry>, Failure>,
+        result: Result<Listing, Failure>,
     },
+    /// A change sent: the entry now (none: off the list).
     Saved {
         service: Service,
         kind: MediaKind,
+        /// AniList's ID, and the site's.
+        id: u64,
         key: u64,
-        before: Option<Entry>,
-        result: Result<Entry, Failure>,
+        result: Result<Option<Entry>, Failure>,
     },
     MalIds {
         asked: Vec<u64>,
@@ -110,7 +154,28 @@ pub(super) enum TrackingAction {
     SignIn(Service),
     CancelSignIn,
     SignOut(Service),
-    Change { id: u64, change: Change },
+    Change {
+        id: u64,
+        change: Change,
+    },
+    /// Off your lists: asks first.
+    AskRemove(u64),
+    Remove(u64),
+    /// Never added to your lists by watching it, or no longer so.
+    KeepOff(u64, bool),
+    /// Send what hasn't got through again, now (a title's, or all).
+    Retry(Option<u64>),
+    /// Forget a title's changes that haven't got through.
+    Discard(u64),
+    /// Make the other list say what this one does, for a title.
+    Copy {
+        kind: MediaKind,
+        id: u64,
+        from: Service,
+    },
+    /// The same for every title that differs: asks first.
+    AskCopyAll(Service),
+    CopyAll(Service),
     Refresh,
 }
 
@@ -131,11 +196,14 @@ impl TrackingState {
             looking_up: HashSet::new(),
             no_mal: HashSet::new(),
             lookup_failed: None,
-            saving: HashSet::new(),
+            queue: Queue::load(state_dir.join("list-changes.json")),
+            hold: HashMap::new(),
+            confirmed: Vec::new(),
+            finished: BTreeMap::new(),
+            about: HashMap::new(),
             errors: HashMap::new(),
             signing_in: None,
             seq: 0,
-            to_sync: BTreeMap::new(),
             built_in: [Service::AniList, Service::Mal]
                 .into_iter()
                 .filter_map(|s| Some((s, crate::tracking::built_in(s)?)))
@@ -212,7 +280,10 @@ impl TrackingState {
         }
     }
 
-    fn lists_of_mut(&mut self, kind: MediaKind) -> &mut HashMap<Service, HashMap<u64, Entry>> {
+    pub(super) fn lists_of_mut(
+        &mut self,
+        kind: MediaKind,
+    ) -> &mut HashMap<Service, HashMap<u64, Entry>> {
         match kind.lists() {
             MediaKind::Anime => &mut self.lists,
             _ => &mut self.manga_lists,
@@ -269,7 +340,35 @@ impl TrackingState {
     pub(super) fn key(&self, service: Service, anilist_id: u64) -> Option<u64> {
         match service {
             Service::AniList => Some(anilist_id),
-            Service::Mal => self.config.mal_ids.get(&anilist_id).copied(),
+            Service::Mal => self.config.mal_ids.get(&anilist_id).copied().or_else(|| {
+                // (As your AniList list has it: IDs aren't shared by the
+                // sites' kinds, so either.)
+                [MediaKind::Anime, MediaKind::Manga]
+                    .iter()
+                    .find_map(|k| self.about.get(&(*k, anilist_id))?.mal)
+            }),
+        }
+    }
+
+    /// Whose account a service's changes are for.
+    pub(super) fn account(&self, service: Service) -> String {
+        match service {
+            Service::AniList => self.config.anilist.user.as_ref().map(|u| u.name.clone()),
+            Service::Mal => self.config.mal.user.clone(),
+        }
+        .unwrap_or_default()
+    }
+
+    /// Changes waiting for another account than the one signed in now are
+    /// nobody's to send.
+    fn drop_others_changes(&mut self, service: Service) {
+        let me = self.account(service);
+        let before = self.queue.jobs.len();
+        self.queue
+            .jobs
+            .retain(|j| j.service != service || j.account == me);
+        if self.queue.jobs.len() != before {
+            self.queue.save();
         }
     }
 
@@ -309,30 +408,47 @@ impl TrackingState {
                 self.mal = None;
             }
         }
-        self.lists.remove(&service);
-        self.manga_lists.remove(&service);
-        self.fetched.retain(|(s, _), _| *s != service);
+        self.forget_lists(service);
         self.errors.remove(&service);
+        self.drop_others_changes(service);
         self.save();
         true
     }
 
-    fn sign_out_locally(&mut self, service: Service) {
+    /// A service's lists, to be read again (whoever's they were).
+    fn forget_lists(&mut self, service: Service) {
+        self.lists.remove(&service);
+        self.manga_lists.remove(&service);
+        self.fetched.retain(|(s, _), _| *s != service);
+        self.confirmed.retain(|c| c.service != service);
+        for j in &mut self.queue.jobs {
+            if j.service == service {
+                j.base = None;
+                j.sending = 0;
+            }
+        }
+    }
+
+    /// Signed out: by you, or (`forced`) by the site. Then who you were
+    /// is kept, and your changes are sent once you've signed in again.
+    fn sign_out_locally(&mut self, service: Service, forced: bool) {
         match service {
             Service::AniList => {
                 self.config.anilist.token = None;
-                self.config.anilist.user = None;
+                if !forced {
+                    self.config.anilist.user = None;
+                }
                 self.anilist = None;
             }
             Service::Mal => {
                 self.config.mal.tokens = None;
-                self.config.mal.user = None;
+                if !forced {
+                    self.config.mal.user = None;
+                }
                 self.mal = None;
             }
         }
-        self.lists.remove(&service);
-        self.manga_lists.remove(&service);
-        self.fetched.retain(|(s, _), _| *s != service);
+        self.forget_lists(service);
         self.save();
     }
 }
@@ -393,46 +509,7 @@ impl App {
         if self.tracking.signed_in(Service::Mal) {
             self.look_up_mal_ids();
         }
-        self.sync_watched_now();
-    }
-
-    /// An episode was finished in the player: put it on the lists.
-    pub(super) fn sync_watched(&mut self, id: u64, episode: u32) {
-        if !self.tracking.config.sync_watched || !self.tracking.any() || !self.may_list(id) {
-            return;
-        }
-        // Numbered past the end (counted from the show's start, say): which
-        // episode it is here isn't clear, so leave the lists be.
-        if self.episode_count(id).is_some_and(|n| n > 0 && episode > n) {
-            return;
-        }
-        let e = self.tracking.to_sync.entry(id).or_insert(episode);
-        *e = (*e).max(episode);
-    }
-
-    /// Sync finished episodes once the lists (and MyAnimeList IDs) are in:
-    /// saving before then could overwrite what's on them.
-    fn sync_watched_now(&mut self) {
-        let ready: Vec<(u64, u32)> = self
-            .tracking
-            .to_sync
-            .iter()
-            .filter(|(id, _)| !self.tracking.pending_of(self.kind_of(**id), **id))
-            .map(|(id, ep)| (*id, *ep))
-            .collect();
-        for (id, episode) in ready {
-            self.tracking.to_sync.remove(&id);
-            let saved = self.change_list_entry(id, Change::Watched(episode));
-            if !saved.is_empty() {
-                let names: Vec<&str> = saved.iter().map(|s| s.name()).collect();
-                let what = if self.kind_of(id).is_book() {
-                    format!("Chapter {episode} read")
-                } else {
-                    format!("Episode {episode} watched")
-                };
-                self.set_info(format!("{what}. Updated {}", names.join(" and ")));
-            }
-        }
+        self.send_list_changes();
     }
 
     fn fetch_list(&mut self, service: Service, kind: MediaKind) {
@@ -481,7 +558,9 @@ impl App {
             Page::Manga(mp) => want.push(mp.media.id),
             _ => {}
         }
-        want.retain(|id| !t.config.mal_ids.contains_key(id) && !t.no_mal.contains(id));
+        // (And what's to go on it.)
+        want.extend(t.queue.jobs.iter().map(|j| j.id));
+        want.retain(|id| t.key(Service::Mal, *id).is_none() && !t.no_mal.contains(id));
         want.sort_unstable();
         want.dedup();
         if want.is_empty() {
@@ -535,6 +614,7 @@ impl App {
                         t.anilist = None;
                         t.fetched.retain(|(s, _), _| *s != Service::AniList);
                         t.errors.remove(&Service::AniList);
+                        t.drop_others_changes(Service::AniList);
                         t.save();
                         self.set_info(format!("Signed in to AniList as {name}"));
                     }
@@ -544,6 +624,7 @@ impl App {
                         t.mal = None;
                         t.fetched.retain(|(s, _), _| *s != Service::Mal);
                         t.errors.remove(&Service::Mal);
+                        t.drop_others_changes(Service::Mal);
                         t.save();
                         self.set_info(format!("Signed in to MyAnimeList as {name}"));
                     }
@@ -564,9 +645,10 @@ impl App {
                 self.tracking.fetching.remove(&(service, kind));
                 match result {
                     Ok(list) => {
-                        self.tracking.lists_of_mut(kind).insert(service, list);
+                        let asked = self.tracking.fetched.get(&(service, kind)).copied();
                         self.tracking.errors.remove(&service);
                         self.tracking.retry_at.remove(&(service, kind));
+                        self.listed(service, kind, list, asked);
                     }
                     Err(f) if f.signed_out => self.tracking_failed(service, f),
                     Err(f) => {
@@ -588,29 +670,10 @@ impl App {
             TrackingMsg::Saved {
                 service,
                 kind,
+                id,
                 key,
-                before,
                 result,
-            } => {
-                self.tracking.saving.remove(&(service, key));
-                match result {
-                    Ok(entry) => {
-                        self.tracking
-                            .lists_of_mut(kind)
-                            .entry(service)
-                            .or_default()
-                            .insert(key, entry);
-                    }
-                    Err(f) => {
-                        let list = self.tracking.lists_of_mut(kind).entry(service).or_default();
-                        match before {
-                            Some(b) => list.insert(key, b),
-                            None => list.remove(&key),
-                        };
-                        self.tracking_failed(service, f);
-                    }
-                }
-            }
+            } => self.list_change_sent(service, kind, id, key, result),
             TrackingMsg::MalIds { asked, result } => {
                 let t = &mut self.tracking;
                 for id in &asked {
@@ -639,14 +702,26 @@ impl App {
         }
     }
 
-    fn tracking_failed(&mut self, service: Service, f: Failure) {
+    pub(super) fn tracking_failed(&mut self, service: Service, f: Failure) {
         if f.signed_out {
-            self.tracking.sign_out_locally(service);
+            self.tracking.sign_out_locally(service, true);
             self.tracking
                 .errors
                 .insert(service, "Signed out. Sign in again".into());
+            let waiting = self
+                .tracking
+                .queue
+                .jobs
+                .iter()
+                .filter(|j| j.service == service)
+                .count();
+            let more = match waiting {
+                0 => String::new(),
+                1 => ". 1 change to your list is waiting to be sent".to_owned(),
+                n => format!(". {n} changes to your list are waiting to be sent"),
+            };
             self.set_error(format!(
-                "{} signed you out. Sign in again (⚙ Settings)",
+                "{} signed you out. Sign in again in Settings › Lists{more}",
                 service.name()
             ));
         } else {
@@ -668,14 +743,43 @@ impl App {
                 }
             }
             TrackingAction::SignOut(service) => {
-                self.tracking.sign_out_locally(service);
+                self.tracking.sign_out_locally(service, false);
+                self.tracking.queue.jobs.retain(|j| j.service != service);
+                self.tracking.queue.save();
                 self.tracking.errors.remove(&service);
                 self.set_info(format!("Signed out of {}", service.name()));
             }
             TrackingAction::Change { id, change } => {
                 self.change_list_entry(id, change);
             }
-            TrackingAction::Refresh => self.tracking.fetched.clear(),
+            TrackingAction::AskRemove(id) => self.ask_remove_from_lists(id),
+            TrackingAction::Remove(id) => {
+                self.confirm_delete = None;
+                self.change_list_entry(id, Change::Remove);
+            }
+            TrackingAction::KeepOff(id, off) => self.keep_off_lists(id, off),
+            TrackingAction::Retry(id) => self.retry_list_changes(id),
+            TrackingAction::Discard(id) => self.discard_list_change(id),
+            TrackingAction::Copy { kind, id, from } => self.copy_list_entry(kind, id, from),
+            TrackingAction::AskCopyAll(from) => {
+                let n = self.copies_from(from).len();
+                if n > 0 {
+                    self.confirm_delete = Some((
+                        super::DeleteTarget::ListCopies(from),
+                        super::counted(n, "title"),
+                    ));
+                }
+            }
+            TrackingAction::CopyAll(from) => {
+                self.confirm_delete = None;
+                for (kind, id) in self.copies_from(from) {
+                    self.copy_list_entry(kind, id, from);
+                }
+            }
+            TrackingAction::Refresh => {
+                self.tracking.fetched.clear();
+                self.tracking.retry_at.clear();
+            }
         }
     }
 
@@ -746,6 +850,10 @@ impl App {
         if self.kind_of(id) == MediaKind::Manga {
             return self.chapter_count(id);
         }
+        self.anime_count(id)
+    }
+
+    pub(super) fn anime_count(&self, id: u64) -> Option<u32> {
         let shown = match &self.page {
             Page::Anime(ap) if ap.anime.anilist_id == id => ap.anime.episodes,
             _ => None,
@@ -809,70 +917,6 @@ impl App {
             },
         ))
     }
-
-    /// Change an entry on every list signed in to (each keeps its other
-    /// fields); shown at once, put back if saving fails.
-    pub(super) fn change_list_entry(&mut self, id: u64, change: Change) -> Vec<Service> {
-        // 18+ anime stay off the lists unless that's the setting.
-        if !self.may_list(id) {
-            return Vec::new();
-        }
-        let kind = self.kind_of(id);
-        let episodes = self.episode_count(id);
-        let mut saved = Vec::new();
-        for service in self.tracking.services() {
-            let Some(key) = self.tracking.key(service, id) else {
-                continue;
-            };
-            let before = self.tracking.entry_of(kind, service, id).cloned();
-            let after = change.apply(before.as_ref(), episodes);
-            if before.as_ref() == Some(&after) {
-                continue;
-            }
-            self.tracking
-                .lists_of_mut(kind)
-                .entry(service)
-                .or_default()
-                .insert(key, after.clone());
-            self.tracking.saving.insert((service, key));
-            saved.push(service);
-            match service {
-                Service::AniList => {
-                    let Some(s) = self.tracking.anilist.clone() else {
-                        continue;
-                    };
-                    self.spawn(async move {
-                        let result = s.save(key, &after).await.map_err(Failure::from);
-                        Msg::Tracking(TrackingMsg::Saved {
-                            service,
-                            kind,
-                            key,
-                            before,
-                            result,
-                        })
-                    });
-                }
-                Service::Mal => {
-                    let Some(s) = self.tracking.mal.clone() else {
-                        continue;
-                    };
-                    self.spawn(async move {
-                        let result = s.save(kind, key, &after).await.map_err(Failure::from);
-                        Msg::Tracking(TrackingMsg::Saved {
-                            service,
-                            kind,
-                            key,
-                            before,
-                            result,
-                        })
-                    });
-                }
-            }
-        }
-        saved
-    }
-
-    // ── Drawing ───────────────────────────────────────────────────────
 }
 
 /// The same entry, as far as each site can say (MyAnimeList's scores are

@@ -982,6 +982,11 @@ impl App {
     }
 
     /// AniList details for what's on screen, a couple at a time.
+    /// Whether a title's details couldn't be read.
+    pub(super) fn details_refused(&self, id: u64) -> bool {
+        self.pages.details_failed.contains_key(&id)
+    }
+
     pub(super) fn request_details(&mut self) {
         let wanted: Vec<u64> = match &self.page {
             Page::Home if self.kind().is_book() => self
@@ -996,6 +1001,8 @@ impl App {
             Page::Manga(mp) => vec![mp.media.id],
             _ => Vec::new(),
         };
+        // (First, those a change to your lists needs.)
+        let wanted: Vec<u64> = self.counts_wanted().into_iter().chain(wanted).collect();
         // The library's list shows neither recommendations nor trailers:
         // details saved before those were asked for are asked again only
         // by the page they're on (a whole library at once, AniList would
@@ -1073,6 +1080,7 @@ impl App {
     pub(super) fn handle_details(&mut self, id: u64, result: Result<Box<Details>, String>) {
         self.pages.details_loading.remove(&id);
         let split = self.details(id).and_then(|d| d.split);
+        let count = self.anime_count(id);
         match result {
             Ok(details) => {
                 if let Some(series) = self.library.find_mut(id) {
@@ -1091,6 +1099,9 @@ impl App {
                 }
                 if self.details(id).and_then(|d| d.split) != split {
                     self.parts_known(id);
+                }
+                if self.anime_count(id) != count {
+                    self.count_known(id);
                 }
             }
             Err(e) => {
