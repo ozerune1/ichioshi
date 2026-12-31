@@ -5114,7 +5114,7 @@ fn reads_chapters_only_torrents_have() {
         "that chapter's file alone"
     );
 
-    // Here: it opens.
+    // Here, once the torrent's done with it: it opens.
     let png = {
         let img = image::RgbaImage::from_pixel(20, 30, image::Rgba([90, 120, 200, 255]));
         let mut out = std::io::Cursor::new(Vec::new());
@@ -5127,15 +5127,21 @@ fn reads_chapters_only_torrents_have() {
         &Default::default(),
     )
     .unwrap();
-    h.app.manga.rescan(30001, true);
-    send(
-        &mut h,
-        [act(Action::Reader(
-            crate::app::reader_ui::ReaderAction::Go(0),
-        ))],
-    );
+    for (done, saved) in [(false, false), (true, true)] {
+        if done {
+            torrents_done(&mut h);
+        }
+        h.app.manga.rescan(30001, true);
+        send(
+            &mut h,
+            [act(Action::Reader(
+                crate::app::reader_ui::ReaderAction::Go(0),
+            ))],
+        );
+        let r = h.app.reader.reading.as_ref().expect("reading");
+        assert_eq!((r.chapter.key().as_str(), r.saved), ("3", saved));
+    }
     let r = h.app.reader.reading.as_ref().expect("reading");
-    assert_eq!((r.chapter.key().as_str(), r.saved), ("3", true));
     assert!(matches!(r.count, crate::app::discover_ui::Loaded::Ready(2)));
 }
 
@@ -8279,10 +8285,16 @@ fn a_novels_volumes_are_its_ebooks() {
         "the e-books, not the cover"
     );
 
-    // One here: a volume of it.
+    // One here: a volume of it, once the torrent's done with it.
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("Lamp Street Tales Vol. 1.epub"), b"an e-book").unwrap();
+    let _ = h.update(Message::Tick);
     h.app.manga.rescan(40001, true);
+    let here = |h: &Harness| h.app.manga.local_book(40001, "v1").is_some();
+    assert!(!here(&h), "not all of it yet");
+    torrents_done(&mut h);
+    h.app.manga.rescan(40001, true);
+    assert!(here(&h));
     let keys: Vec<String> = (h.app.listed_chapters(40001).iter())
         .map(|l| l.chapter.key())
         .collect();
@@ -9686,6 +9698,15 @@ fn engine_settled(h: &mut Harness) {
             EngineState::Off | EngineState::Ready(_) | EngineState::Failed(_)
         )
     });
+}
+
+/// The torrents finish: a volume's goes off the list then, its files kept.
+fn torrents_done(h: &mut Harness) {
+    let engine = h.app.engine().unwrap();
+    for (id, _) in engine.torrents() {
+        h.app.rt.block_on(engine.remove(id, false)).unwrap();
+    }
+    let _ = h.update(Message::Tick);
 }
 
 fn status_of(h: &Harness) -> Option<String> {
