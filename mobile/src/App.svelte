@@ -19,6 +19,7 @@
   import Downloads from "./pages/Downloads.svelte";
   import Sections from "./pages/Sections.svelte";
   import Storage from "./pages/Storage.svelte";
+  import Party from "./pages/Party.svelte";
   import { press } from "./lib/api";
   import Sheet from "./lib/Sheet.svelte";
   import Discussion from "./lib/Discussion.svelte";
@@ -61,8 +62,9 @@
     remux: "Remux",
     playlist: "Playlist",
     storage: "Storage",
+    party: "Watch party",
   };
-  const deep = ["series", "manga", "vn", "files", "remux", "playlist", "storage", "search"];
+  const deep = ["series", "manga", "vn", "files", "remux", "playlist", "storage", "party", "search"];
 
   let page = $derived(app.view?.page);
   let title = $derived(
@@ -194,6 +196,8 @@
       <Sections {page} />
     {:else if page.kind === "storage"}
       <Storage {page} />
+    {:else if page.kind === "party"}
+      <Party {page} />
     {:else}
       <p class="muted center">{page.kind}: coming soon</p>
     {/if}
@@ -230,6 +234,8 @@
           <span class="ti">{t.icon}</span>
           {#if t.key === "downloads" && (app.view?.downloading ?? 0) > 0}
             <span class="badge">{app.view?.downloading}</span>
+          {:else if t.key === "more" && (app.view?.said ?? 0) > 0}
+            <span class="badge">{app.view?.said}</span>
           {/if}
         </span>
         <span class="tn">{t.name}</span>

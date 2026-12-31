@@ -78,6 +78,8 @@ class MessagePill(context: Context, private val kit: Kit) : LinearLayout(context
     accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
     visibility = INVISIBLE
     addView(icon, LayoutParams(kit.px(16), kit.px(16)).apply { rightMargin = kit.px(8) })
+    // (Several lines, someone's in the watch party's chat, stay inside it.)
+    text.setPadding(0, kit.px(9), 0, kit.px(9))
     addView(text, LayoutParams(WRAP, WRAP, 1f))
     action.apply {
       gravity = Gravity.CENTER

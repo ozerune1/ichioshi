@@ -1,5 +1,6 @@
 //! A watch party in the app (`crate::party`): hosting one or joining one,
-//! who has the episode, and this app's player kept with the host's.
+//! who has the episode, and this app's player kept with the host's. (Its
+//! chat and its queue are in `party_room`.)
 //!
 //! Only the host controls playback. The host's player says where it is;
 //! a member's player follows it (opened, paused, played and moved by the
@@ -27,6 +28,12 @@ const SETTLE: Duration = Duration::from_millis(1500);
 const OPENING: Duration = Duration::from_secs(6);
 /// How often whether you have the episode is looked at.
 const LOOK: Duration = Duration::from_secs(1);
+/// On to another episode: how long the player's left on the one before, in
+/// case the new one starts in a moment (everyone has it).
+const GRACE: Duration = Duration::from_secs(4);
+/// The host's player is on its way to the episode chosen (one that's
+/// streamed takes a while to open): what it's still on isn't the party's.
+const CHANGING: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
 pub(crate) struct PartyState {
@@ -38,9 +45,11 @@ pub(crate) struct PartyState {
     /// Why the last try didn't work.
     pub(crate) error: Option<String>,
     pub(super) seq: u64,
-    looked: Option<Instant>,
+    pub(super) looked: Option<Instant>,
     /// Sharing the episode with members (and getting it from them).
     pub(crate) share: super::party_share::Sharing,
+    /// The chat, and the queue.
+    pub(crate) room: super::party_room::Room,
 }
 
 pub(crate) enum Role {
@@ -58,6 +67,8 @@ pub(crate) struct HostSide {
     pub(crate) episode: Option<Episode>,
     /// It starts once everyone has the episode.
     pub(crate) starting: bool,
+    /// When the episode was chosen, until your player's on it.
+    chosen: Option<Instant>,
     sent: Option<Playback>,
     sent_at: Instant,
     /// Your place in what you're reading, as last sent; and its chapter
@@ -80,8 +91,10 @@ pub(crate) struct MemberSide {
     sent_have: Option<(u64, u32, Have)>,
     /// Your player follows the host's (unless you closed it).
     pub(crate) following: bool,
-    /// Your player has the party's episode open (the party opened it).
-    shown: bool,
+    /// The episode the party opened in your player (series, number).
+    shown: Option<(u64, u32)>,
+    /// When the party went on to its episode from another.
+    moved: Option<Instant>,
     told: Option<Instant>,
     opened: Option<Instant>,
     /// The host's place in what's read; whether you have it (as last
@@ -131,6 +144,31 @@ pub(crate) enum PartyAction {
     Ask(Ask),
     /// A member: follow the host's player again (after closing yours).
     Follow,
+    /// What you're typing in the chat; and saying it.
+    SetDraft(String),
+    Say,
+    /// Queue episodes (series, number); a member: ask the host to.
+    Add(Vec<(u64, u32)>),
+    /// The host: add what a member asked for (by its number in the queue),
+    /// or all that's been asked for.
+    Accept(u64),
+    AcceptAll,
+    /// Take something off the queue, or don't add it (a member: what
+    /// they'd asked for).
+    Unqueue(u64),
+    /// The host: move something queued one up, or down.
+    Move {
+        id: u64,
+        up: bool,
+    },
+    /// The host: start something queued now (once everyone has it).
+    StartQueued(u64),
+    /// Download what's queued that you don't have.
+    GetQueued,
+    /// Whether that's done without asking.
+    AutoGet(bool),
+    /// The phone's page: on its chat, or on what's watched.
+    ChatTab(bool),
 }
 
 pub(super) enum PartyMsg {
@@ -144,6 +182,12 @@ pub(super) enum PartyMsg {
     },
     Host(u64, HostEvent),
     Member(u64, MemberEvent),
+    /// What AniList says these are (what's queued).
+    Known {
+        seq: u64,
+        ids: Vec<u64>,
+        result: Result<Vec<crate::browse::Media>, String>,
+    },
     /// Seeding the episode to member `to` (or why not).
     Seeding {
         seq: u64,
@@ -310,6 +354,7 @@ impl App {
                 }
                 self.follow_reading();
             }
+            other => self.room_action(other),
         }
     }
 
@@ -317,6 +362,7 @@ impl App {
         // News from this party is old news now.
         self.party.seq += 1;
         self.share_reset();
+        self.party.room = Default::default();
         match self.party.role.take() {
             Some(Role::Host(mut h)) => {
                 if let Some(hosting) = h.hosting.take() {
@@ -382,12 +428,16 @@ impl App {
                             me: Have::Missing,
                             episode: None,
                             starting: false,
+                            chosen: None,
                             sent: None,
                             sent_at: Instant::now(),
                             reading_sent: None,
                             reading_chapter: None,
                         }));
                         self.party.looked = None;
+                        self.party.room = Default::default();
+                        let you = self.party_name();
+                        self.room_news(format!("{you} started the party"));
                         self.set_info("Your party has started. Send your friends the code");
                     }
                     Err(e) => self.party.error = Some(e),
@@ -413,7 +463,8 @@ impl App {
                             me: Have::Missing,
                             sent_have: None,
                             following: true,
-                            shown: false,
+                            shown: None,
+                            moved: None,
                             told: None,
                             opened: None,
                             reading: None,
@@ -426,6 +477,7 @@ impl App {
                         }));
                         self.party.code.clear();
                         self.party.looked = None;
+                        self.party.room = Default::default();
                         self.set_info("You're in the party");
                     }
                     Err(e) => self.party.error = Some(e),
@@ -433,7 +485,10 @@ impl App {
             }
             PartyMsg::Host(seq, event) if seq == self.party.seq => self.host_event(event),
             PartyMsg::Member(seq, event) if seq == self.party.seq => self.member_event(event),
-            PartyMsg::Host(..) | PartyMsg::Member(..) => {}
+            PartyMsg::Known { seq, ids, result } if seq == self.party.seq => {
+                self.room_known(&ids, result)
+            }
+            PartyMsg::Host(..) | PartyMsg::Member(..) | PartyMsg::Known { .. } => {}
             PartyMsg::Seeding { seq, to, result } => {
                 // (An old party's seeder stops here, dropped.)
                 if seq == self.party.seq {
@@ -453,14 +508,25 @@ impl App {
                 msg: ToHost::Seeding { to, addrs },
                 ..
             } => return self.share_seeding(to, addrs),
+            HostEvent::Said {
+                id,
+                msg:
+                    msg @ (ToHost::Say(_)
+                    | ToHost::Request(_)
+                    | ToHost::TakeBack(_)
+                    | ToHost::HaveQueued(_)),
+            } => return self.room_said(id, msg),
             other => other,
         };
         let Some(Role::Host(h)) = &mut self.party.role else {
             return;
         };
+        // (Someone's come, or gone: the chat says so too.)
+        let (mut came, mut went) = (None, None);
         let note = match event {
-            HostEvent::Joined { id, name } => {
+            HostEvent::Joined { id, name, version } => {
                 let note = format!("{name} joined the party");
+                came = Some((id, name.clone()));
                 h.members.insert(
                     id,
                     Member {
@@ -468,6 +534,7 @@ impl App {
                         name,
                         have: Have::Missing,
                         reads: Have::Missing,
+                        version,
                     },
                 );
                 if let Some(hosting) = &h.hosting {
@@ -526,14 +593,21 @@ impl App {
                 })
             }
             HostEvent::Said { .. } => None,
-            HostEvent::Left { id } => h
-                .members
-                .remove(&id)
-                .map(|m| format!("{} left the party", m.name)),
+            HostEvent::Left { id } => h.members.remove(&id).map(|m| {
+                let note = format!("{} left the party", m.name);
+                went = Some((id, m.name));
+                note
+            }),
         };
         self.send_members();
+        if let Some((id, name)) = came {
+            self.room_joined(id, &name);
+        }
+        if let Some((id, name)) = went {
+            self.room_left(id, &name);
+        }
         if let Some(note) = note {
-            self.set_info(note);
+            self.room_note(note);
         }
     }
 
@@ -541,6 +615,8 @@ impl App {
         let event = match event {
             MemberEvent::Said(ToMember::Wanted(w)) => return self.seed_for(w),
             MemberEvent::Said(ToMember::Seeders(addrs)) => return self.share_peers(addrs),
+            MemberEvent::Said(ToMember::Chat(lines)) => return self.room_lines(lines),
+            MemberEvent::Said(ToMember::Queue(queue)) => return self.room_queue(queue),
             other => other,
         };
         let Some(Role::Member(m)) = &mut self.party.role else {
@@ -555,6 +631,7 @@ impl App {
                     m.me = Have::Missing;
                     m.sent_have = None;
                     m.following = true;
+                    m.moved = Some(Instant::now());
                     self.party.looked = None;
                 }
             }
@@ -580,6 +657,7 @@ impl App {
                 self.party.role = None;
                 self.party.seq += 1;
                 self.party.share = Default::default();
+                self.party.room = Default::default();
                 self.set_info(why);
             }
         }
@@ -600,13 +678,14 @@ impl App {
             } else {
                 Have::Missing
             },
+            version: party::VERSION,
         }];
         all.extend(h.members.values().cloned());
         hosting.send_all(ToMember::Members(all));
     }
 
     /// Whether you have an episode on disk (or are getting it).
-    fn party_have(&self, series: u64, episode: u32) -> Have {
+    pub(super) fn party_have(&self, series: u64, episode: u32) -> Have {
         if episode == super::TRAILER {
             return self.trailer_have(series);
         }
@@ -683,19 +762,34 @@ impl App {
             None => {}
         }
         self.share_tick();
+        self.room_tick();
     }
 
-    /// The host: everyone else who doesn't have the episode yet.
+    /// The host: everyone who doesn't have the episode yet ("you" too, if
+    /// you can't play it).
     pub(crate) fn party_waiting_for(&self) -> Vec<String> {
-        match &self.party.role {
-            Some(Role::Host(h)) => h
-                .members
-                .values()
-                .filter(|m| m.have != Have::Ready)
-                .map(|m| m.name.clone())
-                .collect(),
-            _ => Vec::new(),
-        }
+        let Some(Role::Host(h)) = &self.party.role else {
+            return Vec::new();
+        };
+        let you = self.party_host_lacks().then(|| "you".to_owned());
+        let others = h.members.values().filter(|m| m.have != Have::Ready);
+        you.into_iter()
+            .chain(others.map(|m| m.name.clone()))
+            .collect()
+    }
+
+    /// The host: you can't play the episode chosen (it was queued, and
+    /// isn't here yet; a trailer's got when it's played).
+    fn party_host_lacks(&self) -> bool {
+        let Some(Role::Host(h)) = &self.party.role else {
+            return false;
+        };
+        h.episode.as_ref().is_some_and(|e| {
+            e.episode != super::TRAILER
+                && h.me != Have::Ready
+                && !self.has_itself(e.series, e.episode)
+                && !self.streamable(e.series, e.episode)
+        })
     }
 
     /// Everyone in the party: number, name, whether they have the episode
@@ -756,19 +850,31 @@ impl App {
             let name = e.trailer.as_ref().map_or("Trailer", |t| t.label());
             return format!("{} · {name}", e.title);
         }
+        match self.episode_which(e) {
+            Some(which) => format!("{} · {which}", e.title),
+            None => e.title.clone(),
+        }
+    }
+
+    /// Which episode it is of its series: "Episode 3: Low Water" (none: a
+    /// film, or the like).
+    pub(super) fn episode_which(&self, e: &Episode) -> Option<String> {
+        if self.party_one_episode(e.series) {
+            return None;
+        }
         let name = self
             .library
             .find(e.series)
             .and_then(|s| s.details.as_ref()?.episode(e.episode)?.title.clone())
             .filter(|t| !t.starts_with("Episode "));
-        match name {
-            Some(n) => format!("{} · Episode {}: {n}", e.title, e.episode),
-            None => format!("{} · Episode {}", e.title, e.episode),
-        }
+        Some(match name {
+            Some(n) => format!("Episode {}: {n}", e.episode),
+            None => format!("Episode {}", e.episode),
+        })
     }
 
-    /// An episode (or a trailer), as the host tells the party.
-    fn party_episode_of(&self, series: u64, episode: u32) -> Episode {
+    /// An episode (or a trailer), as the party's told of it.
+    pub(super) fn party_episode_of(&self, series: u64, episode: u32) -> Episode {
         let trailer = if episode == super::TRAILER {
             self.trailer(series)
         } else {
@@ -778,6 +884,8 @@ impl App {
             .played_series(series)
             .map(|s| s.title().to_owned())
             .or_else(|| trailer.as_ref().map(|(_, t)| t.clone()))
+            // (Not in the library: from its page, or the queue.)
+            .or_else(|| self.shown_anime(series).map(|a| a.title))
             .unwrap_or_default();
         Episode {
             series,
@@ -803,209 +911,242 @@ impl App {
         matches!(&self.party.role, Some(Role::Member(m)) if m.following && m.host_playing())
     }
 
+    /// The host: the party's on to this episode. (Queued: it's off the
+    /// queue, and who has it is known already.)
+    pub(super) fn party_choose(&mut self, new: Episode) {
+        let queued = self.room_take(new.series, new.episode);
+        let me = self.party_have(new.series, new.episode);
+        let Some(Role::Host(h)) = &mut self.party.role else {
+            return;
+        };
+        h.episode = Some(new.clone());
+        h.me = me;
+        h.starting = false;
+        h.chosen = Some(Instant::now());
+        for m in h.members.values_mut() {
+            m.have = queued
+                .iter()
+                .flat_map(|q| &q.have)
+                .find(|have| have.0 == m.id)
+                .map_or(Have::Missing, |have| have.1);
+        }
+        if let Some(hosting) = &h.hosting {
+            hosting.send_all(ToMember::Episode(Some(new.clone())));
+            // (Where the player was is in the episode before.)
+            if h.sent.take().is_some() {
+                hosting.send_all(ToMember::Playback(None));
+            }
+        }
+        self.party.share = Default::default();
+        self.party.looked = None;
+        self.send_members();
+        if queued.is_some() {
+            self.send_queue();
+        }
+        let (you, label) = (self.party_name(), self.episode_label(&new));
+        self.room_news(format!("{you} chose {label}"));
+    }
+
     /// Something's to play. The host: it's the party's episode now, and it
     /// waits until everyone has it (`true`: don't play it yet). A member:
     /// not while the host's player is going.
     pub(crate) fn party_play(&mut self, series: u64, episode: u32) -> bool {
-        let new = self.party_episode_of(series, episode);
-        match &mut self.party.role {
-            None => false,
+        match &self.party.role {
+            None => return false,
             Some(Role::Member(m)) => {
                 if m.following && m.host_playing() {
                     self.set_info("The host chooses what plays");
                     return true;
                 }
-                false
+                return false;
             }
-            Some(Role::Host(h)) => {
-                let changed = h.episode.as_ref() != Some(&new);
-                if changed {
-                    h.episode = Some(new.clone());
-                    self.party.share = Default::default();
-                    for m in h.members.values_mut() {
-                        m.have = Have::Missing;
-                    }
-                    if let Some(hosting) = &h.hosting {
-                        hosting.send_all(ToMember::Episode(Some(new.clone())));
-                    }
-                    self.party.looked = None;
-                }
-                let waiting: Vec<String> = h
-                    .members
-                    .values()
-                    .filter(|m| m.have != Have::Ready)
-                    .map(|m| m.name.clone())
-                    .collect();
-                if waiting.is_empty() {
-                    h.starting = false;
-                    if changed {
-                        self.send_members();
-                    }
-                    return false;
-                }
-                h.starting = true;
-                let label = self.episode_label(&new);
-                self.send_members();
-                self.set_info(format!(
-                    "{label} starts once {} {} it",
-                    join_names(&waiting),
-                    if waiting.len() == 1 { "has" } else { "have" }
-                ));
-                true
-            }
+            Some(Role::Host(_)) => {}
         }
+        let new = self.party_episode_of(series, episode);
+        if self.party_episode() != Some(&new) {
+            self.party_choose(new);
+        }
+        let Some(Role::Host(h)) = &mut self.party.role else {
+            return false;
+        };
+        h.starting = h.members.values().any(|m| m.have != Have::Ready);
+        if h.starting {
+            let label = h.episode.clone().map(|e| self.episode_label(&e));
+            let once = self.party_once();
+            self.set_info(format!("{} starts {once}", label.unwrap_or_default()));
+        }
+        matches!(&self.party.role, Some(Role::Host(h)) if h.starting)
     }
 
     /// The party and this app's player, often (every quarter second or
     /// so): what the player's doing (`watching`), and what the party wants
     /// it to do.
     pub(crate) fn party_player(&mut self, watching: Option<Watching>) -> Option<PlayerCmd> {
-        let other = watching
-            .filter(|_| matches!(self.party.role, Some(Role::Host(_))))
-            .map(|w| self.party_episode_of(w.series, w.episode));
-        match &mut self.party.role {
+        match &self.party.role {
             None => None,
-            Some(Role::Host(h)) => {
-                // Everyone has it now: it starts.
-                if h.starting
-                    && h.members.values().all(|m| m.have == Have::Ready)
-                    && let Some(e) = &h.episode
-                {
-                    h.starting = false;
-                    return Some(PlayerCmd::Open {
-                        series: e.series,
-                        episode: e.episode,
-                        at: None,
-                        playing: true,
-                        speed: None,
+            Some(Role::Host(_)) => self.party_leads(watching),
+            Some(Role::Member(_)) => self.party_follows(watching),
+        }
+    }
+
+    /// The host's player: the others are told where it is.
+    fn party_leads(&mut self, watching: Option<Watching>) -> Option<PlayerCmd> {
+        let lacks = self.party_host_lacks();
+        let on = |h: &HostSide, w: &Watching| {
+            (h.episode.as_ref()).is_some_and(|e| e.series == w.series && e.episode == w.episode)
+        };
+        let Some(Role::Host(h)) = &mut self.party.role else {
+            return None;
+        };
+        if watching.is_some_and(|w| on(h, &w)) {
+            h.starting = false;
+            h.chosen = None;
+        }
+        if h.starting {
+            // Everyone has it now: it starts.
+            if !lacks
+                && h.members.values().all(|m| m.have == Have::Ready)
+                && let Some(e) = &h.episode
+            {
+                h.starting = false;
+                h.chosen = Some(Instant::now());
+                return Some(PlayerCmd::Open {
+                    series: e.series,
+                    episode: e.episode,
+                    at: None,
+                    playing: true,
+                    speed: None,
+                });
+            }
+            // Not yet: the one before is over, and everyone waits.
+            let late = h.chosen.is_none_or(|t| t.elapsed() >= GRACE);
+            return (watching.is_some() && late).then_some(PlayerCmd::Close);
+        }
+        if let Some(w) = watching
+            && !on(h, &w)
+        {
+            if h.chosen.is_some_and(|t| t.elapsed() < CHANGING) {
+                return None;
+            }
+            // Playing something else: that's the episode now.
+            let other = self.party_episode_of(w.series, w.episode);
+            self.party_choose(other);
+        }
+        let Some(Role::Host(h)) = &mut self.party.role else {
+            return None;
+        };
+        let hosting = h.hosting.as_ref()?;
+        match watching {
+            Some(w) => {
+                let now = Playback {
+                    position: w.position,
+                    playing: w.playing,
+                    at: party::now_ms(),
+                    speed: w.speed,
+                };
+                let moved = h.sent.is_none_or(|s| {
+                    s.playing != now.playing
+                        || s.speed != now.speed
+                        || (s.position_at(now.at) - now.position).abs() > DRIFT
+                });
+                if moved || h.sent_at.elapsed() >= HEARTBEAT {
+                    hosting.send_all(ToMember::Playback(Some(now)));
+                    h.sent = Some(now);
+                    h.sent_at = Instant::now();
+                }
+            }
+            None => {
+                if h.sent.take().is_some() {
+                    hosting.send_all(ToMember::Playback(None));
+                }
+            }
+        }
+        None
+    }
+
+    /// A member's player: it goes where the host's is.
+    fn party_follows(&mut self, watching: Option<Watching>) -> Option<PlayerCmd> {
+        let Some(Role::Member(m)) = &mut self.party.role else {
+            return None;
+        };
+        let watched = watching.map(|w| (w.series, w.episode));
+        let playing = m.playback.zip(m.episode.clone());
+        let current = playing.as_ref().map(|(_, e)| (e.series, e.episode));
+        // The party opened something that isn't what's on now (the host
+        // stopped, or it's on to one you haven't got): closed, unless the
+        // next one starts in a moment.
+        if m.shown.is_some() && (current != m.shown || m.me != Have::Ready) {
+            if watched != m.shown {
+                m.shown = None;
+            } else if current.is_none() || m.me != Have::Ready {
+                if m.moved.is_some_and(|t| t.elapsed() < GRACE) {
+                    return None;
+                }
+                m.shown = None;
+                return Some(PlayerCmd::Close);
+            }
+        }
+        let (pb, e) = playing?;
+        if m.me != Have::Ready || !m.following {
+            return None;
+        }
+        // (Known at once: the host may stop, or go on, any moment.)
+        if watched == current {
+            m.shown = current;
+            m.moved = None;
+            m.opened = None;
+        }
+        if m.told.is_some_and(|t| t.elapsed() < SETTLE) {
+            return None;
+        }
+        let host_now = (party::now_ms() as i64 + m.offset).max(0) as u64;
+        let expected = pb.position_at(host_now);
+        match watching {
+            Some(w) if watched == current => {
+                if w.playing != pb.playing {
+                    m.told = Some(Instant::now());
+                    return Some(if pb.playing {
+                        PlayerCmd::Play
+                    } else {
+                        PlayerCmd::Pause
                     });
                 }
-                let Some(hosting) = &h.hosting else {
-                    return None;
-                };
-                match watching {
-                    Some(w) => {
-                        let on = h
-                            .episode
-                            .as_ref()
-                            .is_some_and(|e| e.series == w.series && e.episode == w.episode);
-                        if !on && let Some(e) = other {
-                            // Playing something else: that's the episode now.
-                            hosting.send_all(ToMember::Episode(Some(e.clone())));
-                            h.episode = Some(e);
-                            self.party.share = Default::default();
-                            for m in h.members.values_mut() {
-                                m.have = Have::Missing;
-                            }
-                            self.party.looked = None;
-                        }
-                        let now = Playback {
-                            position: w.position,
-                            playing: w.playing,
-                            at: party::now_ms(),
-                            speed: w.speed,
-                        };
-                        let moved = h.sent.is_none_or(|s| {
-                            s.playing != now.playing
-                                || s.speed != now.speed
-                                || (s.position_at(now.at) - now.position).abs() > DRIFT
-                        });
-                        if moved || h.sent_at.elapsed() >= HEARTBEAT {
-                            hosting.send_all(ToMember::Playback(Some(now)));
-                            h.sent = Some(now);
-                            h.sent_at = Instant::now();
-                        }
-                    }
-                    None => {
-                        if h.sent.take().is_some() {
-                            hosting.send_all(ToMember::Playback(None));
-                        }
-                    }
+                if (w.speed - pb.speed).abs() > 0.001 {
+                    m.told = Some(Instant::now());
+                    return Some(PlayerCmd::Speed(pb.speed));
+                }
+                if (w.position - expected).abs() > DRIFT {
+                    m.told = Some(Instant::now());
+                    return Some(PlayerCmd::Seek(expected));
                 }
                 None
             }
-            Some(Role::Member(m)) => {
-                let on_episode =
-                    |w: &Watching, e: &Episode| w.series == e.series && w.episode == e.episode;
-                let (Some(pb), Some(e)) = (m.playback, m.episode.clone()) else {
-                    // The host stopped: so does yours, if the party opened it.
-                    if m.shown {
-                        m.shown = false;
-                        if let (Some(w), Some(e)) = (watching, &m.episode)
-                            && on_episode(&w, e)
-                        {
-                            return Some(PlayerCmd::Close);
-                        }
-                    }
-                    return None;
-                };
-                if m.me != Have::Ready || !m.following {
+            None if m.shown.is_some() => {
+                // You closed it: it stays closed until you follow again.
+                m.shown = None;
+                m.following = false;
+                None
+            }
+            _ => {
+                if m.opened.is_some_and(|t| t.elapsed() < OPENING) {
                     return None;
                 }
-                if m.told.is_some_and(|t| t.elapsed() < SETTLE) {
-                    return None;
-                }
-                let host_now = (party::now_ms() as i64 + m.offset).max(0) as u64;
-                let expected = pb.position_at(host_now);
-                let open = PlayerCmd::Open {
+                m.opened = Some(Instant::now());
+                m.told = Some(Instant::now());
+                Some(PlayerCmd::Open {
                     series: e.series,
                     episode: e.episode,
                     at: Some(expected),
                     playing: pb.playing,
                     speed: Some(pb.speed),
-                };
-                match watching {
-                    None if m.shown => {
-                        // You closed it: it stays closed until you follow again.
-                        m.shown = false;
-                        m.following = false;
-                        None
-                    }
-                    Some(w) if !on_episode(&w, &e) => {
-                        if m.opened.is_some_and(|t| t.elapsed() < OPENING) {
-                            return None;
-                        }
-                        m.opened = Some(Instant::now());
-                        m.told = Some(Instant::now());
-                        Some(open)
-                    }
-                    None => {
-                        if m.opened.is_some_and(|t| t.elapsed() < OPENING) {
-                            return None;
-                        }
-                        m.opened = Some(Instant::now());
-                        m.told = Some(Instant::now());
-                        Some(open)
-                    }
-                    Some(w) => {
-                        m.shown = true;
-                        m.opened = None;
-                        if w.playing != pb.playing {
-                            m.told = Some(Instant::now());
-                            return Some(if pb.playing {
-                                PlayerCmd::Play
-                            } else {
-                                PlayerCmd::Pause
-                            });
-                        }
-                        if (w.speed - pb.speed).abs() > 0.001 {
-                            m.told = Some(Instant::now());
-                            return Some(PlayerCmd::Speed(pb.speed));
-                        }
-                        if (w.position - expected).abs() > DRIFT {
-                            m.told = Some(Instant::now());
-                            return Some(PlayerCmd::Seek(expected));
-                        }
-                        None
-                    }
-                }
+                })
             }
         }
     }
 }
 
 /// "Mai", "Mai and Ren", "Mai, Ren and Sora".
-fn join_names(names: &[String]) -> String {
+pub(super) fn join_names(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
@@ -1029,7 +1170,8 @@ pub(super) mod tests {
             me: Have::Missing,
             sent_have: None,
             following: true,
-            shown: false,
+            shown: None,
+            moved: None,
             told: None,
             opened: None,
             reading: None,
@@ -1039,6 +1181,34 @@ pub(super) mod tests {
             read_applied: None,
             read_shown: false,
             read_opening: None,
+        }
+    }
+
+    /// You, hosting a party with these members (their number and name).
+    pub(in crate::app) fn host(members: &[(MemberId, &str)]) -> HostSide {
+        HostSide {
+            hosting: None,
+            code: "K7QX".into(),
+            members: (members.iter())
+                .map(|(id, name)| {
+                    let member = Member {
+                        id: *id,
+                        name: (*name).into(),
+                        have: Have::Missing,
+                        reads: Have::Missing,
+                        version: party::VERSION,
+                    };
+                    (*id, member)
+                })
+                .collect(),
+            me: Have::Missing,
+            episode: None,
+            starting: false,
+            chosen: None,
+            sent: None,
+            sent_at: Instant::now(),
+            reading_sent: None,
+            reading_chapter: None,
         }
     }
 

@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 
 use super::ui::{Handler, Handles, Ui};
 use super::{
-    Core, browse, calendar, dialogs, discussion, downloads, drive, library, manga, pages, play,
-    series, settings,
+    Core, browse, calendar, dialogs, discussion, downloads, drive, library, manga, pages, party,
+    play, series, settings,
 };
 use crate::app::watching::PlayerAction;
 use crate::app::{Action, App, Origin, Page};
@@ -41,6 +41,9 @@ pub enum Command {
         /// What next: "next", "prev", "auto" (it ended).
         #[serde(default)]
         then: Option<String>,
+        /// It was played to its end.
+        #[serde(default)]
+        ended: bool,
     },
     /// Files the phone's picker put in a series' folder (its "Add
     /// files…"): how many, and what couldn't be, or wasn't of its kind.
@@ -140,7 +143,7 @@ pub(super) fn command(app: &mut App, core: &mut Core, command: Command) -> Value
                 Page::Anime(_) | Page::Manga(_) | Page::Vn(_) | Page::Files(_) | Page::Remux(_) => {
                     app.perform(Action::Back)
                 }
-                Page::Playlist(_) | Page::Storage(_) => app.page = Page::Settings,
+                Page::Playlist(_) | Page::Storage(_) | Page::Party => app.page = Page::Settings,
                 _ => app.perform(Action::GoLibrary),
             }
         }
@@ -151,7 +154,17 @@ pub(super) fn command(app: &mut App, core: &mut Core, command: Command) -> Value
             position,
             duration,
             then,
-        } => play::played(app, core, id, episode, position, duration, then.as_deref()),
+            ended,
+        } => play::played(
+            app,
+            core,
+            id,
+            episode,
+            position,
+            duration,
+            then.as_deref(),
+            ended,
+        ),
         Command::Picked {
             id,
             added,
@@ -174,6 +187,8 @@ pub(super) fn command(app: &mut App, core: &mut Core, command: Command) -> Value
         Command::GameClosed { played, drive_c } => app.vn_game_closed(played, &drive_c),
         Command::DriveClientPicked { failed, other } => drive::client_picked(app, failed, other),
     }
+    // (Whatever it did, the watch party's chat may be on screen now, or not.)
+    party::look(app, false);
     Value::Null
 }
 
@@ -335,7 +350,8 @@ pub(super) fn view(app: &App, handles: &mut Handles) -> Value {
             calendar::with_switch(&mut ui, page)
         }
         Page::Downloads => downloads::page(&mut ui),
-        Page::Settings | Page::Party => settings::page(&mut ui),
+        Page::Settings => settings::page(&mut ui),
+        Page::Party => party::page(&mut ui),
         Page::Discover => browse::discover(&mut ui),
         Page::Calendar => calendar::page(&mut ui),
         Page::Anime(ap) => series::page(&mut ui, ap),
@@ -385,6 +401,8 @@ pub(super) fn view(app: &App, handles: &mut Handles) -> Value {
         },
         "servers": app.servers_mode(),
         "downloading": app.active_downloads(),
+        // (Said in the watch party's chat, since you looked.)
+        "said": app.party_unread(),
         // (Settings are under More here.)
         "note": app.status.as_ref().map(|s| {
             json!({"text": s.text.replace("Settings › ", "More › "), "error": s.error})

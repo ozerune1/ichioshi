@@ -111,6 +111,8 @@ class ControlArgs {
   var paused: Boolean? = null
   var speed: Double? = null
   var close: Boolean = false
+  /** What's been said in the party since: shown over the player. */
+  var say: String? = null
 }
 
 /** What's downloading (from the app's core), for its notification. */
@@ -515,11 +517,11 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(p?.state() ?: JSObject().apply { put("open", false) })
   }
 
-  /** Do what the watch party says: seek, pause or play, the speed, close. */
+  /** Do what the watch party says: seek, pause or play, the speed, close; and show what's said in it. */
   @Command
   fun partyControl(invoke: Invoke) {
     val args = invoke.parseArgs(ControlArgs::class.java)
-    PlayerActivity.current?.control(args.seek, args.paused, args.speed, args.close)
+    PlayerActivity.current?.control(args.seek, args.paused, args.speed, args.close, args.say)
     invoke.resolve()
   }
 

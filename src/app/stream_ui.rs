@@ -93,13 +93,15 @@ impl App {
         })
     }
 
-    /// An anime on screen: its page's, or one on the calendar.
+    /// An anime on screen: its page's, or one on the calendar; or one in
+    /// the watch party's queue.
     pub(super) fn shown_anime(&self, id: u64) -> Option<crate::seadex::Anime> {
-        match &self.page {
+        let shown = match &self.page {
             Page::Anime(ap) if ap.anime.anilist_id == id => Some(ap.anime.clone()),
             Page::Calendar => self.calendar_anime(id),
             _ => None,
-        }
+        };
+        shown.or_else(|| Some(self.party_media(id)?.to_anime()))
     }
 
     /// A show streamed from its page (or the calendar): into the library first (its watch

@@ -1734,14 +1734,15 @@ class PlayerActivity : AppCompatActivity(), MPVLib.EventObserver, SurfaceHolder.
     asked = null
   }
 
-  /** Seek, pause or play, the speed, or close: as the party's host's player is. */
-  fun control(seekTo: Double?, pause: Boolean?, newSpeed: Double?, quit: Boolean) {
+  /** Seek, pause or play, the speed, or close: as the party's host's player is; and what's [said] in the party. */
+  fun control(seekTo: Double?, pause: Boolean?, newSpeed: Double?, quit: Boolean, said: String?) {
     main.post {
       if (closed || !mpvReady) return@post
       if (quit) {
         close(null)
         return@post
       }
+      said?.let { message(it, R.drawable.ic_users, base = 5000) }
       newSpeed?.takeIf { abs(it - speed) > 1e-6 }?.let { s ->
         speed = s
         ui.setSpeed(s)

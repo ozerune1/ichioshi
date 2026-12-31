@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::ui::Ui;
 use crate::app::library_ui::{Coverage, EpisodeRow};
 use crate::app::offline_ui::{OfflineAction, Saving};
+use crate::app::party_ui::PartyAction;
 use crate::app::tracking_ui::TrackingAction;
 use crate::app::watching::{PlayerAction, clock, up_next};
 use crate::app::{
@@ -473,6 +474,14 @@ fn episodes(ui: &mut Ui, ap: &AnimePage, rows: &[EpisodeRow], extras: &[(String,
             tools.push(ui.button("Remux all…", Some(Action::RemuxLibrary { id, files })));
         }
     }
+    // In a watch party: what you haven't seen, queued.
+    let unseen: Vec<u32> = (rows.iter())
+        .filter(|e| (e.out || e.here()) && !app.episode_seen(id, e.n))
+        .map(|e| e.n)
+        .collect();
+    if let Some((label, queue)) = app.queue_all(id, &unseen) {
+        tools.push(ui.button(label, Some(queue)));
+    }
     let list: Vec<Value> = rows.iter().map(|e| episode(ui, id, e, &coverage)).collect();
     json!({
         "summary": summary,
@@ -608,6 +617,11 @@ fn episode(ui: &mut Ui, id: u64, e: &EpisodeRow, coverage: &Coverage<'_>) -> Val
             coverage.has(n).then(|| Action::DownloadEpisodes(vec![n])),
             why,
         ));
+    }
+    // In a watch party: queued, to be watched in it.
+    if let Some((label, can)) = app.queue_button(id, n) {
+        let add = Action::Party(PartyAction::Add(vec![(id, n)]));
+        buttons.push(ui.button(label, can.then_some(add)));
     }
     if e.out {
         buttons.push(ui.button("Discuss", Some(Action::OpenDiscussion { id, episode: n })));

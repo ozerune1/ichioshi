@@ -52,6 +52,7 @@ mod novels_ui;
 mod offline_ui;
 mod others_ui;
 mod party_read;
+mod party_room;
 mod party_share;
 mod party_ui;
 mod playlist_page;
@@ -118,6 +119,8 @@ struct Settings {
     check_updates: bool,
     /// Your name in watch parties (empty: your account's).
     party_name: String,
+    /// Download what's queued in a watch party without asking.
+    party_auto_get: bool,
     /// 18+ anime: found in search, Discover and the calendar, with releases
     /// from Sukebei and others. They're always kept here, never sent to
     /// Sonarr or Jellyfin.
@@ -162,6 +165,7 @@ impl Default for Settings {
             player: Default::default(),
             check_updates: true,
             party_name: String::new(),
+            party_auto_get: false,
             adult: false,
             adult_lists: false,
             kind: Default::default(),
