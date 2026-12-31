@@ -7,6 +7,7 @@ use librqbit::TorrentStatsState;
 use serde_json::{Value, json};
 
 use super::ui::Ui;
+use crate::app::downloads_play::CardFile;
 use crate::app::offline_ui::{OfflineAction, Saving};
 use crate::app::servers_ui::{ServersAction, ago};
 use crate::app::{Action, EngineState, Picked, fmt_bytes, fmt_duration, fmt_speed};
@@ -366,7 +367,7 @@ fn tools(
 
 #[allow(clippy::too_many_arguments)]
 fn card(
-    ui: &Ui,
+    ui: &mut Ui,
     key: String,
     source: &str,
     tone: &str,
@@ -379,20 +380,30 @@ fn card(
     error: Option<String>,
     note: Option<String>,
     buttons: Vec<Value>,
-    files: Vec<(f32, String)>,
+    files: Vec<CardFile>,
 ) -> Value {
+    // What's here of it plays, though the rest is still coming.
+    let playable = ui.app.playable(&files);
+    let play = (playable.next).map(|(label, play)| ui.button(label, Some(play)));
+    let files: Vec<Value> = (files.into_iter().zip(playable.files))
+        .map(|(f, play)| {
+            let play = play.map(|p| ui.button("▶ Play", Some(p)));
+            json!({"fraction": f.fraction, "path": f.name, "play": play})
+        })
+        .collect();
     json!({
         "key": key,
         "source": source,
         "tone": tone,
         "title": name,
+        "play": play,
         "fraction": fraction,
         "detail": detail,
         "problem": error,
         "note": note,
         "cover": ui.app.download_cover(whose.0, whose.1, whose.2),
         "buttons": buttons,
-        "files": files.into_iter().map(|(f, p)| json!({"fraction": f, "path": p})).collect::<Vec<_>>(),
+        "files": files,
     })
 }
 
@@ -441,22 +452,7 @@ fn torrent_card(
         }
         TorrentStatsState::Initializing { .. } => (None, None),
     };
-    let only = handle.only_files();
-    let mut files = Vec::new();
-    let _ = handle.with_metadata(|m| {
-        for (i, file) in m.file_infos.iter().enumerate() {
-            if file.attrs.padding || only.as_ref().is_some_and(|o| !o.contains(&i)) {
-                continue;
-            }
-            let have = stats.file_progress.get(i).copied().unwrap_or(0);
-            let fraction = if file.len == 0 {
-                1.0
-            } else {
-                have as f32 / file.len as f32
-            };
-            files.push((fraction, file.relative_filename.display().to_string()));
-        }
-    });
+    let files = CardFile::of_torrent(handle);
     let anime = !ui.app.in_book_folders(handle.output_folder());
     let buttons = tools(
         ui,
@@ -563,7 +559,7 @@ fn chapter_card(ui: &mut Ui, v: &crate::manga::jobs::View, key: String) -> Value
         },
         None,
         buttons,
-        vec![(fraction, job.file_name())],
+        vec![CardFile::new(fraction, job.file_name(), &job.folder)],
     )
 }
 
@@ -621,7 +617,12 @@ fn stream_card(ui: &mut Ui, v: &crate::streams::View, key: String) -> Value {
         },
         None,
         buttons,
-        vec![(fraction, job.episode.title.clone())],
+        vec![CardFile {
+            fraction,
+            name: job.episode.title.clone(),
+            // (Known once it's done.)
+            path: job.file.clone().unwrap_or_default(),
+        }],
     )
 }
 
@@ -689,7 +690,7 @@ fn debrid_card(ui: &mut Ui, v: &crate::debrid::jobs::View, key: String) -> Value
             } else {
                 v.live.have[i] as f32 / f.len as f32
             };
-            (fraction, f.path.clone())
+            CardFile::new(fraction, f.path.clone(), &job.output_folder)
         })
         .collect();
     let anime = !ui.app.in_book_folders(&job.output_folder);
@@ -786,7 +787,7 @@ fn usenet_card(ui: &mut Ui, v: &crate::usenet::jobs::View, key: String) -> Value
             } else {
                 (v.live.have[i] as f32 / f.len as f32).min(1.0)
             };
-            (fraction, f.path.clone())
+            CardFile::new(fraction, f.path.clone(), &job.output_folder)
         })
         .collect();
     let anime = !ui.app.in_book_folders(&job.output_folder);

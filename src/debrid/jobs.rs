@@ -63,6 +63,13 @@ impl Job {
         self.files.iter().enumerate().filter(|(_, f)| f.wanted)
     }
 
+    /// Where each of the files it's getting goes.
+    pub fn wanted_paths(&self) -> Vec<PathBuf> {
+        self.wanted()
+            .map(|(_, f)| self.output_folder.join(&f.path))
+            .collect()
+    }
+
     pub fn wanted_bytes(&self) -> u64 {
         self.wanted().map(|(_, f)| f.len).sum()
     }

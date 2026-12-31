@@ -6,6 +6,7 @@ use iced::{Alignment, Color, Element, Fill};
 use librqbit::TorrentStatsState;
 
 use super::{Gui, Message, act, edit, nav};
+use crate::app::downloads_play::CardFile;
 use crate::app::servers_ui::ServersAction;
 use crate::app::{Action, EngineState, Picked, fmt_bytes, fmt_duration, fmt_speed};
 use crate::engine::TorrentHandle;
@@ -31,7 +32,7 @@ struct Card<'a> {
     note: Option<String>,
     buttons: Vec<Element<'a, Message>>,
     /// Each file it's getting: how far along, and its path.
-    files: Vec<(f32, String)>,
+    files: Vec<CardFile>,
 }
 
 impl Gui {
@@ -506,7 +507,10 @@ impl Gui {
         }
         let open = self.expanded.contains(&d.key);
         let key = d.key.clone();
-        let mut buttons = Row::with_children(d.buttons)
+        // What's here of it plays, though the rest is still coming.
+        let playable = self.app.playable(&d.files);
+        let play = (playable.next.into_iter()).map(|(label, play)| small(label, Some(act(play))));
+        let mut buttons = Row::with_children(play.chain(d.buttons))
             .spacing(6)
             .align_y(Alignment::Center);
         if !d.files.is_empty() {
@@ -526,19 +530,21 @@ impl Gui {
         info = info.push(buttons);
         if open {
             let mut files = Column::new().spacing(4);
-            for (fraction, path) in d.files {
-                files = files.push(
-                    row![
-                        container(bar(fraction, color, 4.0)).width(80),
-                        text(format!("{:.0}%", fraction * 100.0))
-                            .size(11)
-                            .color(faint())
-                            .width(36),
-                        text(path).size(12).color(muted()),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-                );
+            for (f, play) in d.files.into_iter().zip(playable.files) {
+                let mut line = row![
+                    container(bar(f.fraction, color, 4.0)).width(80),
+                    text(format!("{:.0}%", f.fraction * 100.0))
+                        .size(11)
+                        .color(faint())
+                        .width(36),
+                    text(f.name).size(12).color(muted()),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center);
+                if let Some(play) = play {
+                    line = line.push(small("▶ Play", Some(act(play))));
+                }
+                files = files.push(line);
             }
             info = info.push(files);
         }
@@ -797,22 +803,7 @@ fn torrent_card<'a>(id: crate::engine::TorrentId, handle: &TorrentHandle, book: 
         }
         TorrentStatsState::Initializing { .. } => (None, None),
     };
-    let only = handle.only_files();
-    let mut files = Vec::new();
-    let _ = handle.with_metadata(|m| {
-        for (i, file) in m.file_infos.iter().enumerate() {
-            if file.attrs.padding || only.as_ref().is_some_and(|o| !o.contains(&i)) {
-                continue;
-            }
-            let have = stats.file_progress.get(i).copied().unwrap_or(0);
-            let fraction = if file.len == 0 {
-                1.0
-            } else {
-                have as f32 / file.len as f32
-            };
-            files.push((fraction, file.relative_filename.display().to_string()));
-        }
-    });
+    let files = CardFile::of_torrent(handle);
     Card {
         key: format!("t{id}"),
         picked: Picked::Torrent(id),
@@ -919,7 +910,12 @@ fn stream_card<'a>(v: &crate::streams::View) -> Card<'a> {
         },
         note: None,
         buttons: b,
-        files: vec![(fraction, job.episode.title.clone())],
+        files: vec![CardFile {
+            fraction,
+            name: job.episode.title.clone(),
+            // (Known once it's done.)
+            path: job.file.clone().unwrap_or_default(),
+        }],
     }
 }
 
@@ -972,7 +968,7 @@ fn chapter_card<'a>(v: &crate::manga::jobs::View) -> Card<'a> {
         },
         note: None,
         buttons: b,
-        files: vec![(fraction, job.file_name())],
+        files: vec![CardFile::new(fraction, job.file_name(), &job.folder)],
     }
 }
 
@@ -1070,7 +1066,7 @@ fn debrid_card<'a>(v: &crate::debrid::jobs::View, book: bool) -> Card<'a> {
             } else {
                 v.live.have[i] as f32 / f.len as f32
             };
-            (fraction, f.path.clone())
+            CardFile::new(fraction, f.path.clone(), &job.output_folder)
         })
         .collect();
     Card {
@@ -1166,7 +1162,7 @@ fn usenet_card<'a>(v: &crate::usenet::jobs::View, book: bool) -> Card<'a> {
             } else {
                 (v.live.have[i] as f32 / f.len as f32).min(1.0)
             };
-            (fraction, f.path.clone())
+            CardFile::new(fraction, f.path.clone(), &job.output_folder)
         })
         .collect();
     Card {

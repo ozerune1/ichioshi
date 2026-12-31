@@ -123,6 +123,56 @@ impl Listing {
     }
 }
 
+/// One of the files a torrent is getting (padding and files left out of it
+/// aren't).
+#[derive(Clone, Debug)]
+pub struct Getting {
+    pub path: String,
+    pub len: u64,
+    /// Bytes here, checked against the torrent. (None are known to be while
+    /// what's on disk is being checked.)
+    pub have: u64,
+}
+
+impl Getting {
+    /// All of it is here: it can be played or read, though the torrent's
+    /// other files are still coming.
+    pub fn done(&self) -> bool {
+        self.have >= self.len
+    }
+
+    /// How far along it is, 0 to 1 (1 only when all of it's here).
+    pub fn fraction(&self) -> f32 {
+        if self.done() {
+            1.0
+        } else {
+            ((self.have as f64 / self.len as f64) as f32).min(0.999)
+        }
+    }
+}
+
+/// The files a torrent is getting, and how much of each is here.
+pub fn getting(handle: &TorrentHandle) -> Vec<Getting> {
+    let progress = handle.stats().file_progress;
+    let only = handle.only_files();
+    handle
+        .with_metadata(|m| {
+            (m.file_infos.iter().enumerate())
+                .filter(|(i, f)| !f.attrs.padding && only.as_ref().is_none_or(|o| o.contains(i)))
+                .map(|(i, f)| Getting {
+                    // (As a listing has it, on Windows too.)
+                    path: (f.relative_filename.components())
+                        .map(|c| c.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/"),
+                    len: f.len,
+                    have: progress.get(i).copied().unwrap_or(0),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub struct Engine {
     session: Arc<Session>,
     registry: Arc<Registry>,

@@ -581,6 +581,58 @@ pub(crate) mod tests {
         engine.stop().await;
     }
 
+    /// An episode of a batch is known to be all here while the rest of its
+    /// torrent is still coming, and after a restart too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_episode_is_done_before_its_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        // (Whole pieces: the seeder has the first episode only.)
+        let (first, second) = (data(10 * 32_768, 4), data(100_000, 5));
+        let t = torrent(
+            &[("Show - 01.mkv", &first), ("Show - 02.mkv", &second)],
+            32_768,
+        );
+        let have = dir.path().join("have.mkv");
+        std::fs::write(&have, &first).unwrap();
+        let offline = crate::vpn::Network {
+            offline: true,
+            ..Default::default()
+        };
+        let (state, dl) = (dir.path().join("state"), dir.path().join("dl"));
+        let start = || crate::engine::Engine::start(&state, dl.clone(), &offline);
+        let engine = start().await.unwrap();
+        let served = check(&t, 0, &have, None).unwrap();
+        let seeder = Seeder::start(served, vec![engine.peer_id()]).await.unwrap();
+        let out = dl.join("Show");
+        engine.download(t.clone(), None, out.clone()).await.unwrap();
+        let hash = crate::engine::info_hash_of(&t).unwrap();
+        engine.add_peers(&hash, seeder.addrs.clone()).await.unwrap();
+
+        async fn first_done(engine: &crate::engine::Engine) -> Vec<bool> {
+            let mut done = Vec::new();
+            for _ in 0..300 {
+                let (_, handle) = engine.torrents().into_iter().next().unwrap();
+                assert!(!handle.stats().finished, "the second is still to come");
+                let files = crate::engine::getting(&handle);
+                assert_eq!(files[0].path, "Show - 01.mkv");
+                done = files.iter().map(|f| f.done()).collect();
+                if done[0] {
+                    assert!(files[1].fraction() < 1.0);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            done
+        }
+        assert_eq!(first_done(&engine).await, [true, false]);
+        assert_eq!(std::fs::read(out.join("Show - 01.mkv")).unwrap(), first);
+        engine.stop().await;
+        drop(engine);
+        let engine = start().await.unwrap();
+        assert_eq!(first_done(&engine).await, [true, false], "restarted");
+        engine.stop().await;
+    }
+
     /// Someone who isn't in the party (another BitTorrent ID) gets nothing.
     #[tokio::test]
     async fn outsiders_get_nothing() {

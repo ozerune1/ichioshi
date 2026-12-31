@@ -1580,8 +1580,12 @@ impl Gui {
         let count = stats.files.len();
         if count > 0 {
             let done = count.saturating_sub(stats.pending);
-            languages = languages.push(weak(if stats.pending > 0 {
+            languages = languages.push(weak(if stats.pending > stats.waiting {
                 format!("Setting default tracks… {done} of {count} episodes done.")
+            } else if stats.waiting > 0 {
+                "Default tracks will be set when the download finishes. Until then, the player \
+                 picks your languages."
+                    .to_owned()
             } else if count == 1 {
                 "Default tracks set. You can still switch to any other track.".to_owned()
             } else {

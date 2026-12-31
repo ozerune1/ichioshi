@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::deleting::STILL_DOWNLOADING;
 use super::vn_ui::VnAction;
 use super::{App, DeleteTarget, Msg, Page, fmt_bytes};
 use crate::library::{Library, Series};
@@ -768,8 +769,6 @@ impl App {
     /// Why its files can't be deleted now: it's playing, open in the
     /// reader, or still downloading.
     pub(super) fn storage_why_not(&self, held: &Held) -> Option<String> {
-        const DOWNLOADING: &str = "This is still downloading. Let it finish, or remove it on the \
-                                   Downloads page first";
         if self.playing_kept(held) {
             return Some("This is playing. Close the player first".into());
         }
@@ -782,11 +781,11 @@ impl App {
                 } else {
                     self.series_downloads(s).len() > 0
                 };
-                coming.then(|| DOWNLOADING.into())
+                coming.then(|| STILL_DOWNLOADING.into())
             }
             Held::Copies(dir) => self
                 .saving_offline(|j| self.offline_dir(&j.title) == *dir)
-                .then(|| DOWNLOADING.into()),
+                .then(|| STILL_DOWNLOADING.into()),
             Held::Book(id) => {
                 let open = (self.reader.reading.as_ref()).is_some_and(|r| r.id == *id)
                     || (self.reader.novel.as_ref()).is_some_and(|r| r.id == *id);
@@ -797,11 +796,11 @@ impl App {
                 let downloads = self
                     .downloads_for(folder.as_deref(), &Default::default())
                     .len();
-                (downloads > 0 || self.manga_torrents_coming(*id)).then(|| DOWNLOADING.into())
+                (downloads > 0 || self.manga_torrents_coming(*id)).then(|| STILL_DOWNLOADING.into())
             }
             Held::Vn(id) => (self.vn.downloads.contains_key(id)
                 || self.vn.steam_downloads.contains(id))
-            .then(|| DOWNLOADING.into()),
+            .then(|| STILL_DOWNLOADING.into()),
             Held::Remuxed(_) => None,
         }
     }

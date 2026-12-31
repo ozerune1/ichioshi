@@ -27,6 +27,8 @@ pub(super) struct MangaState {
     pub(super) jobs: Arc<Manager>,
     /// What's in each manga's folder, and when it was looked in.
     local: HashMap<u64, (Vec<LocalBook>, Instant)>,
+    /// Volumes a torrent is still writing: not there to read yet.
+    writing: std::collections::HashSet<PathBuf>,
     /// Finished volume torrents being taken off the list.
     finishing: std::collections::HashSet<String>,
     /// Volume torrents to take files from, in turn; the one being read
@@ -83,6 +85,7 @@ impl MangaState {
             library: MangaLibrary::load(state_dir.join("manga-library.json")),
             jobs: Manager::load(state_dir, rt, move || ctx.request_repaint()),
             local: HashMap::new(),
+            writing: Default::default(),
             finishing: Default::default(),
             torrents: Default::default(),
             fetching: None,
@@ -118,7 +121,9 @@ impl MangaState {
 
     /// What's in a manga's folder, looked at elsewhere (the Storage page
     /// measures it).
-    pub(super) fn know_local(&mut self, id: u64, books: Vec<LocalBook>) {
+    pub(super) fn know_local(&mut self, id: u64, mut books: Vec<LocalBook>) {
+        // (Not those a torrent is still writing.)
+        books.retain(|b| !self.writing.iter().any(|f| f.starts_with(&b.path)));
         self.local.insert(id, (books, Instant::now()));
     }
 
@@ -137,7 +142,7 @@ impl MangaState {
             .find(id)
             .map(|s| crate::manga::files::scan(&s.folder))
             .unwrap_or_default();
-        self.local.insert(id, (books, Instant::now()));
+        self.know_local(id, books);
     }
 }
 
@@ -1532,6 +1537,29 @@ impl App {
     /// files stay where they are, read from there; never seeded).
     fn tidy_manga_torrents(&mut self) {
         let Some(engine) = self.engine() else { return };
+        // A volume that's all here is read, though the rest of its torrent
+        // is still coming.
+        let writing: std::collections::HashSet<PathBuf> = (engine.torrents().into_iter())
+            .filter(|(_, h)| self.in_book_folders(h.output_folder()) && !h.stats().finished)
+            .flat_map(|(_, h)| {
+                let folder = h.output_folder().to_owned();
+                (crate::engine::getting(&h).into_iter())
+                    .filter(|f| !f.done())
+                    .map(move |f| folder.join(&f.path))
+            })
+            .collect();
+        let before = std::mem::replace(&mut self.manga.writing, writing);
+        let done = before.difference(&self.manga.writing);
+        let changed: std::collections::BTreeSet<u64> = done
+            .filter_map(|f| {
+                (self.manga.library.series.iter())
+                    .find(|s| crate::fsutil::within(f, &s.folder))
+                    .map(|s| s.anilist_id)
+            })
+            .collect();
+        for id in changed {
+            self.manga.rescan(id, true);
+        }
         for (id, handle) in engine.torrents() {
             let stats = handle.stats();
             if !stats.finished
@@ -1709,5 +1737,45 @@ impl App {
     /// Whether manga lists are wanted: manga shown, or some in the library.
     pub(super) fn wants_manga_lists(&self) -> bool {
         self.kind().is_book() || !self.manga.library.series.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A volume a torrent is still writing isn't there to read (an e-book's
+    /// name is all that says it's one); it is once it's all here, though
+    /// the rest of the torrent goes on.
+    #[test]
+    fn volumes_still_being_written_wait() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state =
+            MangaState::load(dir.path(), rt.handle().clone(), Waker::new(|| {}, |_| {}));
+        let novel = Media {
+            id: 990_401,
+            kind: MediaKind::Novel,
+            english: Some("Ink Road".into()),
+            ..Default::default()
+        };
+        let folder = state
+            .library
+            .add(&novel, &dir.path().join("Novels"))
+            .folder
+            .clone();
+        std::fs::create_dir_all(&folder).unwrap();
+        let volume = |n: u32| folder.join(format!("Ink Road v0{n}.epub"));
+        std::fs::write(volume(1), b"all of it").unwrap();
+        std::fs::write(volume(2), b"some of").unwrap();
+        let keys = |s: &MangaState| -> Vec<String> {
+            s.local(novel.id).iter().map(|b| b.key.clone()).collect()
+        };
+        state.writing.insert(volume(2));
+        state.rescan(novel.id, true);
+        assert_eq!(keys(&state), ["v1"]);
+        state.writing.clear();
+        state.rescan(novel.id, true);
+        assert_eq!(keys(&state), ["v1", "v2"]);
     }
 }

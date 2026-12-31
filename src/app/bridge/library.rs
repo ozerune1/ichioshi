@@ -144,10 +144,7 @@ fn card(ui: &mut Ui, s: &Series) -> Value {
         _ if have > 0 => done as f32 / have as f32,
         _ => 0.0,
     };
-    let downloading = stats.filter(|s| s.downloading).map(|s| {
-        let n = s.progress.len().max(1) as f32;
-        s.progress.values().sum::<f32>() / n
-    });
+    let downloading = stats.filter(|s| s.downloading).map(|s| s.overall);
     let status = app.tracking.shown(id).map(|e| e.status);
     json!({
         "id": id,

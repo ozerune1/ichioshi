@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -63,11 +63,21 @@ pub struct Job {
     /// Articles already written, by segment number, per posted file name.
     #[serde(default)]
     pub done: BTreeMap<String, BTreeSet<u32>>,
+    /// Files (their paths) put in place while the rest were still coming.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub placed: BTreeSet<String>,
 }
 
 impl Job {
     fn wanted(&self) -> impl Iterator<Item = (usize, &JobFile)> {
         self.files.iter().enumerate().filter(|(_, f)| f.wanted)
+    }
+
+    /// Where each of the files it's getting goes.
+    pub fn wanted_paths(&self) -> Vec<PathBuf> {
+        self.wanted()
+            .map(|(_, f)| self.output_folder.join(&f.path))
+            .collect()
     }
 
     pub fn wanted_bytes(&self) -> u64 {
@@ -84,6 +94,75 @@ impl Job {
 
     fn complete(&self, file: &JobFile) -> bool {
         std::fs::metadata(self.dest(file)).is_ok_and(|m| m.len() == file.len)
+    }
+
+    /// Where a file is in the staging folder, under the name it was posted
+    /// by (perhaps in another case).
+    fn staged(&self, file: &JobFile) -> PathBuf {
+        let staging = self.staging();
+        let path = staging.join(file.base_name());
+        if path.exists() {
+            return path;
+        }
+        (std::fs::read_dir(&staging).into_iter().flatten().flatten())
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(file.base_name()))
+            })
+            .unwrap_or(path)
+    }
+
+    /// Move a finished file from the staging folder to its place.
+    fn place(&self, file: &JobFile) -> std::io::Result<()> {
+        let dest = self.dest(file);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::rename(self.staged(file), dest)
+    }
+
+    /// Lend the files already in place to a repair, which needs the whole
+    /// release side by side in the staging folder. They stay where they are
+    /// too where the disk can have a file in two folders; where it can't (a
+    /// phone's storage), they're gone from their place until they're put
+    /// back. (`placed` has them by then: they're put back even if the app's
+    /// closed meanwhile.)
+    fn lend(&self, posted: &[NzbFile], links: bool) {
+        let staging = self.staging();
+        for (_, f) in self.wanted().filter(|(_, f)| self.complete(f)) {
+            let name = (posted.iter().map(|p| p.name.as_str()))
+                .find(|n| n.eq_ignore_ascii_case(f.base_name()))
+                .unwrap_or(f.base_name());
+            let (here, there) = (self.dest(f), staging.join(name));
+            if there.exists() {
+                continue;
+            }
+            let linked = links && std::fs::hard_link(&here, &there).is_ok();
+            let given = (if linked {
+                Ok(())
+            } else {
+                std::fs::rename(&here, &there)
+            })
+            .or_else(|_| std::fs::copy(&here, &there).map(|_| ()));
+            if let Err(e) = given {
+                tracing::warn!("couldn't lend {} to the repair: {e}", f.path);
+            }
+        }
+    }
+
+    /// Put back the files lent to a repair.
+    fn put_back(&self) {
+        for (_, f) in self.wanted() {
+            if !self.placed.contains(&f.path) || self.complete(f) {
+                continue;
+            }
+            if std::fs::metadata(self.staged(f)).is_ok_and(|m| m.len() == f.len)
+                && let Err(e) = self.place(f)
+            {
+                tracing::warn!("couldn't put {} back: {e}", f.path);
+            }
+        }
     }
 }
 
@@ -153,6 +232,9 @@ struct Timing {
     retry: Duration,
     /// How often progress is saved.
     save: Duration,
+    /// Whether to try having a file in two folders at once (a test says
+    /// not, as a phone's storage does).
+    links: bool,
 }
 
 /// Why a run stopped.
@@ -183,6 +265,15 @@ struct Target {
     done: BTreeSet<u32>,
     /// The job file it is, if any (PAR2 files aren't).
     job_file: Option<usize>,
+    /// It's been put in its place, all of it here.
+    placed: bool,
+}
+
+impl Target {
+    /// Every article of it is written.
+    fn whole(&self) -> bool {
+        (self.nzb.segments.iter()).all(|s| self.done.contains(&s.number))
+    }
 }
 
 pub struct Manager {
@@ -215,6 +306,7 @@ impl Manager {
             Timing {
                 retry: Duration::from_secs(5),
                 save: Duration::from_secs(3),
+                links: true,
             },
         )
     }
@@ -236,6 +328,8 @@ impl Manager {
         let entries = jobs
             .into_iter()
             .map(|job| {
+                // (Closed during a repair.)
+                job.put_back();
                 let have = initial_have(&job);
                 let phase = if job.wanted().all(|(_, f)| job.complete(f)) {
                     Phase::Done
@@ -380,6 +474,7 @@ impl Manager {
             paused: false,
             failed: None,
             done: BTreeMap::new(),
+            placed: BTreeSet::new(),
         };
         let have = initial_have(&job);
         {
@@ -547,6 +642,9 @@ impl Manager {
         };
         entry.cancel.store(true, Ordering::Relaxed);
         let job = entry.job;
+        if !delete_files {
+            job.put_back();
+        }
         let _ = std::fs::remove_dir_all(job.staging());
         if delete_files {
             for (_, f) in job.wanted() {
@@ -770,6 +868,7 @@ impl Manager {
                 len: Some(f.len),
                 done,
                 job_file: Some(i),
+                placed: false,
             });
         }
 
@@ -790,8 +889,14 @@ impl Manager {
             .map(|(t, _)| t.nzb.name.clone())
             .collect();
         if !damaged.is_empty() {
-            self.repair(id, &providers, &posted, &damaged, &staging, live, cancel)
-                .await?;
+            let repaired = self
+                .repair(id, &providers, &posted, &damaged, &staging, live, cancel)
+                .await;
+            // (What was lent to it, whatever came of it.)
+            if let Some(job) = self.job(id) {
+                job.put_back();
+            }
+            repaired?;
         }
         self.finish(id, &staging)?;
         Ok(())
@@ -863,8 +968,10 @@ impl Manager {
         nzb::parse(&bytes).map_err(|e| Stop::Nzb(format!("{}'s NZB: {e:#}", link.indexer.name())))
     }
 
-    /// Fetch the targets' missing articles, writing each in place. Returns
-    /// how many articles of each target no provider has.
+    /// Fetch the targets' missing articles, writing each in place. A job's
+    /// file goes to its place as soon as all of it is here, so an episode
+    /// can be played while the next ones download. Returns how many
+    /// articles of each target no provider has.
     async fn fetch(
         &self,
         id: u64,
@@ -910,7 +1017,7 @@ impl Manager {
                     Stop::Fatal(format!("couldn't write {}: {e}", target.path.display()))
                 })?;
             }
-            files.push(Arc::new(file));
+            files.push(Arc::new(RwLock::new(Some(file))));
             for s in &target.nzb.segments {
                 if !target.done.contains(&s.number) {
                     queue.push_back(Task {
@@ -923,6 +1030,10 @@ impl Manager {
             if let Some(i) = target.job_file {
                 live.lock().unwrap().have[i] = progress_bytes(target);
             }
+        }
+        // (Whole already, when it was last closed.)
+        for (target, file) in targets.iter_mut().zip(&files) {
+            self.place_whole(id, target, file);
         }
         if queue.is_empty() {
             return Ok(vec![0; targets.len()]);
@@ -966,7 +1077,12 @@ impl Manager {
                                             part.file_size, lens[task.target]
                                         ));
                                     }
-                                    if let Err(e) = write_at(&files[task.target], offset, &part.data) {
+                                    let written = match &*files[task.target].read().unwrap() {
+                                        Some(file) => write_at(file, offset, &part.data),
+                                        // (Whole, and in its place.)
+                                        None => Ok(()),
+                                    };
+                                    if let Err(e) = written {
                                         break Done::Unreachable(format!("couldn't write: {e}"));
                                     }
                                     break Done::Written { target: task.target, number: task.number, bytes: part.data.len() };
@@ -1021,6 +1137,7 @@ impl Manager {
                         l.have[i] = have;
                         l.note = None;
                     }
+                    self.place_whole(id, t, &files[target]);
                 }
                 Done::Missing { target } => {
                     missing[target] += 1;
@@ -1070,9 +1187,32 @@ impl Manager {
         outcome.map(|()| missing)
     }
 
+    /// Put a job's file in its place once all of it is here. (If it can't
+    /// be yet, it's tried again when the rest are done.)
+    fn place_whole(&self, id: u64, target: &mut Target, file: &RwLock<Option<std::fs::File>>) {
+        let Some(i) = target.job_file else { return };
+        if target.placed || !target.whole() {
+            return;
+        }
+        *file.write().unwrap() = None;
+        let name = &target.nzb.name;
+        let placed = self.with_job(id, |job| {
+            let f = job.files.get(i)?.clone();
+            if let Err(e) = job.place(&f) {
+                tracing::warn!("couldn't move {} into place yet: {e}", f.path);
+                return None;
+            }
+            job.done.remove(name);
+            job.placed.insert(f.path);
+            Some(())
+        });
+        target.placed = placed.flatten().is_some();
+        (self.notify)();
+    }
+
     fn save_done(&self, id: u64, targets: &[Target]) {
         self.with_job(id, |job| {
-            for t in targets.iter().filter(|t| t.job_file.is_some()) {
+            for t in targets.iter().filter(|t| t.job_file.is_some() && !t.placed) {
                 job.done.insert(t.nzb.name.clone(), t.done.clone());
             }
         });
@@ -1114,6 +1254,31 @@ impl Manager {
                 return Err(lost(&format!("there's no PAR2 recovery data for {name}")));
             };
             by_set.entry(set).or_default().push(name);
+        }
+        // A set for more than its own episode is checked with the others
+        // beside it: those in place already are lent to it.
+        let wanted = self.job(id).ok_or(Stop::Cancelled)?;
+        let own = |set: &str| {
+            let stem = format!("{set}.");
+            sets.len() > 1
+                && (wanted.wanted())
+                    .filter(|(_, f)| f.base_name().starts_with(&stem))
+                    .count()
+                    == 1
+        };
+        if !by_set.keys().all(|s| own(s)) {
+            let job = self.with_job(id, |job| {
+                let here = job.wanted().filter(|(_, f)| job.complete(f));
+                let here: Vec<String> = here.map(|(_, f)| f.path.clone()).collect();
+                job.placed.extend(here);
+                job.clone()
+            });
+            let (job, posted) = (job.ok_or(Stop::Cancelled)?, posted.to_vec());
+            // (Copying them, at worst, takes a while.)
+            let links = self.timing.links;
+            tokio::task::spawn_blocking(move || job.lend(&posted, links))
+                .await
+                .map_err(|e| Stop::Fatal(format!("PAR2 repair crashed: {e}")))?;
         }
         for set in by_set.keys() {
             self.repair_set(id, providers, &sets[set], staging, live, cancel, missing)
@@ -1222,6 +1387,7 @@ impl Manager {
             len: None,
             done: BTreeSet::new(),
             job_file: None,
+            placed: false,
         }];
         self.fetch(id, providers, &mut target, live, cancel).await?;
         // Missing recovery articles aren't missing data.
@@ -1236,33 +1402,14 @@ impl Manager {
             if job.complete(f) {
                 continue;
             }
-            let from = staging.join(f.base_name());
-            let from = if from.exists() {
-                from
-            } else {
-                // Posted under a different case.
-                std::fs::read_dir(staging)
-                    .ok()
-                    .and_then(|d| {
-                        d.flatten().map(|e| e.path()).find(|p| {
-                            p.file_name().is_some_and(|n| {
-                                n.to_string_lossy().eq_ignore_ascii_case(f.base_name())
-                            })
-                        })
-                    })
-                    .unwrap_or(from)
-            };
-            let dest = job.dest(f);
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    Stop::Fatal(format!("couldn't create {}: {e}", parent.display()))
-                })?;
-            }
-            std::fs::rename(&from, &dest)
+            job.place(f)
                 .map_err(|e| Stop::Fatal(format!("couldn't move {} into place: {e}", f.path)))?;
         }
         let _ = std::fs::remove_dir_all(staging);
-        self.with_job(id, |job| job.done.clear());
+        self.with_job(id, |job| {
+            job.done.clear();
+            job.placed.clear();
+        });
         Ok(())
     }
 }

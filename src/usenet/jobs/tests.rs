@@ -67,6 +67,11 @@ async fn nzb_server(nzbs: Vec<String>) -> Vec<NzbLink> {
 }
 
 fn manager(state: &Path, providers: Vec<Provider>) -> Arc<Manager> {
+    manager_on(state, providers, true)
+}
+
+/// (`links`: the disk can have a file in two folders.)
+fn manager_on(state: &Path, providers: Vec<Provider>, links: bool) -> Arc<Manager> {
     let mut config = Config::default();
     for p in providers {
         config.add(p);
@@ -80,6 +85,7 @@ fn manager(state: &Path, providers: Vec<Provider>) -> Arc<Manager> {
         Timing {
             retry: Duration::from_millis(20),
             save: Duration::from_millis(50),
+            links,
         },
     )
 }
@@ -201,16 +207,27 @@ async fn a_backup_provider_fills_in_what_the_main_one_lacks() {
 
 #[tokio::test]
 async fn repairs_from_par2_when_articles_are_gone_everywhere() {
+    repairs_a_batch(true).await;
+}
+
+/// Where a file can't be in two folders (a phone's storage), the episodes
+/// already in place are moved to the repair, and back.
+#[tokio::test]
+async fn repairs_from_par2_on_a_phone() {
+    repairs_a_batch(false).await;
+}
+
+async fn repairs_a_batch(links: bool) {
     let dir = tempfile::tempdir().unwrap();
     let r = release();
     let up = post("c", &r);
     let fake = FakeProvider::start(up.articles.clone(), Options::default()).await;
     let ids = up.ids("Show - 01.mkv");
     fake.lose(&ids[2..4]);
-    let links = nzb_server(vec![up.nzb()]).await;
-    let m = manager(dir.path(), vec![fake.provider("Fake")]);
+    let nzbs = nzb_server(vec![up.nzb()]).await;
+    let m = manager_on(dir.path(), vec![fake.provider("Fake")], links);
 
-    m.add(&r.listing, &[0, 1, 2], out(dir.path()), links)
+    m.add(&r.listing, &[0, 1, 2], out(dir.path()), nzbs)
         .unwrap();
     wait(&m, "repairing", |v| {
         matches!(v.live.phase, Phase::Repairing(_) | Phase::Done)
@@ -234,6 +251,94 @@ async fn repairs_from_par2_when_articles_are_gone_everywhere() {
         "fetched {fetched} of {} volume articles",
         volumes.len()
     );
+}
+
+/// An episode is in its place, to be played, as soon as all of it is here:
+/// not once the whole release is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_episode_is_there_before_the_rest_of_its_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = release();
+    let up = post("early", &r);
+    let fake = FakeProvider::start(
+        up.articles.clone(),
+        Options {
+            delay: Duration::from_millis(40),
+            ..Default::default()
+        },
+    )
+    .await;
+    let links = nzb_server(vec![up.nzb()]).await;
+    let provider = Provider {
+        connections: 1,
+        ..fake.provider("Fake")
+    };
+    let m = manager(dir.path(), vec![provider.clone()]);
+    m.add(&r.listing, &[0, 1, 2], out(dir.path()), links)
+        .unwrap();
+    let at = |i: usize| out(dir.path()).join(EPISODES[i].0);
+    let v = wait(&m, "episode 1", |v| !v.job.placed.is_empty()).await;
+    assert_eq!(v.live.phase, Phase::Downloading, "the rest still coming");
+    assert!(std::fs::read(at(0)).unwrap() == r.data[0], "all of it");
+    assert!(!at(2).exists(), "not one that's still downloading");
+    let ready = m.series_files(1, &dir.path().join("downloads")).unwrap();
+    assert!(ready.files.contains(&at(0)) && ready.not_ready > 0);
+
+    // Carried on after a restart: it isn't downloaded again.
+    m.pause(1);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    drop(m);
+    let m = manager(dir.path(), vec![provider]);
+    m.resume(1);
+    let v = wait(&m, "done", is_done).await;
+    assert_eq!(v.have_bytes(), v.job.wanted_bytes());
+    for (i, whole) in r.data.iter().enumerate() {
+        assert!(std::fs::read(at(i)).unwrap() == *whole);
+    }
+    let asked = fake.requests.lock().unwrap().clone();
+    for id in up.ids(EPISODES[0].0) {
+        assert_eq!(asked.iter().filter(|a| **a == id).count(), 1, "once");
+    }
+    assert!(!out(dir.path()).join(".usenet-1").exists());
+}
+
+/// Episodes lent to a repair (moved, where a file can't be in two folders)
+/// are put back if the app's closed in the middle of it, or the download
+/// removed.
+#[tokio::test]
+async fn episodes_lent_to_a_repair_are_put_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = release();
+    let links = nzb_server(vec![String::new()]).await;
+    let m = manager(dir.path(), Vec::new());
+    m.add(&r.listing, &[0, 1], out(dir.path()), links).unwrap();
+    m.pause(1);
+    let at = |i: usize| out(dir.path()).join(EPISODES[i].0);
+    let staging = out(dir.path()).join(".usenet-1");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(at(0), &r.data[0]).unwrap();
+    m.with_job(1, |job| job.placed.insert(EPISODES[0].0.to_owned()));
+
+    // Lent: beside the others, under the name it was posted by.
+    let posted = post("lent", &r).files;
+    m.job(1).unwrap().lend(&posted, true);
+    assert!(std::fs::read(staging.join(EPISODES[0].0)).unwrap() == r.data[0]);
+
+    // As on a phone: only there. Another, not all here, stays.
+    std::fs::remove_file(at(0)).unwrap();
+    std::fs::write(staging.join(EPISODES[1].0), b"part of it").unwrap();
+    drop(m);
+    let m = manager(dir.path(), Vec::new());
+    assert!(
+        std::fs::read(at(0)).unwrap() == r.data[0],
+        "back at the start"
+    );
+    assert!(!at(1).exists());
+
+    std::fs::rename(at(0), staging.join(EPISODES[0].0)).unwrap();
+    m.remove(1, false);
+    assert!(std::fs::read(at(0)).unwrap() == r.data[0], "kept, removed");
+    assert!(!at(1).exists() && !staging.exists());
 }
 
 #[tokio::test]

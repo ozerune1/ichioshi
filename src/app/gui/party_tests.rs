@@ -823,7 +823,7 @@ fn torrenting_member(base: &Path, debrid: bool) -> Option<(Harness, Harness, Pat
     // changed.
     wait(&mut host, "the host's default tracks", |g| {
         let s = g.app.library.find(9).unwrap();
-        g.app.pending_defaults(s).is_empty()
+        g.app.pending_defaults(s, &Default::default()).is_empty()
     });
     let host_file = host
         .app

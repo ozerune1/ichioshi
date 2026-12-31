@@ -5,15 +5,23 @@
 //! may be sharing the episode with the others). What you've watched or
 //! read is kept: only the file goes, and it can be downloaded or saved
 //! again.
+//!
+//! Nor while the rest of its download is still coming (a batch's episodes
+//! play as soon as each is here): the download would find it gone, and get
+//! it again. What was finished meanwhile is remembered, and goes once the
+//! download's done.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
 
 use super::watching::every_episode_file;
 use super::{App, DeleteTarget};
 use crate::manga::files::LocalBook;
 
 /// Something watched or read to its end: deleted once nothing has it open.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Finished {
     /// An anime's episode (its AniList ID, its number).
     Episode(u64, u32),
@@ -27,6 +35,72 @@ impl Finished {
             DeleteTarget::Episode(id, n) => Some(Self::Episode(*id, *n)),
             DeleteTarget::Book(id, key) => Some(Self::Book(*id, key.clone())),
             _ => None,
+        }
+    }
+}
+
+/// Why something can't be deleted yet: its download goes on.
+pub(super) const STILL_DOWNLOADING: &str =
+    "This is still downloading. Let it finish, or remove it on the Downloads page first";
+
+/// The same, of an episode (or volume) that's here, but not the rest of its
+/// download.
+const REST_DOWNLOADING: &str = "The rest of this download is still coming. Let it finish, or \
+                                remove it on the Downloads page first";
+
+/// Why nothing can be deleted yet: what's downloading isn't known.
+const LOADING: &str = "Your downloads are still loading. Try again in a moment";
+
+/// How often what waits for its download is looked at.
+const LOOK: Duration = Duration::from_secs(5);
+
+/// Something finished while the rest of its download was still coming.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Waiting {
+    what: Finished,
+    /// Its file (the first): only that one's deleted.
+    file: PathBuf,
+}
+
+/// What's deleted once its download is done; kept over a restart.
+#[derive(Default)]
+pub(super) struct Later {
+    waiting: Vec<Waiting>,
+    looked: Option<Instant>,
+}
+
+fn later_file(state_dir: &Path) -> PathBuf {
+    state_dir.join("delete-later.json")
+}
+
+impl Later {
+    pub(super) fn load(state_dir: &Path) -> Self {
+        let waiting = std::fs::read(later_file(state_dir))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        Self {
+            waiting,
+            looked: None,
+        }
+    }
+
+    /// Change what waits, saved if it's changed.
+    fn set(&mut self, waiting: Vec<Waiting>, state_dir: &Path) {
+        if waiting == self.waiting {
+            return;
+        }
+        self.waiting = waiting;
+        let file = later_file(state_dir);
+        let saved = if self.waiting.is_empty() {
+            std::fs::remove_file(&file).map_err(anyhow::Error::from)
+        } else {
+            serde_json::to_vec(&self.waiting)
+                .map_err(anyhow::Error::from)
+                .and_then(|b| crate::fsutil::write_private(&file, &b))
+        };
+        if let Err(e) = saved {
+            tracing::warn!("couldn't save what's to be deleted later: {e:#}");
         }
     }
 }
@@ -70,6 +144,16 @@ fn remove_empty_dirs(file: &Path, top: &Path) {
         }
         dir = d.parent();
     }
+}
+
+/// Something that waited for its download.
+enum Wait {
+    /// Still does.
+    On,
+    /// No more: it can go.
+    Over,
+    /// It isn't to be deleted any more.
+    Off,
 }
 
 /// Delete files (and folders of pictures): those deleted, and the first
@@ -130,12 +214,15 @@ impl App {
     /// Every duty pass: what's been finished deleted, once nothing has it
     /// open (`closing`: the app's closing, so nothing has).
     pub(super) fn delete_finished(&mut self, closing: bool) {
-        if self.to_delete.is_empty() {
-            return;
-        }
         // Turned off meanwhile: nothing goes.
         if !self.settings.delete_finished {
             self.to_delete.clear();
+            self.delete_later.set(Vec::new(), &self.state_dir);
+            return;
+        }
+        let look = !self.delete_later.waiting.is_empty()
+            && (self.delete_later.looked).is_none_or(|t| t.elapsed() >= LOOK);
+        if self.to_delete.is_empty() && !look {
             return;
         }
         // In a watch party, its host may be sharing the episode with the
@@ -147,8 +234,31 @@ impl App {
             .into_iter()
             .partition(|f| !closing && self.open_now(f));
         self.to_delete = open;
-        let mut said = Vec::new();
+        let mut later = self.delete_later.waiting.clone();
+        let mut due = Vec::new();
         for f in now {
+            match self.waits(&f) {
+                Some(file) => {
+                    later.retain(|w| w.what != f);
+                    later.push(Waiting { what: f, file });
+                }
+                None => due.push(f),
+            }
+        }
+        if look {
+            self.delete_later.looked = Some(Instant::now());
+            later.retain(|w| match self.waited(w, closing) {
+                Wait::On => true,
+                Wait::Over => {
+                    due.push(w.what.clone());
+                    false
+                }
+                Wait::Off => false,
+            });
+        }
+        self.delete_later.set(later, &self.state_dir);
+        let mut said = Vec::new();
+        for f in due {
             let result = match &f {
                 Finished::Episode(id, n) => self.delete_episode(*id, *n),
                 Finished::Book(id, key) => self.delete_book(*id, key),
@@ -166,6 +276,61 @@ impl App {
             [] => {}
             [one] => self.set_info(format!("Deleted {one} (finished)")),
             many => self.set_info(format!("Deleted what you'd finished: {}", many.join(", "))),
+        }
+    }
+
+    /// What deleting it takes.
+    fn doomed(&self, f: &Finished) -> Option<Doomed> {
+        match f {
+            Finished::Episode(id, n) => self.episode_doomed(*id, *n),
+            Finished::Book(id, key) => self.book_doomed(*id, key),
+        }
+    }
+
+    /// Why it can't be deleted yet: some of it belongs to a download that
+    /// isn't finished (or may, until the torrents are loaded).
+    fn held(&self, doomed: &Doomed) -> Option<&'static str> {
+        if !self.torrents_known() {
+            return Some(LOADING);
+        }
+        let held = self.held_files();
+        // (A folder of pictures, by what's in it.)
+        (doomed.paths.iter())
+            .any(|p| held.contains(p) || held.iter().any(|f| f.starts_with(p)))
+            .then_some(REST_DOWNLOADING)
+    }
+
+    /// It has to wait for the rest of its download: its file.
+    fn waits(&self, f: &Finished) -> Option<PathBuf> {
+        let doomed = self.doomed(f)?;
+        let held = self.held(&doomed).is_some();
+        doomed.paths.into_iter().next().filter(|_| held)
+    }
+
+    /// Whether something still waits for its download.
+    fn waited(&self, w: &Waiting, closing: bool) -> Wait {
+        // Deleted since, or marked as not seen (or read) after all.
+        let seen = match &w.what {
+            Finished::Episode(id, n) => self.episode_seen(*id, *n),
+            Finished::Book(id, key) => self.read_mark(*id, key).is_some_and(|m| m.done),
+        };
+        // (Its library may not be the one shown now.)
+        let shown = match &w.what {
+            Finished::Episode(id, _) => {
+                (self.library.find(*id)).is_some_and(|s| crate::fsutil::within(&w.file, &s.folder))
+            }
+            Finished::Book(id, _) => self.manga.library.find(*id).is_some(),
+        };
+        if !w.file.exists() || (shown && !seen) {
+            return Wait::Off;
+        }
+        // Another file is that episode now: left alone.
+        let doomed = self.doomed(&w.what).filter(|d| d.paths.contains(&w.file));
+        match doomed {
+            Some(d) if shown && self.held(&d).is_none() && (closing || !self.open_now(&w.what)) => {
+                Wait::Over
+            }
+            _ => Wait::On,
         }
     }
 
@@ -273,15 +438,6 @@ impl App {
         let Some(doomed) = self.book_doomed(id, key) else {
             return Ok(None);
         };
-        // A torrent still writing it: not yet.
-        let busy = self.busy_files();
-        if doomed
-            .paths
-            .iter()
-            .any(|p| busy.iter().any(|f| f.starts_with(p)))
-        {
-            return Err(format!("{} is still downloading", doomed.what));
-        }
         let Some(folder) = self.manga.library.find(id).map(|s| s.folder.clone()) else {
             return Ok(None);
         };
@@ -301,7 +457,10 @@ impl App {
             _ => return,
         };
         match doomed {
-            Some(d) => self.confirm_delete = Some((target, d.what)),
+            Some(d) => match self.held(&d) {
+                Some(why) => self.set_error(why),
+                None => self.confirm_delete = Some((target, d.what)),
+            },
             None => self.set_info("There are no files to delete"),
         }
     }
@@ -365,6 +524,10 @@ impl App {
             return;
         }
         self.to_delete.retain(|g| *g != f);
+        if let Some(why) = self.doomed(&f).and_then(|d| self.held(&d)) {
+            self.set_error(why);
+            return;
+        }
         let result = match &f {
             Finished::Episode(id, n) => self.delete_episode(*id, *n),
             Finished::Book(id, key) => self.delete_book(*id, key),

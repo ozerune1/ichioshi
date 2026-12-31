@@ -35,6 +35,7 @@ mod deleting;
 mod devices_ui;
 mod discover_ui;
 mod discuss_ui;
+mod downloads_play;
 mod drive_ui;
 mod elsewhere_ui;
 #[cfg(feature = "gui")]
@@ -1125,6 +1126,8 @@ pub struct App {
     /// Episodes, chapters and volumes finished, to delete once nothing
     /// has them open (when that's turned on).
     to_delete: Vec<deleting::Finished>,
+    /// Those that wait for the rest of their download.
+    delete_later: deleting::Later,
     /// The episode the player has open (the GUI says): never deleted
     /// from under it.
     pub(crate) playing: Option<(u64, u32)>,
@@ -1262,6 +1265,7 @@ impl App {
             confirm_delete: None,
             status: None,
             to_delete: Vec::new(),
+            delete_later: deleting::Later::load(&state_dir),
             playing: None,
             aside: None,
             others: Default::default(),

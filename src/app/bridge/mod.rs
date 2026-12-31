@@ -302,6 +302,12 @@ fn percent_decoded(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// What the phone shows of an app (tests of what both apps do).
+#[cfg(test)]
+pub(crate) fn view_of(app: &super::App) -> Value {
+    view::view(app, &mut ui::Handles::default())
+}
+
 #[cfg(test)]
 mod page_tests {
     use super::Bridge;

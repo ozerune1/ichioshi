@@ -155,10 +155,7 @@ impl App {
         }
         self.lib.last_tidy = Some(Instant::now());
         // Torrents must be loaded to know which folders are in use.
-        if matches!(
-            self.engine,
-            EngineState::Starting | EngineState::WaitingForVpn(_)
-        ) {
+        if !self.torrents_known() {
             return;
         }
         // The library's folders are on this computer only in its own
@@ -276,14 +273,18 @@ impl App {
     }
 
     /// Episodes whose default tracks don't match the preferences yet, or
-    /// changed since: `(series, path within its folder, path)`.
-    pub(super) fn pending_defaults(&self, series: &Series) -> Vec<(String, PathBuf)> {
+    /// changed since: `(series, path within its folder, path)`. `except`:
+    /// files left out.
+    pub(super) fn pending_defaults(
+        &self,
+        series: &Series,
+        except: &HashSet<PathBuf>,
+    ) -> Vec<(String, PathBuf)> {
         let key = self.prefs_for(series).key();
-        let busy = self.busy_files();
         series
             .video_files()
             .into_iter()
-            .filter(|p| !busy.contains(p))
+            .filter(|p| !except.contains(p))
             .filter_map(|p| {
                 let rel = p
                     .strip_prefix(&series.folder)
@@ -300,30 +301,55 @@ impl App {
             .collect()
     }
 
-    /// Files a torrent is still writing.
-    pub(super) fn busy_files(&self) -> HashSet<PathBuf> {
-        let mut busy = HashSet::new();
+    /// The files unfinished torrents are getting, and whether each is all
+    /// here. (Only the files they're getting: others of the same name may
+    /// be episodes already in the library.)
+    fn torrents_files(&self) -> Vec<(PathBuf, bool)> {
         let Some(engine) = self.engine() else {
-            return busy;
+            return Vec::new();
         };
-        for (_, handle) in engine.torrents() {
-            if handle.stats().finished {
-                continue;
-            }
-            // Only the files it's downloading: others of the same name may
-            // be episodes already in the library.
-            let only = handle.only_files();
-            if let Ok(listing) = engine.listing_for(&handle) {
-                busy.extend(
-                    listing
-                        .files
-                        .iter()
-                        .filter(|f| only.as_ref().is_none_or(|o| o.contains(&f.index)))
-                        .map(|f| handle.output_folder().join(&f.path)),
-                );
-            }
-        }
-        busy
+        let unfinished = (engine.torrents().into_iter()).filter(|(_, h)| !h.stats().finished);
+        unfinished
+            .flat_map(|(_, h)| {
+                let folder = h.output_folder().to_owned();
+                (crate::engine::getting(&h).into_iter())
+                    .map(move |f| (folder.join(&f.path), f.done()))
+            })
+            .collect()
+    }
+
+    /// Whether the torrents from before are loaded: until then, any file may
+    /// be one of an unfinished torrent's.
+    pub(super) fn torrents_known(&self) -> bool {
+        !matches!(
+            self.engine,
+            EngineState::Starting | EngineState::WaitingForVpn(_)
+        )
+    }
+
+    /// Files still being written: not episodes yet. An episode that's all
+    /// here isn't one of them, though the rest of its torrent is coming: it
+    /// can be played. (Debrid services' and Usenet's files get their names
+    /// when they're done.)
+    pub(super) fn busy_files(&self) -> HashSet<PathBuf> {
+        (self.torrents_files().into_iter())
+            .filter(|(_, done)| !done)
+            .map(|(path, _)| path)
+            .collect()
+    }
+
+    /// Every file of a download that isn't finished, those already here
+    /// too. They're to be left as they are until it is: a file changed or
+    /// deleted under it would be downloaded again.
+    pub(super) fn held_files(&self) -> HashSet<PathBuf> {
+        let torrents = self.torrents_files().into_iter().map(|(path, _)| path);
+        let debrid = (self.debrid.manager.views().into_iter())
+            .filter(|v| v.live.phase != crate::debrid::jobs::Phase::Done)
+            .flat_map(|v| v.job.wanted_paths());
+        let usenet = (self.usenet.manager.views().into_iter())
+            .filter(|v| v.live.phase != crate::usenet::jobs::Phase::Done)
+            .flat_map(|v| v.job.wanted_paths());
+        torrents.chain(debrid).chain(usenet).collect()
     }
 
     /// Look again for episodes to set default tracks on, now.
@@ -335,6 +361,7 @@ impl App {
     /// at a time in the background. Nothing is removed from the files.
     pub(super) fn apply_defaults(&mut self) {
         if self.lib.applying
+            || !self.torrents_known()
             || self
                 .lib
                 .last_defaults
@@ -343,13 +370,22 @@ impl App {
             return;
         }
         self.lib.last_defaults = Some(Instant::now());
+        // Not while their download goes on (the player picks the tracks
+        // itself meanwhile), nor under the player.
+        let mut leave = self.held_files();
+        if let Some((id, n)) = self.playing
+            && let Some(s) = self.library.find(id)
+        {
+            let files = super::watching::every_episode_file(s, &HashSet::new()).remove(&n);
+            leave.extend(files.into_iter().flatten());
+        }
         let mut work: Vec<(u64, String, PathBuf, LangPrefs)> = Vec::new();
         for series in &self.library.series {
             if self.on_servers(series.anilist_id) {
                 continue;
             }
             let prefs = self.prefs_for(series);
-            for (rel, path) in self.pending_defaults(series) {
+            for (rel, path) in self.pending_defaults(series, &leave) {
                 work.push((series.anilist_id, rel, path, prefs.clone()));
             }
         }
@@ -704,10 +740,28 @@ pub(super) struct SeriesStats {
     pub(super) bytes: u64,
     /// Episodes whose default tracks aren't set yet.
     pub(super) pending: usize,
+    /// Those of them that wait for the rest of their download.
+    pub(super) waiting: usize,
     /// Something is downloading for it.
     pub(super) downloading: bool,
-    /// Episodes downloading, and how far along (0–1).
+    /// Episodes downloading, and how far along (0–1). Not those already
+    /// here to play.
     pub(super) progress: BTreeMap<u32, f32>,
+    /// How far along its downloads are, their finished episodes counted.
+    pub(super) overall: f32,
+}
+
+impl SeriesStats {
+    /// The episodes its downloads are getting, and how far along each is:
+    /// one that's done and in the library is an episode like any other,
+    /// though the rest of its download goes on.
+    pub(super) fn downloads(&mut self, all: BTreeMap<u32, f32>) {
+        self.overall = all.values().sum::<f32>() / all.len().max(1) as f32;
+        self.progress = all;
+        let here = &self.episodes;
+        self.progress
+            .retain(|n, done| *done < 1.0 || !here.contains_key(n));
+    }
 }
 
 /// The chosen release's files, once its .torrent is read.
@@ -838,33 +892,15 @@ impl App {
         let mut files_progress: HashMap<String, Vec<(String, u64, f32)>> = HashMap::new();
         if let Some(engine) = self.engine() {
             for (_, h) in engine.torrents() {
-                let stats = h.stats();
-                if stats.finished {
+                if h.stats().finished {
                     continue;
                 }
-                let Ok(listing) = engine.listing_for(&h) else {
-                    continue;
-                };
-                let only = h.only_files();
-                let entry = files_progress
-                    .entry(h.info_hash().as_string().to_ascii_lowercase())
-                    .or_default();
-                for f in listing
-                    .files
-                    .iter()
-                    .filter(|f| only.as_ref().is_none_or(|o| o.contains(&f.index)))
-                {
-                    let have = stats.file_progress.get(f.index).copied().unwrap_or(0);
-                    entry.push((
-                        f.path.clone(),
-                        f.len,
-                        if f.len == 0 {
-                            1.0
-                        } else {
-                            have as f32 / f.len as f32
-                        },
-                    ));
-                }
+                (files_progress.entry(h.info_hash().as_string().to_ascii_lowercase()))
+                    .or_default()
+                    .extend(
+                        (crate::engine::getting(&h).into_iter())
+                            .map(|f| (f.path.clone(), f.len, f.fraction())),
+                    );
             }
         }
         for v in self
@@ -907,7 +943,7 @@ impl App {
                 ));
             }
         }
-        let busy = self.busy_files();
+        let (busy, held) = (self.busy_files(), self.held_files());
         // Episodes downloading from streaming sites, into series' folders.
         let streaming: Vec<crate::streams::View> = self
             .streams
@@ -964,14 +1000,17 @@ impl App {
                 streamed = true;
                 progress.insert(v.job.episode.episode, v.live.fraction().unwrap_or(0.0));
             }
-            let s = SeriesStats {
+            let mut s = SeriesStats {
                 bytes: files.iter().map(|f| f.1).sum(),
                 episodes,
                 files,
-                pending: self.pending_defaults(series).len(),
                 downloading: streamed || series.downloads.iter().any(|h| active.contains(h)),
-                progress,
+                ..Default::default()
             };
+            s.downloads(progress);
+            let pending = self.pending_defaults(series, &busy);
+            s.pending = pending.len();
+            s.waiting = pending.iter().filter(|(_, p)| held.contains(p)).count();
             stats.insert(series.anilist_id, s);
         }
         if servers {

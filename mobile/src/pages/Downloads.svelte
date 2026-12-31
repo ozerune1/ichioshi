@@ -71,6 +71,7 @@
         {#if c.problem}<span class="small warn">{c.problem}</span>{/if}
         {#if c.note}<span class="small faint">{c.note}</span>{/if}
         <div class="buttons">
+          {#if c.play}<Button b={c.play} kind="primary" small />{/if}
           {#each c.buttons as b}
             {#if b.danger}<Button {b} kind="danger" small />{:else}<Button {b} small />{/if}
           {/each}
@@ -80,7 +81,12 @@
           {/if}
         </div>
         {#if c.files && open.has(c.key)}
-          {#each c.files as f}<span class="file"><span class="faint small">{Math.round(f.fraction * 100)}%</span> {f.path}</span>{/each}
+          {#each c.files as f}
+            <span class="file">
+              <span class="name"><span class="faint small">{Math.round(f.fraction * 100)}%</span> {f.path}</span>
+              {#if f.play}<Button b={f.play} small />{/if}
+            </span>
+          {/each}
         {/if}
       </div>
     {/each}
@@ -122,5 +128,6 @@
   .bar.accent span { background: var(--accent); }
   .buttons { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 2px; }
   .link { background: none; border: none; color: var(--accent); font: inherit; font-size: 13px; padding: 2px 4px; }
-  .file { font-size: 12px; color: var(--muted); word-break: break-word; }
+  .file { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 10px; }
+  .name { flex: 1; min-width: 0; word-break: break-word; }
 </style>

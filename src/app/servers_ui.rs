@@ -590,17 +590,15 @@ impl App {
                 .get(&s.anilist_id)
                 .cloned()
                 .unwrap_or_default();
-            stats.insert(
-                s.anilist_id,
-                SeriesStats {
-                    files: episodes.values().cloned().collect(),
-                    bytes: episodes.values().map(|(_, len)| len).sum(),
-                    episodes,
-                    pending: 0,
-                    downloading: !progress.is_empty(),
-                    progress,
-                },
-            );
+            let mut counted = SeriesStats {
+                files: episodes.values().cloned().collect(),
+                bytes: episodes.values().map(|(_, len)| len).sum(),
+                episodes,
+                downloading: !progress.is_empty(),
+                ..Default::default()
+            };
+            counted.downloads(progress);
+            stats.insert(s.anilist_id, counted);
         }
         self.pages.stats = stats;
     }

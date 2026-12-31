@@ -1063,11 +1063,7 @@ impl Gui {
                 .into_iter()
                 .collect(),
             marks: downloading
-                .map(|s| {
-                    let n = s.progress.len().max(1) as f32;
-                    let part = s.progress.values().sum::<f32>() / n;
-                    (format!("↓ {:.0}%", part * 100.0), ink())
-                })
+                .map(|s| (format!("↓ {:.0}%", s.overall * 100.0), ink()))
                 .into_iter()
                 .collect(),
             progress: match total {
@@ -1177,12 +1173,7 @@ impl Gui {
             );
         }
         if stats.is_some_and(|s| s.downloading) {
-            let progress = stats
-                .map(|s| {
-                    let n = s.progress.len().max(1) as f32;
-                    s.progress.values().sum::<f32>() / n
-                })
-                .unwrap_or(0.0);
+            let progress = stats.map_or(0.0, |s| s.overall);
             over = over.push(space::vertical()).push(
                 container(
                     text(format!("↓ {:.0}%", progress * 100.0))

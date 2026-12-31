@@ -783,6 +783,169 @@ fn downloads_through_a_debrid_service() {
     );
 }
 
+/// An episode plays as soon as it's here, though the rest of its batch is
+/// still coming: from its page, the calendar, Downloads (on the phone too)
+/// and in a watch party. Until the batch is done its file is left as it is:
+/// deleting it is refused, or waits (over a restart too) when it's by
+/// itself, once watched.
+#[test]
+fn plays_an_episode_while_its_batch_downloads() {
+    use crate::app::library_ui::DownloadPlan;
+    use crate::debrid::jobs::tests::{content, make_torrent, serve};
+    use crate::debrid::{Config, Provider};
+    use crate::mock_http::{mock, reply};
+    use crate::party::Have;
+    use serde_json::json;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+
+    const LAMP: u64 = 990_201;
+    let _net = Nowhere::new();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (base, out) = dir("early-episode");
+    let base = base.path();
+    let files = [
+        ("Lamp Street - 01.mkv", 40_000u64),
+        ("Lamp Street - 02.mkv", 30_000),
+        ("Lamp Street - 03.mkv", 20_000),
+    ];
+    let bodies: Vec<String> = (files.iter().enumerate())
+        .map(|(i, f)| content(i as u8, f.1))
+        .collect();
+    // The service has it all; only episode 1 comes until `release`.
+    let release = Arc::new(AtomicBool::new(false));
+    let at = Arc::new(Mutex::new(String::new()));
+    let server = {
+        let (release, at, bodies) = (release.clone(), at.clone(), bodies.clone());
+        rt.block_on(mock(move |req| {
+            let ok = |data: serde_json::Value| reply(200, json!({"success": true, "data": data}));
+            match req.target.split('?').next().unwrap() {
+                "/torrents/createtorrent" => ok(json!({"torrent_id": 8, "hash": "h"})),
+                "/torrents/mylist" => {
+                    let fs: Vec<serde_json::Value> = (files.iter().enumerate())
+                        .map(|(i, (p, len))| {
+                            json!({"id": i, "name": format!("Lamp Street S01/{p}"), "size": len})
+                        })
+                        .collect();
+                    ok(json!({"id": 8, "download_state": "cached", "progress": 1.0,
+                        "download_finished": true, "download_present": true, "files": fs}))
+                }
+                "/torrents/requestdl" => {
+                    let file = req.query()["file_id"].clone();
+                    ok(json!(format!("{}/cdn/{file}", at.lock().unwrap())))
+                }
+                p if p.starts_with("/cdn/") => {
+                    let i: usize = p[5..].parse().unwrap();
+                    while i > 0 && !release.load(Ordering::SeqCst) {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    serve(req, &bodies[i])
+                }
+                _ => ok(json!({})),
+            }
+        }))
+    };
+    *at.lock().unwrap() = server.clone();
+    let mut config = Config {
+        enabled: true,
+        provider: Provider::TorBox,
+        ..Default::default()
+    };
+    config.keys.insert(Provider::TorBox, "tb-key".into());
+    config
+        .save(&base.join("state").join("debrid.json"))
+        .unwrap();
+    let mut h = app_harness(base);
+    let manager = h.app.debrid.manager.clone();
+    manager.use_base_for_test(Provider::TorBox, &server);
+
+    let folder = series_with(&mut h, LAMP, "Lamp Street", &[]);
+    let file = |n: usize| folder.join(files[n - 1].0);
+    let anime = crate::seadex::Anime {
+        anilist_id: LAMP,
+        title: "Lamp Street".into(),
+        alt_title: None,
+        romaji: None,
+        english: Some("Lamp Street".into()),
+        format: None,
+        year: None,
+        episodes: Some(3),
+        cover_small: None,
+        cover_large: None,
+        entry: None,
+        adult: false,
+    };
+    let torrent = make_torrent("Lamp Street S01", &files);
+    let listing = crate::engine::listing_from_bytes(torrent).unwrap();
+    (h.app).begin_download(&anime, DownloadPlan::Files(listing, vec![0, 1, 2]));
+    let stats = |g: &Gui| g.app.pages.stats.get(&LAMP).cloned().unwrap_or_default();
+    wait_until(&mut h, "episode 1", |g| stats(g).episodes.contains_key(&1));
+
+    // Its page: episode 1 plays, the others are on their way.
+    let now = stats(&h);
+    assert!(now.downloading && !manager.views().is_empty());
+    assert_eq!(now.progress.keys().copied().collect::<Vec<_>>(), [2, 3]);
+    assert!(now.overall > 0.3, "the batch's own bar counts it");
+    send(&mut h, [act(Action::OpenSeries(LAMP))]);
+    assert_eq!(count(&h, "▶ Play"), 1);
+    assert!(shows_containing(&h, "1 of 3 in your library"));
+    save(&h, &out, "1-page");
+    // The calendar, and a watch party.
+    let media = crate::browse::Media {
+        id: LAMP,
+        ..Default::default()
+    };
+    assert!(h.app.episode_doing(&media, 1).play.is_some());
+    assert!(h.app.episode_doing(&media, 2).play.is_none());
+    assert_eq!(h.app.party_have(LAMP, 1), Have::Ready);
+    assert!(matches!(h.app.party_have(LAMP, 2), Have::Downloading(_)));
+    // Downloads: from its card, and its file in it.
+    click(&mut h, "Downloads");
+    assert!(shows(&h, "▶ Play episode 1"));
+    click(&mut h, "Files (3)");
+    assert_eq!(count(&h, "▶ Play"), 1);
+    save(&h, &out, "2-downloads");
+    let phone = crate::app::bridge::view_of(&h.app);
+    let card = &phone["page"]["sections"][0]["cards"][0];
+    assert_eq!(card["play"]["label"], "▶ Play episode 1", "{phone:#}");
+    assert_eq!(card["files"][0]["play"]["label"], "▶ Play");
+    assert!(card["files"][1]["play"].is_null());
+
+    // Left as it is until the batch is done: no default tracks set, not
+    // deleted by hand, nor by itself once it's watched.
+    let s = h.app.library.find(LAMP).unwrap();
+    assert!(s.applied.is_empty());
+    assert_eq!((stats(&h).pending, stats(&h).waiting), (1, 1));
+    let ask = Action::AskDeleteEpisode {
+        id: LAMP,
+        episode: 1,
+    };
+    send(&mut h, [act(ask)]);
+    assert!(h.app.confirm_delete.is_none());
+    let said = status_of(&h).unwrap_or_default();
+    assert!(said.starts_with("The rest of this download"), "{said}");
+    h.app.settings.delete_finished = true;
+    h.app.save_watch(LAMP, 1, 1400.0, 1420.0, true);
+    h.app.duties();
+    assert!(file(1).exists());
+    let later = base.join("state").join("delete-later.json");
+    assert!(later.exists(), "remembered, if the app's closed");
+    let _ = h.update(Message::Tick);
+    assert!(!shows(&h, "▶ Play episode 1"), "it's been watched");
+
+    // The batch done: it goes, the others stay, to be played.
+    release.store(true, Ordering::SeqCst);
+    wait_until(&mut h, "the batch", |g| {
+        g.app.debrid.manager.views().is_empty() && !file(1).exists()
+    });
+    assert!(file(2).exists() && file(3).exists());
+    assert!(!later.exists());
+    wait_until(&mut h, "the others", |g| {
+        let s = stats(g);
+        s.episodes.keys().copied().eq([2, 3]) && s.progress.is_empty() && !s.downloading
+    });
+}
+
 /// Torrents over a VPN (PIA, through a stand-in `piactl`), with loopback
 /// standing in for the VPN's interface: the engine waits while PIA is
 /// disconnected, starts bound to the interface and listening on the
@@ -2406,7 +2569,7 @@ fn library_episodes_get_default_tracks() {
         g.app
             .library
             .find(9)
-            .is_some_and(|s| g.app.pending_defaults(s).is_empty())
+            .is_some_and(|s| g.app.pending_defaults(s, &Default::default()).is_empty())
     };
 
     // The library's preferences: Japanese audio, full English subtitles.
@@ -10034,6 +10197,7 @@ fn deletes_what_you_have_finished_once_asked_to() {
             "Lamp Street - 01.mkv",
             "Lamp Street - 02.mkv",
             "Lamp Street - 03.mkv",
+            "Lamp Street - 04.mkv",
         ],
     );
     let here = |n: u32| folder.join(format!("Lamp Street - 0{n}.mkv")).exists();
@@ -10068,6 +10232,22 @@ fn deletes_what_you_have_finished_once_asked_to() {
         status_of(&h).as_deref(),
         Some("Deleted episode 2 of Lamp Street (finished)")
     );
+
+    // Until the torrents from before are loaded, it may be one of theirs:
+    // it waits.
+    let engine = std::mem::replace(&mut h.app.engine, EngineState::Starting);
+    let ask = Action::AskDeleteEpisode {
+        id: LAMP,
+        episode: 4,
+    };
+    send(&mut h, [act(ask)]);
+    assert!(h.app.confirm_delete.is_none());
+    h.app.save_watch(LAMP, 4, 1400.0, 1420.0, true);
+    h.app.duties();
+    assert!(here(4));
+    h.app.engine = engine;
+    h.app.duties();
+    assert!(!here(4) && here(1) && here(3));
 
     // A manga's chapter, read to its last page: once the reader's on to
     // the next.
