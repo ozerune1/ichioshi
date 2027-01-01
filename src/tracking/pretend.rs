@@ -18,6 +18,8 @@ pub(crate) struct Sites {
     /// Each one's entries, by its own IDs: status, progress, score.
     pub anilist: BTreeMap<u64, (String, u32, f64)>,
     pub mal: BTreeMap<u64, (String, u32, u32)>,
+    /// Their start and finish dates, by site ("mal") and ID.
+    pub days: BTreeMap<(&'static str, u64), (Value, Value)>,
     /// MyAnimeList answers every change with this error.
     pub mal_down: Option<u16>,
     /// MyAnimeList says yes, but completes nothing.
@@ -97,7 +99,12 @@ fn anilist(s: &mut Sites, req: &Req) -> Resp {
     let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
     let q = body["query"].as_str().unwrap_or_default();
     let v = &body["variables"];
-    let entry = |id: u64, e: &(String, u32, f64)| json!({"mediaId": id, "status": e.0, "progress": e.1, "score": e.2});
+    let days = s.days.clone();
+    let entry = |id: u64, e: &(String, u32, f64)| {
+        let d = days.get(&("anilist", id)).cloned().unwrap_or_default();
+        json!({"mediaId": id, "status": e.0, "progress": e.1, "score": e.2,
+            "startedAt": d.0, "completedAt": d.1})
+    };
     if q.contains("MediaListCollection") {
         *s.reads.entry("anilist").or_default() += 1;
         let entries: Vec<Value> = (s.anilist.iter())
@@ -150,7 +157,18 @@ fn anilist(s: &mut Sites, req: &Req) -> Resp {
         if let Some(n) = v["score"].as_f64() {
             e.2 = n / 10.0;
         }
-        return reply(200, json!({"data": {"SaveMediaListEntry": entry(id, e)}}));
+        let mut said = entry(id, e);
+        let d = s.days.entry(("anilist", id)).or_default();
+        for (sent, has, at) in [
+            (&v["started"], &mut d.0, "startedAt"),
+            (&v["completed"], &mut d.1, "completedAt"),
+        ] {
+            if !sent.is_null() {
+                *has = sent.clone();
+                said[at] = sent.clone();
+            }
+        }
+        return reply(200, json!({"data": {"SaveMediaListEntry": said}}));
     }
     if q.contains("idMal") {
         let media: Vec<Value> = (s.titles.iter())
@@ -162,12 +180,17 @@ fn anilist(s: &mut Sites, req: &Req) -> Resp {
 }
 
 fn myanimelist(s: &mut Sites, req: &Req) -> Resp {
-    let said = |e: &(String, u32, u32)| json!({"status": e.0, "num_episodes_watched": e.1, "score": e.2, "is_rewatching": false});
+    let days = s.days.clone();
+    let said = |id: u64, e: &(String, u32, u32)| {
+        let d = days.get(&("mal", id)).cloned().unwrap_or_default();
+        json!({"status": e.0, "num_episodes_watched": e.1, "score": e.2, "is_rewatching": false,
+            "start_date": d.0, "finish_date": d.1})
+    };
     let path = req.target.split('?').next().unwrap();
     if path.ends_with("/animelist") {
         *s.reads.entry("mal").or_default() += 1;
         let data: Vec<Value> = (s.mal.iter())
-            .map(|(id, e)| json!({"node": {"id": id}, "list_status": said(e)}))
+            .map(|(id, e)| json!({"node": {"id": id}, "list_status": said(*id, e)}))
             .collect();
         return reply(200, json!({"data": data, "paging": {}}));
     }
@@ -181,7 +204,7 @@ fn myanimelist(s: &mut Sites, req: &Req) -> Resp {
         let total = s.titles.iter().find(|t| t.1 == id).map_or(0, |t| t.3);
         let mut out = json!({"id": id, "num_episodes": total});
         if let Some(e) = s.mal.get(&id) {
-            out["my_list_status"] = said(e);
+            out["my_list_status"] = said(id, e);
         }
         return reply(200, out);
     }
@@ -201,6 +224,7 @@ fn myanimelist(s: &mut Sites, req: &Req) -> Resp {
     let sent: Vec<String> = form.iter().map(|(k, v)| format!("{k}={v}")).collect();
     s.changes.push(format!("mal {id} {}", sent.join(" ")));
     let wont = s.mal_wont_complete;
+    let d = s.days.entry(("mal", id)).or_default();
     let e = s.mal.entry(id).or_insert(("watching".into(), 0, 0));
     for (k, v) in form {
         match k.as_str() {
@@ -208,8 +232,12 @@ fn myanimelist(s: &mut Sites, req: &Req) -> Resp {
             "status" => e.0 = v,
             "num_watched_episodes" => e.1 = v.parse().unwrap(),
             "score" => e.2 = v.parse().unwrap(),
+            "start_date" => d.0 = json!(v),
+            "finish_date" => d.1 = json!(v),
             _ => {}
         }
     }
-    reply(200, said(e))
+    let mut out = said(id, e);
+    (out["start_date"], out["finish_date"]) = (d.0.clone(), d.1.clone());
+    reply(200, out)
 }

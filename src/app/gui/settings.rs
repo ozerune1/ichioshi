@@ -574,7 +574,8 @@ impl Gui {
                         })
                     ),
                     "Titles that were planned, on hold or dropped change to watching. Finishing \
-                     the last episode marks the title completed."
+                     the last episode marks the title completed. The days you finish the first and \
+                     the last are saved as its start and finish dates, if your list has none."
                         .into()
                 ),
             ]

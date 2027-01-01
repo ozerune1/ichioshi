@@ -77,8 +77,9 @@ impl Service {
 }
 
 /// Where a list entry stands (the same on both sites).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Status {
+    #[default]
     Watching,
     Planning,
     Completed,
@@ -120,7 +121,7 @@ impl Status {
 }
 
 /// An anime (or manga) on a list.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub status: Status,
     /// Out of 10 (AniList keeps tenths); 0 is no score.
@@ -130,6 +131,12 @@ pub struct Entry {
     /// A manga's volumes read.
     #[serde(default)]
     pub volumes: u32,
+    /// The day it was started, and finished: "2027-01-31" (or only the
+    /// month, or the year, if that's all the list says).
+    #[serde(default)]
+    pub started: Option<String>,
+    #[serde(default)]
+    pub finished: Option<String>,
 }
 
 impl Entry {
@@ -147,6 +154,44 @@ pub fn score_text(score: f32) -> String {
     } else {
         format!("{score:.1}")
     }
+}
+
+/// Today, here, as the lists write days.
+pub fn today() -> String {
+    chrono::Local::now().date_naive().to_string()
+}
+
+/// The day it was here at a Unix time (none: today).
+pub fn day_at(at: i64) -> String {
+    chrono::DateTime::from_timestamp(at, 0)
+        .filter(|_| at > 0)
+        .map_or_else(today, |t| {
+            t.with_timezone(&chrono::Local).date_naive().to_string()
+        })
+}
+
+/// "31 Jan 2027", "Jan 2027" or "2027"; none for one without a year.
+fn day_text(day: &str) -> Option<String> {
+    use chrono::NaiveDate;
+    if day.is_empty() || day.starts_with("0000") {
+        return None;
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(day, "%Y-%m-%d") {
+        return Some(d.format("%-d %b %Y").to_string());
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(&format!("{day}-01"), "%Y-%m-%d") {
+        return Some(d.format("%b %Y").to_string());
+    }
+    Some(day.to_owned())
+}
+
+/// "Started 3 Jan 2027 · Finished 31 Jan 2027", or what's known of it.
+pub fn days_text(started: Option<&str>, finished: Option<&str>) -> Option<String> {
+    let said: Vec<String> = [("Started", started), ("Finished", finished)]
+        .into_iter()
+        .filter_map(|(what, day)| Some(format!("{what} {}", day_text(day?)?)))
+        .collect();
+    (!said.is_empty()).then(|| said.join(" · "))
 }
 
 /// MyAnimeList's words for its scores.
@@ -193,12 +238,7 @@ impl Change {
     /// completes it, as on both sites.
     pub fn apply(&self, entry: Option<&Entry>, episodes: Option<u32>) -> Option<Entry> {
         let total = episodes.filter(|n| *n > 0);
-        let mut e = entry.cloned().unwrap_or(Entry {
-            status: Status::Watching,
-            score: 0.0,
-            progress: 0,
-            volumes: 0,
-        });
+        let mut e = entry.cloned().unwrap_or_default();
         match *self {
             Change::Remove => return None,
             Change::Status(s) => {

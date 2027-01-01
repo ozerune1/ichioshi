@@ -212,6 +212,9 @@ fn status_name(s: Status, kind: MediaKind) -> &'static str {
     }
 }
 
+/// What's asked for of an entry beyond what comes anyway.
+const MORE: &str = "start_date,finish_date";
+
 /// An entry as MyAnimeList says it (an anime's, or a manga's: chapters
 /// read, and rereading).
 #[derive(Deserialize)]
@@ -229,10 +232,16 @@ struct ListStatus {
     num_volumes_read: u32,
     #[serde(default)]
     is_rereading: bool,
+    /// "2027-01-31", "2027-01" or "2027".
+    #[serde(default)]
+    start_date: Option<String>,
+    #[serde(default)]
+    finish_date: Option<String>,
 }
 
 impl ListStatus {
     fn entry(&self) -> Option<Entry> {
+        let day = |d: &Option<String>| d.clone().filter(|d| !d.is_empty());
         Some(Entry {
             status: status_from(
                 self.status.as_deref()?,
@@ -241,6 +250,8 @@ impl ListStatus {
             score: self.score as f32,
             progress: self.num_episodes_watched.max(self.num_chapters_read),
             volumes: self.num_volumes_read,
+            started: day(&self.start_date),
+            finished: day(&self.finish_date),
         })
     }
 }
@@ -377,7 +388,7 @@ impl Session {
         }
         let mut out = Listing::default();
         let mut next = Some(format!(
-            "{}/users/@me/{}list?fields=list_status&limit=1000&nsfw=true",
+            "{}/users/@me/{}list?fields=list_status%7B{MORE}%7D&limit=1000&nsfw=true",
             self.ep.mal_api,
             kind.key()
         ));
@@ -404,6 +415,43 @@ impl Session {
     /// Save what changed of an entry (adding the anime, or manga, to the
     /// list if it isn't on it): the entry as MyAnimeList has it now.
     pub async fn save(&self, kind: MediaKind, mal_id: u64, f: &Fields) -> Result<Entry> {
+        let entry = self.save_fields(kind, mal_id, f).await?;
+        // A date that's still to come is ignored, and a day starts there
+        // after it does for most of the world: then it's the day it is
+        // there that's saved.
+        let there = (chrono::Utc::now() - chrono::TimeDelta::hours(8)).date_naive();
+        let early = |asked: &Option<Option<String>>, has: &Option<String>| {
+            has.is_none()
+                && (asked.as_ref().and_then(Option::as_ref))
+                    .and_then(|d| d.parse::<chrono::NaiveDate>().ok())
+                    .is_some_and(|d| d > there)
+        };
+        if !early(&f.started, &entry.started) && !early(&f.finished, &entry.finished) {
+            return Ok(entry);
+        }
+        // (The rest is saved, whatever comes of this.)
+        let Ok((Some(now), _)) = self.entry(kind, mal_id).await else {
+            return Ok(entry);
+        };
+        let day = |is: bool| is.then(|| Some(there.to_string()));
+        let again = Fields {
+            started: day(early(&f.started, &now.started)),
+            finished: day(early(&f.finished, &now.finished)),
+            ..Default::default()
+        };
+        if !again.any() {
+            return Ok(now);
+        }
+        match self.save_fields(kind, mal_id, &again).await {
+            Ok(e) => Ok(e),
+            Err(e) => {
+                tracing::warn!("saving a date on MyAnimeList: {e:#}");
+                Ok(now)
+            }
+        }
+    }
+
+    async fn save_fields(&self, kind: MediaKind, mal_id: u64, f: &Fields) -> Result<Entry> {
         let url = self.entry_url(kind, mal_id);
         let (again_field, progress_field) = if kind.is_book() {
             ("is_rereading", "num_chapters_read")
@@ -424,6 +472,13 @@ impl Session {
         }
         if let Some(n) = f.volumes {
             form.push(("num_volumes_read", n.to_string()));
+        }
+        // (An empty one clears it.)
+        if let Some(d) = &f.started {
+            form.push(("start_date", d.clone().unwrap_or_default()));
+        }
+        if let Some(d) = &f.finished {
+            form.push(("finish_date", d.clone().unwrap_or_default()));
         }
         let saved: ListStatus = Self::json(
             self.send(|t| self.http.patch(&url).bearer_auth(t).form(&form))
@@ -480,7 +535,7 @@ impl Session {
             "num_episodes"
         };
         let url = format!(
-            "{}/{}/{mal_id}?fields=my_list_status,{count}",
+            "{}/{}/{mal_id}?fields=my_list_status%7B{MORE}%7D,{count}",
             self.ep.mal_api,
             kind.key()
         );

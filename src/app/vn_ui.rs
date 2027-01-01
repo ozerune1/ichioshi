@@ -3716,26 +3716,45 @@ impl App {
         let now = self.vn.list.get(&id).cloned();
         let http = self.http.clone();
         self.spawn(async move {
-            let (entry, result) = match label {
-                Some(None) => {
-                    let r = crate::net::retrying(|| vndb::remove(&http, &a.token, id)).await;
-                    (None, r)
+            let change = async {
+                if label == Some(None) {
+                    crate::net::retrying(|| vndb::remove(&http, &a.token, id)).await?;
+                    return anyhow::Ok(None);
                 }
-                _ => {
-                    let mut e = now.unwrap_or_default();
-                    if let Some(Some(l)) = label {
-                        e.label = Some(l);
+                let mut e = now.unwrap_or_default();
+                let (mut started, mut finished) = (None, None);
+                if let Some(Some(l)) = label {
+                    // Its dates are filled in as it has them on VNDB now, not
+                    // as they were when the list was read.
+                    if matches!(l, Label::Playing | Label::Finished) {
+                        e = crate::net::retrying(|| vndb::entry(&http, &a.token, &a.user, id))
+                            .await?
+                            .unwrap_or_default();
+                        (started, finished) = e.days_for(l, &crate::tracking::today());
+                        e.started = started.clone().or(e.started);
+                        e.finished = finished.clone().or(e.finished);
                     }
-                    if let Some(v) = vote {
-                        e.vote = (v > 0).then_some(v.clamp(10, 100));
-                    }
-                    // (On the list at all: a label, wishlist if none.)
-                    if e.label.is_none() {
-                        e.label = Some(Label::Wishlist);
-                    }
-                    let r = crate::net::retrying(|| vndb::set(&http, &a.token, id, e.label, vote));
-                    (Some(e.clone()), r.await)
+                    e.label = Some(l);
                 }
+                if let Some(v) = vote {
+                    e.vote = (v > 0).then_some(v.clamp(10, 100));
+                }
+                // (On the list at all: a label, wishlist if none.)
+                if e.label.is_none() {
+                    e.label = Some(Label::Wishlist);
+                }
+                let to = vndb::Set {
+                    label: e.label,
+                    vote,
+                    started,
+                    finished,
+                };
+                crate::net::retrying(|| vndb::set(&http, &a.token, id, &to)).await?;
+                Ok(Some(e))
+            };
+            let (entry, result) = match change.await {
+                Ok(entry) => (entry, Ok(())),
+                Err(e) => (None, Err(e)),
             };
             Msg::Vn(VnMsg::Saved {
                 id,

@@ -10,7 +10,7 @@ use super::tracking_ui::{Confirmed, Failure, Finished, TrackingAction, TrackingM
 use super::{App, DeleteTarget, Msg, Page, counted};
 use crate::media::MediaKind;
 use crate::tracking::queue::{Job, Request};
-use crate::tracking::{Change, Entry, Listing, Service, Status};
+use crate::tracking::{Change, Entry, Listing, Service, Status, day_at, days_text, today};
 
 /// How long after a change is confirmed a list may still come without it.
 const LAG: Duration = Duration::from_secs(60);
@@ -115,6 +115,11 @@ impl App {
     /// An episode was finished in the player (or a chapter read): put it on
     /// the lists.
     pub(super) fn sync_watched(&mut self, id: u64, episode: u32) {
+        self.sync_watched_on(id, episode, &today());
+    }
+
+    /// (`day`: the day it was.)
+    fn sync_watched_on(&mut self, id: u64, episode: u32, day: &str) {
         if !self.tracking.config.sync_watched {
             return;
         }
@@ -123,7 +128,7 @@ impl App {
         if self.episode_count(id).is_some_and(|n| n > 0 && episode > n) {
             return;
         }
-        let left = self.change_list_entry(id, Change::Watched(episode));
+        let left = self.change_list_entry_on(id, Change::Watched(episode), day);
         // (Those that signed you out get it later, so nothing's said of
         // them now.)
         let left: HashSet<Service> = (left.into_iter())
@@ -157,6 +162,12 @@ impl App {
     /// Change an entry on every list (each keeps its other fields): shown
     /// at once, kept until each site has it. The lists it's going to.
     pub(super) fn change_list_entry(&mut self, id: u64, change: Change) -> Vec<Service> {
+        self.change_list_entry_on(id, change, &today())
+    }
+
+    /// (`day`: the day it's for, which its start or finish date is filled
+    /// in with.)
+    fn change_list_entry_on(&mut self, id: u64, change: Change, day: &str) -> Vec<Service> {
         // 18+ anime stay off the lists unless that's the setting.
         if !self.may_list(id) {
             return Vec::new();
@@ -178,14 +189,22 @@ impl App {
         let services: Vec<Service> = self
             .change_services()
             .into_iter()
-            .filter(|s| self.queue_change(*s, kind, id, change.clone()))
+            .filter(|s| self.queue_change(*s, kind, id, change.clone(), Some(day)))
             .collect();
         self.tracking.queue.save();
         services
     }
 
     /// A change for one list, to be sent: whether that list can have it.
-    fn queue_change(&mut self, service: Service, kind: MediaKind, id: u64, change: Change) -> bool {
+    /// (`day`: when it was made, if that's what it's about.)
+    fn queue_change(
+        &mut self,
+        service: Service,
+        kind: MediaKind,
+        id: u64,
+        change: Change,
+        day: Option<&str>,
+    ) -> bool {
         if service == Service::Mal
             && self.tracking.key(service, id).is_none()
             && self.tracking.no_mal.contains(&id)
@@ -195,7 +214,7 @@ impl App {
         let mut job = Job::new(service, kind, id, self.list_title(kind, id));
         job.account = self.tracking.account(service);
         job.episodes = self.list_count(kind, id);
-        self.tracking.queue.push(job, change);
+        self.tracking.queue.push(job, change, day);
         self.settle_list_changes();
         self.show_list_change(service, id);
         true
@@ -644,14 +663,15 @@ impl App {
         };
         let watched = (self.library.find(id))
             .and_then(|s| s.watched.get(&count))
-            .is_some_and(|w| w.done);
+            .filter(|w| w.done)
+            .map(|w| day_at(w.at));
         let unfinished = self.tracking.services().into_iter().any(|s| {
             self.tracking.entry(s, id).is_some_and(|e| {
                 matches!(e.status, Status::Watching | Status::Rewatching) && e.progress >= count
             })
         });
-        if watched && unfinished {
-            self.sync_watched(id, count);
+        if let Some(day) = watched.filter(|_| unfinished) {
+            self.sync_watched_on(id, count, &day);
         }
     }
 
@@ -793,6 +813,15 @@ impl App {
                 missing,
             });
         }
+        // (Filled in alike on both: said once.)
+        let days = entries
+            .iter()
+            .flat_map(|(_, e)| *e)
+            .find_map(|e| days_text(e.started.as_deref(), e.finished.as_deref()));
+        b.lines.extend(days.map(|text| ListLine {
+            text,
+            missing: false,
+        }));
         if late {
             b.fixes
                 .push(("Try again".into(), TrackingAction::Retry(Some(id))));
@@ -890,7 +919,7 @@ impl App {
         }
         changes.push(Change::Status(e.status));
         for c in changes {
-            self.queue_change(to, kind, id, c);
+            self.queue_change(to, kind, id, c, None);
         }
         self.tracking.queue.save();
     }
@@ -1269,7 +1298,11 @@ mod tests {
         );
         assert_eq!(
             changes.last().unwrap(),
-            "mal 11 is_rewatching=false num_watched_episodes=12 status=completed"
+            &format!(
+                "mal 11 finish_date={} is_rewatching=false num_watched_episodes=12 \
+                 status=completed",
+                today()
+            )
         );
     }
 
@@ -1340,6 +1373,56 @@ mod tests {
             w.said(),
             ("Your MyAnimeList list is up to date".into(), false)
         );
+    }
+
+    /// The first episode and the last, finished in the player, are the
+    /// title's start and finish dates on both lists, and its page says them;
+    /// those a list has stay as they are.
+    #[test]
+    fn start_and_finish_dates_are_filled_in() {
+        let mut s = sites();
+        // (Night Tide was started years ago, as MyAnimeList has it.)
+        s.mal.insert(22, ("plan_to_watch".into(), 0, 0));
+        s.days
+            .insert(("mal", 22), ("2020-05-01".into(), Default::default()));
+        let mut w = world(s);
+        w.lists();
+        let day = today();
+        let said = |w: &World, id| (w.app.list_box(id).lines.last()).map(|l| l.text.clone());
+        w.app.sync_watched(2, 1);
+        w.sent();
+        let on = |w: &World, service| {
+            let e = w.app.tracking.entry(service, 2).unwrap();
+            (e.started.clone(), e.finished.clone())
+        };
+        assert_eq!(on(&w, Service::AniList), (Some(day.clone()), None));
+        assert_eq!(on(&w, Service::Mal), (Some("2020-05-01".into()), None));
+        assert_eq!(said(&w, 2), days_text(Some(&day), None));
+        // (The last two with MyAnimeList out of reach, and the app closed
+        // before it's back.)
+        w.app.sync_watched(2, 23);
+        w.sent();
+        w.sites.lock().unwrap().mal_down = Some(500);
+        w.app.sync_watched(2, 24);
+        w.until("AniList", |a| a.tracking.queue.jobs.len() == 1);
+        w.app = open(&w.rt, &w.dir, &w.server);
+        w.sites.lock().unwrap().mal_down = None;
+        w.lists();
+        w.sent();
+        assert_eq!(
+            on(&w, Service::AniList),
+            (Some(day.clone()), Some(day.clone()))
+        );
+        assert_eq!(
+            on(&w, Service::Mal),
+            (Some("2020-05-01".into()), Some(day.clone()))
+        );
+        assert_eq!(said(&w, 2), days_text(Some(&day), Some(&day)));
+        // One under way before: no start date made up for it.
+        w.app.sync_watched(1, 11);
+        w.sent();
+        let e = w.app.tracking.entry(Service::Mal, 1).unwrap();
+        assert_eq!((e.progress, &e.started, &e.finished), (11, &None, &None));
     }
 
     /// MyAnimeList says yes but doesn't do it: noticed, said, and left to

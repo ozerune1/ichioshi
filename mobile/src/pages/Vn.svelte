@@ -45,6 +45,7 @@
         <Select options={page.list.votes} />
       </div>
     {/if}
+    {#if page.list.days}<p class="faint small">{page.list.days}</p>{/if}
     {#if page.list.note}<p class="muted small">{page.list.note}</p>{/if}
   </div>
 
