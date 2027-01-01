@@ -22,6 +22,7 @@ pub use web_sign_in::{Browse, Browsed, set_browser};
 mod browse;
 /// Controllers: the controller UI's settings, and what kind each is.
 mod controller;
+mod covers;
 /// MPEG-DASH manifests (hstream.moe's).
 mod dash;
 mod ddl;

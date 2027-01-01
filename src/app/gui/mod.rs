@@ -392,7 +392,8 @@ impl Gui {
     }
 
     fn with(app: App, wake: Arc<Notify>) -> Self {
-        let images = images::Images::new(app.state_dir.join("images"));
+        let mut images = images::Images::new(app.state_dir.join("images"));
+        images.swaps = app.cover_swaps();
         Self {
             app,
             wake,
@@ -573,6 +574,7 @@ impl Gui {
         let pages = self.reader_fetch();
         let novel = self.novel_update();
         let focus = self.controller_duties();
+        self.images.swaps = self.app.cover_swaps();
         Task::batch([
             task,
             trailer,

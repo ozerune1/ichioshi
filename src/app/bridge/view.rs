@@ -344,7 +344,7 @@ fn tab(app: &App) -> Tab {
 
 pub(super) fn view(app: &App, handles: &mut Handles) -> Value {
     let mut ui = Ui::new(app, handles);
-    let page = match &app.page {
+    let mut page = match &app.page {
         Page::Home => {
             let page = library::page(&mut ui);
             calendar::with_switch(&mut ui, page)
@@ -363,6 +363,7 @@ pub(super) fn view(app: &App, handles: &mut Handles) -> Value {
         Page::Playlist(pp) => pages::playlist(&mut ui, pp),
         Page::Storage(sp) => pages::storage(&mut ui, sp),
     };
+    app.cover_swaps().apply(&mut page);
     let dialog = dialogs::dialog(&mut ui);
     let discussion = discussion::view(&mut ui);
     let search = ui.edit(|app| {
@@ -2341,6 +2342,45 @@ mod tests {
 
         command(&mut app, &mut core, Command::Back);
         assert!(matches!(app.page, Page::Settings));
+    }
+
+    /// An 18+ cover found uncensored is the one the phone's drawn, on its
+    /// page and in the library.
+    #[test]
+    fn pages_have_uncensored_covers() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut app = App::create(
+            rt.handle().clone(),
+            dir.path().join("state"),
+            crate::app::Waker::new(|| {}, |_| {}),
+        );
+        app.settings.adult = true;
+        let own = "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx990312-a.jpg";
+        let full = "https://covers.example/plum.png";
+        let new = crate::library::NewSeries {
+            anilist_id: 990_312,
+            english: Some("Plum Lantern".into()),
+            cover: Some(own.into()),
+            adult: true,
+            ..Default::default()
+        };
+        app.library.add(&new, &dir.path().join("Anime"));
+        let covers = |app: &App| {
+            let page = view(app, &mut Handles::default())["page"].clone();
+            (page["series"][0]["cover"].clone(), page["cover"].clone())
+        };
+        assert_eq!(covers(&app).0, own);
+        let key = crate::covers::Key {
+            book: false,
+            id: 990_312,
+        };
+        app.covers.put(key, full);
+        assert_eq!(covers(&app).0, full);
+        app.open_series(990_312);
+        assert_eq!(covers(&app).1, full);
+        app.settings.adult = false;
+        assert_eq!(covers(&app).1, own);
     }
 
     /// With 18+ off, the phone's libraries leave out what's 18+ (their

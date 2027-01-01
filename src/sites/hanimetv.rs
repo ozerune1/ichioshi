@@ -30,6 +30,7 @@ use url::Url;
 
 use super::web::{self, Session, base, matches, normalize, py_object, slug, text, wanted};
 use super::{Episode, Media, Resolved, Stream};
+use crate::covers::Title;
 
 const SITE: &str = "https://hanime.tv";
 const AUTH: &str = "https://auth.hanime.tv";
@@ -56,6 +57,10 @@ struct Doc {
     slug: String,
     /// Its other titles.
     titles: Vec<String>,
+    /// Its cover, uncensored.
+    cover: Option<String>,
+    /// The year it came out.
+    year: Option<i32>,
 }
 
 /// The show's episodes, from the search database (or, without it, at the
@@ -124,6 +129,85 @@ fn in_database(db: &[Doc], wanted: &[String]) -> Vec<Episode> {
     }
     out.sort_by_key(|e| e.episode);
     out
+}
+
+/// Each title's cover, as the database has it (none: it hasn't got the
+/// show).
+pub(super) async fn covers(s: &Session, titles: &[Title]) -> Result<Vec<Option<String>>> {
+    let db = database(s).await?;
+    let videos: Vec<Video> = db.iter().map(Video::of).collect();
+    Ok(titles.iter().map(|t| cover_in(&videos, t)).collect())
+}
+
+/// A video, its names ready to compare.
+struct Video<'a> {
+    doc: &'a Doc,
+    /// What its show's called: "Lamp Street 3" and "Lamp Street Season 1"
+    /// are of "Lamp Street", "Lamp Street Season 2" is of "Lamp Street 2".
+    shows: Vec<String>,
+    /// All its titles, as one.
+    titles: String,
+    /// A whole season in one video.
+    season: bool,
+    number: u32,
+}
+
+impl<'a> Video<'a> {
+    fn of(doc: &'a Doc) -> Self {
+        static SEASON: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?i)^(.*?)[\s:–-]*\bseason\s*(\d+)\s*$").unwrap());
+        let season = SEASON.captures(&doc.name);
+        let shows = match &season {
+            Some(c) if &c[2] == "1" => vec![normalize(&c[1])],
+            Some(c) => vec![
+                normalize(&format!("{}{}", &c[1], &c[2])),
+                normalize(&doc.name),
+            ],
+            None => vec![normalize(&web::without_episode(&doc.name))],
+        };
+        Video {
+            doc,
+            shows,
+            titles: normalize(&doc.titles.join(" ")),
+            season: season.is_some(),
+            number: web::episode_number(&doc.name).unwrap_or(1),
+        }
+    }
+}
+
+/// A title's cover: its first episode's. Another show's cover is worse
+/// than a censored one, so a show that isn't called what it is, but has one
+/// of its names among its other titles, is only taken if it's the only such
+/// show, and of its year.
+fn cover_in(videos: &[Video], title: &Title) -> Option<String> {
+    let wanted = wanted(&title.names);
+    let first = |of: Vec<&Video>| {
+        (of.into_iter().filter(|v| v.doc.cover.is_some()))
+            .min_by_key(|v| (v.season, v.number))
+            .and_then(|v| v.doc.cover.clone())
+    };
+    let named: Vec<&Video> = (videos.iter())
+        .filter(|v| v.shows.iter().any(|s| matches(&wanted, s)))
+        .collect();
+    if !named.is_empty() {
+        return first(named);
+    }
+    // Names long enough not to be in other shows' titles by chance, and
+    // not a sequel's ("Lamp Street 2" is also Lamp Street's 2nd episode).
+    let long = |w: &&String| {
+        let least = if w.is_ascii() { 10 } else { 6 };
+        w.chars().count() >= least && !w.ends_with(|c: char| c.is_ascii_digit())
+    };
+    let long: Vec<&String> = wanted.iter().filter(long).collect();
+    let also: Vec<&Video> = (videos.iter())
+        .filter(|v| long.iter().any(|w| v.titles.contains(w.as_str())))
+        .collect();
+    let show = also.first()?.shows.first()?;
+    let one = also.iter().all(|v| v.shows.first() == Some(show));
+    let then = also.iter().any(|v| {
+        (title.year.zip(v.doc.year)).is_none_or(|(ours, theirs)| ours.abs_diff(theirs) <= 1)
+    });
+    (one && then).then(|| first(also)).flatten()
 }
 
 /// The search database as fetched: when, from where.
@@ -208,6 +292,12 @@ fn parse_database(json: &str) -> Result<Vec<Doc>> {
                 Some(Value::String(t)) => vec![t.clone()],
                 _ => Vec::new(),
             },
+            cover: Some(text(d, "cover_url")).filter(|u| u.starts_with("http")),
+            year: d
+                .get("released_at_unix")
+                .and_then(Value::as_i64)
+                .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+                .map(|t| chrono::Datelike::year(&t)),
         })
         .filter(|d| !d.name.is_empty() && !d.slug.is_empty())
         .collect())
@@ -503,6 +593,8 @@ mod tests {
             name: name.into(),
             slug: slug.into(),
             titles: vec![titles.into()],
+            cover: None,
+            year: None,
         };
         let db = [
             doc(
@@ -551,6 +643,70 @@ mod tests {
             find(&["Overflow"]).is_empty(),
             "a whole season isn't episode 1"
         );
+    }
+
+    /// A show's cover is its first episode's; a whole season's only if
+    /// there are no episodes; and never another show's.
+    #[test]
+    fn finds_covers_in_the_search_database() {
+        let video = |name: &str, titles: &str, year: i32| {
+            json!({
+                "name": name, "slug": slug(name), "search_titles": format!("{name} {titles}"),
+                "cover_url": format!("https://covers.example/{}.png", slug(name)),
+                // (The middle of that year.)
+                "released_at_unix": (i64::from(year) - 1970) * 31_556_952 + 15_778_476,
+            })
+        };
+        let db = parse_database(
+            &json!({"data": [
+                video("Lamp Street 2", "街灯の物語り", 2011),
+                video("Lamp Street 1", "街灯の物語り", 2010),
+                video("Night Tide Season 1", "", 2020),
+                video("Night Tide Season 2", "", 2022),
+                video("Paper Harbor", "Harbor of Night Tide", 2015),
+                video("Ink Road Refresh 1", "Ink Road and Silver Rain", 2012),
+                video("Ink Road Rebuild 1", "Ink Road and Silver Rain", 2014),
+                video("Plum 1", "Plum Lantern of the Long Evening", 2016),
+                {"name": "Bare Shelf 1", "slug": "bare-shelf-1", "search_titles": "", "cover_url": null},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let videos: Vec<Video> = db.iter().map(Video::of).collect();
+        let find = |names: &[&str], year: Option<i32>| {
+            let title = Title {
+                key: crate::covers::Key { book: false, id: 1 },
+                names: names.iter().map(|n| (*n).to_owned()).collect(),
+                year,
+                mangadex: None,
+            };
+            cover_in(&videos, &title).map(|u| {
+                let file = u.rsplit('/').next().unwrap();
+                file.trim_end_matches(".png").to_owned()
+            })
+        };
+        let named = |s: &str| Some(s.to_owned());
+        assert_eq!(find(&["Lamp Street"], None), named("lamp-street-1"));
+        assert_eq!(
+            find(&["Lamp Street The Animation"], Some(2010)),
+            named("lamp-street-1")
+        );
+        // (Not Paper Harbor, which has its name in another of its titles.)
+        assert_eq!(find(&["Night Tide"], None), named("night-tide-season-1"));
+        for sequel in ["Night Tide 2", "Night Tide Season 2"] {
+            assert_eq!(find(&[sequel], None), named("night-tide-season-2"));
+        }
+        // By another of its titles, if it's the only one and of its year.
+        let long = "Plum Lantern of the Long Evening";
+        assert_eq!(find(&[long], Some(2017)), named("plum-1"));
+        assert_eq!(find(&[long], None), named("plum-1"));
+        assert_eq!(find(&[long], Some(2024)), None, "another year's");
+        assert_eq!(find(&["街灯の物語り"], Some(2010)), named("lamp-street-1"));
+        assert_eq!(find(&["Ink Road and Silver Rain"], None), None, "of two");
+        assert_eq!(find(&["Lantern"], None), None, "too short to go by");
+        assert_eq!(find(&["Long Lamp Street 2"], None), None);
+        assert_eq!(find(&["Bare Shelf"], None), None, "has no cover");
+        assert_eq!(find(&["Somewhere Else Entirely"], None), None);
     }
 
     #[test]

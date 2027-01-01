@@ -28,6 +28,15 @@ fn base() -> String {
     "https://api.mangadex.org".into()
 }
 
+/// Where covers are.
+fn uploads() -> String {
+    #[cfg(test)]
+    if let Some(b) = BASE.lock().unwrap().clone() {
+        return b;
+    }
+    "https://uploads.mangadex.org".into()
+}
+
 /// A manga on MangaDex.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Title {
@@ -255,6 +264,29 @@ pub async fn find(
     anilist_id: u64,
     adult: bool,
 ) -> Result<Option<Title>> {
+    let found = linked(http, titles, anilist_id, adult).await?;
+    Ok(found.map(|(m, asked)| {
+        let titles = &m["attributes"]["title"];
+        let title = titles["en"]
+            .as_str()
+            .or_else(|| titles.as_object()?.values().next()?.as_str())
+            .unwrap_or(&asked)
+            .to_owned();
+        Title {
+            id: m["id"].as_str().unwrap_or_default().to_owned(),
+            title,
+        }
+    }))
+}
+
+/// [`find`]'s manga as MangaDex has it (its main cover with it), and the
+/// title it was found by.
+async fn linked(
+    http: &reqwest::Client,
+    titles: &[&str],
+    anilist_id: u64,
+    adult: bool,
+) -> Result<Option<(Value, String)>> {
     let want = anilist_id.to_string();
     let mut asked = Vec::new();
     for t in titles.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
@@ -266,26 +298,72 @@ pub async fn find(
             ("title", t.to_owned()),
             ("limit", "20".into()),
             ("order[relevance]", "desc".into()),
+            ("includes[]", "cover_art".into()),
         ];
         query.extend(ratings(adult));
-        let body = get(http, &API, "/manga", &query).await?;
-        for m in body["data"].as_array().into_iter().flatten() {
-            let links = &m["attributes"]["links"];
-            if links["al"].as_str() == Some(want.as_str()) {
-                let titles = &m["attributes"]["title"];
-                let title = titles["en"]
-                    .as_str()
-                    .or_else(|| titles.as_object()?.values().next()?.as_str())
-                    .unwrap_or(t)
-                    .to_owned();
-                return Ok(Some(Title {
-                    id: m["id"].as_str().unwrap_or_default().to_owned(),
-                    title,
-                }));
-            }
+        let mut body = get(http, &API, "/manga", &query).await?;
+        let found = (body["data"].as_array_mut().into_iter().flatten())
+            .find(|m| m["attributes"]["links"]["al"].as_str() == Some(want.as_str()));
+        if let Some(m) = found {
+            return Ok(Some((m.take(), t.to_owned())));
         }
     }
     Ok(None)
+}
+
+/// An 18+ manga's cover as it was printed, found as [`find`] does (or by
+/// `known`, its MangaDex ID): its first volume's, which is the one AniList
+/// shows, else its main one. None if MangaDex hasn't got it.
+pub async fn cover(
+    http: &reqwest::Client,
+    titles: &[&str],
+    anilist_id: u64,
+    known: Option<&str>,
+) -> Result<Option<String>> {
+    let manga = match known {
+        Some(id) => {
+            let query = [("includes[]", "cover_art".to_owned())];
+            let mut body = get(http, &API, &format!("/manga/{id}"), &query).await?;
+            body["data"].take()
+        }
+        None => match linked(http, titles, anilist_id, true).await? {
+            Some((m, _)) => m,
+            None => return Ok(None),
+        },
+    };
+    let Some(id) = manga["id"].as_str() else {
+        return Ok(None);
+    };
+    let Some(main) = (manga["relationships"].as_array().into_iter().flatten())
+        .find(|r| r["type"] == "cover_art")
+        .map(|r| &r["attributes"])
+        .filter(|a| a["fileName"].is_string())
+    else {
+        return Ok(None);
+    };
+    // (Its main cover is often its latest volume's.)
+    let mut file = main["fileName"].clone();
+    if main["volume"].as_str().is_some_and(|v| v != "1") {
+        let query = [
+            ("manga[]", id.to_owned()),
+            ("order[volume]", "asc".to_owned()),
+            ("limit", "100".to_owned()),
+        ];
+        let body = get(http, &API, "/cover", &query).await?;
+        let first = (body["data"].as_array().into_iter().flatten())
+            .map(|c| &c["attributes"])
+            .find(|a| {
+                a["volume"] == "1"
+                    && a["locale"] == manga["attributes"]["originalLanguage"]
+                    && a["fileName"].is_string()
+            });
+        if let Some(first) = first {
+            file = first["fileName"].clone();
+        }
+    }
+    Ok(file
+        .as_str()
+        .map(|f| format!("{}/covers/{id}/{f}.512.jpg", uploads())))
 }
 
 /// Which volume each of a manga's chapters is in, as MangaDex has it in
@@ -502,6 +580,71 @@ mod tests {
             got[1].0.external.as_deref(),
             Some("https://publisher.example/read")
         );
+    }
+
+    /// An 18+ manga's cover: its first volume's in its own language, when
+    /// its main one's a later volume's; asked of only when it has to be.
+    #[test]
+    fn finds_covers_of_the_first_volume() {
+        let _net = crate::mock_http::mocked();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let server = rt.block_on(mock(move |req| {
+            let path = req.target.split('?').next().unwrap().to_owned();
+            log.lock().unwrap().push(path.clone());
+            let manga = |id: &str, al: &str, volume: Value, file: &str| {
+                json!({"id": id, "attributes": {"title": {"en": "Ink Road"}, "links": {"al": al},
+                        "originalLanguage": "ja"},
+                    "relationships": [{"type": "author", "id": "x"},
+                        {"type": "cover_art", "attributes": {"volume": volume, "fileName": file}}]})
+            };
+            let later = manga("md-1", "30001", json!("7"), "seven.jpg");
+            match path.as_str() {
+                "/manga" => {
+                    assert!(req.target.contains("pornographic"), "{}", req.target);
+                    assert_eq!(req.query()["includes[]"], "cover_art");
+                    let bare = json!({"id": "md-3", "attributes": {"links": {"al": "30003"}},
+                        "relationships": []});
+                    let only = manga("md-2", "30002", Value::Null, "only.png");
+                    reply(200, json!({"result": "ok", "data": [later, only, bare]}))
+                }
+                "/manga/md-1" => reply(200, json!({"result": "ok", "data": later})),
+                "/cover" => {
+                    assert_eq!(req.query()["manga[]"], "md-1");
+                    let cover = |volume: &str, locale: &str, file: &str| {
+                        json!({"attributes": {"volume": volume, "locale": locale, "fileName": file}})
+                    };
+                    reply(200, json!({"result": "ok", "data": [
+                        cover("1", "en", "one-en.jpg"), cover("1", "ja", "one.jpg"),
+                        cover("2", "ja", "two.jpg")]}))
+                }
+                _ => reply(404, json!({"result": "error", "errors": [{"title": "Not found"}]})),
+            }
+        }));
+        *BASE.lock().unwrap() = Some(server.clone());
+        let http = reqwest::Client::new();
+        let find = |id: u64, known: Option<&str>| {
+            asked.lock().unwrap().clear();
+            let found = rt.block_on(cover(&http, &["Ink Road"], id, known));
+            (found, asked.lock().unwrap().clone())
+        };
+        let first = Some(format!("{server}/covers/md-1/one.jpg.512.jpg"));
+        let (found, asked_for) = find(30001, None);
+        assert_eq!(found.unwrap(), first);
+        assert_eq!(asked_for, ["/manga", "/cover"]);
+        // Its MangaDex ID known: not looked for.
+        let (found, asked_for) = find(30001, Some("md-1"));
+        assert_eq!(found.unwrap(), first);
+        assert_eq!(asked_for, ["/manga/md-1", "/cover"]);
+        // One with a single cover; one with none; one MangaDex hasn't got.
+        let (found, asked_for) = find(30002, None);
+        let only = format!("{server}/covers/md-2/only.png.512.jpg");
+        assert_eq!(found.unwrap(), Some(only));
+        assert_eq!(asked_for, ["/manga"]);
+        assert_eq!(find(30003, None).0.unwrap(), None);
+        assert_eq!(find(30009, None).0.unwrap(), None);
+        *BASE.lock().unwrap() = None;
     }
 
     #[test]

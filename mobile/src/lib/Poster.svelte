@@ -28,7 +28,7 @@
 </script>
 
 <div class="poster" style="aspect-ratio: {ratio}; border-radius: var(--r-cover, {radius}px)">
-  {#if url && !failed}<img src={url} alt="" loading="lazy" onerror={missed} />{/if}
+  {#if url && !failed}<img src={url} alt="" loading="lazy" referrerpolicy="no-referrer" onerror={missed} />{/if}
 </div>
 
 <style>

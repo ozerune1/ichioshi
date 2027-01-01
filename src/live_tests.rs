@@ -521,6 +521,51 @@ async fn nyaa_fallback_ranks_shows_without_seadex_entries() {
     );
 }
 
+/// 18+ covers, uncensored: how many of AniList's most popular 18+ anime and
+/// manga have one (counts only), and that most do.
+#[tokio::test]
+#[ignore = "network"]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "the lock orders whole tests, each on its own runtime"
+)]
+async fn finds_uncensored_covers() {
+    let _net = crate::mock_http::real();
+    let http = client();
+    for (kind, book, most) in [("ANIME", false, 50), ("MANGA", true, 20)] {
+        let q = "query ($t: MediaType, $n: Int) { Page(perPage: $n) { media(type: $t, \
+                 isAdult: true, genre: \"Hentai\", sort: POPULARITY_DESC) { id type \
+                 title { english romaji native } seasonYear startDate { year } } } }";
+        let data = crate::browse::query(&http, q, serde_json::json!({"t": kind, "n": most}))
+            .await
+            .unwrap();
+        let titles: Vec<crate::covers::Title> = (data["Page"]["media"].as_array().unwrap().iter())
+            .map(crate::browse::media)
+            .map(|m| crate::covers::Title {
+                key: crate::covers::Key { book, id: m.id },
+                names: [m.english, m.romaji, m.native]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+                year: m.year,
+                mangadex: None,
+            })
+            .collect();
+        let found = if book {
+            crate::covers::books(&http, &titles).await
+        } else {
+            crate::covers::anime(&http, &titles).await
+        };
+        let n = found
+            .iter()
+            .filter(|(_, r)| matches!(r, Ok(Some(_))))
+            .count();
+        let errors: Vec<_> = found.iter().filter_map(|(_, r)| r.as_ref().err()).collect();
+        println!("{kind}: {n} of {} ({errors:?})", titles.len());
+        assert!(errors.is_empty() && n * 2 >= titles.len());
+    }
+}
+
 /// 18+ anime: AniList finds them only when asked; their releases come from
 /// Sukebei (and TokyoTosho) and the streaming sites, highest resolution
 /// first.

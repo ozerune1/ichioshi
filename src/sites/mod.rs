@@ -109,6 +109,19 @@ pub async fn episodes(
     Ok(eps)
 }
 
+/// Each title's cover as it was published, from hanime.tv (none: it hasn't
+/// got the show).
+pub async fn covers(
+    client: &reqwest::Client,
+    titles: &[crate::covers::Title],
+) -> Result<Vec<Option<String>>> {
+    hanimetv::covers(
+        &Session::new(client, site_name(StreamSite::HanimeTv)),
+        titles,
+    )
+    .await
+}
+
 /// A site's search for `query`: the shows it lists (None: no such page).
 async fn search(s: &Session, site: StreamSite, query: &str) -> Result<Option<Vec<Card>>> {
     match site {

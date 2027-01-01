@@ -70,6 +70,13 @@ pub(crate) struct Room {
     told: HashMap<u64, Have>,
 }
 
+impl Room {
+    /// What's queued is of, as AniList has it.
+    pub(super) fn titles(&self) -> impl Iterator<Item = &Media> {
+        self.media.values()
+    }
+}
+
 /// Something queued, as it's shown.
 pub(crate) struct QueueRow {
     pub(crate) id: u64,

@@ -12,6 +12,7 @@ use iced::widget::image::Handle;
 
 use super::Message;
 use super::backdrop::Lit;
+use crate::covers::Swaps;
 
 /// An image, and its size in pixels (from its header).
 pub(super) type Picture = (Handle, Option<(u32, u32)>);
@@ -32,6 +33,8 @@ pub(super) struct Images {
     loading: HashSet<String>,
     /// Asked for while drawing, not fetched yet.
     wanted: RefCell<HashSet<String>>,
+    /// What's drawn in place of AniList's covers (18+ ones, uncensored).
+    pub(super) swaps: Swaps,
     /// The last few softened, to be behind things ([`Images::lit`]).
     soft: RefCell<Vec<(String, Option<Lit>)>>,
 }
@@ -44,13 +47,27 @@ impl Images {
             failed: HashSet::new(),
             loading: HashSet::new(),
             wanted: RefCell::new(HashSet::new()),
+            swaps: Swaps::default(),
             soft: RefCell::default(),
         }
     }
 
-    /// The image, if it's here; otherwise it's fetched soon.
+    /// The image, if it's here; otherwise it's fetched soon. A cover that's
+    /// drawn as another is itself until that one's here, and if it can't be
+    /// had.
     pub(super) fn get(&self, url: Option<&str>) -> Option<Handle> {
         let url = url.filter(|u| !u.is_empty())?;
+        let shown = self.swaps.of(url);
+        if shown != url && !self.failed.contains(shown) {
+            return self
+                .plain(shown)
+                .or_else(|| self.ready.get(url).map(|(h, _)| h.clone()));
+        }
+        self.plain(url)
+    }
+
+    /// The image at `url` itself.
+    fn plain(&self, url: &str) -> Option<Handle> {
         if let Some((h, _)) = self.ready.get(url) {
             return Some(h.clone());
         }
@@ -68,10 +85,17 @@ impl Images {
         let Some(url) = url.filter(|u| !u.is_empty()) else {
             return last(&soft);
         };
+        // (By the cover it's drawn as: softened anew once that's known.)
+        let shown = self.swaps.of(url);
+        let url = if self.failed.contains(shown) {
+            url
+        } else {
+            shown
+        };
         if let Some((_, l)) = soft.iter().find(|(u, _)| u == url) {
             return l.clone().or_else(|| last(&soft));
         }
-        let Some(Handle::Bytes(_, bytes)) = self.get(Some(url)) else {
+        let Some(Handle::Bytes(_, bytes)) = self.plain(url) else {
             return last(&soft);
         };
         if soft.len() >= 6 {
@@ -124,7 +148,7 @@ impl Images {
     pub(super) fn get_sized(&self, url: &str) -> Option<Picture> {
         let found = self.ready.get(url).cloned();
         if found.is_none() {
-            let _ = self.get(Some(url));
+            let _ = self.plain(url);
         }
         found
     }
@@ -203,6 +227,56 @@ fn file_name(url: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// A cover drawn as another: itself until that one's here, and if it
+    /// can't be had; nothing but the other asked for otherwise.
+    #[test]
+    fn draws_covers_as_others() {
+        use crate::covers::Key;
+        let own = "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx101-a.jpg";
+        let full = "https://covers.example/lamp.png";
+        let other = "https://covers.example/tide.png";
+        let id = |h: Option<Handle>| h.map(|h| h.id());
+        let (a, b) = (
+            picture(b"censored".to_vec()),
+            picture(b"uncensored".to_vec()),
+        );
+        let mut images = Images::new(PathBuf::new());
+        let wanted = |images: &Images| {
+            let mut w: Vec<String> = images.wanted.borrow_mut().drain().collect();
+            w.sort();
+            w
+        };
+        assert!(images.get(Some(own)).is_none());
+        assert_eq!(wanted(&images), [own]);
+        images.loaded(own.into(), Some(a.clone()));
+
+        let key = Key {
+            book: false,
+            id: 101,
+        };
+        images.swaps = Swaps::new(HashMap::from([(key, full.to_owned())]));
+        assert_eq!(id(images.get(Some(own))), Some(a.0.id()), "until it's here");
+        assert!(images.get(Some(other)).is_none());
+        assert_eq!(wanted(&images), [full, other]);
+        images.loaded(full.into(), Some(b.clone()));
+        assert_eq!(id(images.get(Some(own))), Some(b.0.id()));
+
+        // Turned off: as it was.
+        let on = std::mem::take(&mut images.swaps);
+        assert_eq!(id(images.get(Some(own))), Some(a.0.id()));
+
+        // The other can't be had.
+        let mut images = Images::new(PathBuf::new());
+        images.swaps = on;
+        assert!(images.get(Some(own)).is_none());
+        assert_eq!(wanted(&images), [full]);
+        images.loaded(full.into(), None);
+        assert!(images.get(Some(own)).is_none());
+        assert_eq!(wanted(&images), [own]);
+    }
+
     #[test]
     fn names_are_stable() {
         assert_eq!(

@@ -30,6 +30,7 @@ pub(crate) mod bridge;
 pub(crate) mod browser_ui;
 mod calendar_do;
 mod calendar_ui;
+mod covers_ui;
 mod debrid_ui;
 mod deleting;
 mod devices_ui;
@@ -446,6 +447,11 @@ enum Msg {
     FoundElsewhere {
         id: u64,
         found: Option<crate::streams::StreamEpisode>,
+    },
+    /// 18+ covers looked up (manga's, or anime's).
+    Covers {
+        book: bool,
+        found: Vec<crate::covers::Found>,
     },
     /// What a torrent holds, as its files say (a novel's search).
     TorrentHolds {
@@ -1172,6 +1178,8 @@ pub struct App {
     checks: novels_ui::Checks,
     /// 18+ episodes their site couldn't give, looked for on the others.
     elsewhere: elsewhere_ui::Elsewhere,
+    /// 18+ covers, uncensored.
+    covers: covers_ui::Covers,
     /// AniSkip's marks of episodes played.
     skips: skips_ui::SkipMarks,
     /// Reading manga.
@@ -1292,6 +1300,7 @@ impl App {
             vn: vn_ui::VnState::load(&state_dir),
             checks: Default::default(),
             elsewhere: Default::default(),
+            covers: covers_ui::Covers::load(&state_dir),
             skips: Default::default(),
             reader: reader_ui::ReaderState::new(pages),
             servers,
@@ -1417,6 +1426,7 @@ impl App {
         self.novels_tick();
         self.vn_tick();
         self.elsewhere_tick();
+        self.covers_tick();
         self.reader_tick();
         self.request_release_files();
         self.request_browse();
@@ -1705,6 +1715,7 @@ impl App {
                 Msg::MangaTorrents { id, result } => self.found_torrents(id, result),
                 Msg::TorrentHolds { hash, holds } => self.handle_torrent_holds(hash, holds),
                 Msg::FoundElsewhere { id, found } => self.handle_found_elsewhere(id, found),
+                Msg::Covers { book, found } => self.handle_covers(book, found),
                 Msg::SkipMarks { id, episode, marks } => self.handle_skip_marks(id, episode, marks),
                 Msg::OnlineChapters { id, result } => self.handle_online_chapters(id, result),
                 Msg::WebChapter {
