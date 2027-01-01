@@ -1084,6 +1084,8 @@ pub struct ListEntry {
     /// The day it was started, and finished ("2027-01-31").
     pub started: Option<String>,
     pub finished: Option<String>,
+    /// Your notes on it.
+    pub notes: Option<String>,
 }
 
 impl ListEntry {
@@ -1093,12 +1095,13 @@ impl ListEntry {
         let label = (e["labels"].as_array().into_iter().flatten())
             .filter_map(|l| Label::of(l["id"].as_u64()?))
             .min_by_key(|l| l.id());
-        let day = |k: &str| e[k].as_str().filter(|d| !d.is_empty()).map(str::to_owned);
+        let text = |k: &str| e[k].as_str().filter(|d| !d.is_empty()).map(str::to_owned);
         let entry = Self {
             label,
             vote: e["vote"].as_u64().map(|v| v as u8),
-            started: day("started"),
-            finished: day("finished"),
+            started: text("started"),
+            finished: text("finished"),
+            notes: text("notes"),
         };
         Some((id, entry))
     }
@@ -1121,7 +1124,7 @@ impl ListEntry {
 }
 
 /// What's asked for of an entry on your list.
-const ENTRY: &str = "id, vote, labels.id, started, finished";
+const ENTRY: &str = "id, vote, labels.id, started, finished, notes";
 
 /// Your list: each visual novel on it (by number), its label and vote.
 pub async fn list(
@@ -1191,6 +1194,8 @@ pub struct Set {
     pub vote: Option<u8>,
     pub started: Option<String>,
     pub finished: Option<String>,
+    /// Empty: taken off.
+    pub notes: Option<String>,
 }
 
 /// Put a visual novel on your list, or change it there.
@@ -1209,6 +1214,10 @@ pub async fn set(http: &reqwest::Client, token: &str, id: u32, to: &Set) -> Resu
         if let Some(day) = day {
             body.insert(key.into(), json!(day));
         }
+    }
+    if let Some(n) = &to.notes {
+        // (Null is how VNDB clears them.)
+        body.insert("notes".into(), json!(Some(n).filter(|n| !n.is_empty())));
     }
     match to.vote {
         Some(0) => {
@@ -1854,8 +1863,13 @@ mod tests {
                 }
                 ("POST", "/ulist") => Resp::html(200, &json!({"more": false, "results": [
                     {"id": "v17", "vote": 80, "labels": [{"id": 2}, {"id": 7}],
-                     "started": "2026-12-05", "finished": null}]}).to_string()),
+                     "started": "2026-12-05", "finished": null, "notes": "The bridge!"}]}).to_string()),
                 ("PATCH", "/ulist/v17") => {
+                    if let Some(n) = body.get("notes") {
+                        assert!(n.is_null(), "cleared, and nothing else said");
+                        assert_eq!(body.as_object().unwrap().len(), 1);
+                        return Resp::html(204, "");
+                    }
                     assert_eq!(body["labels_set"], json!([1]));
                     assert_eq!(body["vote"], json!(90));
                     assert_eq!(body["started"], json!("2027-01-02"));
@@ -1908,6 +1922,7 @@ mod tests {
             vote: Some(80),
             started: Some("2026-12-05".into()),
             finished: None,
+            notes: Some("The bridge!".into()),
         };
         assert_eq!(l, [(17, entry.clone())]);
         let now = |id| rt.block_on(super::entry(&http, "tok", "u7", id)).unwrap();
@@ -1916,9 +1931,14 @@ mod tests {
             label: Some(Label::Playing),
             vote: Some(90),
             started: Some("2027-01-02".into()),
-            finished: None,
+            ..Default::default()
         };
         rt.block_on(set(&http, "tok", 17, &to)).unwrap();
+        let clear = Set {
+            notes: Some(String::new()),
+            ..Default::default()
+        };
+        rt.block_on(set(&http, "tok", 17, &clear)).unwrap();
     }
 
     /// Playing one starts it, finishing one you were playing finishes it;

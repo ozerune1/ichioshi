@@ -191,7 +191,8 @@ async fn anilist_signs_in_reads_and_saves() {
                 Some(1) => reply(200, json!({"data": {"MediaListCollection": {"hasNextChunk": true, "lists": [
                     {"entries": [{"mediaId": 1, "status": "CURRENT", "progress": 3, "score": 7.5,
                         "startedAt": {"year": 2026, "month": 12, "day": 5},
-                        "completedAt": {"year": null, "month": null, "day": null}, "media": {
+                        "completedAt": {"year": null, "month": null, "day": null},
+                        "notes": "The bridge!", "media": {
                         "idMal": 52991, "isAdult": false, "episodes": 12, "chapters": null,
                         "title": {"romaji": "Ranpu-dori", "english": "Lamp Street"}}}]}]}}})),
                 _ => reply(200, json!({"data": {"MediaListCollection": {"hasNextChunk": false, "lists": [
@@ -255,6 +256,7 @@ async fn anilist_signs_in_reads_and_saves() {
             score: 7.5,
             progress: 3,
             started: Some("2026-12-05".into()),
+            notes: "The bridge!".into(),
             ..Default::default()
         }
     );
@@ -396,9 +398,9 @@ async fn mal_signs_in_with_pkce_refreshes_and_saves() {
                 assert_eq!(auth, "Bearer a2");
                 let q = req.query();
                 if !q.contains_key("offset") {
-                    assert_eq!(q["fields"], "list_status{start_date,finish_date}");
+                    assert_eq!(q["fields"], "list_status{start_date,finish_date,comments}");
                     let next = format!("http://{}/mal/api/users/@me/animelist?offset=1000", req.headers["host"]);
-                    reply(200, json!({"data": [{"node": {"id": 52991}, "list_status": {"status": "watching", "score": 8, "num_episodes_watched": 3, "is_rewatching": false, "start_date": "2026-12"}}],
+                    reply(200, json!({"data": [{"node": {"id": 52991}, "list_status": {"status": "watching", "score": 8, "num_episodes_watched": 3, "is_rewatching": false, "start_date": "2026-12", "comments": "The lamps"}}],
                         "paging": {"next": next}}))
                 } else {
                     reply(200, json!({"data": [{"node": {"id": 1}, "list_status": {"status": "completed", "score": 0, "num_episodes_watched": 26, "is_rewatching": true}}],
@@ -472,6 +474,7 @@ async fn mal_signs_in_with_pkce_refreshes_and_saves() {
             score: 8.0,
             progress: 3,
             started: Some("2026-12".into()),
+            notes: "The lamps".into(),
             ..Default::default()
         }
     );
@@ -894,11 +897,17 @@ async fn dates_go_as_each_site_takes_them() {
     );
     let e = anilist.save(MediaKind::Anime, 1, &f(None)).await.unwrap();
     assert_eq!(e.started, None);
+    let note = Fields {
+        notes: Some("The bridge!".into()),
+        ..Default::default()
+    };
+    anilist.save(MediaKind::Anime, 1, &note).await.unwrap();
     assert_eq!(
         *asked.lock().unwrap(),
         [
             json!({"media": 1, "started": {"year": 2027, "month": 1, "day": 31}}),
             json!({"media": 1, "started": {"year": null, "month": null, "day": null}}),
+            json!({"media": 1, "notes": "The bridge!"}),
         ]
     );
 
@@ -928,6 +937,14 @@ async fn dates_go_as_each_site_takes_them() {
     assert_eq!(days[0], tomorrow);
     assert!(days[1] < tomorrow);
     assert_eq!(e.started.as_ref(), Some(&days[1]));
+    mal.save(MediaKind::Anime, 11, &note).await.unwrap();
+    assert_eq!(
+        patches.lock().unwrap().pop(),
+        Some(HashMap::from([(
+            "comments".to_owned(),
+            "The bridge!".to_owned()
+        )]))
+    );
 }
 
 #[test]

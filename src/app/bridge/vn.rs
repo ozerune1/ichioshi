@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::form::{Change, buttons, check, field, heading, link, said, select};
 use super::ui::Ui;
 use crate::app::discover_ui::Loaded;
+use crate::app::notes_ui::NoteOf;
 use crate::app::vn_ui::{FileUse, LANGUAGES, VnAction, VnPage};
 use crate::app::{Action, Origin, fmt_bytes};
 use crate::vn::shop::Shop;
@@ -602,6 +603,7 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
                 "days": entry.as_ref().and_then(|e| {
                     crate::tracking::days_text(e.started.as_deref(), e.finished.as_deref())
                 }),
+                "notes": super::series::notes(ui, NoteOf::Vn(id)),
                 "note": (!a.can_write).then_some("Your token can only read your list."),
             })
         }

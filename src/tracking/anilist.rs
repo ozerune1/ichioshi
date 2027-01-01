@@ -193,6 +193,8 @@ struct RawEntry {
     started_at: Option<Fuzzy>,
     #[serde(default)]
     completed_at: Option<Fuzzy>,
+    #[serde(default)]
+    notes: Option<String>,
 }
 
 impl RawEntry {
@@ -204,6 +206,7 @@ impl RawEntry {
             volumes: self.progress_volumes.unwrap_or(0),
             started: self.started_at.as_ref().and_then(Fuzzy::text),
             finished: self.completed_at.as_ref().and_then(Fuzzy::text),
+            notes: self.notes.clone().unwrap_or_default(),
         })
     }
 }
@@ -262,7 +265,7 @@ impl Session {
     pub async fn list(&self, kind: MediaKind) -> Result<Listing> {
         const QUERY: &str = "query ($user: Int, $chunk: Int, $type: MediaType) { MediaListCollection(userId: $user, type: $type, chunk: $chunk, perChunk: 500) \
             { hasNextChunk lists { entries { mediaId status progress progressVolumes score(format: POINT_10_DECIMAL) \
-            startedAt { year month day } completedAt { year month day } \
+            startedAt { year month day } completedAt { year month day } notes \
             media { idMal isAdult episodes chapters title { romaji english } } } } } }";
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -342,10 +345,11 @@ impl Session {
     pub async fn save(&self, kind: MediaKind, media_id: u64, f: &Fields) -> Result<Entry> {
         // (Variables left out are left as they are.)
         const MUTATION: &str = "mutation ($media: Int, $status: MediaListStatus, $score: Int, $progress: Int, \
-            $volumes: Int, $started: FuzzyDateInput, $completed: FuzzyDateInput) { SaveMediaListEntry(mediaId: $media, status: $status, scoreRaw: $score, \
-            progress: $progress, progressVolumes: $volumes, startedAt: $started, completedAt: $completed) \
+            $volumes: Int, $started: FuzzyDateInput, $completed: FuzzyDateInput, \
+            $notes: String) { SaveMediaListEntry(mediaId: $media, status: $status, scoreRaw: $score, \
+            progress: $progress, progressVolumes: $volumes, startedAt: $started, completedAt: $completed, notes: $notes) \
             { mediaId status progress progressVolumes score(format: POINT_10_DECIMAL) \
-            startedAt { year month day } completedAt { year month day } } }";
+            startedAt { year month day } completedAt { year month day } notes } }";
         #[derive(Deserialize)]
         struct Data {
             #[serde(rename = "SaveMediaListEntry")]
@@ -369,6 +373,9 @@ impl Session {
         }
         if let Some(d) = &f.finished {
             vars["completed"] = fuzzy(d.as_deref());
+        }
+        if let Some(n) = &f.notes {
+            vars["notes"] = json!(n);
         }
         let d: Data = self.graphql(MUTATION, vars).await?;
         let entry = d

@@ -10,6 +10,7 @@ use iced::{Alignment, Background, Color, Element, Fill, Length, gradient};
 use super::library::{change, rule};
 use super::{Gui, Message, act, edit, nav};
 use crate::app::library_ui::{Coverage, EpisodeRow as Episode};
+use crate::app::notes_ui::NoteOf;
 use crate::app::party_ui::PartyAction;
 use crate::app::watching::{PlayerAction, clock, up_next};
 use crate::app::{
@@ -590,6 +591,7 @@ impl Gui {
         if any_fixes {
             c = c.push(fixes);
         }
+        c = c.extend(self.notes(NoteOf::Listed(id)));
         container(c)
             .padding([10, 14])
             .width(if compact() {

@@ -2,6 +2,7 @@
   // A title's place on your lists: status, score, how far along; what each
   // list says, what hasn't got there, and taking it off them.
   import Button from "./Button.svelte";
+  import Notes from "./Notes.svelte";
   import Select from "./Select.svelte";
   let { lists }: { lists: any } = $props();
 </script>
@@ -26,6 +27,7 @@
       {#each lists.fixes as b}<Button {b} small />{/each}
     </div>
   {/if}
+  <Notes notes={lists.notes} />
   <div class="foot">
     {#if lists.remove}<Button b={lists.remove} kind="link" small />{/if}
     <span class="grow"></span>

@@ -195,6 +195,20 @@ impl App {
         services
     }
 
+    /// Your notes on a title, for these lists: those it's on.
+    pub(super) fn change_notes(&mut self, id: u64, on: &[Service], note: Change) {
+        if !self.may_list(id) {
+            return;
+        }
+        let kind = self.kind_of(id).lists();
+        for service in on {
+            if self.tracking.entry_of(kind, *service, id).is_some() {
+                self.queue_change(*service, kind, id, note.clone(), None);
+            }
+        }
+        self.tracking.queue.save();
+    }
+
     /// A change for one list, to be sent: whether that list can have it.
     /// (`day`: when it was made, if that's what it's about.)
     fn queue_change(
@@ -589,6 +603,7 @@ impl App {
         t.lists_of_mut(kind).insert(service, entries);
         self.site_answers(service);
         self.settle_list_changes();
+        self.note_lists_read();
     }
 
     /// Say what came of an episode finished in the player, once every list
@@ -1027,7 +1042,13 @@ impl App {
         (self.tracking.queue.jobs.iter())
             .map(|j| {
                 let change = match j.after(j.base.as_ref().and_then(Option::as_ref)) {
-                    None => "remove from your list".to_owned(),
+                    None if j.changes.contains(&Change::Remove) => {
+                        "remove from your list".to_owned()
+                    }
+                    _ if j.changes.iter().all(|c| matches!(c, Change::Notes(_))) => {
+                        "your notes".to_owned()
+                    }
+                    None => "not on your list".to_owned(),
                     Some(e) => entry_text(&e, j.kind, j.episodes),
                 };
                 let why = if !self.tracking.signed_in(j.service) {
@@ -1126,6 +1147,7 @@ fn capital(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::notes_ui::{NoteAction, NoteOf};
     use crate::tracking::pretend::{self, Shared, Sites};
 
     const LAMP: pretend::Title = (1, 11, "Lamp Street", 12);
@@ -1423,6 +1445,110 @@ mod tests {
         w.sent();
         let e = w.app.tracking.entry(Service::Mal, 1).unwrap();
         assert_eq!((e.progress, &e.started, &e.finished), (11, &None, &None));
+    }
+
+    /// A note goes to every list the title's on, and nothing else changes;
+    /// lists with different ones have theirs shown and changed apart; and
+    /// one that changed on its site meanwhile is shown before it's replaced.
+    #[test]
+    fn notes_go_to_your_lists() {
+        let mut w = world(sites());
+        w.lists();
+        let of = NoteOf::Listed(1);
+        let boxes = |w: &World| {
+            (w.app.note_boxes(of).into_iter())
+                .map(|b| (b.title, b.text, b.on))
+                .collect::<Vec<_>>()
+        };
+        let both = vec![Service::AniList, Service::Mal];
+        let yours = |text: &str, on: &[Service]| {
+            vec![("Your notes".to_owned(), text.to_owned(), on.to_vec())]
+        };
+        assert_eq!(boxes(&w), yours("", &both));
+        assert!(
+            w.app.note_boxes(NoteOf::Listed(2)).is_empty(),
+            "on no list: nowhere to keep one"
+        );
+        let on_site = |w: &World, site: &'static str, id: u64| {
+            (w.sites.lock().unwrap().notes.get(&(site, id))).cloned()
+        };
+        let write = |w: &mut World, on: &[Service], text: &str| {
+            w.app.note_action(NoteAction::Edit(of, on.to_vec()));
+            w.app.note.as_mut().unwrap().text = text.to_owned();
+            w.app.note_action(NoteAction::Save);
+        };
+        write(&mut w, &both, "The bridge!\nAnd the lamps.\n");
+        assert!(w.app.note.is_none(), "done with");
+        let text = "The bridge!\nAnd the lamps.";
+        assert_eq!(boxes(&w), yours(text, &both), "at once");
+        w.sent();
+        assert_eq!(on_site(&w, "anilist", 1).as_deref(), Some(text));
+        assert_eq!(on_site(&w, "mal", 11).as_deref(), Some(text));
+        {
+            let s = w.sites.lock().unwrap();
+            assert_eq!((&s.mal[&11].0, s.mal[&11].1), (&"watching".to_owned(), 10));
+        }
+        // Another change leaves it.
+        w.app.change_list_entry(1, Change::Score(9.0));
+        w.sent();
+        assert_eq!(boxes(&w), yours(text, &both));
+
+        // Opened, and changed on MyAnimeList's site since: its own is shown
+        // once it's read, and both are as they were.
+        w.app.note_action(NoteAction::Edit(of, both.clone()));
+        w.app.note.as_mut().unwrap().text = "The ending".into();
+        let listed = |w: &mut World, notes: &str| {
+            let mut entries = w.app.tracking.lists[&Service::Mal].clone();
+            entries.get_mut(&11).unwrap().notes = notes.to_owned();
+            let list = Listing {
+                entries,
+                ..Default::default()
+            };
+            let later = Instant::now() + LAG + LAG;
+            w.app
+                .listed(Service::Mal, MediaKind::Anime, list, Some(later));
+        };
+        listed(&mut w, "The tower");
+        w.app.note_action(NoteAction::Save);
+        let n = w.app.note.as_ref().expect("still being written");
+        let now = n.changed.as_deref().unwrap();
+        assert!(now.contains("AniList: The bridge!") && now.contains("MyAnimeList: The tower"));
+        assert_eq!(n.text, "The ending");
+        assert!(w.app.tracking.queue.jobs.is_empty());
+        w.app.note_action(NoteAction::Cancel);
+
+        // They differ: each its own.
+        let apart = boxes(&w);
+        assert_eq!(
+            apart[0],
+            (
+                "Your notes on AniList".into(),
+                text.into(),
+                vec![Service::AniList]
+            )
+        );
+        assert_eq!(
+            apart[1],
+            (
+                "Your notes on MyAnimeList".into(),
+                "The tower".into(),
+                vec![Service::Mal]
+            )
+        );
+        w.sites.lock().unwrap().changes.clear();
+        write(&mut w, &[Service::Mal], text);
+        w.sent();
+        assert_eq!(boxes(&w), yours(text, &both), "the same again");
+        assert!(w.changes().iter().all(|c| c.starts_with("mal")));
+
+        // Opened and not touched: as the site has it once it's read.
+        w.app.note_action(NoteAction::Edit(of, vec![Service::Mal]));
+        listed(&mut w, "The stairs");
+        assert_eq!(w.app.note.as_ref().unwrap().text, "The stairs");
+        // Nothing changed: nothing sent.
+        w.sites.lock().unwrap().changes.clear();
+        w.app.note_action(NoteAction::Save);
+        assert!(w.app.note.is_none() && w.app.tracking.queue.jobs.is_empty());
     }
 
     /// MyAnimeList says yes but doesn't do it: noticed, said, and left to

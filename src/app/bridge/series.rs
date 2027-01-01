@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::ui::Ui;
 use crate::app::library_ui::{Coverage, EpisodeRow};
+use crate::app::notes_ui::{HINT, NoteAction, NoteOf, changed};
 use crate::app::offline_ui::{OfflineAction, Saving};
 use crate::app::party_ui::PartyAction;
 use crate::app::tracking_ui::TrackingAction;
@@ -231,6 +232,46 @@ fn actions(ui: &mut Ui, ap: &AnimePage, rows: &[EpisodeRow]) -> Vec<Value> {
     buttons
 }
 
+/// Your notes on a title: each to read, or the one being written. Nothing
+/// for one on no list.
+pub(super) fn notes(ui: &mut Ui, of: NoteOf) -> Value {
+    let app = ui.app;
+    let boxes: Vec<Value> = (app.note_boxes(of).into_iter())
+        .map(|b| {
+            let editing = (app.note.as_ref()).filter(|_| b.editing).map(|n| {
+                json!({
+                    "field": ui.field(&n.text, |app, v| {
+                        if let Some(n) = &mut app.note {
+                            n.text = v;
+                        }
+                    }),
+                    "hint": HINT,
+                    "place": app.note_place(n),
+                    "changed": n.changed.as_deref().map(changed),
+                    "save": ui.button(
+                        if n.saving { "Saving…" } else { "Save note" },
+                        (!n.saving).then_some(Action::Note(NoteAction::Save)),
+                    ),
+                    "cancel": ui.button("Cancel", Some(Action::Note(NoteAction::Cancel))),
+                })
+            });
+            let label = if b.text.is_empty() {
+                "+ Add a note"
+            } else {
+                "Edit note"
+            };
+            let edit = (b.ready).then(|| Action::Note(NoteAction::Edit(of, b.on.clone())));
+            json!({
+                "title": b.title,
+                "text": b.text,
+                "editing": editing,
+                "edit": ui.button(label, edit),
+            })
+        })
+        .collect();
+    json!(boxes)
+}
+
 /// Your lists: status, score, episodes watched; what each list says.
 pub(super) fn lists(ui: &mut Ui, id: u64) -> Value {
     let app = ui.app;
@@ -300,6 +341,7 @@ pub(super) fn lists(ui: &mut Ui, id: u64) -> Value {
         Some((label, action)) => ui.button(label, Some(Action::Tracking(action))),
         None => Value::Null,
     };
+    panel["notes"] = notes(ui, NoteOf::Listed(id));
     panel
 }
 

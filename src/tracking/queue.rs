@@ -35,6 +35,7 @@ pub struct Fields {
     /// The day it was started, and finished (inside: none, to be cleared).
     pub started: Option<Option<String>>,
     pub finished: Option<Option<String>>,
+    pub notes: Option<String>,
 }
 
 impl Fields {
@@ -260,6 +261,9 @@ impl Job {
                 .then_some(after.volumes),
             started: day(base.and_then(|b| b.started.as_ref()), &after.started),
             finished: day(base.and_then(|b| b.finished.as_ref()), &after.finished),
+            notes: (self.changes.iter().any(|c| matches!(c, Change::Notes(_)))
+                || base.map_or("", |b| b.notes.as_str()) != after.notes)
+                .then(|| after.notes.clone()),
         };
         // (Only watched, and the list is past it: nothing to say.)
         fields.any().then_some(Request::Save(fields))
@@ -643,6 +647,36 @@ mod tests {
             panic!("nothing to save");
         };
         assert_eq!((f.started, f.finished), (Some(None), None));
+    }
+
+    /// A note is sent alone, in place of what it was; it doesn't put a title
+    /// on a list, nor stay on one that's put on it anew.
+    #[test]
+    fn notes_are_sent_alone() {
+        let base = Entry {
+            notes: "The bridge!".into(),
+            ..entry(Status::Watching, 7.0, 11)
+        };
+        let note = |n: &str| Change::Notes(n.to_owned());
+        let asked = |n: &str| {
+            Some(Request::Save(Fields {
+                notes: Some(n.to_owned()),
+                ..Default::default()
+            }))
+        };
+        let j = job(&[note("The bridge, again"), note("The lamps")]);
+        assert_eq!(j.request(Some(&base)), asked("The lamps"), "the last one");
+        assert_eq!(job(&[note("")]).request(Some(&base)), asked(""), "cleared");
+        assert_eq!(job(&[note("The lamps")]).request(None), None);
+        let Some(Request::Save(f)) = job(&[Change::Progress(12)]).request(Some(&base)) else {
+            panic!("nothing to save");
+        };
+        assert_eq!(f.notes, None, "left alone");
+        let anew = job(&[Change::Remove, Change::Status(Status::Planning)]);
+        let Some(Request::Save(f)) = anew.request(Some(&base)) else {
+            panic!("nothing to save");
+        };
+        assert_eq!(f.notes.as_deref(), Some(""));
     }
 
     #[test]

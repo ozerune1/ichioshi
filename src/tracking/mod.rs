@@ -137,6 +137,9 @@ pub struct Entry {
     pub started: Option<String>,
     #[serde(default)]
     pub finished: Option<String>,
+    /// Your notes on it (MyAnimeList calls them comments).
+    #[serde(default)]
+    pub notes: String,
 }
 
 impl Entry {
@@ -223,6 +226,9 @@ pub enum Change {
     /// A manga's volume n was read: its volumes up to it (never back), and
     /// it's being read.
     Volumes(u32),
+    /// Your notes on it, in place of what they were (not for a title that
+    /// isn't on the list: they don't put it there).
+    Notes(String),
     /// Off the list.
     Remove,
 }
@@ -238,9 +244,13 @@ impl Change {
     /// completes it, as on both sites.
     pub fn apply(&self, entry: Option<&Entry>, episodes: Option<u32>) -> Option<Entry> {
         let total = episodes.filter(|n| *n > 0);
+        if let (Change::Notes(_), None) = (self, entry) {
+            return None;
+        }
         let mut e = entry.cloned().unwrap_or_default();
         match *self {
             Change::Remove => return None,
+            Change::Notes(ref n) => e.notes = n.clone(),
             Change::Status(s) => {
                 e.status = s;
                 if s == Status::Completed

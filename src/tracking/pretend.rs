@@ -20,6 +20,8 @@ pub(crate) struct Sites {
     pub mal: BTreeMap<u64, (String, u32, u32)>,
     /// Their start and finish dates, by site ("mal") and ID.
     pub days: BTreeMap<(&'static str, u64), (Value, Value)>,
+    /// Your notes, the same way.
+    pub notes: BTreeMap<(&'static str, u64), String>,
     /// MyAnimeList answers every change with this error.
     pub mal_down: Option<u16>,
     /// MyAnimeList says yes, but completes nothing.
@@ -99,11 +101,11 @@ fn anilist(s: &mut Sites, req: &Req) -> Resp {
     let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
     let q = body["query"].as_str().unwrap_or_default();
     let v = &body["variables"];
-    let days = s.days.clone();
+    let (days, notes) = (s.days.clone(), s.notes.clone());
     let entry = |id: u64, e: &(String, u32, f64)| {
         let d = days.get(&("anilist", id)).cloned().unwrap_or_default();
         json!({"mediaId": id, "status": e.0, "progress": e.1, "score": e.2,
-            "startedAt": d.0, "completedAt": d.1})
+            "startedAt": d.0, "completedAt": d.1, "notes": notes.get(&("anilist", id))})
     };
     if q.contains("MediaListCollection") {
         *s.reads.entry("anilist").or_default() += 1;
@@ -168,6 +170,10 @@ fn anilist(s: &mut Sites, req: &Req) -> Resp {
                 said[at] = sent.clone();
             }
         }
+        if let Some(n) = v["notes"].as_str() {
+            s.notes.insert(("anilist", id), n.to_owned());
+            said["notes"] = json!(n);
+        }
         return reply(200, json!({"data": {"SaveMediaListEntry": said}}));
     }
     if q.contains("idMal") {
@@ -180,11 +186,12 @@ fn anilist(s: &mut Sites, req: &Req) -> Resp {
 }
 
 fn myanimelist(s: &mut Sites, req: &Req) -> Resp {
-    let days = s.days.clone();
+    let (days, notes) = (s.days.clone(), s.notes.clone());
     let said = |id: u64, e: &(String, u32, u32)| {
         let d = days.get(&("mal", id)).cloned().unwrap_or_default();
         json!({"status": e.0, "num_episodes_watched": e.1, "score": e.2, "is_rewatching": false,
-            "start_date": d.0, "finish_date": d.1})
+            "start_date": d.0, "finish_date": d.1,
+            "comments": notes.get(&("mal", id)).cloned().unwrap_or_default()})
     };
     let path = req.target.split('?').next().unwrap();
     if path.ends_with("/animelist") {
@@ -225,6 +232,7 @@ fn myanimelist(s: &mut Sites, req: &Req) -> Resp {
     s.changes.push(format!("mal {id} {}", sent.join(" ")));
     let wont = s.mal_wont_complete;
     let d = s.days.entry(("mal", id)).or_default();
+    let note = s.notes.entry(("mal", id)).or_default();
     let e = s.mal.entry(id).or_insert(("watching".into(), 0, 0));
     for (k, v) in form {
         match k.as_str() {
@@ -234,10 +242,12 @@ fn myanimelist(s: &mut Sites, req: &Req) -> Resp {
             "score" => e.2 = v.parse().unwrap(),
             "start_date" => d.0 = json!(v),
             "finish_date" => d.1 = json!(v),
+            "comments" => *note = v,
             _ => {}
         }
     }
     let mut out = said(id, e);
     (out["start_date"], out["finish_date"]) = (d.0.clone(), d.1.clone());
+    out["comments"] = json!(note);
     reply(200, out)
 }
