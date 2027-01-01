@@ -9,6 +9,7 @@ use super::library::rule;
 use super::series::open_url;
 use super::{Gui, Message, act, edit, nav};
 use crate::app::discover_ui::Loaded;
+use crate::app::notes_ui::NoteOf;
 use crate::app::vn_ui::{FileUse, LANGUAGES, VnAction, VnPage};
 use crate::app::{Action, Origin, fmt_bytes};
 use crate::vn::vndb::{Label, Sort, Vn};
@@ -616,6 +617,7 @@ impl Gui {
         {
             c = c.push(text(days).size(12).color(faint()));
         }
+        c = c.extend(self.notes(NoteOf::Vn(id)));
         if !a.can_write {
             c = c.push(weak(
                 "Your token can only read your list. Create one with list access to make changes.",

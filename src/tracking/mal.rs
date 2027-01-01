@@ -213,7 +213,7 @@ fn status_name(s: Status, kind: MediaKind) -> &'static str {
 }
 
 /// What's asked for of an entry beyond what comes anyway.
-const MORE: &str = "start_date,finish_date";
+const MORE: &str = "start_date,finish_date,comments";
 
 /// An entry as MyAnimeList says it (an anime's, or a manga's: chapters
 /// read, and rereading).
@@ -237,6 +237,9 @@ struct ListStatus {
     start_date: Option<String>,
     #[serde(default)]
     finish_date: Option<String>,
+    /// Your notes ("" without any; none: it didn't say).
+    #[serde(default)]
+    comments: Option<String>,
 }
 
 impl ListStatus {
@@ -252,6 +255,7 @@ impl ListStatus {
             volumes: self.num_volumes_read,
             started: day(&self.start_date),
             finished: day(&self.finish_date),
+            notes: self.comments.clone().unwrap_or_default(),
         })
     }
 }
@@ -480,12 +484,22 @@ impl Session {
         if let Some(d) = &f.finished {
             form.push(("finish_date", d.clone().unwrap_or_default()));
         }
+        if let Some(n) = &f.notes {
+            form.push(("comments", n.clone()));
+        }
         let saved: ListStatus = Self::json(
             self.send(|t| self.http.patch(&url).bearer_auth(t).form(&form))
                 .await?,
         )
         .await?;
-        let entry = saved.entry();
+        let mut entry = saved.entry();
+        // (It didn't say what its note is: read, not taken for gone.)
+        if saved.comments.is_none()
+            && entry.is_some()
+            && let Ok((Some(e), _)) = self.entry(kind, mal_id).await
+        {
+            entry = Some(e);
+        }
         if let Some(e) = &entry
             && f.missed(e, kind).is_none()
         {

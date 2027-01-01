@@ -26,6 +26,7 @@ mod look;
 mod manage;
 mod manga;
 mod nav;
+mod notes;
 mod novel;
 mod pad;
 mod paint;
@@ -319,6 +320,8 @@ pub(super) struct Gui {
     app: App,
     wake: Arc<Notify>,
     images: images::Images,
+    /// The note being written on a title.
+    note: notes::Editor,
     /// The episode playing, shown over everything.
     player: Option<player::Player>,
     fullscreen: bool,
@@ -394,6 +397,7 @@ impl Gui {
             app,
             wake,
             images,
+            note: Default::default(),
             player: None,
             fullscreen: false,
             window: iced::Size::new(1440.0, 900.0),
@@ -686,6 +690,7 @@ impl Gui {
             .filter(|p| p.episode != TRAILER)
             .map(|p| (p.series, p.episode));
         self.app.duties();
+        self.sync_note();
         let mut tasks = Vec::new();
         if let Some(id) = self.app.trailers.to_play.take() {
             tasks.push(self.play(id, TRAILER));

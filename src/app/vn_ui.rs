@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::discover_ui::{Loaded, More, Paged};
+use super::notes_ui::NoteOf;
 use super::{App, DeleteTarget, Msg, Origin, Page};
 use crate::media::MediaKind;
 use crate::vn::free_sites::{self, FreeSite};
@@ -592,6 +593,15 @@ pub(super) struct GogAccount {
     pub(super) no_save_sync: bool,
 }
 
+/// A change to a visual novel's entry on your VNDB list.
+enum ListChange {
+    /// Under this label (none: off the list).
+    Label(Option<Label>),
+    /// Your vote, 10 to 100 (0: none).
+    Vote(u8),
+    Notes(String),
+}
+
 /// Your settings for visual novels' games.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -966,6 +976,11 @@ pub(super) struct DlcRow {
 }
 
 impl VnState {
+    /// Your VNDB list, asked for again now.
+    pub(super) fn read_list_again(&mut self) {
+        self.list_at = None;
+    }
+
     pub(super) fn load(state_dir: &Path) -> Self {
         let path = state_dir.join("vn-accounts.json");
         let accounts = std::fs::read(&path)
@@ -2701,12 +2716,14 @@ impl App {
                     Ok(list) => {
                         self.vn.list = list.into_iter().collect();
                         self.vn.list_error = None;
+                        self.note_lists_read();
                     }
                     Err(e) => self.vn.list_error = Some(e),
                 }
             }
             VnMsg::Saved { id, entry, result } => {
                 self.vn.saving.remove(&id);
+                self.vn_note_saved(id, result.is_ok());
                 match result {
                     Ok(()) => match entry {
                         Some(e) => {
@@ -3271,8 +3288,10 @@ impl App {
                     self.vn.save_library();
                 }
             }
-            VnAction::SetLabel(id, label) => self.vn_list_change(id, label.map(Some), None),
-            VnAction::Vote(id, vote) => self.vn_list_change(id, None, Some(vote)),
+            VnAction::SetLabel(id, label) => {
+                self.vn_list_change(id, ListChange::Label(label));
+            }
+            VnAction::Vote(id, vote) => self.vn_list_change(id, ListChange::Vote(vote)),
             VnAction::Search => self.vn.ask.words = self.vn.typed.trim().to_owned(),
             VnAction::SetSort(s) => self.vn.ask.sort = s,
             VnAction::Narrow(n) => {
@@ -3699,8 +3718,28 @@ impl App {
         }
     }
 
-    /// Your list changed: a label (`Some(None)`: off the list), a vote.
-    fn vn_list_change(&mut self, id: u32, label: Option<Option<Label>>, vote: Option<u8>) {
+    /// Your notes on a visual novel, to VNDB (empty: taken off).
+    pub(super) fn save_vn_note(&mut self, id: u32, text: String) {
+        self.vn_list_change(id, ListChange::Notes(text));
+        // (It couldn't be: said, and the note's still there to copy.)
+        if !self.vn.saving.contains(&id) {
+            self.vn_note_saved(id, false);
+        }
+    }
+
+    /// What came of a note on its way to VNDB: done with, or still being
+    /// written.
+    fn vn_note_saved(&mut self, id: u32, done: bool) {
+        let Some(n) = (self.note.as_mut()).filter(|n| n.saving && n.of == NoteOf::Vn(id)) else {
+            return;
+        };
+        n.saving = false;
+        if done {
+            self.note = None;
+        }
+    }
+
+    fn vn_list_change(&mut self, id: u32, change: ListChange) {
         let Some(a) = self.vn.accounts.vndb.clone() else {
             self.set_error("Sign in to VNDB first (Settings › Lists)");
             return;
@@ -3716,43 +3755,44 @@ impl App {
         let now = self.vn.list.get(&id).cloned();
         let http = self.http.clone();
         self.spawn(async move {
-            let change = async {
-                if label == Some(None) {
-                    crate::net::retrying(|| vndb::remove(&http, &a.token, id)).await?;
-                    return anyhow::Ok(None);
-                }
+            let saved = async {
                 let mut e = now.unwrap_or_default();
-                let (mut started, mut finished) = (None, None);
-                if let Some(Some(l)) = label {
-                    // Its dates are filled in as it has them on VNDB now, not
-                    // as they were when the list was read.
-                    if matches!(l, Label::Playing | Label::Finished) {
-                        e = crate::net::retrying(|| vndb::entry(&http, &a.token, &a.user, id))
-                            .await?
-                            .unwrap_or_default();
-                        (started, finished) = e.days_for(l, &crate::tracking::today());
-                        e.started = started.clone().or(e.started);
-                        e.finished = finished.clone().or(e.finished);
+                let mut to = vndb::Set::default();
+                match change {
+                    ListChange::Label(None) => {
+                        crate::net::retrying(|| vndb::remove(&http, &a.token, id)).await?;
+                        return anyhow::Ok(None);
                     }
-                    e.label = Some(l);
+                    ListChange::Label(Some(l)) => {
+                        // Its dates are filled in as it has them on VNDB now,
+                        // not as they were when the list was read.
+                        if matches!(l, Label::Playing | Label::Finished) {
+                            e = crate::net::retrying(|| vndb::entry(&http, &a.token, &a.user, id))
+                                .await?
+                                .unwrap_or_default();
+                            (to.started, to.finished) = e.days_for(l, &crate::tracking::today());
+                            e.started = to.started.clone().or(e.started);
+                            e.finished = to.finished.clone().or(e.finished);
+                        }
+                        e.label = Some(l);
+                        to.label = e.label;
+                    }
+                    ListChange::Vote(v) => {
+                        e.vote = (v > 0).then_some(v.clamp(10, 100));
+                        to.vote = Some(v);
+                        // (On the list at all: a label, wishlist if none.)
+                        e.label = e.label.or(Some(Label::Wishlist));
+                        to.label = e.label;
+                    }
+                    ListChange::Notes(n) => {
+                        to.notes = Some(n.clone());
+                        e.notes = Some(n).filter(|n| !n.is_empty());
+                    }
                 }
-                if let Some(v) = vote {
-                    e.vote = (v > 0).then_some(v.clamp(10, 100));
-                }
-                // (On the list at all: a label, wishlist if none.)
-                if e.label.is_none() {
-                    e.label = Some(Label::Wishlist);
-                }
-                let to = vndb::Set {
-                    label: e.label,
-                    vote,
-                    started,
-                    finished,
-                };
                 crate::net::retrying(|| vndb::set(&http, &a.token, id, &to)).await?;
                 Ok(Some(e))
             };
-            let (entry, result) = match change.await {
+            let (entry, result) = match saved.await {
                 Ok(entry) => (entry, Ok(())),
                 Err(e) => (None, Err(e)),
             };

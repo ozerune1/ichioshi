@@ -48,6 +48,7 @@ mod list_changes;
 mod manage_ui;
 mod manga_ui;
 mod nhentai_ui;
+mod notes_ui;
 mod novel_reader_ui;
 mod novels_ui;
 mod offline_ui;
@@ -714,6 +715,8 @@ enum Action {
     AskDeleteRemux(PathBuf),
     DeleteRemux(PathBuf),
     Tracking(tracking_ui::TrackingAction),
+    /// Your notes on a title.
+    Note(notes_ui::NoteAction),
     Servers(servers_ui::ServersAction),
     Manage(manage_ui::ManageAction),
     Offline(offline_ui::OfflineAction),
@@ -1202,6 +1205,9 @@ pub struct App {
     /// An episode's discussion, open over its page.
     discussion: Option<discuss_ui::Discussion>,
     discussion_seq: u64,
+    /// The note being written on a title.
+    note: Option<notes_ui::NoteEdit>,
+    note_seq: u64,
     /// The network the engine runs (or is starting) on.
     engine_net: Option<crate::vpn::Network>,
     /// Bumped by each engine start or stop; a start that finds it changed
@@ -1303,6 +1309,8 @@ impl App {
             episode_scores: Default::default(),
             discussion: None,
             discussion_seq: 0,
+            note: None,
+            note_seq: 0,
             engine_net: None,
             engine_seq: Arc::default(),
             engine_lock: Arc::default(),
@@ -2000,6 +2008,7 @@ impl App {
             // The GUI plays (it has the player).
             Action::Player(_) => {}
             Action::Tracking(action) => self.tracking_action(action),
+            Action::Note(action) => self.note_action(action),
             Action::Servers(action) => self.servers_action(action),
             Action::Manage(action) => self.manage_action(action),
             Action::Offline(action) => self.offline_action(action),

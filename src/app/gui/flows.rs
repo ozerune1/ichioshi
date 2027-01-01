@@ -7991,6 +7991,50 @@ fn episodes_marked_watched_by_hand() {
     assert!(saved.contains("\"marks\""), "{saved}");
 }
 
+/// A note written on a title's page, with its lists: typed, saved, shown.
+#[test]
+fn a_note_written_on_a_title() {
+    let _net = crate::mock_http::mocked();
+    use crate::tracking::{Entry, Status};
+    const TIDE: u64 = 990_602;
+    let (base, out) = dir("note");
+    let mut h = app_harness(base.path());
+    let server = h._rt_handle().block_on(crate::mock_http::mock(|req| {
+        details_reply(req).unwrap_or_else(|| crate::mock_http::reply(503, serde_json::json!({})))
+    }));
+    let _details = DetailsMocked::at(&server);
+    h.app
+        .tracking
+        .pretend_lists(std::collections::HashMap::from([(
+            TIDE,
+            Entry {
+                status: Status::Watching,
+                progress: 1,
+                notes: "The bridge".into(),
+                ..Default::default()
+            },
+        )]));
+    h.app.page = anime_page(TIDE, 3, None);
+    wait_until(&mut h, "its episodes", |g| {
+        g.app.pages.details.contains_key(&TIDE)
+    });
+    assert!(shows(&h, "Your notes") && shows(&h, "The bridge"));
+    save(&h, &out, "note-1-shown");
+    click(&mut h, "Edit note");
+    save(&h, &out, "note-2-writing");
+    // (Typed where it's clicked; cleared first, as a new note.)
+    h.note = Default::default();
+    h.app.note.as_mut().unwrap().text.clear();
+    type_into(&mut h, "note", "Lamps", false);
+    assert_eq!(h.app.note.as_ref().unwrap().text.trim(), "Lamps");
+    click(&mut h, "Save note");
+    assert!(h.app.note.is_none());
+    assert!(shows(&h, "Lamps") && !shows(&h, "The bridge"));
+    click(&mut h, "Edit note");
+    click(&mut h, "Cancel");
+    assert!(shows(&h, "Lamps"));
+}
+
 /// Chapters and volumes marked read or not by hand, over your list; and
 /// saving all of them, read or not, or only what's not read.
 #[test]

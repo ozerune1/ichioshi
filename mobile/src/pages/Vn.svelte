@@ -3,6 +3,7 @@
   // its game (downloaded from GOG and played here; on Steam).
   import Button from "../lib/Button.svelte";
   import Form from "../lib/Form.svelte";
+  import Notes from "../lib/Notes.svelte";
   import Poster from "../lib/Poster.svelte";
   import Select from "../lib/Select.svelte";
   import { press } from "../lib/api";
@@ -46,6 +47,7 @@
       </div>
     {/if}
     {#if page.list.days}<p class="faint small">{page.list.days}</p>{/if}
+    {#if page.list.notes}<Notes notes={page.list.notes} />{/if}
     {#if page.list.note}<p class="muted small">{page.list.note}</p>{/if}
   </div>
 
