@@ -165,8 +165,9 @@ async fn checked(http: &reqwest::Client, url: String) -> Result<Option<String>, 
 }
 
 async fn is_picture(http: &reqwest::Client, url: &str) -> Result<bool> {
+    // (Only its headers are read. MangaDex's server answers no HEAD.)
     let resp = http
-        .head(url)
+        .get(url)
         .timeout(Duration::from_secs(20))
         .send()
         .await

@@ -377,6 +377,10 @@ mod tests {
         let (log, at) = (asked.clone(), me.clone());
         let server = rt.block_on(mock(move |req| {
             log.lock().unwrap().push(req.target.clone());
+            // (As MangaDex's pictures' server does.)
+            if req.method == "HEAD" {
+                return Resp::html(405, "");
+            }
             let at = at.get().unwrap();
             let image = || Resp {
                 status: 200,
