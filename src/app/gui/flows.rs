@@ -9097,6 +9097,8 @@ fn visual_novels_from_vndb_and_gog() {
         "/gog/content-system.gog.com/products/1207/os/{}/builds",
         crate::vn::play::builds_wanted()[0]
     );
+    // Lamp Street on your VNDB list, once it's put there.
+    let lamp_listed: Mutex<Option<Value>> = Mutex::default();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let server = rt.block_on(mock(move |req| {
         let path = req.target.split('?').next().unwrap().to_owned();
@@ -9145,8 +9147,24 @@ fn visual_novels_from_vndb_and_gog() {
                  "languages": [{"lang": "en"}], "minage": 12, "official": false, "patch": true,
                  "extlinks": [{"name": "website", "label": "Official website", "url": "https://fixes.example/lamp"}]}]}).to_string()),
             ("GET", "/vndb/authinfo") => Resp::html(200, r#"{"id":"u7","username":"reader","permissions":["listread","listwrite"]}"#),
-            ("POST", "/vndb/ulist") => Resp::html(200, r#"{"more":false,"results":[{"id":"v18","labels":[{"id":2}],"vote":70}]}"#),
-            ("PATCH", "/vndb/ulist/v17") => Resp::html(204, ""),
+            ("POST", "/vndb/ulist") => {
+                let mut on = vec![json!({"id": "v18", "labels": [{"id": 2}], "vote": 70})];
+                on.extend(lamp_listed.lock().unwrap().clone());
+                Resp::html(200, &json!({"more": false, "results": on}).to_string())
+            }
+            ("PATCH", "/vndb/ulist/v17") => {
+                let mut on = lamp_listed.lock().unwrap();
+                let e = on.get_or_insert(json!({"id": "v17", "labels": []}));
+                if let Some(l) = body["labels_set"].get(0) {
+                    e["labels"] = json!([{"id": l}]);
+                }
+                for k in ["started", "notes"] {
+                    if let Some(v) = body.get(k) {
+                        e[k] = v.clone();
+                    }
+                }
+                Resp::html(204, "")
+            }
             (_, "/gog/auth.gog.com/token") => Resp::html(200, r#"{"access_token":"acc","refresh_token":"ref","expires_in":3600,"user_id":"48"}"#),
             (_, "/gog/embed.gog.com/userData.json") => Resp::html(200, r#"{"username":"reader"}"#),
             (_, "/gog/embed.gog.com/account/getFilteredProducts") => Resp::html(200, r#"{"totalPages":1,"products":[{"id":1207,"title":"Lamp Street","slug":"lamp_street"}]}"#),
@@ -9203,7 +9221,7 @@ fn visual_novels_from_vndb_and_gog() {
 
     let (base, out) = dir("visual-novels");
     let mut h = app_harness(base.path());
-    set_size(1440.0, 1100.0);
+    set_size(1440.0, 1200.0);
     h.app.settings.manga_dir = base.path().join("Manga");
     click(&mut h, "VNs");
     assert_eq!(h.app.kind(), crate::media::MediaKind::VisualNovel);
@@ -9306,6 +9324,16 @@ fn visual_novels_from_vndb_and_gog() {
     wait_until(&mut h, "on the list", |g| {
         g.app.vn.list.get(&17).and_then(|e| e.label) == Some(crate::vn::vndb::Label::Playing)
     });
+    // Your notes on it, saved on VNDB.
+    click(&mut h, "+ Add a note");
+    type_into(&mut h, "note", "Lamps", false);
+    click(&mut h, "Save note");
+    wait_until(&mut h, "the note on VNDB", |g| {
+        g.app.note.is_none()
+            && (g.app.vn.list.get(&17)).is_some_and(|e| e.notes.as_deref() == Some("Lamps"))
+    });
+    assert!(shows(&h, "Your notes") && shows(&h, "Lamps"));
+    assert!(shows_containing(&h, "Started "));
     click(&mut h, "↓  Download from GOG");
     wait_for(&mut h, "▶  Play");
     let kept = h.app.vn.library.find(17).expect("kept");

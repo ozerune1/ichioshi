@@ -221,6 +221,8 @@ impl App {
             return;
         }
         match of {
+            // (Another change to it is on its way: once that's there.)
+            NoteOf::Vn(id) if self.vn.saving.contains(&id) => {}
             NoteOf::Vn(id) => {
                 n.saving = true;
                 self.save_vn_note(id, text);
