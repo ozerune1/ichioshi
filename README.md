@@ -117,8 +117,8 @@ Discover and Search; Downloads, Settings and the watch party are shared.
 ### Everywhere
 
 - **Tracks it.** AniList and MyAnimeList sign in with one button; status,
-  score and progress update as you watch and read. VNDB signs in with a
-  token of yours.
+  score, progress, and start and finish dates update as you watch and read.
+  VNDB signs in with a token of yours.
 - **Watches and reads together.** Start a watch party and give friends its
   4-character code. Everyone waits in the same room: chat, see who's there,
   and see what's up next. Members ask for episodes, the host adds them to

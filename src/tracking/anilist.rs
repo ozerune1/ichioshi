@@ -146,6 +146,38 @@ fn status_name(s: Status) -> &'static str {
     }
 }
 
+/// A date as AniList has it, which may be only a part of one.
+#[derive(Deserialize)]
+struct Fuzzy {
+    year: Option<i32>,
+    month: Option<u32>,
+    day: Option<u32>,
+}
+
+impl Fuzzy {
+    /// "2027-01-31", "2027-01" or "2027" (a year it hasn't got is 0000:
+    /// there's a date, if not a whole one).
+    fn text(&self) -> Option<String> {
+        let (y, m) = (self.year.unwrap_or(0), self.month.unwrap_or(0));
+        match (self.year, self.month, self.day) {
+            (None, None, None) => None,
+            (_, _, Some(d)) => Some(format!("{y:04}-{m:02}-{d:02}")),
+            (_, Some(m), None) => Some(format!("{y:04}-{m:02}")),
+            (Some(y), None, None) => Some(format!("{y:04}")),
+        }
+    }
+}
+
+/// A day as AniList takes it (none: cleared).
+fn fuzzy(day: Option<&str>) -> Value {
+    let mut parts = day
+        .unwrap_or_default()
+        .split('-')
+        .map(|p| p.parse::<u32>().ok());
+    let mut next = || parts.next().flatten().filter(|n| *n > 0);
+    json!({ "year": next(), "month": next(), "day": next() })
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawEntry {
@@ -157,6 +189,10 @@ struct RawEntry {
     score: Option<f32>,
     #[serde(default)]
     progress_volumes: Option<u32>,
+    #[serde(default)]
+    started_at: Option<Fuzzy>,
+    #[serde(default)]
+    completed_at: Option<Fuzzy>,
 }
 
 impl RawEntry {
@@ -166,6 +202,8 @@ impl RawEntry {
             score: self.score.unwrap_or(0.0),
             progress: self.progress.unwrap_or(0),
             volumes: self.progress_volumes.unwrap_or(0),
+            started: self.started_at.as_ref().and_then(Fuzzy::text),
+            finished: self.completed_at.as_ref().and_then(Fuzzy::text),
         })
     }
 }
@@ -224,6 +262,7 @@ impl Session {
     pub async fn list(&self, kind: MediaKind) -> Result<Listing> {
         const QUERY: &str = "query ($user: Int, $chunk: Int, $type: MediaType) { MediaListCollection(userId: $user, type: $type, chunk: $chunk, perChunk: 500) \
             { hasNextChunk lists { entries { mediaId status progress progressVolumes score(format: POINT_10_DECIMAL) \
+            startedAt { year month day } completedAt { year month day } \
             media { idMal isAdult episodes chapters title { romaji english } } } } } }";
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -303,9 +342,10 @@ impl Session {
     pub async fn save(&self, kind: MediaKind, media_id: u64, f: &Fields) -> Result<Entry> {
         // (Variables left out are left as they are.)
         const MUTATION: &str = "mutation ($media: Int, $status: MediaListStatus, $score: Int, $progress: Int, \
-            $volumes: Int) { SaveMediaListEntry(mediaId: $media, status: $status, scoreRaw: $score, \
-            progress: $progress, progressVolumes: $volumes) \
-            { mediaId status progress progressVolumes score(format: POINT_10_DECIMAL) } }";
+            $volumes: Int, $started: FuzzyDateInput, $completed: FuzzyDateInput) { SaveMediaListEntry(mediaId: $media, status: $status, scoreRaw: $score, \
+            progress: $progress, progressVolumes: $volumes, startedAt: $started, completedAt: $completed) \
+            { mediaId status progress progressVolumes score(format: POINT_10_DECIMAL) \
+            startedAt { year month day } completedAt { year month day } } }";
         #[derive(Deserialize)]
         struct Data {
             #[serde(rename = "SaveMediaListEntry")]
@@ -323,6 +363,12 @@ impl Session {
         }
         if let Some(n) = f.volumes {
             vars["volumes"] = json!(n);
+        }
+        if let Some(d) = &f.started {
+            vars["started"] = fuzzy(d.as_deref());
+        }
+        if let Some(d) = &f.finished {
+            vars["completed"] = fuzzy(d.as_deref());
         }
         let d: Data = self.graphql(MUTATION, vars).await?;
         let entry = d

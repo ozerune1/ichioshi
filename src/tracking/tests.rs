@@ -35,7 +35,7 @@ fn changes_entries() {
         status: Status::Watching,
         score: 0.0,
         progress: 3,
-        volumes: 0,
+        ..Default::default()
     };
     let done = Change::Status(Status::Completed)
         .apply(Some(&watching), Some(12))
@@ -46,7 +46,7 @@ fn changes_entries() {
             status: Status::Completed,
             score: 0.0,
             progress: 12,
-            volumes: 0,
+            ..Default::default()
         }
     );
     assert_eq!(
@@ -81,7 +81,7 @@ fn changes_entries() {
             status: Status::Planning,
             score: 0.0,
             progress: 0,
-            volumes: 0,
+            ..Default::default()
         }
     );
     assert_eq!(
@@ -96,7 +96,7 @@ fn watched_episodes_move_entries_along() {
         status,
         score,
         progress,
-        volumes: 0,
+        ..Default::default()
     };
     let watched =
         |entry: Option<Entry>, n, total| Change::Watched(n).apply(entry.as_ref(), total).unwrap();
@@ -189,7 +189,9 @@ async fn anilist_signs_in_reads_and_saves() {
             assert_eq!(vars["user"], 77);
             return match vars["chunk"].as_u64() {
                 Some(1) => reply(200, json!({"data": {"MediaListCollection": {"hasNextChunk": true, "lists": [
-                    {"entries": [{"mediaId": 1, "status": "CURRENT", "progress": 3, "score": 7.5, "media": {
+                    {"entries": [{"mediaId": 1, "status": "CURRENT", "progress": 3, "score": 7.5,
+                        "startedAt": {"year": 2026, "month": 12, "day": 5},
+                        "completedAt": {"year": null, "month": null, "day": null}, "media": {
                         "idMal": 52991, "isAdult": false, "episodes": 12, "chapters": null,
                         "title": {"romaji": "Ranpu-dori", "english": "Lamp Street"}}}]}]}}})),
                 _ => reply(200, json!({"data": {"MediaListCollection": {"hasNextChunk": false, "lists": [
@@ -252,7 +254,8 @@ async fn anilist_signs_in_reads_and_saves() {
             status: Status::Watching,
             score: 7.5,
             progress: 3,
-            volumes: 0,
+            started: Some("2026-12-05".into()),
+            ..Default::default()
         }
     );
     assert_eq!(list[&2].status, Status::Completed);
@@ -267,7 +270,7 @@ async fn anilist_signs_in_reads_and_saves() {
                 status: Some(Status::Paused),
                 score: Some(8.5),
                 progress: Some(4),
-                volumes: None,
+                ..Default::default()
             },
         )
         .await
@@ -278,7 +281,7 @@ async fn anilist_signs_in_reads_and_saves() {
             status: Status::Paused,
             score: 8.5,
             progress: 4,
-            volumes: 0,
+            ..Default::default()
         }
     );
     let last = seen.lock().unwrap().last().unwrap()["variables"].clone();
@@ -393,9 +396,9 @@ async fn mal_signs_in_with_pkce_refreshes_and_saves() {
                 assert_eq!(auth, "Bearer a2");
                 let q = req.query();
                 if !q.contains_key("offset") {
-                    assert_eq!(q["fields"], "list_status");
+                    assert_eq!(q["fields"], "list_status{start_date,finish_date}");
                     let next = format!("http://{}/mal/api/users/@me/animelist?offset=1000", req.headers["host"]);
-                    reply(200, json!({"data": [{"node": {"id": 52991}, "list_status": {"status": "watching", "score": 8, "num_episodes_watched": 3, "is_rewatching": false}}],
+                    reply(200, json!({"data": [{"node": {"id": 52991}, "list_status": {"status": "watching", "score": 8, "num_episodes_watched": 3, "is_rewatching": false, "start_date": "2026-12"}}],
                         "paging": {"next": next}}))
                 } else {
                     reply(200, json!({"data": [{"node": {"id": 1}, "list_status": {"status": "completed", "score": 0, "num_episodes_watched": 26, "is_rewatching": true}}],
@@ -468,7 +471,8 @@ async fn mal_signs_in_with_pkce_refreshes_and_saves() {
             status: Status::Watching,
             score: 8.0,
             progress: 3,
-            volumes: 0,
+            started: Some("2026-12".into()),
+            ..Default::default()
         }
     );
     assert_eq!(
@@ -489,7 +493,7 @@ async fn mal_signs_in_with_pkce_refreshes_and_saves() {
                 status: Some(Status::Rewatching),
                 score: Some(7.5),
                 progress: Some(2),
-                volumes: None,
+                ..Default::default()
             },
         )
         .await
@@ -500,7 +504,7 @@ async fn mal_signs_in_with_pkce_refreshes_and_saves() {
             status: Status::Rewatching,
             score: 8.0,
             progress: 2,
-            volumes: 0,
+            ..Default::default()
         }
     );
     let sent = patches.lock().unwrap().last().unwrap().clone();
@@ -611,7 +615,7 @@ async fn manga_lists_read_and_save() {
             status: Status::Watching,
             score: 7.0,
             progress: 40,
-            volumes: 0,
+            ..Default::default()
         },
         "reading, 40 chapters in"
     );
@@ -630,7 +634,7 @@ async fn manga_lists_read_and_save() {
                 status: Some(Status::Planning),
                 score: Some(0.0),
                 progress: Some(41),
-                volumes: None,
+                ..Default::default()
             },
         )
         .await
@@ -828,4 +832,117 @@ async fn anilist_removes_entries_and_asks_to_wait() {
         trouble(Service::AniList, &err),
         "AniList is getting too many requests"
     );
+}
+
+/// Dates as each site takes them: filled in, and cleared; a part of one
+/// read as a date; and a day that's still to come at MyAnimeList saved as
+/// the day it is there.
+#[tokio::test]
+async fn dates_go_as_each_site_takes_them() {
+    type Patches = Vec<HashMap<String, String>>;
+    let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let patches: Arc<Mutex<Patches>> = Arc::default();
+    let (alog, mlog) = (asked.clone(), patches.clone());
+    let tomorrow = (chrono::Utc::now() + chrono::TimeDelta::days(1))
+        .date_naive()
+        .to_string();
+    let ahead = tomorrow.clone();
+    let server = mock(move |req: &Req| {
+        if req.target.starts_with("/graphql") {
+            let body: Value = serde_json::from_slice(&req.body).unwrap();
+            alog.lock().unwrap().push(body["variables"].clone());
+            return reply(
+                200,
+                json!({"data": {"SaveMediaListEntry": {"mediaId": 1, "status": "COMPLETED",
+                    "progress": 1, "score": 0, "startedAt": body["variables"]["started"],
+                    "completedAt": {"year": 2026, "month": 3, "day": null}}}}),
+            );
+        }
+        let mut log = mlog.lock().unwrap();
+        if req.method == "PATCH" {
+            log.push(req.form());
+        }
+        // (The last one it took: it ignores a day that's still to come.)
+        let started = (log.iter().rev())
+            .filter_map(|f| f.get("start_date"))
+            .find(|d| **d != ahead);
+        let said = json!({"status": "watching", "num_episodes_watched": 1, "start_date": started});
+        reply(
+            200,
+            match req.method.as_str() {
+                "PATCH" => said,
+                _ => json!({"id": 11, "num_episodes": 12, "my_list_status": said}),
+            },
+        )
+    })
+    .await;
+    let ep = endpoints(&server);
+    let http = reqwest::Client::new();
+    let anilist = anilist::Session::new(http.clone(), ep.anilist_api.clone(), "tok".into(), 77);
+    let f = |started: Option<&str>| Fields {
+        started: Some(started.map(str::to_owned)),
+        ..Default::default()
+    };
+    let e = anilist
+        .save(MediaKind::Anime, 1, &f(Some("2027-01-31")))
+        .await
+        .unwrap();
+    assert_eq!(
+        (e.started.as_deref(), e.finished.as_deref()),
+        (Some("2027-01-31"), Some("2026-03"))
+    );
+    let e = anilist.save(MediaKind::Anime, 1, &f(None)).await.unwrap();
+    assert_eq!(e.started, None);
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            json!({"media": 1, "started": {"year": 2027, "month": 1, "day": 31}}),
+            json!({"media": 1, "started": {"year": null, "month": null, "day": null}}),
+        ]
+    );
+
+    let mal = mal::Session::new(
+        http,
+        ep,
+        "abc".into(),
+        String::new(),
+        mal::Tokens {
+            access: "a".into(),
+            refresh: "r".into(),
+            expires_at: chrono::Utc::now().timestamp() + 86_400 * 20,
+        },
+    );
+    let sent = || {
+        let mut log = patches.lock().unwrap();
+        (log.drain(..).map(|f| f["start_date"].clone())).collect::<Vec<_>>()
+    };
+    let e = mal.save(MediaKind::Anime, 11, &f(None)).await.unwrap();
+    assert_eq!((e.started, sent()), (None, vec![String::new()]));
+    let e = mal
+        .save(MediaKind::Anime, 11, &f(Some(&tomorrow)))
+        .await
+        .unwrap();
+    let days = sent();
+    assert_eq!(days.len(), 2, "sent again");
+    assert_eq!(days[0], tomorrow);
+    assert!(days[1] < tomorrow);
+    assert_eq!(e.started.as_ref(), Some(&days[1]));
+}
+
+#[test]
+fn days_are_said() {
+    assert_eq!(
+        days_text(Some("2026-12-05"), Some("2027-01-31")).as_deref(),
+        Some("Started 5 Dec 2026 · Finished 31 Jan 2027")
+    );
+    assert_eq!(
+        days_text(Some("2026-12"), None).as_deref(),
+        Some("Started Dec 2026")
+    );
+    assert_eq!(
+        days_text(None, Some("2026")).as_deref(),
+        Some("Finished 2026")
+    );
+    assert_eq!(days_text(Some("0000-12-05"), None), None);
+    assert_eq!(days_text(None, None), None);
 }

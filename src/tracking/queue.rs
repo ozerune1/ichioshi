@@ -32,10 +32,13 @@ pub struct Fields {
     pub score: Option<f32>,
     pub progress: Option<u32>,
     pub volumes: Option<u32>,
+    /// The day it was started, and finished (inside: none, to be cleared).
+    pub started: Option<Option<String>>,
+    pub finished: Option<Option<String>>,
 }
 
 impl Fields {
-    fn any(&self) -> bool {
+    pub(super) fn any(&self) -> bool {
         *self != Fields::default()
     }
 
@@ -90,6 +93,66 @@ pub struct Problem {
     pub refused: bool,
 }
 
+/// The days a title's changes were made on: what its start and finish
+/// dates are filled in with. (Kept with the changes, which may be sent
+/// days later.)
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Days {
+    /// When its first episode (chapter, volume) was finished.
+    pub first: Option<String>,
+    /// When what may have been its last was, or when it was completed.
+    pub last: Option<String>,
+}
+
+impl Days {
+    fn note(&mut self, change: &Change, day: &str) {
+        match change {
+            Change::Remove => *self = Self::default(),
+            // (Counted by mistake, and taken back.)
+            Change::Progress(0) => self.first = None,
+            Change::Watched(0..=1) | Change::Volumes(0..=1) | Change::Progress(1) => {
+                self.first.get_or_insert_with(|| day.to_owned());
+            }
+            _ => {}
+        }
+        if matches!(
+            change,
+            Change::Watched(_) | Change::Progress(_) | Change::Status(Status::Completed)
+        ) {
+            self.last = Some(day.to_owned());
+        }
+    }
+
+    /// Fill in the dates of an entry that `change` made what it is, as far
+    /// as they're known to be right. Never over one it has, nor for a title
+    /// completed before (its dates are of the first time), nor the finish
+    /// of one that wasn't being watched: what you mark completed without
+    /// having started it here, you've likely seen long ago.
+    fn fill(&self, before: Option<&Entry>, change: &Change, total: Option<u32>, e: &mut Entry) {
+        let status = before.map(|b| b.status);
+        if matches!(status, Some(Status::Completed | Status::Rewatching)) {
+            return;
+        }
+        let starts = self.first.is_some()
+            && before.is_none_or(|b| b.progress == 0 && b.volumes == 0)
+            && (e.progress > 0 || e.volumes > 0);
+        if starts && e.started.is_none() {
+            e.started = self.first.clone();
+        }
+        // (All of it was watched already, and it's only now marked so.)
+        let late = matches!(change, Change::Status(_))
+            && before.is_some_and(|b| total.is_some_and(|n| n > 0 && b.progress >= n));
+        let going = matches!(
+            status,
+            Some(Status::Watching | Status::Paused | Status::Dropped)
+        );
+        if e.status == Status::Completed && (starts || going) && !late && e.finished.is_none() {
+            e.finished = self.last.clone();
+        }
+    }
+}
+
 /// A title's changes for one of the lists, not confirmed yet.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Job {
@@ -103,6 +166,8 @@ pub struct Job {
     pub title: String,
     /// In order, one of each sort.
     pub changes: Vec<Change>,
+    #[serde(default)]
+    pub days: Days,
     /// How many episodes (or chapters) it has, if known.
     #[serde(default)]
     pub episodes: Option<u32>,
@@ -138,6 +203,7 @@ impl Job {
             id,
             title,
             changes: Vec::new(),
+            days: Days::default(),
             episodes: None,
             problem: None,
             tries: 0,
@@ -152,9 +218,11 @@ impl Job {
 
     /// The entry with its changes made (none: off the list).
     pub fn after(&self, base: Option<&Entry>) -> Option<Entry> {
-        self.changes
-            .iter()
-            .fold(base.cloned(), |e, c| c.apply(e.as_ref(), self.episodes))
+        self.changes.iter().fold(base.cloned(), |before, c| {
+            let mut e = c.apply(before.as_ref(), self.episodes)?;
+            self.days.fill(before.as_ref(), c, self.episodes, &mut e);
+            Some(e)
+        })
     }
 
     /// The entry to show meanwhile, once the site's is known.
@@ -174,6 +242,8 @@ impl Job {
         // nothing of the old entry stays.
         let all = removed && base.is_some();
         let set = |f: fn(&Change) -> bool| all || self.changes.iter().any(f);
+        let day =
+            |was: Option<&String>, now: &Option<String>| (was != now.as_ref()).then(|| now.clone());
         let fields = Fields {
             status: (set(|c| matches!(c, Change::Status(_)))
                 || base.is_none_or(|b| b.status != after.status))
@@ -188,12 +258,15 @@ impl Job {
                 .then_some(after.progress),
             volumes: (all && after.volumes > 0 || base.map_or(0, |b| b.volumes) != after.volumes)
                 .then_some(after.volumes),
+            started: day(base.and_then(|b| b.started.as_ref()), &after.started),
+            finished: day(base.and_then(|b| b.finished.as_ref()), &after.finished),
         };
         // (Only watched, and the list is past it: nothing to say.)
         fields.any().then_some(Request::Save(fields))
     }
 
-    fn add(&mut self, change: Change) {
+    /// (`day`: when it was made, if its dates are to be filled in.)
+    fn add(&mut self, change: Change, day: Option<&str>) {
         // What's being sent stays as it is.
         let mut later = self.changes.split_off(self.sending.min(self.changes.len()));
         if change == Change::Remove {
@@ -207,6 +280,9 @@ impl Job {
             _ => false,
         });
         if !furthest {
+            if let Some(day) = day {
+                self.days.note(&change, day);
+            }
             later.retain(|c| std::mem::discriminant(c) != std::mem::discriminant(&change));
             later.push(change);
         }
@@ -302,8 +378,9 @@ impl Queue {
     }
 
     /// A change to send: with the title's others for that list, if it has
-    /// any waiting. (`job`: as it would be without any.)
-    pub fn push(&mut self, job: Job, change: Change) -> &mut Job {
+    /// any waiting. (`job`: as it would be without any; `day`: when it was
+    /// made, to fill in its start and finish dates.)
+    pub fn push(&mut self, job: Job, change: Change, day: Option<&str>) -> &mut Job {
         let at = match self
             .jobs
             .iter()
@@ -316,7 +393,7 @@ impl Queue {
             }
         };
         let j = &mut self.jobs[at];
-        j.add(change);
+        j.add(change, day);
         if !j.is_sending() {
             j.again();
         }
@@ -374,7 +451,7 @@ mod tests {
             status,
             score,
             progress,
-            volumes: 0,
+            ..Default::default()
         }
     }
 
@@ -382,7 +459,7 @@ mod tests {
         let mut j = Job::new(Service::Mal, MediaKind::Anime, 1, "Lamp Street".into());
         j.episodes = Some(12);
         for c in changes {
-            j.add(c.clone());
+            j.add(c.clone(), None);
         }
         j
     }
@@ -455,6 +532,119 @@ mod tests {
         );
     }
 
+    /// Start and finish dates are filled in with the days the first and the
+    /// last episode were watched, and never where that's not what they'd
+    /// say.
+    #[test]
+    fn fills_in_start_and_finish_dates() {
+        const D1: &str = "2027-01-01";
+        const D2: &str = "2027-01-02";
+        let days = |changes: &[(Change, &str)], base: Option<Entry>| {
+            let mut j = job(&[]);
+            for (c, day) in changes {
+                j.add(c.clone(), Some(day));
+            }
+            let e = j.after(base.as_ref()).unwrap();
+            (e.started, e.finished)
+        };
+        let day = |d: &str| Some(d.to_owned());
+        use Change::{Progress, Volumes, Watched};
+        use Status::*;
+        let done = || Change::Status(Completed);
+        // The first episode: not on the list, or planned; not one further
+        // on, nor the first again.
+        assert_eq!(days(&[(Watched(1), D1)], None), (day(D1), None));
+        let planned = || Some(entry(Planning, 0.0, 0));
+        assert_eq!(days(&[(Watched(1), D1)], planned()), (day(D1), None));
+        assert_eq!(days(&[(Progress(1), D1)], planned()), (day(D1), None));
+        assert_eq!(days(&[(Volumes(1), D1)], planned()), (day(D1), None));
+        assert_eq!(days(&[(Watched(5), D1)], planned()), (None, None));
+        let at = |n| Some(entry(Watching, 0.0, n));
+        assert_eq!(days(&[(Watched(1), D1)], at(5)), (None, None));
+        assert_eq!(
+            days(&[(Progress(1), D1), (Progress(0), D1)], planned()),
+            (None, None),
+            "taken back"
+        );
+        // The last one.
+        assert_eq!(days(&[(Watched(12), D2)], at(11)), (None, day(D2)));
+        assert_eq!(days(&[(Progress(12), D2)], at(11)), (None, day(D2)));
+        assert_eq!(days(&[(done(), D2)], at(3)), (None, day(D2)));
+        // All of them before the site could be reached: each its own day.
+        let all: Vec<(Change, &str)> = (1..=12)
+            .map(|n| (Watched(n), if n < 6 { D1 } else { D2 }))
+            .collect();
+        assert_eq!(days(&all, None), (day(D1), day(D2)));
+        // (An earlier one again the day after changes neither.)
+        assert_eq!(
+            days(&[(Watched(12), D1), (Watched(1), D2)], at(11)),
+            (None, day(D1))
+        );
+        // Marked completed without having been started here, or long after
+        // its last episode: when it was finished isn't known.
+        assert_eq!(days(&[(done(), D1)], None), (None, None));
+        assert_eq!(days(&[(done(), D1)], planned()), (None, None));
+        assert_eq!(days(&[(done(), D1)], at(12)), (None, None));
+        // Watched again: the dates are of the first time.
+        assert_eq!(
+            days(
+                &[(Watched(1), D1), (Watched(12), D2)],
+                Some(entry(Rewatching, 0.0, 0))
+            ),
+            (None, None)
+        );
+        // What the list says already stays.
+        let dated = Entry {
+            started: day("2020-05"),
+            finished: day("2020-06-07"),
+            ..entry(Watching, 0.0, 0)
+        };
+        assert_eq!(
+            days(&[(Watched(1), D1), (Watched(12), D2)], Some(dated)),
+            (day("2020-05"), day("2020-06-07"))
+        );
+        // A film: both.
+        let mut film = job(&[]);
+        film.episodes = Some(1);
+        film.add(Watched(1), Some(D1));
+        let e = film.after(None).unwrap();
+        assert_eq!((e.started, e.finished), (day(D1), day(D1)));
+        // Copied from the other list: not watched today.
+        assert_eq!(
+            job(&[Progress(12), done()])
+                .after(at(3).as_ref())
+                .unwrap()
+                .finished,
+            None
+        );
+    }
+
+    /// Only a date that's new is sent; an entry put on the list anew loses
+    /// the old one's.
+    #[test]
+    fn sends_dates_that_are_new() {
+        let base = Entry {
+            started: Some("2026-12-05".into()),
+            ..entry(Status::Watching, 7.0, 11)
+        };
+        let mut j = job(&[]);
+        j.add(Change::Watched(12), Some("2027-01-02"));
+        assert_eq!(
+            j.request(Some(&base)),
+            Some(Request::Save(Fields {
+                status: Some(Status::Completed),
+                progress: Some(12),
+                finished: Some(Some("2027-01-02".into())),
+                ..Default::default()
+            }))
+        );
+        let anew = job(&[Change::Remove, Change::Status(Status::Planning)]);
+        let Some(Request::Save(f)) = anew.request(Some(&base)) else {
+            panic!("nothing to save");
+        };
+        assert_eq!((f.started, f.finished), (Some(None), None));
+    }
+
     #[test]
     fn keeps_the_last_of_each_change_in_order() {
         let j = job(&[
@@ -491,8 +681,8 @@ mod tests {
         let mut j = job(&[Change::Progress(11)]);
         j.base = Some(Some(entry(Status::Watching, 0.0, 10)));
         j.sending = 1;
-        j.add(Change::Status(Status::Completed));
-        j.add(Change::Progress(12));
+        j.add(Change::Status(Status::Completed), None);
+        j.add(Change::Progress(12), None);
         assert_eq!(j.changes[0], Change::Progress(11), "being sent");
         assert!(!j.confirmed(Some(entry(Status::Watching, 0.0, 11))));
         assert_eq!(
@@ -580,8 +770,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("list-changes.json");
         let mut q = Queue::load(file.clone());
-        q.push(job(&[]), Change::Status(Status::Completed));
-        q.push(job(&[]), Change::Score(9.0)).sending = 1;
+        q.push(
+            job(&[]),
+            Change::Status(Status::Completed),
+            Some("2027-01-31"),
+        );
+        q.push(job(&[]), Change::Score(9.0), None).sending = 1;
         q.save();
         let mut q = Queue::load(file.clone());
         assert_eq!(q.jobs.len(), 1);
@@ -590,6 +784,7 @@ mod tests {
             j.changes,
             [Change::Status(Status::Completed), Change::Score(9.0)]
         );
+        assert_eq!(j.days.last.as_deref(), Some("2027-01-31"), "its day too");
         assert!(q.next(Service::AniList, |_| true).is_none());
         q.take(Service::Mal, 1);
         q.save();

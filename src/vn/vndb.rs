@@ -1081,7 +1081,47 @@ pub struct ListEntry {
     pub label: Option<Label>,
     /// 10 to 100.
     pub vote: Option<u8>,
+    /// The day it was started, and finished ("2027-01-31").
+    pub started: Option<String>,
+    pub finished: Option<String>,
 }
+
+impl ListEntry {
+    /// As VNDB's list gives it: which visual novel, and its entry.
+    fn of(e: &Value) -> Option<(u32, Self)> {
+        let id = e["id"].as_str()?.strip_prefix('v')?.parse().ok()?;
+        let label = (e["labels"].as_array().into_iter().flatten())
+            .filter_map(|l| Label::of(l["id"].as_u64()?))
+            .min_by_key(|l| l.id());
+        let day = |k: &str| e[k].as_str().filter(|d| !d.is_empty()).map(str::to_owned);
+        let entry = Self {
+            label,
+            vote: e["vote"].as_u64().map(|v| v as u8),
+            started: day("started"),
+            finished: day("finished"),
+        };
+        Some((id, entry))
+    }
+
+    /// The start and finish dates that putting it under `label` on `day`
+    /// fills in: started when you begin playing it, finished when you
+    /// finish one you were playing. Never over one it has, nor when it's
+    /// played again (its dates are of the first time).
+    pub fn days_for(&self, label: Label, day: &str) -> (Option<String>, Option<String>) {
+        let going = matches!(
+            self.label,
+            Some(Label::Playing | Label::Stalled | Label::Dropped)
+        );
+        let starts = label == Label::Playing
+            && self.started.is_none()
+            && self.label != Some(Label::Finished);
+        let ends = label == Label::Finished && self.finished.is_none() && going;
+        (starts.then(|| day.to_owned()), ends.then(|| day.to_owned()))
+    }
+}
+
+/// What's asked for of an entry on your list.
+const ENTRY: &str = "id, vote, labels.id, started, finished";
 
 /// Your list: each visual novel on it (by number), its label and vote.
 pub async fn list(
@@ -1093,7 +1133,7 @@ pub async fn list(
     for page in 1..=50 {
         let body = json!({
             "user": user,
-            "fields": "id, vote, labels.id",
+            "fields": ENTRY,
             "results": 100,
             "page": page,
         });
@@ -1105,24 +1145,8 @@ pub async fn list(
             Some(token),
         )
         .await?;
-        for e in v["results"].as_array().into_iter().flatten() {
-            let Some(id) = e["id"]
-                .as_str()
-                .and_then(|i| i.strip_prefix('v')?.parse().ok())
-            else {
-                continue;
-            };
-            let label = (e["labels"].as_array().into_iter().flatten())
-                .filter_map(|l| Label::of(l["id"].as_u64()?))
-                .min_by_key(|l| l.id());
-            out.push((
-                id,
-                ListEntry {
-                    label,
-                    vote: e["vote"].as_u64().map(|v| v as u8),
-                },
-            ));
-        }
+        let entries = v["results"].as_array().into_iter().flatten();
+        out.extend(entries.filter_map(ListEntry::of));
         if !v["more"].as_bool().unwrap_or(false) {
             break;
         }
@@ -1130,17 +1154,49 @@ pub async fn list(
     Ok(out)
 }
 
-/// Put a visual novel on your list (or change it there): its label (the
-/// others taken off), and your vote (none: left as it is; 0: taken off).
-pub async fn set(
+/// A visual novel's entry on your list, as it is there now (none: it isn't
+/// on it).
+pub async fn entry(
     http: &reqwest::Client,
     token: &str,
+    user: &str,
     id: u32,
-    label: Option<Label>,
-    vote: Option<u8>,
-) -> Result<()> {
+) -> Result<Option<ListEntry>> {
+    let body = json!({
+        "user": user,
+        "fields": ENTRY,
+        "filters": ["id", "=", format!("v{id}")],
+        "results": 1,
+    });
+    let v = ask(
+        http,
+        reqwest::Method::POST,
+        "/ulist",
+        Some(body),
+        Some(token),
+    )
+    .await?;
+    Ok((v["results"].as_array().into_iter().flatten())
+        .filter_map(ListEntry::of)
+        .find(|(n, _)| *n == id)
+        .map(|(_, e)| e))
+}
+
+/// What to change of an entry on your list (none: left as it is).
+#[derive(Clone, Debug, Default)]
+pub struct Set {
+    /// (The others are taken off.)
+    pub label: Option<Label>,
+    /// 0: taken off.
+    pub vote: Option<u8>,
+    pub started: Option<String>,
+    pub finished: Option<String>,
+}
+
+/// Put a visual novel on your list, or change it there.
+pub async fn set(http: &reqwest::Client, token: &str, id: u32, to: &Set) -> Result<()> {
     let mut body = serde_json::Map::new();
-    if let Some(l) = label {
+    if let Some(l) = to.label {
         body.insert("labels_set".into(), json!([l.id()]));
         let others: Vec<u64> = Label::ALL
             .iter()
@@ -1149,7 +1205,12 @@ pub async fn set(
             .collect();
         body.insert("labels_unset".into(), json!(others));
     }
-    match vote {
+    for (key, day) in [("started", &to.started), ("finished", &to.finished)] {
+        if let Some(day) = day {
+            body.insert(key.into(), json!(day));
+        }
+    }
+    match to.vote {
         Some(0) => {
             body.insert("vote".into(), Value::Null);
         }
@@ -1792,10 +1853,13 @@ mod tests {
                     Resp::html(200, &json!({"id": "u7", "username": "reader", "permissions": ["listread", "listwrite"]}).to_string())
                 }
                 ("POST", "/ulist") => Resp::html(200, &json!({"more": false, "results": [
-                    {"id": "v17", "vote": 80, "labels": [{"id": 2}, {"id": 7}]}]}).to_string()),
+                    {"id": "v17", "vote": 80, "labels": [{"id": 2}, {"id": 7}],
+                     "started": "2026-12-05", "finished": null}]}).to_string()),
                 ("PATCH", "/ulist/v17") => {
                     assert_eq!(body["labels_set"], json!([1]));
                     assert_eq!(body["vote"], json!(90));
+                    assert_eq!(body["started"], json!("2027-01-02"));
+                    assert!(body.get("finished").is_none(), "left as it is");
                     Resp::html(204, "")
                 }
                 other => panic!("unexpected {other:?}"),
@@ -1839,18 +1903,61 @@ mod tests {
         let me = rt.block_on(account(&http, "tok")).unwrap();
         assert_eq!((me.user.as_str(), me.can_write), ("u7", true));
         let l = rt.block_on(list(&http, "tok", "u7")).unwrap();
+        let entry = ListEntry {
+            label: Some(Label::Finished),
+            vote: Some(80),
+            started: Some("2026-12-05".into()),
+            finished: None,
+        };
+        assert_eq!(l, [(17, entry.clone())]);
+        let now = |id| rt.block_on(super::entry(&http, "tok", "u7", id)).unwrap();
+        assert_eq!((now(17), now(18)), (Some(entry), None));
+        let to = Set {
+            label: Some(Label::Playing),
+            vote: Some(90),
+            started: Some("2027-01-02".into()),
+            finished: None,
+        };
+        rt.block_on(set(&http, "tok", 17, &to)).unwrap();
+    }
+
+    /// Playing one starts it, finishing one you were playing finishes it;
+    /// what the list has stays.
+    #[test]
+    fn labels_fill_in_dates() {
+        let e = |label| ListEntry {
+            label,
+            ..Default::default()
+        };
+        let day = || Some("2027-01-02".to_owned());
+        let days = |e: &ListEntry, to| e.days_for(to, "2027-01-02");
+        assert_eq!(days(&e(None), Label::Playing), (day(), None));
         assert_eq!(
-            l,
-            [(
-                17,
-                ListEntry {
-                    label: Some(Label::Finished),
-                    vote: Some(80)
-                }
-            )]
+            days(&e(Some(Label::Wishlist)), Label::Playing),
+            (day(), None)
         );
-        rt.block_on(set(&http, "tok", 17, Some(Label::Playing), Some(90)))
-            .unwrap();
+        assert_eq!(
+            days(&e(Some(Label::Playing)), Label::Finished),
+            (None, day())
+        );
+        assert_eq!(
+            days(&e(Some(Label::Stalled)), Label::Finished),
+            (None, day())
+        );
+        // Finished some other time, or played again.
+        assert_eq!(days(&e(None), Label::Finished), (None, None));
+        assert_eq!(
+            days(&e(Some(Label::Finished)), Label::Playing),
+            (None, None)
+        );
+        assert_eq!(days(&e(Some(Label::Playing)), Label::Stalled), (None, None));
+        let dated = ListEntry {
+            started: Some("2020-01-01".into()),
+            finished: Some("2020-01-05".into()),
+            ..e(Some(Label::Playing))
+        };
+        assert_eq!(days(&dated, Label::Playing), (None, None));
+        assert_eq!(days(&dated, Label::Finished), (None, None));
     }
 
     /// The real VNDB: a search, and a visual novel's releases (counts only).

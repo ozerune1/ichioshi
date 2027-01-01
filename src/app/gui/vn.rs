@@ -611,6 +611,11 @@ impl Gui {
             votes.wrap().vertical_spacing(6)
         ]
         .spacing(10);
+        if let Some(days) = entry
+            .and_then(|e| crate::tracking::days_text(e.started.as_deref(), e.finished.as_deref()))
+        {
+            c = c.push(text(days).size(12).color(faint()));
+        }
         if !a.can_write {
             c = c.push(weak(
                 "Your token can only read your list. Create one with list access to make changes.",

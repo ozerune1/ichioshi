@@ -1601,7 +1601,7 @@ mod tests {
                     status: Status::Watching,
                     score: 0.0,
                     progress: 2,
-                    volumes: 0,
+                    ..Default::default()
                 },
             )]));
         let last = app.calendar.week - Days::new(7);

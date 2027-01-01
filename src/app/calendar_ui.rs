@@ -1064,7 +1064,7 @@ pub(super) fn pretend_calendars(app: &mut App, root: &std::path::Path) -> (Naive
         status,
         score: 0.0,
         progress,
-        volumes: 0,
+        ..Default::default()
     };
 
     let show = |id: u64, title: &str| Media {
@@ -1142,7 +1142,7 @@ pub(super) fn pretend_calendars(app: &mut App, root: &std::path::Path) -> (Naive
     for (id, label) in [(18, Label::Finished), (19, Label::Dropped)] {
         let entry = vndb::ListEntry {
             label: Some(label),
-            vote: None,
+            ..Default::default()
         };
         app.vn.list.insert(id, entry);
     }

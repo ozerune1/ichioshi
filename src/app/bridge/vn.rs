@@ -599,6 +599,9 @@ pub(super) fn page(ui: &mut Ui, p: &VnPage) -> Value {
             json!({
                 "labels": labels,
                 "votes": votes,
+                "days": entry.as_ref().and_then(|e| {
+                    crate::tracking::days_text(e.started.as_deref(), e.finished.as_deref())
+                }),
                 "note": (!a.can_write).then_some("Your token can only read your list."),
             })
         }

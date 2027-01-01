@@ -3411,6 +3411,11 @@ fn syncs_watched_episodes_to_the_lists() {
     };
 
     // Episode 1 done: watching, 1 of 2, score kept; then episode 2 plays.
+    let today = {
+        use chrono::Datelike as _;
+        let d = chrono::Local::now().date_naive();
+        json!({"year": d.year(), "month": d.month(), "day": d.day()})
+    };
     near_end(&mut h);
     wait_until(&mut h, "episode 1 on both lists", |g| {
         g.app.tracking.queue.jobs.is_empty()
@@ -3421,7 +3426,7 @@ fn syncs_watched_episodes_to_the_lists() {
         let s = sites.lock().unwrap();
         assert_eq!(
             s.anilist.last().unwrap(),
-            &json!({"media": 9, "status": "CURRENT", "progress": 1}),
+            &json!({"media": 9, "status": "CURRENT", "progress": 1, "started": today}),
             "the score left alone"
         );
         let m = s.mal.last().unwrap();
@@ -3454,7 +3459,7 @@ fn syncs_watched_episodes_to_the_lists() {
     assert_eq!(s.anilist.len(), 2, "one save per episode");
     assert_eq!(
         s.anilist[1],
-        json!({"media": 9, "status": "COMPLETED", "progress": 2})
+        json!({"media": 9, "status": "COMPLETED", "progress": 2, "completed": today})
     );
     assert_eq!(s.mal[1]["status"], "completed");
     assert_eq!(s.mal[1]["num_watched_episodes"], "2");
@@ -7125,7 +7130,7 @@ fn discovers_schedules_and_discusses() {
         status,
         score: 0.0,
         progress: 0,
-        volumes: 0,
+        ..Default::default()
     };
     h.app.tracking.pretend_lists(HashMap::from([
         (1, entry(Status::Watching)),
@@ -7933,7 +7938,7 @@ fn episodes_marked_watched_by_hand() {
                 status: Status::Watching,
                 score: 0.0,
                 progress: 1,
-                volumes: 0,
+                ..Default::default()
             },
         )]));
     h.app.tracking.endpoints.anilist_api = format!("{server}/al");
@@ -8063,7 +8068,7 @@ fn chapters_marked_and_saved_whether_read_or_not() {
                 status: Status::Watching,
                 score: 0.0,
                 progress: 1,
-                volumes: 0,
+                ..Default::default()
             },
         )]),
     );
