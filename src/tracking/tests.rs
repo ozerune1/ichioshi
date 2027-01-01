@@ -655,6 +655,7 @@ fn volumes_read_move_entries_along() {
         score: 0.0,
         progress: 0,
         volumes: 1,
+        ..Default::default()
     };
     let e = Change::Volumes(3).apply(Some(&planned), None).unwrap();
     assert_eq!((e.status, e.volumes, e.progress), (Status::Watching, 3, 0));
